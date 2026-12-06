@@ -1,0 +1,11 @@
+[package]
+name = "replay-create"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+replay-media.workspace = true
+pollster = "0.4"
+wgpu = { version = "25", default-features = false, features = ["vulkan", "wgsl"] }
+tempfile = "3"

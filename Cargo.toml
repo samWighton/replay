@@ -1,0 +1,13 @@
+[workspace]
+members = ["media", "creator", "player"]
+resolver = "2"
+
+[workspace.dependencies]
+anyhow = "1"
+replay-media = { path = "media" }
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.replay-player]
+opt-level = 2

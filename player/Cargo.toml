@@ -1,0 +1,10 @@
+[package]
+name = "replay-player"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+image = { version = "0.25", default-features = false }
+replay-media.workspace = true

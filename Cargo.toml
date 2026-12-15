@@ -1,5 +1,5 @@
 [workspace]
-members = ["media", "creator", "player"]
+members = ["media", "creator", "player", "r2-bench"]
 resolver = "2"
 
 [workspace.dependencies]

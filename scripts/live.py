@@ -73,8 +73,8 @@ def run(args, domain, jobs):
         if sys.stdin.isatty():
             print("Or press Enter in this terminal to stop capture and keep replay running.")
         wait_for(manifest)
-    ui = start("operator", BIN / "replay-player", "--live")
-    if not args.no_monitor:
+    ui = None if args.headless else start("operator", BIN / "replay-player", "--live")
+    if not args.headless and not args.no_monitor:
         monitor = start("monitor", BIN / "monitor", stdout=sp.PIPE)
         start("window", "ffplay", "-loglevel", "error", "-window_title", "MXL Program",
               "-x", "800", "-y", "450", "-f", "v210", "-video_size", "1920x1080",
@@ -83,7 +83,7 @@ def run(args, domain, jobs):
               "drawtext=text='MXL  /  REPLAY':x=112:y=913:fontsize=48:fontcolor=white",
               "-i", "-", stdin=monitor.stdout)
         monitor.stdout.close()
-    while ui.poll() is None:
+    while ui is None or ui.poll() is None:
         if not args.open and camera.poll() is None and sys.stdin.isatty():
             if select.select([sys.stdin], [], [], 0)[0] and sys.stdin.readline():
                 camera.send_signal(signal.SIGINT)
@@ -93,7 +93,7 @@ def run(args, domain, jobs):
             break
         check()
         time.sleep(.1)
-    if ui.returncode:
+    if ui and ui.returncode:
         raise RuntimeError(f"GPUI exited ({ui.returncode})")
 
 
@@ -124,6 +124,7 @@ if __name__ == "__main__":
     parser.add_argument("--frames", type=int, help="stop capture after N frames")
     parser.add_argument("--root", default=ROOT / "recordings")
     parser.add_argument("--no-monitor", action="store_true")
+    parser.add_argument("--headless", action="store_true", help="serve a remote operator without local windows")
     args = parser.parse_args()
     if args.frames is not None and args.frames <= 0:
         parser.error("--frames must be positive")

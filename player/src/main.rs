@@ -1,4 +1,5 @@
 mod cache;
+mod remote;
 mod transport;
 
 use anyhow::{Context as _, Result, ensure};
@@ -16,6 +17,8 @@ const SPEEDS: [i32; 11] = [1, 2, 4, 8, 16, 24, 32, 64, 128, 256, 512]; // eighth
 
 struct Player {
     recording: Rc<Recording>,
+    remote: Option<remote::Remote>,
+    take: Option<u64>,
     transport: Transport,
     mib: usize,
     magnitude: usize,
@@ -48,8 +51,12 @@ impl Player {
             "Prev frame" => t.request(frame.saturating_sub(1), 0),
             "Next frame" => t.request(frame.saturating_add(1), 0),
             "Home" => t.request(0, 0),
-            "End" => t.request(self.recording.frames - 1, 0),
-            _ => {}
+            "End" => t.request(u32::MAX, 0),
+            _ => {
+                if let Some(remote) = &self.remote {
+                    remote.control(action, t.shown.as_ref().map(|(n, _)| *n), self.take);
+                }
+            }
         }
     }
 
@@ -58,7 +65,7 @@ impl Player {
         if bounds.size.width <= px(0.) {
             return;
         }
-        let last = self.recording.frames - 1;
+        let last = self.transport.last();
         let frac = ((x - bounds.origin.x) / bounds.size.width).clamp(0., 1.);
         let mut frame = (frac * last as f32).round() as u32;
         if snap
@@ -95,6 +102,12 @@ impl Player {
 
 impl Render for Player {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let live = self.remote.as_ref().map(remote::Remote::snapshot);
+        if let Some(v) = &live {
+            self.transport.extend(v.frames - 1);
+            self.take = v.status.as_ref().filter(|s| s.ready).map(|s| s.generation);
+            window.request_animation_frame();
+        }
         let old = self.transport.shown.clone();
         self.transport.update(Instant::now());
         let t = &self.transport;
@@ -110,6 +123,7 @@ impl Render for Player {
             window.request_animation_frame();
         }
         let rec = self.recording.clone();
+        let last = live.as_ref().map_or(rec.frames, |v| v.frames) - 1;
         let desired = t.desired();
         let track = self.track.clone();
         let timeline = div()
@@ -130,7 +144,7 @@ impl Render for Player {
                     move |b, _, _| track.set(b),
                     move |b, _, w, _| {
                         let mut mark = |frame, color, height: f32, width: f32| {
-                            let frac = frame as f32 / rec.frames.saturating_sub(1).max(1) as f32;
+                            let frac = frame as f32 / last.max(1) as f32;
                             let origin = point(
                                 b.origin.x + (b.size.width - px(width)) * frac,
                                 b.origin.y + b.size.height - px(height),
@@ -179,36 +193,179 @@ impl Render for Player {
             .when_some(t.shown.as_ref(), |d, (_, pic)| {
                 d.child(img(pic.clone()).size_full().object_fit(ObjectFit::Contain))
             });
-        div().size_full().flex().flex_col().gap_2().p_3().bg(rgb(0x121c25))
-            .text_color(rgb(0xe2ecf2)).text_sm().track_focus(&self.focus)
+        let controls = live.as_ref().map(|v| {
+            let s = v.status.clone().unwrap_or_default();
+            let frame = |n: Option<u32>| n.map_or("—".into(), |n| n.to_string());
+            let mode = if !s.rolling {
+                "HOLD"
+            } else if s.half {
+                "½×"
+            } else {
+                "1×"
+            };
+            let cue = if s.ready {
+                "READY"
+            } else if s.cue.is_some() {
+                "BUFFERING"
+            } else {
+                "IDLE"
+            };
+            let output = if v.status.is_none() {
+                "Program disconnected".to_string()
+            } else {
+                format!(
+                    "PGM  {}  ·  {mode}  ·  {} ahead  ·  {} stalls",
+                    frame(s.program),
+                    s.ahead,
+                    s.stalls
+                )
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .bg(rgb(0x0b141c))
+                .p_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().text_color(rgb(0xff867d)).child(output))
+                        .child(
+                            div()
+                                .text_color(rgb(if s.ready { 0x62deb1 } else { 0xeeb964 }))
+                                .child(format!(
+                                    "CUE  {}  ·  {cue}  ·  {} buffered",
+                                    frame(s.cue),
+                                    s.buffered
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(self.button("Cue", false, cx))
+                        .child(self.button("Take", s.ready, cx))
+                        .child(self.button("Hold", !s.rolling, cx))
+                        .child(self.button("Roll", s.rolling && !s.half, cx))
+                        .child(self.button("Half", s.rolling && s.half, cx))
+                        .child(v.problem.clone().or(s.error).unwrap_or_else(|| {
+                            "C  Cue preview    ·    T  Take    ·    H  Hold".into()
+                        })),
+                )
+        });
+        let label = live.as_ref().map_or("", |v| {
+            if v.complete {
+                "PROXY  /  RECORDED   ·   "
+            } else {
+                "PROXY  /  RECORDING   ·   "
+            }
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(rgb(0x121c25))
+            .text_color(rgb(0xe2ecf2))
+            .text_sm()
+            .track_focus(&self.focus)
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                if this.dragging && e.dragging() { this.seek(e.position.x, false); cx.notify(); }
-                else { this.dragging = false; }
+                if this.dragging && e.dragging() {
+                    this.seek(e.position.x, false);
+                    cx.notify();
+                } else {
+                    this.dragging = false;
+                }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = false),
+            )
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 let action = match e.keystroke.key.as_str() {
-                    "space" => "Space", "left" => "Prev frame", "right" => "Next frame",
-                    "home" => "Home", "end" => "End", "j" => "Reverse", "k" => "Pause", "l" => "Forward",
+                    "space" => "Space",
+                    "left" => "Prev frame",
+                    "right" => "Next frame",
+                    "home" => "Home",
+                    "end" => "End",
+                    "j" => "Reverse",
+                    "k" => "Pause",
+                    "l" => "Forward",
+                    "c" => "Cue",
+                    "t" => "Take",
+                    "h" => "Hold",
+                    "r" => "Roll",
+                    "f" => "Half",
                     _ => return,
                 };
-                this.control(action); cx.notify();
+                this.control(action);
+                cx.notify();
             }))
-            .child(format!("{}  ·  {} × {}  ·  {} fps", self.recording.video.display(), self.recording.width, self.recording.height, self.recording.fps))
+            .child(format!(
+                "{label}{}  ·  {} × {}  ·  {} fps",
+                self.recording.video.display(),
+                self.recording.width,
+                self.recording.height,
+                self.recording.fps
+            ))
             .child(video)
-            .child(format!("{status}  ·  Display {on_air}  /  {}  ·  Request {desired}{event}", self.recording.frames - 1))
+            .child(format!(
+                "{status}  ·  Preview {on_air}  /  {last}  ·  Request {desired}{event}"
+            ))
             .child(timeline)
-            .child(div().flex().gap_2().items_center()
-                .children(["Reverse", "Pause", "Forward", "Prev frame", "Next frame", "Slower", "Faster"]
-                    .into_iter().map(|s| self.button(s, matches!((s,t.speed().signum()), ("Reverse",-1) | ("Pause",0) | ("Forward",1)), cx)))
-                .child(format!("{}×", SPEEDS[self.magnitude] as f32 / 8.)))
-            .child(format!("{} / {} frames cached  ·  {} MiB frame budget  ·  {}/5 output ticks ready  ·  Amber: bounce   Green: target", t.cached, t.capacity, self.mib, t.ready))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .children(
+                        [
+                            "Reverse",
+                            "Pause",
+                            "Forward",
+                            "Prev frame",
+                            "Next frame",
+                            "Slower",
+                            "Faster",
+                        ]
+                        .into_iter()
+                        .map(|s| {
+                            self.button(
+                                s,
+                                matches!(
+                                    (s, t.speed().signum()),
+                                    ("Reverse", -1) | ("Pause", 0) | ("Forward", 1)
+                                ),
+                                cx,
+                            )
+                        }),
+                    )
+                    .child(format!("{}×", SPEEDS[self.magnitude] as f32 / 8.)),
+            )
+            .child(format!(
+                "{} / {} frames cached  ·  {} MiB frame budget  ·  {}/5 preview ticks ready{}",
+                t.cached,
+                t.capacity,
+                self.mib,
+                t.ready,
+                if live.is_none() {
+                    "  ·  Amber: bounce   Green: target"
+                } else {
+                    ""
+                }
+            ))
+            .children(controls)
     }
 }
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: replay-player RECORDING.json [--ram-mib N]";
+    let usage = "usage: replay-player RECORDING.json|--live [--ram-mib N]";
     let path = PathBuf::from(args.next().context(usage)?);
     let mib = if let Some(flag) = args.next() {
         ensure!(flag == "--ram-mib", "{usage}");
@@ -221,8 +378,14 @@ fn main() -> Result<()> {
         512
     };
     ensure!(args.next().is_none(), "{usage}");
-    let (recording, file) = Recording::open(&path)?;
-    let reader = Reader::new(&recording, file, mib)?;
+    let (recording, source, remote) = if path == std::path::Path::new("--live") {
+        let (r, s, c) = remote::Remote::open()?;
+        (r, s, Some(c))
+    } else {
+        let (r, f) = Recording::open(&path)?;
+        (r, cache::Source::File(f), None)
+    };
+    let reader = Reader::new(&recording, source, mib)?;
     let transport = Transport::new(reader, recording.frames - 1, recording.fps);
     Application::new().run(move |cx: &mut App| {
         cx.on_window_closed(|cx| {
@@ -248,6 +411,8 @@ fn main() -> Result<()> {
                     focus.focus(window);
                     Player {
                         recording: Rc::new(recording),
+                        remote,
+                        take: None,
                         transport,
                         mib,
                         magnitude: 3,

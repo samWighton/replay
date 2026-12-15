@@ -88,6 +88,22 @@ impl Transport {
     pub fn desired(&self) -> u32 {
         self.path.frame(0)
     }
+    pub fn last(&self) -> u32 {
+        self.path.last
+    }
+    pub fn extend(&mut self, last: u32) {
+        if last > self.path.last {
+            self.path.last = last;
+            self.ticks = (-HALF..=HALF).map(|d| self.path.frame(d)).collect();
+            self.reader
+                .shared
+                .0
+                .lock()
+                .unwrap()
+                .plan(self.path.priorities());
+            self.reader.shared.1.notify_one();
+        }
+    }
     pub fn speed(&self) -> i32 {
         self.path.eighths
     }

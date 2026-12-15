@@ -6,5 +6,5 @@ edition = "2024"
 [dependencies]
 anyhow.workspace = true
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 replay-media.workspace = true

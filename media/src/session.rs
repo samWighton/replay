@@ -1,9 +1,13 @@
 use anyhow::{Context, Result, ensure};
 use curl::easy::Easy;
 use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::{env, time::Duration};
 
 pub const WIDTH: u32 = 480;
+pub const HEIGHT: u32 = 270;
+pub const FPS: u32 = 50;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
 pub enum Action {
@@ -56,8 +60,6 @@ impl Controller {
         Ok(status)
     }
 }
-pub const HEIGHT: u32 = 270;
-pub const FPS: u32 = 50;
 pub fn control() -> String {
     env::var("REPLAY_CONTROL").unwrap_or_else(|_| "127.0.0.1:9811".into())
 }
@@ -147,5 +149,3 @@ impl Store {
         Ok(Some(serde_json::from_slice(&body)?))
     }
 }
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;

@@ -2,6 +2,7 @@ use anyhow::{Result, ensure};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use replay_media::Recording;
+use replay_media::session::{HEIGHT, Store, WIDTH};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
@@ -101,15 +102,48 @@ pub struct Reader {
     worker: Option<thread::JoinHandle<()>>,
 }
 
+pub enum Source {
+    File(File),
+    Proxy(Box<Store>),
+}
+impl Source {
+    fn picture(&mut self, n: u32, raw: &mut [u8], width: u32, height: u32) -> Result<Picture> {
+        match self {
+            Self::File(file) => {
+                file.read_exact_at(raw, u64::from(n) * raw.len() as u64)?;
+                Ok(decode(raw, width, height))
+            }
+            Self::Proxy(store) => {
+                let jpeg = store.frame(n)?;
+                let mut pixels =
+                    image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)?
+                        .into_rgba8();
+                ensure!(
+                    pixels.dimensions() == (WIDTH, HEIGHT),
+                    "invalid proxy dimensions"
+                );
+                for pixel in pixels.pixels_mut() {
+                    pixel.0.swap(0, 2)
+                }
+                Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+            }
+        }
+    }
+}
 impl Reader {
-    pub fn new(rec: &Recording, file: File, mib: usize) -> Result<Self> {
+    pub fn new(rec: &Recording, mut source: Source, mib: usize) -> Result<Self> {
         let frame_bytes = rec.frame_bytes();
         let (width, height) = (rec.width, rec.height);
         let decoded = width as usize * height as usize * 4;
         // Reserve the packed read scratch, one decode in flight and up to two
         // presentations retained across a GPUI paint. The small ring stores IDs.
         let reserve = frame_bytes + 3 * decoded;
-        let min_slots = rec.frames.min(9) as usize;
+        let max_slots = if matches!(source, Source::Proxy(_)) {
+            150
+        } else {
+            rec.frames as usize
+        };
+        let min_slots = max_slots.min(9);
         let min_bytes = reserve + min_slots * decoded;
         let budget = mib
             .checked_mul(1 << 20)
@@ -119,7 +153,7 @@ impl Reader {
             "need at least {} MiB of frame RAM",
             min_bytes.div_ceil(1 << 20)
         );
-        let slots = ((budget - reserve) / decoded).min(rec.frames as usize);
+        let slots = ((budget - reserve) / decoded).min(max_slots);
         let shared = Arc::new((
             Mutex::new(Cache {
                 slots: vec![None; slots],
@@ -154,15 +188,13 @@ impl Reader {
                             }
                         }
                     };
-                    let offset = u64::from(frame) * frame_bytes as u64;
-                    if let Err(err) = file.read_exact_at(&mut raw, offset) {
-                        lock.lock().unwrap().error = Some(format!("Read frame {frame}: {err}"));
-                        return;
-                    }
-                    if !lock.lock().unwrap().wanted.contains(&frame) {
-                        continue;
-                    }
-                    let image = decode(&raw, width, height);
+                    let image = match source.picture(frame, &mut raw, width, height) {
+                        Ok(image) => image,
+                        Err(err) => {
+                            lock.lock().unwrap().error = Some(format!("Read frame {frame}: {err}"));
+                            return;
+                        }
+                    };
                     lock.lock().unwrap().insert(frame, image);
                 }
             })?;

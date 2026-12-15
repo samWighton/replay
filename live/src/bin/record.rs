@@ -7,7 +7,7 @@ fn proxy(frame: &[u8]) -> Result<Vec<u8>> {
     let mut rgb = Vec::with_capacity((WIDTH * HEIGHT * 3) as usize);
     // Sample one pixel per 4x4 block. v210 stores 12 components in four
     // little-endian words per six pixels, ordered Cb Y Cr Y.
-    for row in frame.chunks_exact(5120).step_by(4) {
+    for row in frame.as_chunks::<5120>().0.iter().step_by(4) {
         for x in (0..1920).step_by(4) {
             let pair = x % 6 * 2;
             let component = |i: usize| {
@@ -83,7 +83,7 @@ fn main() -> Result<()> {
         };
         store.put(&meta.frames.to_string(), &payload)?;
         meta.frames += 1;
-        if meta.frames == 1 || meta.frames % 5 == 0 {
+        if meta.frames == 1 || meta.frames.is_multiple_of(5) {
             store.put("manifest", &serde_json::to_vec(&meta)?)?;
         }
     }

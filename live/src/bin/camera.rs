@@ -10,7 +10,9 @@ use std::{
 fn group(y: u32, u: u32, v: u32) -> [u8; 16] {
     let mut data = [0; 16];
     for (out, [a, b, c]) in
-        data.chunks_exact_mut(4)
+        data.as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip([[u, y, v], [y, u, y], [v, y, u], [y, v, y]])
     {
         out.copy_from_slice(&(a | b << 10 | c << 20).to_le_bytes());
@@ -32,7 +34,7 @@ fn main() -> Result<()> {
     ensure!(!dir.join("start").exists(), "use a fresh domain");
     let mut flow = Flow::open(CAMERA, true)?;
     let mut background = vec![0; BYTES];
-    for (i, p) in background.chunks_exact_mut(16).enumerate() {
+    for (i, p) in background.as_chunks_mut::<16>().0.iter_mut().enumerate() {
         let bar = (i % 320 / 40) as u32;
         let (x, y) = (i % 320, i / 320);
         let grid = if x % 20 == 0 || y % 120 == 0 { 80 } else { 0 };

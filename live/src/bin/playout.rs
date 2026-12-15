@@ -138,8 +138,8 @@ fn main() -> Result<()> {
     let mut active: Option<Buffer> = None;
     let mut output = vec![0; BYTES];
     // Legal black before the first take.
-    for group in output.chunks_exact_mut(16) {
-        for (word, value) in group.chunks_exact_mut(4).zip(
+    for group in output.as_chunks_mut::<16>().0 {
+        for (word, value) in group.as_chunks_mut::<4>().0.iter_mut().zip(
             [512u32 | 64 << 10 | 512 << 20, 64 | 512 << 10 | 64 << 20]
                 .into_iter()
                 .cycle(),
@@ -150,6 +150,7 @@ fn main() -> Result<()> {
     let mut repeat = false;
     let mut clock = Instant::now();
     let mut index = Flow::now();
+    std::fs::write(domain().join("program.ready"), "")?;
     loop {
         for b in pending.iter_mut().chain(active.iter_mut()) {
             b.fill()

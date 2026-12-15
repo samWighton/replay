@@ -186,12 +186,20 @@ impl Render for Player {
             .map(|e| format!("  ·  {}", e.kind))
             .unwrap_or_default();
         let video = div()
+            .relative()
+            .overflow_hidden()
             .flex_1()
             .min_h_0()
             .w_full()
             .bg(rgb(0x080e15))
             .when_some(t.shown.as_ref(), |d, (_, pic)| {
-                d.child(img(pic.clone()).size_full().object_fit(ObjectFit::Contain))
+                d.child(
+                    img(pic.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
             });
         let controls = live.as_ref().map(|v| {
             let s = v.status.clone().unwrap_or_default();

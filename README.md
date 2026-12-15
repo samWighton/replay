@@ -1,0 +1,68 @@
+# Replay MXL
+
+Local, single-camera replay on Linux. Two MXL readers record the same live 1080p50 flow. GPUI fetches only the proxy; a separate playout process reads the lossless archive and publishes the program flow.
+
+```text
+camera ── MXL v210 ──┬── record archive ── PUT ──┐
+                     └── record proxy   ── PUT ──┤
+                                                blob (local disk)
+GPUI preview ◄────────────────── GET proxy ──────┤
+     │                                          │
+     └── TCP commands/status ── playout ◄── GET archive
+                                 │
+                              MXL v210 ── monitor ── ffplay + lower third
+```
+
+## Build and run
+
+Use a current Rust toolchain, CMake 3.24+, Ninja, a C++20-capable compiler, pkg-config, libcurl/OpenSSL development files, Python 3 and GPUI's Linux dependencies (including Vulkan, fontconfig, FreeType, XCB, xkbcommon and xkbcommon-x11). The program window uses `ffplay` with `v210` and `drawtext`. The first build downloads the pinned upstream MXL SDK and its dependencies using CMake. Keep `target/native` alongside the build; binaries link to the local `libmxl.so`.
+
+```sh
+cargo build --locked -p replay-live -p replay-player
+python3 scripts/live.py --id match01
+```
+
+Press **Enter in the launching terminal** to stop the camera and finish both recordings. Replay stays available. Close either window or use Ctrl+C to stop the session. The launcher removes its temporary shared-memory domain and keeps the footage under `recordings/<id>/`. Use a new ID for each capture, or omit `--id` for a generated one.
+
+```sh
+# Capture ten seconds, then keep replay running.
+python3 scripts/live.py --id ten-seconds --frames 500
+
+# Reopen without starting capture.
+python3 scripts/live.py --open ten-seconds
+```
+
+`--no-monitor` omits ffplay. `--root PATH` selects the storage directory. Use a local filesystem and allow at least 300 MiB free in `/dev/shm` for two 500 ms rings plus overhead. The camera also accepts SIGINT or SIGTERM independently; the launcher prints its PID.
+
+If linking fails with `-lxkbcommon-x11`, install the development package (`libxkbcommon-x11-devel` on Fedora). If only the runtime library is available, this local workaround needs no system changes:
+
+```sh
+mkdir -p target/link
+ln -sf "$(cc -print-file-name=libxkbcommon-x11.so.0)" target/link/libxkbcommon-x11.so
+export LIBRARY_PATH="$PWD/target/link${LIBRARY_PATH:+:$LIBRARY_PATH}"
+```
+
+## Operate
+
+1. Scrub the preview timeline or jog with the arrow keys. J/K/L reverse, pause and play the preview; Home/End jump to the first/latest published proxy frame.
+2. **C — Cue** prepares the displayed source frame. The existing program continues. A new cue replaces only the pending cue.
+3. Wait for **READY**, then **T — Take**. Playout starts at the prepared frame, not at any later preview position. Program starts black before the first take.
+4. **H — Hold**, **R — Roll** at 1×, **F — Half** at ½× control program. GPUI reports the source frame published to MXL, buffered frames and missed output ticks. The monitor samples the actual MXL head; its display latency is separate. The lower third is monitor-only.
+
+## Contracts and limits
+
+- **Media:** local shared-memory MXL, 1920×1080 progressive, 50 fps, BT.709 v210. A session uses one `REPLAY_ID` and a fresh `REPLAY_DOMAIN`. The camera announces the first MXL index and final count via local coordination files. Both recorders require contiguous indices; a ring overrun is an error. This is a synthetic source, not a generic flow discovery service.
+- **Archive:** one lossless Zstandard-compressed v210 frame per object. Each decoded frame is 5,529,600 bytes. Compression depends on the scene; test patterns compress much better than camera noise.
+- **Proxy:** independently seekable 480×270 JPEGs at the same 50 fps. Frame numbers are zero-based and match the archive. GPUI caches up to 150 decoded proxy frames.
+- **Storage:** `blob` implements the anonymous path-style PUT/GET/HEAD subset used here, not a full S3 server. Default `REPLAY_STORE=http://127.0.0.1:9810`, launcher port `REPLAY_PORT=9810`. Paths are `/replay/<id>/<archive|proxy>/<frame|manifest>`. Frame objects are immutable. Each track atomically updates its manifest after frame 0, every five frames and at stop. The `frames` count is an exclusive upper bound. There is no signing, bucket administration, listing or multipart API. One object per frame favours simplicity over object count.
+- **Control:** one operator at `REPLAY_CONTROL=127.0.0.1:9811`. Newline-delimited JSON, one status reply per request. Examples: `["match01",{"Cue":40}]`, `["match01","Status"]`, `["match01",{"Take":1}]`. Take must match the ready cue's generation. Five buffered frames are required unless fewer remain in a completed recording. While rolling, an underrun repeats the last frame and increments `stalls`.
+
+## Verification
+
+```sh
+cargo test --workspace --locked
+```
+
+`live/tests/pipeline.rs` launches isolated processes on ephemeral ports, records 103 frames, rejects a stale take, checks program during capture and after stop, and compares MXL output with decompressed archive bytes. It needs `/dev/shm` but no display or cloud credentials.
+
+The [implementation plan](docs/live-plan.md), [proxy design](docs/research/replay-mvp.md), [MXL Fabrics research](docs/research/mxl-fabrics.md) and [R2 benchmarks](r2-bench/README.md) describe the development path. The original offline `replay-create` and `replay-player RECORDING.json` workflow uses a different, densely packed raw file format.

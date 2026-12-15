@@ -4,6 +4,58 @@ use serde::{Deserialize, Serialize};
 use std::{env, time::Duration};
 
 pub const WIDTH: u32 = 480;
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy)]
+pub enum Action {
+    Status,
+    Cue(u32),
+    Take(u64),
+    Hold,
+    Resume,
+    Half,
+}
+#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+pub struct Status {
+    pub recording: String,
+    pub generation: u64,
+    pub cue: Option<u32>,
+    pub buffered: usize,
+    pub ready: bool,
+    pub program: Option<u32>,
+    pub rolling: bool,
+    pub half: bool,
+    pub ahead: usize,
+    pub stalls: u64,
+    pub error: Option<String>,
+}
+
+pub fn receive<T: serde::de::DeserializeOwned>(reader: &mut BufReader<TcpStream>) -> Result<T> {
+    let mut line = String::new();
+    reader.take(4096).read_line(&mut line)?;
+    ensure!(line.ends_with('\n'), "incomplete control message");
+    Ok(serde_json::from_str(&line)?)
+}
+
+pub struct Controller(BufReader<TcpStream>, String);
+impl Controller {
+    pub fn connect(addr: &str, id: String) -> Result<Self> {
+        let stream = TcpStream::connect_timeout(&addr.parse()?, Duration::from_secs(1))?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        Ok(Self(BufReader::new(stream), id))
+    }
+    pub fn send(&mut self, action: Action) -> Result<Status> {
+        writeln!(
+            self.0.get_mut(),
+            "{}",
+            serde_json::to_string(&(&self.1, action))?
+        )?;
+        let status: Status = receive(&mut self.0)?;
+        ensure!(status.recording == self.1, "wrong playout session");
+        Ok(status)
+    }
+}
 pub const HEIGHT: u32 = 270;
 pub const FPS: u32 = 50;
 pub fn control() -> String {
@@ -95,3 +147,5 @@ impl Store {
         Ok(Some(serde_json::from_slice(&body)?))
     }
 }
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;

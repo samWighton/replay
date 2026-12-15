@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use replay_media::session::Manifest;
+use replay_media::session::{Action, Controller, Manifest};
 use std::{
     fs,
     net::{TcpListener, TcpStream},
@@ -32,12 +32,14 @@ fn capture_and_replay() -> Result<()> {
     let dir = tempfile::tempdir_in("/dev/shm")?;
     let objects = tempfile::tempdir()?;
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let control = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let mut jobs = Jobs(vec![]);
     let command = |bin: &str| {
         let mut c = Command::new(bin);
         c.env("REPLAY_DOMAIN", dir.path())
             .env("REPLAY_WAIT", "1")
             .env("REPLAY_ID", "test")
+            .env("REPLAY_CONTROL", control.to_string())
             .env("REPLAY_PORT", port.port().to_string())
             .env("REPLAY_STORE", format!("http://{port}"));
         c
@@ -48,6 +50,13 @@ fn capture_and_replay() -> Result<()> {
             .spawn()?,
     );
     wait(|| TcpStream::connect(port).is_ok());
+    jobs.0.push(command(env!("CARGO_BIN_EXE_playout")).spawn()?);
+    let mut connection = None;
+    wait(|| {
+        connection = Controller::connect(&control.to_string(), "test".into()).ok();
+        connection.is_some()
+    });
+    let mut client = connection.unwrap();
     for track in ["archive", "proxy"] {
         jobs.0
             .push(command(env!("CARGO_BIN_EXE_record")).arg(track).spawn()?);
@@ -55,8 +64,40 @@ fn capture_and_replay() -> Result<()> {
     jobs.0
         .push(command(env!("CARGO_BIN_EXE_camera")).arg("103").spawn()?);
     let root = objects.path().join("test");
+    let old = client.send(Action::Cue(0))?;
+    let cue = client.send(Action::Cue(4))?;
+    wait(|| client.send(Action::Status).unwrap().ready);
+    let rejected = client.send(Action::Take(old.generation))?;
+    assert!(rejected.program.is_none());
+    assert!(rejected.error.is_some());
+    let started = client.send(Action::Take(cue.generation))?;
+    assert_eq!(started.program, Some(4));
+    wait(|| client.send(Action::Status).unwrap().program.unwrap() >= 10);
+    let held = client.send(Action::Hold)?.program.unwrap();
+    assert!(!dir.path().join("end").exists());
+    let check_output = |n: u32| -> Result<()> {
+        let actual = command(env!("CARGO_BIN_EXE_monitor"))
+            .arg("--once")
+            .output()?;
+        ensure!(
+            actual.status.success(),
+            "monitor: {}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        let expected = zstd::bulk::decompress(
+            &fs::read(root.join("archive").join(n.to_string()))?,
+            replay_live::BYTES,
+        )?;
+        ensure!(
+            expected == actual.stdout,
+            "program mismatch for {n}: {} bytes",
+            actual.stdout.len()
+        );
+        Ok(())
+    };
+    check_output(held)?;
     wait(|| dir.path().join("end").exists());
-    for job in &mut jobs.0[1..] {
+    for job in &mut jobs.0[2..] {
         wait(|| job.try_wait().unwrap().is_some());
         ensure!(job.wait()?.success(), "capture failed");
     }
@@ -73,5 +114,12 @@ fn capture_and_replay() -> Result<()> {
         sizes.push(size);
     }
     assert!(sizes[0] > sizes[1]);
+    let tail = client.send(Action::Cue(102))?;
+    wait(|| client.send(Action::Status).unwrap().ready);
+    assert_eq!(
+        client.send(Action::Take(tail.generation))?.program,
+        Some(102)
+    );
+    check_output(102)?;
     Ok(())
 }

@@ -34,8 +34,10 @@ fn main() -> Result<()> {
     let mut background = vec![0; BYTES];
     for (i, p) in background.chunks_exact_mut(16).enumerate() {
         let bar = (i % 320 / 40) as u32;
+        let (x, y) = (i % 320, i / 320);
+        let grid = if x % 20 == 0 || y % 120 == 0 { 80 } else { 0 };
         p.copy_from_slice(&group(
-            220 + bar * 74,
+            220 + bar * 74 + grid + ((x * 13 + y * 3) % 47) as u32,
             320 + bar % 4 * 105,
             680 - bar % 3 * 150,
         ));
@@ -76,6 +78,14 @@ fn main() -> Result<()> {
     }
     fs::write(dir.join("count"), n.to_string())?;
     fs::rename(dir.join("count"), dir.join("end"))?;
+    // Keep the MXL writer alive until consumers have copied the final grain.
+    let drain = Instant::now();
+    while ["archive", "proxy"].iter().any(|name| {
+        dir.join(format!("{name}.ready")).exists() && !dir.join(format!("{name}.done")).exists()
+    }) {
+        ensure!(drain.elapsed().as_secs() < 5, "recorder drain timeout");
+        std::thread::sleep(TICK);
+    }
     eprintln!("Camera stopped after {n} frames");
     Ok(())
 }

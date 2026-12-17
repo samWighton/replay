@@ -1,5 +1,34 @@
 # Replay MXL
 
+## Two-camera director
+
+Start the engine on Linux from the repository root (build prerequisites below):
+
+```sh
+cargo build --locked -p replay-live --bin switcher
+bash scripts/switch.sh
+```
+
+For a Mac controller, forward the single connection in a separate terminal:
+
+```sh
+ssh -N -L 9812:127.0.0.1:9812 user@linux-host
+```
+
+On the controller, including a local Linux desktop:
+
+```sh
+cargo run --release --locked -p replay-player --bin director
+```
+
+**Live is on the right; program is on the left.** The timeline fills over the first ten seconds. Hover to see both cameras at the same source time. Click the A or B lane to cut at that frame, or press **1** or **2**. Right-click a marker to remove the cut. The program picture follows the selected proxy, independent of the hover position. Once a cut passes the red line, it has aired.
+
+The engine generates two opposing court views at 1080p50. It writes half-second chunks to `recordings/switch-…/{A,B}/`, each containing 25 length-prefixed Zstandard v210 frames or 480×270 JPEGs (the last chunk can be shorter). The length is a big-endian u32. It reads the archive from disk to publish MXL program exactly 500 frames behind capture. The first ten seconds are black. GPUI receives a rolling window of both proxies over loopback TCP port 9812 and sends only edits. One operator connects at a time.
+
+Stop the engine with **Ctrl+C**. The launcher removes the MXL domain. Footage remains on disk until deleted; cuts exist only in the running session.
+
+## Single-camera replay
+
 Local, single-camera replay on Linux. Two MXL readers record the same live 1080p50 flow. GPUI fetches only the proxy; a separate playout process reads the lossless archive and publishes the program flow.
 
 ```text

@@ -99,7 +99,9 @@ fn court(cam: Camera) -> Vec<u8> {
         let field = if dx > 900 || dy > 480 {
             180
         } else {
-            345 + stripe
+            // Fine turf detail survives in the lossless archive, while the
+            // downscaled JPEG mostly preserves the broad mowing stripes.
+            325 + stripe + ((x * 13 + y * 3) % 47) as u32
         };
         let line = dx < 6
             || (dx - 900).abs() < 6

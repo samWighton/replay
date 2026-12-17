@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+mod video;
 use serde_json::json;
 use std::{
     ffi::{CString, c_char},
@@ -6,6 +7,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub use video::{group, proxy};
 
 pub const BYTES: usize = 1920 * 1080 / 6 * 16;
 pub const TICK: Duration = Duration::from_millis(20);

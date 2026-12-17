@@ -1,4 +1,5 @@
 pub mod session;
+pub mod switch;
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};

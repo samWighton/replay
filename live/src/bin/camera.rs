@@ -6,19 +6,6 @@ use std::{
     time::Instant,
 };
 
-// Six pixels per v210 group. A moving white ball crosses ten-bit colour bars.
-fn group(y: u32, u: u32, v: u32) -> [u8; 16] {
-    let mut data = [0; 16];
-    for (out, [a, b, c]) in
-        data.as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip([[u, y, v], [y, u, y], [v, y, u], [y, v, y]])
-    {
-        out.copy_from_slice(&(a | b << 10 | c << 20).to_le_bytes());
-    }
-    data
-}
 fn bounce(n: u64, span: u64) -> i32 {
     (n % (span * 2)).abs_diff(span) as i32 + 60
 }

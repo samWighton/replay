@@ -30,7 +30,8 @@ fn wait(mut ready: impl FnMut() -> bool) {
 #[test]
 fn capture_and_replay() -> Result<()> {
     let dir = tempfile::tempdir_in("/dev/shm")?;
-    let objects = tempfile::tempdir()?;
+    // Exercise the real reserve on the build volume, not a small /tmp tmpfs.
+    let objects = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let control = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let mut jobs = Jobs(vec![]);

@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+pub mod storage;
 mod video;
 use serde_json::json;
 use std::{

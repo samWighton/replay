@@ -1,12 +1,12 @@
 use anyhow::{Context, Result, ensure};
+use replay_live::storage::{Encoded, RollingStore};
 use replay_live::*;
 use replay_media::switch::*;
 use std::{
     collections::VecDeque,
-    fs::{self, File},
     io::{BufReader, BufWriter, Write},
     net::{TcpListener, TcpStream},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -16,7 +16,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CHUNK: u64 = 25;
 static STOP: AtomicBool = AtomicBool::new(false);
 type Pair = Arc<[Vec<u8>; 2]>;
 #[derive(Default)]
@@ -138,79 +137,42 @@ fn draw(frame: &mut [u8], cam: Camera, n: u64) {
     }
 }
 
-fn chunk(dir: &Path, track: &str, n: u64) -> PathBuf {
-    dir.join(format!("{track}-{:08}.bin", n / CHUNK))
-}
-
-// Each camera compresses independently. Completed half-second blobs are
-// immutable. The program reads the archive back from disk, never the generator.
-fn capture(
-    dir: PathBuf,
-    cam: Camera,
-    rx: mpsc::Receiver<u64>,
-    tx: mpsc::SyncSender<Vec<u8>>,
-) -> Result<()> {
+// Each camera compresses independently. Only the storage engine writes files.
+fn capture(cam: Camera, rx: mpsc::Receiver<u64>, tx: mpsc::SyncSender<Encoded>) -> Result<()> {
     let background = court(cam);
     let mut frame = background.clone();
-    let mut files = None;
     for n in rx {
-        if n % CHUNK == 0 {
-            let open = |track| File::create_new(chunk(&dir, track, n)).map(BufWriter::new);
-            files = Some((open("archive")?, open("proxy")?));
-        }
         frame.copy_from_slice(&background);
         draw(&mut frame, cam, n);
-        let jpeg = proxy(&frame)?;
-        let (hi, lo) = files.as_mut().unwrap();
-        write_block(hi, &zstd::bulk::compress(&frame, 1)?)?;
-        write_block(lo, &jpeg)?;
-        if (n + 1) % CHUNK == 0 {
-            hi.flush()?;
-            lo.flush()?;
-        }
-        tx.send(jpeg)?;
-    }
-    if let Some((mut hi, mut lo)) = files {
-        hi.flush()?;
-        lo.flush()?;
+        tx.send(Encoded {
+            archive: zstd::bulk::compress(&frame, 1)?,
+            proxy: proxy(&frame)?,
+        })?;
     }
     Ok(())
 }
 
 struct Track {
-    dir: PathBuf,
     trigger: mpsc::SyncSender<u64>,
-    result: mpsc::Receiver<Vec<u8>>,
+    result: mpsc::Receiver<Encoded>,
     worker: thread::JoinHandle<Result<()>>,
-    reader: Option<BufReader<File>>,
 }
 impl Track {
-    fn new(root: &Path, cam: Camera) -> Result<Self> {
-        let dir = root.join(format!("{cam:?}"));
-        fs::create_dir(&dir)?;
+    fn new(cam: Camera) -> Self {
         let (trigger, rx) = mpsc::sync_channel(1);
         let (tx, result) = mpsc::sync_channel(1);
-        let folder = dir.clone();
         let worker = thread::spawn(move || {
-            let result = capture(folder, cam, rx, tx);
+            let result = capture(cam, rx, tx);
             if let Err(e) = &result {
                 eprintln!("Camera {cam:?}: {e}")
             }
             result
         });
-        Ok(Self {
-            dir,
+        Self {
             trigger,
             result,
             worker,
-            reader: None,
-        })
-    }
-    fn read(&mut self, n: u64) -> Result<Vec<u8>> {
-        if n.is_multiple_of(CHUNK) {
-            self.reader = Some(BufReader::new(File::open(chunk(&self.dir, "archive", n))?));
         }
-        read_block(self.reader.as_mut().unwrap(), BYTES * 2)
     }
 }
 
@@ -218,21 +180,21 @@ fn main() -> Result<()> {
     let root = PathBuf::from(
         std::env::args_os()
             .nth(1)
-            .context("usage: switcher NEW_RECORDING_DIR")?,
+            .context("usage: switcher STORAGE_ROOT")?,
     );
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let feed = Shared::default();
     let edits = serve(feed.clone())?;
     let mut flow = Flow::open(PROGRAM, true)?;
-    fs::create_dir(&root)?;
-    let mut tracks = [Track::new(&root, Camera::A)?, Track::new(&root, Camera::B)?];
+    let mut store = RollingStore::open(&root)?;
+    let tracks = CAMERAS.map(Track::new);
     let mut timeline = Timeline::default();
     let mut output = group(64, 512, 512).repeat(BYTES / 16);
     let mut decoder = zstd::bulk::Decompressor::new()?;
     let mut clock = Instant::now();
     let epoch = Flow::now();
     eprintln!(
-        "Switcher on {ADDRESS} • recording {} • Ctrl+C to stop",
+        "Switcher on {ADDRESS} • temporary rolling store in {} • Ctrl+C to stop and clean up",
         root.display()
     );
     for n in 0.. {
@@ -245,18 +207,17 @@ fn main() -> Result<()> {
         timeline.advance(n, edits.try_iter());
         if let Some(source) = timeline.output() {
             // Advance both cursors so a last-moment switch needs no seek.
-            for (cam, track) in CAMERAS.into_iter().zip(&mut tracks) {
-                let bytes = track.read(source)?;
-                if Some(cam) == timeline.program {
-                    ensure!(
-                        decoder.decompress_to_buffer(&bytes, &mut output[..])? == BYTES,
-                        "short archive frame"
-                    );
-                }
-            }
+            let archives = store.archives(source)?;
+            let bytes = &archives[timeline.program.unwrap() as usize];
+            ensure!(
+                decoder.decompress_to_buffer(bytes, &mut output[..])? == BYTES,
+                "short archive frame"
+            );
         }
         flow.publish(epoch + n, &output)?;
-        let pair = Arc::new([tracks[0].result.recv()?, tracks[1].result.recv()?]);
+        let encoded = [tracks[0].result.recv()?, tracks[1].result.recv()?];
+        store.append(n, &encoded)?;
+        let pair = Arc::new(encoded.map(|f| f.proxy));
         {
             let mut state = feed.0.lock().unwrap();
             state.timeline.clone_from(&timeline);

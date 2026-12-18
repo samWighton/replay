@@ -23,9 +23,19 @@ cargo run --release --locked -p replay-player --bin director
 
 **Live is on the right; program is on the left.** The timeline fills over the first ten seconds. Hover to see both cameras at the same source time. Click the A or B lane to cut at that frame, or press **1** or **2**. Right-click a marker to remove the cut. The program picture follows the selected proxy, independent of the hover position. Once a cut passes the red line, it has aired.
 
-The engine generates two opposing court views at 1080p50. It writes half-second chunks to `recordings/switch-…/{A,B}/`, each containing 25 length-prefixed Zstandard v210 frames or 480×270 JPEGs (the last chunk can be shorter). The length is a big-endian u32. It reads the archive from disk to publish MXL program exactly 500 frames behind capture. The first ten seconds are black. GPUI receives a rolling window of both proxies over loopback TCP port 9812 and sends only edits. One operator connects at a time.
+The engine generates two opposing court views at 1080p50. It writes half-second chunks to `recordings/.replay-rolling-v1/{A,B}/`, each containing 25 length-prefixed Zstandard v210 frames or 480×270 JPEGs. The length is a big-endian u32. It reads the archive from disk to publish MXL program exactly 500 frames behind capture. The first ten seconds are black. GPUI receives a rolling window of both proxies over loopback TCP port 9812 and sends only edits. One operator connects at a time.
 
-Stop the engine with **Ctrl+C**. The launcher removes the MXL domain. Footage remains on disk until deleted; cuts exist only in the running session.
+Stop with **Ctrl+C**. The switcher deletes its temporary footage and the launcher removes the MXL domain. Cuts exist only in the running session.
+
+## Storage limits
+
+The switcher and single-camera blob server each take an exclusive lock on their storage root (default `recordings/`). Run one writer per root. Opening the root reclaims abandoned switcher chunks after a crash. Saved recordings and legacy `switch-*` directories count toward the cap and are never automatically deleted.
+
+- **20 GB maximum per root, 20 GB free-space reserve** on its filesystem. The engine checks the projected write before creating media files. These are application limits, not an OS quota. Accounting uses file lengths rounded up to filesystem blocks; GB is decimal.
+- **Rolling switcher:** keep up to 30 minutes of footage. At 19 GB, start trimming toward 17 GB. Eviction removes the oldest half-second across both cameras and both qualities together. The newest 15 seconds are protected for the 10-second program delay. If no eligible chunks can make room, capture stops with an error.
+- **Saved single-camera recordings:** the blob server rejects writes with HTTP 507 when out of budget, including space for temporary replacement files. Existing recordings remain readable. Move saved footage out of the root to recover budget, then restart the writer to rescan.
+
+The storage policy lives in `live/src/storage.rs`. The disk-backed recording tests use the Cargo build volume, which also needs the free-space reserve.
 
 ## Single-camera replay
 

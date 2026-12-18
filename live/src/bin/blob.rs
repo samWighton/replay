@@ -6,8 +6,18 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
+use replay_live::storage::Budget;
 use replay_media::session::valid;
-use std::{io::Write, path::PathBuf};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone)]
+struct Store {
+    root: PathBuf,
+    budget: Arc<Mutex<Budget>>,
+}
 
 type Key = Path<(String, String, String)>;
 fn object(root: PathBuf, Path((id, track, key)): Key) -> Result<PathBuf, StatusCode> {
@@ -23,32 +33,27 @@ fn failure(e: std::io::Error) -> StatusCode {
     match e.kind() {
         std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
         std::io::ErrorKind::AlreadyExists => StatusCode::CONFLICT,
+        std::io::ErrorKind::StorageFull => {
+            eprintln!("object storage full: {e}");
+            StatusCode::INSUFFICIENT_STORAGE
+        }
         _ => {
             eprintln!("object I/O: {e}");
             StatusCode::INTERNAL_SERVER_ERROR
         }
     }
 }
-async fn read(State(root): State<PathBuf>, key: Key) -> Result<Vec<u8>, StatusCode> {
-    tokio::fs::read(object(root, key)?).await.map_err(failure)
+async fn read(State(store): State<Store>, key: Key) -> Result<Vec<u8>, StatusCode> {
+    tokio::fs::read(object(store.root, key)?)
+        .await
+        .map_err(failure)
 }
-async fn put(State(root): State<PathBuf>, key: Key, body: Bytes) -> Result<(), StatusCode> {
-    let path = object(root, key)?;
-    tokio::task::spawn_blocking(move || {
-        let parent = path.parent().unwrap();
-        std::fs::create_dir_all(parent)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        temp.write_all(&body)?;
-        if path.ends_with("manifest") {
-            temp.persist(path)?;
-        } else {
-            temp.persist_noclobber(path)?;
-        }
-        Ok::<_, std::io::Error>(())
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(failure)
+async fn put(State(store): State<Store>, key: Key, body: Bytes) -> Result<(), StatusCode> {
+    let path = object(store.root, key)?;
+    tokio::task::spawn_blocking(move || store.budget.lock().unwrap().put(&path, &body))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(failure)
 }
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -57,10 +62,11 @@ async fn main() -> Result<()> {
             .nth(1)
             .unwrap_or_else(|| "recordings".into()),
     );
+    let budget = Arc::new(Mutex::new(Budget::open(&root)?));
     let app = Router::new()
         .route("/replay/{id}/{track}/{key}", get(read).put(put))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
-        .with_state(root);
+        .with_state(Store { root, budget });
     let listener = tokio::net::TcpListener::bind((
         "127.0.0.1",
         std::env::var("REPLAY_PORT")

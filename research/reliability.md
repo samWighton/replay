@@ -1,0 +1,128 @@
+# Finding stability failures early
+
+Research notes and proposed rules for the single-threaded Rust storage and
+delivery engine. For each failure, ask: can the type system exclude it? Can
+we check it at build time? If it depends on history, what sequence of events
+would expose it? What must a release binary do if it happens anyway?
+
+## From JPL to TigerBeetle
+
+Gerard Holzmann's [Power of Ten](https://spinroot.com/gerard/pdf/P10.pdf)
+targets C. [TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md)
+adapts it to Zig. Here's how I'd apply the ten rules to our engine:
+
+| JPL rule (abridged) | Rust application |
+|---|---|
+| 1. Simple control flow, no recursion | Explicit state transitions. No callback chains that re-enter the scheduler. |
+| 2. Statically bounded loops | One long-lived driver loop. Bound each turn, including work induced by a completion. |
+| 3. No dynamic allocation after initialisation | Preallocate engine pools, queues and scratch space. Exercise exhaustion paths and instrument allocations in steady-state tests. |
+| 4. One page per function (about 60 lines) | TigerStyle uses 70 lines. Keep each transition and its checks readable together. |
+| 5. Average at least two side-effect-free assertions per function | Check meaningful contracts on both sides of ownership transfers. Move constant relationships to compile time. |
+| 6. Narrowest scope | One owner for each resource table. Keep raw addresses inside the I/O adapter. |
+| 7. Check arguments and results | Validate at entry. Account for every operation result, including short success, cancellation and errors during cleanup. |
+| 8. Restrict the preprocessor | Avoid build flags or macros that change scheduling semantics between production and simulation. |
+| 9. Restrict pointers and indirection | Forbid unsafe code in the core. Audit the adapter's buffer lifetime, aliasing and FFI contracts separately. |
+| 10. Zero warnings and frequent static analysis | Pin the toolchain, deny warnings in CI, review lint exceptions, and check release builds. |
+
+JPL explicitly exempts deliberately nonterminating schedulers from ordinary
+loop bounds. For us, shutdown and fatal errors should be explicit exits.
+TigerBeetle also bounds queues, pairs assertions, and distinguishes operating
+errors from programmer errors. JPL calls for a recovery action on assertion
+failure; TigerBeetle favours stopping before corrupting state. It keeps
+[production assertions and additional expensive simulation checks](https://tigerbeetle.com/newsletters/2025-11-07-october-in-tigerland).
+
+## Contracts worth enforcing
+
+**A bounded queue does not bound a turn.** Our current switcher has a
+[`sync_channel(64)`](../live/src/bin/switcher.rs) but passes `edits.try_iter()`
+to `Timeline::advance`. A producer can refill it while it drains. Give each
+turn explicit budgets for edits, completions, timers, evictions and submissions.
+Preserve a cursor for unfinished work. Test that a busy source cannot starve
+playout. Bounded iterations alone do not bound elapsed time.
+
+**Make invalid states hard to construct.** Separate source and reference times,
+validate half-open ranges and arithmetic before admission, and use generation-
+tagged operation IDs when slots are reused. Bound the work implied by a request,
+not just its byte length. A small message can request years of footage.
+The existing `const _: () = assert!(KEEP * CHUNK > DELAY)` in
+[storage.rs](../live/src/storage.rs) is a good compile-time example.
+
+For the engine core, start with `#![forbid(unsafe_code)]`, `#![deny(unused_must_use)]`
+and `cargo clippy --all-targets -- -D warnings`. Review explicit discards
+(`let _ = ...` bypasses `unused_must_use`). Consider targeted Clippy lints
+for lossy casts and unexamined `unwrap` calls. Neither Clippy nor Rust proves
+that a whole turn is bounded. Require an explicit bound in review and count
+work in simulation, including nested loops and callbacks.
+
+**Keep `assert!` in release.** Check preconditions, postconditions and invariants
+before irreversible actions. Never put required side effects in a check. Use
+checked arithmetic for fallible inputs and enable release overflow checks as a
+backstop. An invariant failure must stop the affected engine before it can
+publish incorrect data. A Rust panic in a worker may only kill that thread;
+test the actual process exit and recovery policy. Don't rely on `Drop` after abort.
+
+**A failed operation is not a failed assertion.** Decide the scope of failure
+before writing the handler. Suggested starting policy:
+
+| Condition | Response to test |
+|---|---|
+| Invalid, oversized or truncated request | Reject or disconnect that client without partial admission or unbounded allocation. |
+| Required port unavailable at startup | Report address and OS error, exit nonzero before advertising readiness. |
+| Pool exhausted or peer stops reading | Backpressure or refuse new work; protect capacity for programme output. |
+| Short I/O or transient error | Account for actual progress. Bound retries by time and attempts; never spin on zero progress. |
+| `ENOSPC` after a successful capacity check | Stop admitting writes, keep incomplete groups unpublished, preserve retained media and serve viable reads. Fail recording explicitly if no safe recovery exists. |
+| Corrupt or missing stored media | Mark unavailable, signal the affected consumer and invoke the agreed fallback. Never present another chunk as the requested one. |
+| Impossible internal state, e.g. returning a still-owned buffer to the pool | Fail fast before reuse. Preserve diagnostics and test restart from partial state. |
+
+## Test the same contract several ways
+
+| Technique | Example |
+|---|---|
+| Generated values and shrinking ([QuickCheck](https://github.com/BurntSushi/quickcheck), [proptest](https://github.com/proptest-rs/proptest)) | Generate boundary timestamps, rates, capacities and ranges. Shrink a failure to the smallest counterexample. |
+| Stateful, model-based properties ([proptest-state-machine](https://docs.rs/proptest-state-machine/)) | Generate add, change, remove, time advance and completion sequences. Compare desired coverage after each step with a simple independent set of chunk IDs. |
+| Metamorphic testing | Split one subscription into adjacent ranges with identical residency rules. Their union must demand the same chunks, regardless of dispatch order. |
+| Differential testing | Compare optimised eviction with a slow scan of the retention rules. Check eligibility rather than exact order where several victims are valid. |
+| Coverage-guided fuzzing ([cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)) | Fuzz network framing and on-disk records as bytes. Separately mutate valid message sequences to reach scheduling logic. No panic, hang or state change on rejection. |
+| Bounded verification ([Kani](https://github.com/model-checking/kani)) | Check range arithmetic and small buffer state machines over all inputs within explicit bounds. Record assumptions and unwinding limits. |
+| Dynamic checks ([Miri](https://github.com/rust-lang/miri)) | Exercise Rust buffer handling with simulated completions. Check real kernel and native library interactions separately. |
+| Mutation testing ([cargo-mutants](https://github.com/sourcefrog/cargo-mutants)) | Would the suite notice if the last-owner check vanished or eviction changed from `<` to `<=`? |
+
+## Deterministic simulation
+
+[FoundationDB](https://github.com/apple/foundationdb/blob/main/documentation/sphinx/source/testing.rst)
+and [TigerBeetle's VOPR](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/internals/vopr.md)
+run production logic against simulated surroundings. Give the same bounded
+engine turn a clock value and a batch of events; observe its requests.
+Production submits them to the kernel. A seeded simulator schedules completions
+and injects failures. The independent checker must not share the scheduler's
+range or lifetime calculations.
+
+1. **Safety:** after every transition, check that no slot is simultaneously free
+   and owned, no protected footage is evicted, no incomplete group is visible,
+   and all reservations fit their budgets.
+2. **Liveness:** [restore only the dependencies needed for progress](https://tigerbeetle.com/blog/2023-07-06-simulation-testing-for-liveness).
+   Leave one client permanently stalled. With sufficient capacity and bounded
+   I/O delays, the healthy client must keep receiving data. After terminal
+   completions, abandoned reservations must drain within a stated turn budget.
+3. **Timing:** under feasible loads, check readiness against deadlines. Under
+   overload, check explicit rejection/degradation and recovery. Calibrate the
+   simulator with hardware measurements; virtual time cannot establish line rate.
+
+**First experiment:** one buffer, one disk write and two zero-copy sends.
+Disconnect one client, cancel work and vary the legal completion order. Have
+the simulator track kernel ownership independently. If a send result has
+`F_MORE`, the buffer stays borrowed until its `F_NOTIF`; the cancel CQE isn't
+the target's release. Check for both early reuse and leaks. See liburing's
+[send_zc](https://github.com/axboe/liburing/blob/master/man/io_uring_prep_send_zc.3)
+and [cancel](https://github.com/axboe/liburing/blob/master/man/io_uring_prep_cancel.3) contracts.
+
+Run small exhaustive cases, regression traces and fixed seeds on each change.
+Explore fresh seeds and fault distributions overnight. Record the seed,
+revision and configuration before execution; minimise failing traces and keep
+them as regression cases. Include crashes between individual file operations,
+especially a full disk halfway through a four-track commit.
+
+Finally, exercise the **release binary** against real `io_uring`, sockets and
+a disposable size-limited filesystem. Check port conflicts, slow readers,
+forced termination and restart. [TigerBeetle's Vörtex](https://tigerbeetle.com/blog/2025-02-13-a-descent-into-the-vortex/)
+tests from outside the process precisely because simulation replaces these interfaces.

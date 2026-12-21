@@ -485,6 +485,74 @@ fn edit_running_highlight(pair: &mut [Schedule; 2], expected: &mut [Pictures; 2]
     }
 }
 
+// Derive edit points from the independent list of expected pictures. The
+// second programme shot always has at least four distinct source Grains.
+struct PausePlan {
+    camera: usize,
+    at: u64,
+    cut: u64,
+    resume: u64,
+}
+
+impl PausePlan {
+    fn from_pictures(t: u64, pictures: &Pictures) -> Self {
+        let first = pictures.iter().flatten().next().unwrap().0;
+        let at = pictures
+            .iter()
+            .position(|p| p.is_some_and(|(c, _)| c != first))
+            .unwrap();
+        let (camera, source) = pictures[at].unwrap();
+        let cut = pictures
+            .iter()
+            .position(|&p| p == Some((camera, source + 1)))
+            .unwrap();
+        let after = pictures
+            .iter()
+            .position(|&p| p == Some((camera, source + 2)))
+            .unwrap();
+        Self {
+            camera,
+            at: t + at as u64,
+            cut: t + cut as u64,
+            resume: t + after as u64 + 4,
+        }
+    }
+
+    fn edit(&self, pair: &mut [Schedule; 2], pictures: &mut Pictures, t: u64) {
+        let bus = Bus::Programme;
+        if t == self.cut {
+            let duration = self.resume - t;
+            let (_, _, suffix) = Schedule::pause(
+                pair,
+                bus,
+                self.camera,
+                self.at,
+                t,
+                duration,
+                t / 64 * 64 + 63,
+            )
+            .unwrap();
+            assert_eq!(suffix.unwrap().at, self.resume);
+            let frozen = pictures[0];
+            for _ in 0..4 {
+                pictures.push_front(frozen);
+            }
+        } else if t == self.cut + 1 {
+            let new = self.resume - 2;
+            assert!(
+                Schedule::resume(pair, bus, self.camera, self.cut, self.resume + 1, new).is_err()
+            );
+            if (t / 64).is_multiple_of(2) {
+                Schedule::resume(pair, bus, self.camera, self.cut, self.resume, new).unwrap();
+                let frozen = pictures[0];
+                for _ in 0..2 {
+                    assert_eq!(pictures.pop_front(), Some(frozen));
+                }
+            }
+        }
+    }
+}
+
 fn check_delayed_output(
     pair: &[Schedule; 2],
     switch: &mut Switcher,
@@ -608,13 +676,17 @@ fn delayed_edits_against_expanded_picture_identities() {
         let mut planned = [routes; 8];
         let mut media = [CameraMedia::default(), CameraMedia::default()];
         let mut expected = [VecDeque::new(), VecDeque::new()];
+        let mut pause = None;
         for t in 0..8192u64 {
             if t >= 64 && t % 64 == 0 {
                 assert!(expected.iter().all(VecDeque::is_empty));
                 expected = prepare_highlight(&mut pair, &mut rng, t, lag);
+                pause = Some(PausePlan::from_pictures(t, &expected[0]));
             }
             if lag != 0 {
                 edit_running_highlight(&mut pair, &mut expected, t)
+            } else if let Some(plan) = &pause {
+                plan.edit(&mut pair, &mut expected[0], t);
             }
             if t % 16 == 0 {
                 planned = route_block(&mut switch, &mut rng, t, routes);
@@ -657,6 +729,7 @@ fn delayed_edits_against_expanded_picture_identities() {
                 s.storage.complete(w.buffer, true);
             }
         }
+        assert!(expected.iter().all(VecDeque::is_empty));
         assert_eq!(misses > 0, lag != 0);
     }
 }

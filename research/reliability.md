@@ -95,6 +95,11 @@ the second preview angle. Every 16 ticks the test queues two future takes,
 moves a preceding cut between them and attempts a conflicting take. An
 independent table checks both underlying camera selections even during
 inserts. Random immediate cuts and takes fill the second half of each block.
+Zero-lag runs derive a pause point from the expanded pictures in the
+second programme shot, hold its second Grain for four extra ticks and
+reject a stale resume request. In alternating rounds they resume two
+ticks early. Every delivered picture is checked through the return to
+the delayed feed, including when the original mark has expired.
 Lagged runs also omit different pictures on A and B, change the preview
 angle during a shot and interrupt programme in alternating rounds. A miss
 is required precisely when the selected picture was omitted. Each batch

@@ -58,6 +58,20 @@ Each camera has `160 / 2 - 25 delay - 4 writes = 51` slots for distinct
 protected replay frames. Expect `additional_frames: 1` after this mark.
 Reusing those frames on both buses costs no extra disk slots.
 
+For an immediate confidence check, recover the single mark from this
+drill and play angle A over preview B. The epoch guard prevents the recall
+from reaching a replacement session:
+
+```bash
+snapshot=$("$bin" marks "$s") &&
+  epoch=$(jq -er .epoch <<<"$snapshot") &&
+  read -r first end expiry < <(jq -er '.marks | select(length == 1) | .[0] | @tsv' <<<"$snapshot") &&
+  REPLAY_EXPECT_EPOCH="$epoch" "$bin" recall "$s" preview "$a" "$first" "$end" "$expiry" --half
+```
+
+Expect two seconds of A followed by delayed B. Programme stays on delayed
+A. The same mark is still available for the scheduled preview below.
+
 ## 3. Cue, inspect and promote
 
 Read the next two blocks first. Paste the first block together, then

@@ -15,6 +15,15 @@ Each input's queued count must equal successful completions plus outstanding
 writes, and queued writes plus gaps must account for every elapsed source
 tick after capture lag. These checks do not scan recording history.
 
+### Mark recall, 22 December 2026
+
+The delayed acceptance run against `11a072b` recovered the mark through
+the control socket and recalled camera A on preview with an epoch guard.
+The independent readers verified 200 pictures, including the twelve
+half-speed recall ticks and the return to delayed B. Both cameras recorded
+100 pictures. All 20 control requests succeeded, with no capture gaps,
+misses, late outputs, telemetry drops or driver errors.
+
 ### Local acceptance sample, 21 December 2026
 
 At `88f2c01` the four sequential media cases checked 1,280 output pictures:

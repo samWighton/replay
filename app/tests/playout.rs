@@ -552,6 +552,48 @@ fn slow_highlight(path: &Path, highlight: u64) -> Result<()> {
     Ok(())
 }
 
+fn recall_preview(path: &Path, epoch: u64, start: u64) -> Result<u64> {
+    let result = command("marks", path).output()?;
+    ensure!(result.status.success());
+    let snapshot: Value = serde_json::from_slice(&result.stdout)?;
+    ensure!(snapshot["epoch"] == epoch && snapshot["cameras"] == 2);
+    let [mark] = snapshot["marks"]
+        .as_array()
+        .context("missing marks")?
+        .as_slice()
+    else {
+        anyhow::bail!("expected one highlight: {snapshot}");
+    };
+    ensure!(mark[0] == start && mark[1] == start + 6);
+    let result = command("recall", path)
+        .env("REPLAY_EXPECT_EPOCH", epoch.to_string())
+        .args(["preview", SOURCE])
+        .args([
+            mark[0].to_string(),
+            mark[1].to_string(),
+            mark[2].to_string(),
+        ])
+        .arg("--half")
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let clip: Value = serde_json::from_slice(&result.stdout)?;
+    let at = clip["at"].as_u64().context("missing recall tick")?;
+    ensure!(
+        (43..50).contains(&at)
+            && clip["source"] == SOURCE
+            && clip["start"] == start
+            && clip["end"] == start + 6
+            && clip["finish"] == at + 12
+            && clip["speed"] == "half",
+        "{clip}"
+    );
+    Ok(at)
+}
+
 fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
     use replay_mxl::{BYTES, Reader, now};
     let domain = path.join("domain");
@@ -559,6 +601,7 @@ fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
     let mut preview = Reader::new(&domain, "11bfdf58-df14-41b3-b5ae-568e187186b9")?;
     route_cameras(path)?;
     let mut highlight = 0;
+    let mut recall = None;
     let mut preview_end = 92;
     let mut frame = vec![0; BYTES];
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -569,6 +612,9 @@ fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
         }
         if tick == 20 {
             highlight = mark_highlight(path)?;
+        }
+        if tick == 40 {
+            recall = Some(recall_preview(path, epoch, highlight)?);
         }
         if tick == 52 {
             ensure!(
@@ -602,15 +648,16 @@ fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
         replay_app::fixture::verify(&frame, expected)
             .with_context(|| format!("programme {tick}"))?;
         preview.read(epoch + tick, &mut frame, 250)?;
-        replay_app::fixture::verify(
-            &frame,
+        let expected = if let Some(at) = recall.filter(|&at| (at..at + 12).contains(&tick)) {
+            Some(epoch + highlight + (tick - at) / 2)
+        } else {
             (80..preview_end)
                 .contains(&tick)
                 .then(|| epoch + highlight + (tick - 80) / 4)
                 .or(live)
-                .map(|t| if tick >= 35 { t ^ (1 << 63) } else { t }),
-        )
-        .with_context(|| format!("preview {tick}"))?;
+                .map(|t| if tick >= 35 { t ^ (1 << 63) } else { t })
+        };
+        replay_app::fixture::verify(&frame, expected).with_context(|| format!("preview {tick}"))?;
     }
     Ok(())
 }

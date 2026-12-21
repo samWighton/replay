@@ -771,11 +771,12 @@ recovery following a gap, checks common coverage, switches a running insert
 from B to A, freezes A on preview for ten ticks and confirms
 that the producer's last Grain remains readable after replay exits.
 
-The delayed test covers a take, queued angle changes, an early trim and
-return to the underlying feed. It then plays a marked interval after disk
-wrap, slowing programme from half to quarter speed while clearing the
-independent preview insert. These short
-runs check correctness, not sustained throughput.
+The delayed test covers a take, queued angle changes and an early trim.
+It recovers a highlight through `marks`, recalls A at half speed over the
+delayed B preview and checks all twelve pictures followed by the return
+to B. It then reuses the mark after disk wrap, slowing programme from half
+to quarter speed while clearing the independent preview insert. These
+short runs check correctness, not sustained throughput.
 
 ## Endurance experiment
 

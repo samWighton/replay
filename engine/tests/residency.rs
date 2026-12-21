@@ -1,4 +1,4 @@
-use replay_engine::residency::{MAX_FRAMES, Requirement, Residency, WRITES, Window};
+use replay_engine::residency::{Hold, MAX_FRAMES, Requirement, Residency, WRITES, Window};
 
 fn need(source: u64, earliest: u64, deadline: Option<u64>, expiry: u64) -> Requirement {
     Requirement {
@@ -14,6 +14,56 @@ fn need(source: u64, earliest: u64, deadline: Option<u64>, expiry: u64) -> Requi
 fn record(store: &mut Residency, source: u64) {
     let write = store.capture(source).unwrap();
     store.complete(write.buffer, true);
+}
+
+#[test]
+fn overlapping_holds_protect_without_reads_and_release_independently() {
+    let mut s = Residency::new(8);
+    for i in 0..8 {
+        record(&mut s, i)
+    }
+    let first = Hold {
+        start: 0,
+        end: 3,
+        until: 10,
+    };
+    let second = Hold {
+        start: 2,
+        end: 4,
+        until: 20,
+    };
+    s.hold(first).unwrap();
+    s.hold(first).unwrap();
+    s.hold(second).unwrap();
+    assert_eq!(s.holds(), [first, second]);
+    assert!(s.hold(Hold { end: 5, ..second }).is_err());
+    assert!(
+        s.hold(Hold {
+            start: 7,
+            end: 9,
+            ..second
+        })
+        .is_err()
+    );
+    assert!(s.prefetch().is_none());
+    assert!(s.replace(&[need(100, 0, None, 30)]).is_err());
+    s.replace(&[need(1, 0, None, 30)]).unwrap();
+    let read = s.prefetch().unwrap();
+    for i in 8..20 {
+        record(&mut s, i)
+    }
+    assert!(s.recorded(0..4));
+    s.advance_to(10);
+    assert_eq!(s.holds(), [second]);
+    record(&mut s, 20);
+    assert!(!s.contains(0));
+    assert!(s.recorded(1..4));
+    assert!(s.release(first).is_err());
+    s.release(second).unwrap();
+    s.complete(read.buffer, true);
+    record(&mut s, 21);
+    assert!(!s.contains(2));
+    assert!(s.ready(1).is_some());
 }
 
 #[test]

@@ -2,6 +2,45 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn delayed_hold_reserves_future_space_but_shares_with_both_inserts() {
+    use replay_engine::residency::Hold;
+    let mut s = Schedule::delayed(12, 4).unwrap();
+    for tick in 0..5 {
+        s.advance();
+        let write = s.storage.capture(tick).unwrap();
+        s.storage.complete(write.buffer, true);
+    }
+    let h = Hold {
+        start: 0,
+        end: 4,
+        until: 40,
+    };
+    assert!(s.hold(Hold { end: 5, ..h }).is_err());
+    assert!(s.storage.holds().is_empty());
+    s.hold(h).unwrap();
+    for bus in Bus::ALL {
+        s.book_on(
+            bus,
+            Clip {
+                start: 0,
+                end: 4,
+                at: 50,
+                speed: Speed::Normal,
+            },
+        )
+        .unwrap();
+    }
+    for tick in 5..54 {
+        assert!(s.storage.contains(3));
+        s.advance();
+        let write = s.storage.capture(tick).unwrap();
+        s.storage.complete(write.buffer, true);
+    }
+    assert!(s.storage.holds().is_empty());
+    assert!(!s.storage.contains(0));
+}
+
+#[test]
 fn delayed_and_two_distinct_inserts_fit_the_delivery_pool() {
     let mut s = Schedule::delayed(64, 12).unwrap();
     for tick in 0..40 {

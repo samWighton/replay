@@ -21,6 +21,8 @@ const USAGE: &str = "usage:
   replay routes /dev/shm/SESSION programme|preview
   replay status|metrics|stop /dev/shm/SESSION
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
+  replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
+  replay holds /dev/shm/SESSION SOURCE_UUID
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half]
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview
@@ -120,8 +122,8 @@ fn main() -> Result<()> {
             println!("{}", control::send(session, op)?);
             Ok(())
         }
-        ("timeline", [bus]) => {
-            let result = control::send(session, &format!("timeline {bus}"))?;
+        ("timeline" | "holds", [key]) => {
+            let result = control::send(session, &format!("{op} {key}"))?;
             ensure!(result.starts_with('['), "{result}");
             println!("{result}");
             Ok(())
@@ -133,7 +135,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ("take", [])
-        | ("move-cut", [_, _, _, _])
+        | ("move-cut" | "hold" | "release", [_, _, _, _])
         | ("roll" | "cancel" | "cut" | "uncut", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
         | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])

@@ -1,6 +1,7 @@
 //! Per-camera playout decisions. All times are session ticks.
 #![forbid(unsafe_code)]
 
+use replay_engine::residency::{Hold, MAX_HOLDS};
 use replay_engine::residency::{MAX_FRAMES, READS, Requirement, Residency, WRITES, Window};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -176,6 +177,48 @@ impl Schedule {
         self.clips[bus as usize].iter()
     }
 
+    pub fn hold(&mut self, h: Hold) -> Result<(), &'static str> {
+        if self.storage.holds().contains(&h) {
+            return Ok(());
+        }
+        self.storage.hold(h)?;
+        if let Err(e) = self.check_delay_budget(&self.clips) {
+            self.storage.release(h).expect("just inserted hold");
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    // Reserve the full sliding delay even if it currently overlaps a hold
+    // or an insert. Union the fixed ranges so held clips can still be aired.
+    fn check_delay_budget(&self, proposed: &[Timeline; 2]) -> Result<(), &'static str> {
+        if self.delay == 0 {
+            return Ok(());
+        }
+        let mut ranges = [(0, 0); 2 * MAX_CLIPS + MAX_HOLDS];
+        let mut n = 0;
+        for h in self.storage.holds() {
+            ranges[n] = (h.start, h.end);
+            n += 1;
+        }
+        for c in proposed.iter().flat_map(Timeline::iter) {
+            let start = c.start + self.next.saturating_sub(c.at) / c.speed.ticks_per_grain();
+            ranges[n] = (start, c.end);
+            n += 1;
+        }
+        ranges[..n].sort_unstable();
+        let mut end = 0;
+        let mut total = 0;
+        for &(a, b) in &ranges[..n] {
+            total += b.saturating_sub(a.max(end));
+            end = end.max(b);
+        }
+        if total > (self.frames - WRITES - self.delay) as u64 {
+            return Err("insufficient delayed-playout capacity");
+        }
+        Ok(())
+    }
+
     pub fn cancel(&mut self, bus: Bus, at: u64) -> Result<Clip, &'static str> {
         if at < self.next {
             return Err("clip already started");
@@ -265,10 +308,9 @@ impl Schedule {
             }
         }
         if self.delay != 0 {
-            // Reserve the full steady-state budget even during startup and
-            // even if a booked Grain happens to overlap the sliding window.
-            if self.plan.len() > self.frames - WRITES - self.delay {
-                return Err("clip exceeds remaining delayed-playout capacity");
+            self.check_delay_budget(proposed)?;
+            if self.plan.len() > MAX_FRAMES - self.delay {
+                return Err("too many requirements");
             }
             let delay = self.delay as u64;
             let start = self.next.saturating_sub(delay);

@@ -8,6 +8,19 @@ pub const WRITES: usize = 4;
 pub const READS: usize = 8;
 pub const SLOTS: usize = WRITES + READS;
 pub const MAX_FRAMES: usize = 1800;
+pub const MAX_HOLDS: usize = 16;
+
+/// Disk protection only. A hold never requests a delivery buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub start: u64,
+    pub end: u64,
+    pub until: u64,
+}
+
+fn held(holds: &[Hold], source: u64) -> bool {
+    holds.iter().any(|h| (h.start..h.end).contains(&source))
+}
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Requirement {
@@ -63,6 +76,7 @@ enum Cell {
 }
 
 pub struct Residency {
+    holds: Vec<Hold>,
     disk: Box<[Cell]>,
     buffers: [Buffer; SLOTS],
     active: Vec<Requirement>,
@@ -79,6 +93,7 @@ impl Residency {
     pub fn new(frames: usize) -> Self {
         assert!((WRITES + 1..=MAX_FRAMES).contains(&frames));
         Self {
+            holds: Vec::with_capacity(MAX_HOLDS),
             disk: vec![Cell::Empty; frames].into_boxed_slice(),
             buffers: [Buffer::Free; SLOTS],
             active: Vec::with_capacity(MAX_FRAMES),
@@ -92,6 +107,54 @@ impl Residency {
     }
     pub fn stored(&self) -> usize {
         self.stored
+    }
+    pub fn holds(&self) -> &[Hold] {
+        &self.holds
+    }
+
+    pub fn hold(&mut self, h: Hold) -> Result<(), &'static str> {
+        if h.start >= h.end || h.until <= self.next {
+            return Err("invalid hold range or expiry");
+        }
+        if self.holds.contains(&h) {
+            return Ok(());
+        }
+        if self.holds.len() == MAX_HOLDS {
+            return Err("hold list full");
+        }
+        if !self.recorded(h.start..h.end) {
+            return Err("range is not fully recorded");
+        }
+        let grains = self.active.chunk_by(|a, b| a.source == b.source).count();
+        self.holds.push(h);
+        if !self.fits(&self.active, grains) {
+            self.holds.pop();
+            return Err("no room for ingest");
+        }
+        Ok(())
+    }
+
+    pub fn release(&mut self, h: Hold) -> Result<(), &'static str> {
+        let i = self
+            .holds
+            .iter()
+            .position(|&item| item == h)
+            .ok_or("no matching hold")?;
+        self.holds.remove(i);
+        Ok(())
+    }
+
+    fn fits(&self, plan: &[Requirement], grains: usize) -> bool {
+        // Held Grains are always recorded; delivery plans may also include
+        // missing Grains. Count each source tick only once.
+        let extra = if self.holds.is_empty() {
+            0
+        } else {
+            self.resident_ticks()
+                .filter(|&n| held(&self.holds, n) && lookup(plan, n).is_none())
+                .count()
+        };
+        grains + extra <= self.disk.len() - WRITES
     }
     pub fn evicted(&self) -> u64 {
         self.evicted
@@ -191,7 +254,7 @@ impl Residency {
                 count += 1;
             }
         }
-        if grains > self.disk.len() - WRITES {
+        if !self.fits(&self.scratch[..count], grains) {
             return Err("no room for ingest");
         }
         self.scratch.truncate(count);
@@ -230,7 +293,9 @@ impl Residency {
                     candidate = Some(i);
                     break;
                 }
-                Cell::Recorded(n) if n < oldest && lookup(&self.active, n).is_none() => {
+                Cell::Recorded(n)
+                    if n < oldest && lookup(&self.active, n).is_none() && !held(&self.holds, n) =>
+                {
                     candidate = Some(i);
                     oldest = n;
                 }
@@ -346,5 +411,6 @@ impl Residency {
             }
         }
         self.active.retain(|r| r.window.expiry > self.next);
+        self.holds.retain(|h| h.until > self.next);
     }
 }

@@ -87,6 +87,13 @@ fn steady_state_capture_and_editing_use_no_heap() {
     let baseline = ACTIVITY.get();
     for tick in 0..10_240 {
         if tick >= 32 && tick % 32 == 0 {
+            pair[0]
+                .hold(replay_engine::residency::Hold {
+                    start: tick - 8,
+                    end: tick,
+                    until: tick + 24,
+                })
+                .unwrap();
             edit(&mut pair, tick)
         }
         for s in &mut pair {

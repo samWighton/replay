@@ -1,7 +1,7 @@
 //! Bounded local control of the programme and preview buses.
 use anyhow::{Result, ensure};
 use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Schedule, Speed, Switcher};
-use replay_engine::residency::MAX_FRAMES;
+use replay_engine::residency::{Hold, MAX_FRAMES, MAX_HOLDS};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Cursor},
@@ -49,6 +49,9 @@ enum Command {
     Take,
     Routes(Bus),
     Available(usize, u64),
+    Holds(usize),
+    Hold(usize, Hold),
+    Release(usize, Hold),
     Cancel(Bus, usize, u64),
     Stop,
 }
@@ -85,6 +88,37 @@ fn cut(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Cut, &'static s
     })
 }
 
+fn source_command(
+    op: &str,
+    parts: &mut std::str::SplitAsciiWhitespace<'_>,
+) -> Result<Command, &'static str> {
+    let camera = camera(parts.next())?;
+    match op {
+        "available" => Ok(Command::Available(
+            camera,
+            parts
+                .next()
+                .map(|v| tick(Some(v)))
+                .transpose()?
+                .unwrap_or(0),
+        )),
+        "holds" => Ok(Command::Holds(camera)),
+        "hold" | "release" => {
+            let h = Hold {
+                start: tick(parts.next())?,
+                end: tick(parts.next())?,
+                until: tick(parts.next())?,
+            };
+            Ok(if op == "hold" {
+                Command::Hold(camera, h)
+            } else {
+                Command::Release(camera, h)
+            })
+        }
+        _ => Err("unknown source command"),
+    }
+}
+
 fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     if bytes.len() > MAX {
         return Err("command too large");
@@ -97,14 +131,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         Some("metrics") => Command::Metrics,
         Some("stop") => Command::Stop,
         Some("take") => Command::Take,
-        Some("available") => Command::Available(
-            camera(parts.next())?,
-            parts
-                .next()
-                .map(|v| tick(Some(v)))
-                .transpose()?
-                .unwrap_or(0),
-        ),
+        Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
         Some(
             op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes" | "uncut"
             | "move-cut"),
@@ -292,6 +319,23 @@ pub fn listen(session: &Path) -> Result<UnixDatagram> {
     Ok(socket)
 }
 
+fn holds<'a>(
+    schedules: &[Schedule],
+    camera: usize,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    let holds = schedules
+        .get(camera)
+        .ok_or("requires --dual")?
+        .storage
+        .holds();
+    let mut rows = [[0; 3]; MAX_HOLDS];
+    for (row, h) in rows.iter_mut().zip(holds) {
+        *row = [h.start, h.end, h.until];
+    }
+    json(response, &rows[..holds.len()])
+}
+
 pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
@@ -316,6 +360,7 @@ pub fn service(
         let mut response = [0; RESPONSE];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Holds(camera) => holds(schedules, camera, &mut response),
             Command::Revise(bus, old, new) => {
                 switcher.revise(bus, old, new, status.next)?;
                 Ok("accepted")
@@ -357,6 +402,15 @@ fn apply_edit(
     rolled: &mut impl FnMut(Bus, u64, u64),
 ) -> Result<&'static str, &'static str> {
     match cmd {
+        Command::Hold(camera, h) => schedules
+            .get_mut(camera)
+            .ok_or("requires --dual")?
+            .hold(h)?,
+        Command::Release(camera, h) => schedules
+            .get_mut(camera)
+            .ok_or("requires --dual")?
+            .storage
+            .release(h)?,
         Command::Replace(bus, from, to, clip) => {
             Schedule::replace(schedules, bus, from, to, clip)?;
             edited(
@@ -399,6 +453,7 @@ fn apply_edit(
             );
         }
         Command::Metrics
+        | Command::Holds(_)
         | Command::Revise(_, _, _)
         | Command::Take
         | Command::Status

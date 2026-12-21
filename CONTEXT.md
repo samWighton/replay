@@ -92,6 +92,7 @@ The process of making captured media available for production, whether recorded 
 - The **local media store** can operate independently of the **cloud archive**.
 - During **ingest**, remote cameras may upload directly to the **cloud archive**. The storage engine can discover newly available media without having written it.
 - Under **rolling retention**, an active playback subscription protects the footage it requires until the corresponding **residency window** expires.
+- A **hold** protects already recorded Grains against rolling eviction until an exclusive expiry tick. It does not request delivery. Releasing a hold does not cancel a playback subscription or any other hold.
 
 ## Example dialogue
 

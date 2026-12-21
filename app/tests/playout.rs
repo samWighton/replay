@@ -245,6 +245,7 @@ fn dual() -> Result<()> {
     );
     ensure!(s["stored"].as_u64().unwrap() <= 96 && s["evicted"].as_u64().unwrap() >= 140);
     drop((programme, preview));
+    verify_held_footage(path)?;
     ensure!(command("stop", path).status()?.success());
     engine.finish(3)?;
     check_cut_log(path)?;
@@ -272,8 +273,25 @@ fn check_cut_log(path: &Path) -> Result<()> {
     Ok(())
 }
 
+const SECOND: &str = "508e5b21-824c-4eda-9601-84be40958302";
+const HIGHLIGHT: [&str; 4] = [SECOND, "0", "3", "250"];
+
+fn verify_held_footage(path: &Path) -> Result<()> {
+    let view = command("available", path).arg(SECOND).output()?;
+    let view: Value = serde_json::from_slice(&view.stdout)?;
+    ensure!(view["ranges"][0] == serde_json::json!([0, 3]));
+    for expected in [serde_json::json!([[0, 3, 250]]), serde_json::json!([])] {
+        let rows = command("holds", path).arg(SECOND).output()?;
+        ensure!(serde_json::from_slice::<Value>(&rows.stdout)? == expected);
+        if !expected.as_array().unwrap().is_empty() {
+            ensure!(command("release", path).args(HIGHLIGHT).status()?.success());
+        }
+    }
+    Ok(())
+}
+
 fn book_cut(path: &Path) -> Result<()> {
-    const SECOND: &str = "508e5b21-824c-4eda-9601-84be40958302";
+    ensure!(command("hold", path).args(HIGHLIGHT).status()?.success());
     let snapshot = command("available", path).args([SECOND, "12"]).output()?;
     ensure!(snapshot.status.success());
     let view: Value = serde_json::from_slice(&snapshot.stdout)?;

@@ -46,6 +46,31 @@ inclusive lower bound. If `resume` is non-null, use it as `FROM` for the next
 page (up to 128 ranges per reply). Each page reflects its own instant.
 Inspecting coverage does not pin footage; the engine rechecks at booking.
 
+### Protecting a highlight before booking
+
+`replay hold SESSION SOURCE_UUID START END UNTIL` protects the recorded
+range `[START, END)` from eviction until session tick `UNTIL` (exclusive).
+It does not read pictures or reserve an output. For example, to save 10
+frames starting 20 ticks behind the current output for another minute:
+
+```sh
+bin=target/release/replay
+session=/dev/shm/dmf-test
+source=ed180445-195c-4205-a442-f69c93ab277e
+n=$("$bin" status "$session" | python3 -c 'import json,sys; print(json.load(sys.stdin)["next"])')
+"$bin" hold "$session" "$source" "$((n-20))" "$((n-10))" "$((n+3000))"
+"$bin" holds "$session" "$source"
+```
+
+`holds` lists `[START, END, UNTIL]` triples. To release one early, repeat
+the exact `hold` arguments with `release`. Each camera allows 16 holds.
+Duplicates are idempotent. Overlapping holds expire independently; the
+same Grain uses just one disk slot across holds and scheduled inserts.
+Holds must leave four write slots and room for the full continuous delay.
+They expire with the session even if their expiry tick has not arrived.
+
+### Scheduling a clip
+
 To schedule and verify a clip:
 
 ```sh

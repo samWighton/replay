@@ -109,11 +109,14 @@ fn run(start: Instant, frames: usize, delay: usize, mixed: bool) {
 
 #[test]
 #[ignore = "manual release measurement, see research/scheduling-cost.md"]
-fn dual_scheduling_cost() {
-    assert!(!cfg!(debug_assertions), "use --release");
+fn dual_scheduling_cost() -> Result<(), &'static str> {
+    if cfg!(debug_assertions) {
+        return Err("use --release");
+    }
     let start = Instant::now();
     run(start, 300, 12, false);
     run(start, MAX_FRAMES, 12, false);
     run(start, MAX_FRAMES, MAX_FRAMES - WRITES, false);
     run(start, MAX_FRAMES, 1500, true);
+    Ok(())
 }

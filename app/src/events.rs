@@ -16,6 +16,7 @@ struct Segment {
     bytes: Vec<u8>,
     first: Option<u64>,
     last: Option<u64>,
+    partial_tail: bool,
 }
 
 fn read_segment(dir: &File, name: &str, epoch: &mut Option<u64>) -> Result<Segment> {
@@ -45,8 +46,14 @@ fn read_segment(dir: &File, name: &str, epoch: &mut Option<u64>) -> Result<Segme
         last = Some(row.seq);
         complete += line.len();
     }
+    let partial_tail = complete != bytes.len();
     bytes.truncate(complete);
-    Ok(Segment { bytes, first, last })
+    Ok(Segment {
+        bytes,
+        first,
+        last,
+        partial_tail,
+    })
 }
 
 fn snapshot(path: &Path, mut epoch: Option<u64>) -> Result<[Segment; 2]> {
@@ -73,9 +80,136 @@ pub fn export(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct Record<'a> {
+    epoch: u64,
+    seq: u64,
+    dropped: u64,
+    kind: &'a str,
+    bus: Option<&'a str>,
+    due: u64,
+}
+
+#[derive(Default, serde::Serialize)]
+struct Output {
+    first_tick: Option<u64>,
+    last_tick: Option<u64>,
+    unreported_ticks: u64,
+    present: u64,
+    black: u64,
+    miss: u64,
+    first_miss: Option<u64>,
+}
+
+impl Output {
+    fn observe(&mut self, row: &Record<'_>) -> Result<()> {
+        if let Some(last) = self.last_tick {
+            ensure!(row.due > last, "duplicate or unordered output tick");
+            self.unreported_ticks += row.due - last - 1;
+        }
+        self.first_tick.get_or_insert(row.due);
+        self.last_tick = Some(row.due);
+        match row.kind {
+            "present" => self.present += 1,
+            "black" => self.black += 1,
+            "miss" => {
+                self.miss += 1;
+                self.first_miss.get_or_insert(row.due);
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default, serde::Serialize)]
+struct Summary {
+    epoch: Option<u64>,
+    rows: usize,
+    first_seq: Option<u64>,
+    last_seq: Option<u64>,
+    sequence_gaps: u64,
+    last_reported_drops: Option<u64>,
+    partial_tails: usize,
+    programme: Output,
+    preview: Output,
+}
+
+fn summarize(segments: &[Segment; 2]) -> Result<Summary> {
+    let mut report = Summary::default();
+    for segment in segments {
+        report.partial_tails += usize::from(segment.partial_tail);
+        for line in segment.bytes.split_inclusive(|&b| b == b'\n') {
+            let row: Record<'_> = serde_json::from_slice(line)?;
+            report.epoch = Some(row.epoch);
+            report.rows += 1;
+            report.first_seq.get_or_insert(row.seq);
+            if let Some(last) = report.last_seq.replace(row.seq) {
+                // The snapshot already checked ordering within and between segments.
+                report.sequence_gaps += row.seq - last - 1;
+            }
+            report.last_reported_drops = Some(row.dropped);
+            if matches!(row.kind, "present" | "black" | "miss") {
+                match row.bus {
+                    Some("programme") => report.programme.observe(&row)?,
+                    Some("preview") => report.preview.observe(&row)?,
+                    _ => anyhow::bail!("invalid output bus at sequence {}", row.seq),
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
+pub fn summary(path: &Path) -> Result<()> {
+    let segments = snapshot(path, crate::control::expected_epoch()?)?;
+    println!("{}", serde_json::to_string(&summarize(&segments)?)?);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_distinguishes_missing_reports_from_black_and_missed_pictures() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let row = |seq, bus: &str, kind: &str, due| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "seq":seq, "epoch":42, "bus":bus, "kind":kind, "due":due, "dropped":3
+                })
+            )
+        };
+        std::fs::write(
+            dir.path().join("events.jsonl.1"),
+            row(90, "programme", "black", 10)
+                + &row(91, "preview", "present", 10)
+                + &row(92, "programme", "accepted", 70),
+        )?;
+        let current = dir.path().join("events.jsonl");
+        std::fs::write(
+            &current,
+            row(94, "preview", "miss", 11) + &row(95, "programme", "present", 12) + "{\"seq\":",
+        )?;
+        let report = summarize(&snapshot(dir.path(), None)?)?;
+        assert_eq!(
+            (report.rows, report.sequence_gaps, report.partial_tails),
+            (5, 1, 1)
+        );
+        assert_eq!(report.last_reported_drops, Some(3));
+        let p = report.programme;
+        assert_eq!(
+            (p.black, p.present, p.miss, p.unreported_ticks),
+            (1, 1, 0, 1)
+        );
+        assert_eq!(report.preview.first_miss, Some(11));
+        assert_eq!(report.preview.unreported_ticks, 0);
+        std::fs::write(current, row(94, "programme", "miss", 10))?;
+        assert!(summarize(&snapshot(dir.path(), None)?).is_err());
+        Ok(())
+    }
 
     #[test]
     fn orders_wrapped_segments_and_discards_only_unterminated_tail() -> Result<()> {

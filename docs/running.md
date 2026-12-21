@@ -940,6 +940,16 @@ The command validates both segments before printing, honours
 It warns on stderr and skips an unterminated final row after a crash.
 Logs from before per-row epoch tagging must be read directly.
 
+`replay events SESSION --summary` counts retained `present`, intentional
+`black` and `miss` rows separately for programme and preview. Each bus
+reports the first and last retained output ticks, `first_miss` and
+`unreported_ticks` between those endpoints. A missing report does not
+establish a missed picture. `sequence_gaps` counts absent sequence numbers
+inside the retained span, `partial_tails` counts skipped fragments, and
+`last_reported_drops` is the cumulative counter in the last complete row.
+Queue drops can occur before sequence assignment, so these counts are
+not additive. A rotated log covers only the retained portion of a session.
+
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
 by `seq` within each session. Every row includes the session `epoch`, even
 after the `start` event rotates out. For a `present` or `miss` event,

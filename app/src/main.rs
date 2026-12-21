@@ -36,7 +36,20 @@ const USAGE: &str = "usage:
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
 
-fn verify(session: &Path, args: &[String]) -> Result<()> {
+fn check_range(status: &control::Status, first: u64, limit: u64) -> Result<()> {
+    const DAY: u64 = 50 * 60 * 60 * 24;
+    ensure!(
+        first < limit && limit - first <= DAY && limit.saturating_sub(status.next) <= DAY,
+        "invalid verification range"
+    );
+    ensure!(
+        status.epoch.checked_add(limit).is_some(),
+        "output timestamp overflow"
+    );
+    Ok(())
+}
+
+fn verify_args(args: &[String]) -> Result<(Vec<u64>, &'static str, u64, u64)> {
     let (args, flow) = match args {
         [rest @ .., flag] if flag == "--preview" => (rest, control::PREVIEW),
         _ => (args, control::PROGRAM),
@@ -55,11 +68,17 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
         .iter()
         .map(|v| v.parse::<u64>())
         .collect::<Result<Vec<_>, _>>()?;
+    Ok((ticks, flow, marker, repeat))
+}
+
+fn verify(session: &Path, args: &[String]) -> Result<()> {
+    let (ticks, flow, marker, repeat) = verify_args(args)?;
     let (first, limit) = (ticks[0], ticks[1]);
     let status: control::Status = serde_json::from_str(&control::send(session, "status")?)?;
+    check_range(&status, first, limit)?;
     ensure!(
-        first < limit && limit <= status.next + 4_320_000,
-        "invalid verification range"
+        status.cameras == 2 || (flow == control::PROGRAM && marker == 0),
+        "requires --dual"
     );
     if ticks.len() > 2 {
         ensure!(
@@ -85,7 +104,7 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
         }
         reader
             .read(index, &mut frame, 250)
-            .with_context(|| format!("read programme tick {tick}"))?;
+            .with_context(|| format!("read output {flow} tick {tick}"))?;
         if now() > index + 1 {
             late += 1
         }
@@ -99,7 +118,7 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
         } else {
             None
         };
-        fixture::verify(&frame, expected).with_context(|| format!("programme tick {tick}"))?;
+        fixture::verify(&frame, expected).with_context(|| format!("output {flow} tick {tick}"))?;
         played += u64::from(expected.is_some());
     }
     println!(
@@ -160,5 +179,25 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!("{USAGE}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn verification_is_bounded_even_for_extreme_status_values() {
+        let mut status = control::Status {
+            epoch: 10,
+            next: u64::MAX,
+            ..Default::default()
+        };
+        assert!(check_range(&status, 0, 1).is_ok());
+        assert!(check_range(&status, 0, 4_320_001).is_err());
+        assert!(check_range(&status, u64::MAX - 1, u64::MAX).is_err());
+        assert!(check_range(&status, 10, 9).is_err());
+        status.next = 0;
+        assert!(check_range(&status, 4_320_000, 4_320_001).is_err());
+        assert!(check_range(&status, 0, 4_320_000).is_ok());
     }
 }

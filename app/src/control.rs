@@ -782,15 +782,57 @@ mod tests {
         for suffix in [" extra", "\0", "\nstop", "0000000000000000000000000"] {
             assert!(parse(format!("{valid}{suffix}").as_bytes()).is_err());
         }
-        for b in 0..=255 {
-            let mut data = valid.as_bytes().to_vec();
-            for i in 0..data.len() {
-                let old = std::mem::replace(&mut data[i], b);
-                let _ = parse(&data);
-                data[i] = old;
-            }
-        }
         assert!(parse(&[b' '; MAX + 1]).is_err());
         assert!(parse(b"stop\xff").is_err());
+    }
+
+    #[test]
+    fn mutate_every_control_verb_and_reject_appended_commands() {
+        for command in [
+            "stop",
+            "status",
+            "metrics",
+            "take",
+            "mark 3 20",
+            "promote 1 20 60",
+            "timeline preview",
+            "routes programme",
+            "roll programme 12 16",
+            "play A 12 40 300",
+            "preview B 4 6 12 --half",
+            "instant programme B 8 --quarter",
+            "sequence preview 1 A 0 2 normal B 2 6 quarter",
+            "replace programme A B 1 5 300 --half",
+            "hold A 1 2 3",
+            "release B 4 7 9",
+            "holds A",
+            "available B 1",
+            "cut programme B 1",
+            "uncut preview A 4",
+            "move-cut programme A 4 6",
+            "trim programme B 1 4",
+            "cancel preview A 5",
+        ] {
+            let text = command.replace('A', SOURCE).replace('B', SOURCE_B);
+            let parsed = parse(text.as_bytes()).unwrap();
+            for suffix in [" stop", "\0", "\nstatus", " extra"] {
+                assert!(parse(format!("{text}{suffix}").as_bytes()).is_err());
+            }
+            let mut bytes = text.into_bytes();
+            for i in 0..bytes.len() {
+                let original = bytes[i];
+                for b in 0..=255 {
+                    bytes[i] = b;
+                    let result = parse(&bytes);
+                    if b == original {
+                        assert_eq!(result.as_ref().unwrap(), &parsed)
+                    }
+                    if b == 0 || b >= 128 {
+                        assert!(result.is_err())
+                    }
+                }
+                bytes[i] = original;
+            }
+        }
     }
 }

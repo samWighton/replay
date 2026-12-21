@@ -192,6 +192,8 @@ is admitted separately. Both outputs publish every 20 ms, with black outside
 their clips. Dual mode uses a four-tick lookahead per output. Camera B toggles
 the high bit of the fixture identity, leaving its MXL timestamp unchanged.
 For a single B clip, append `--camera-b` to `verify` before any `--preview`.
+Both flags require dual mode. `verify` limits each run to 24 hours of ticks
+and rejects an end point more than 24 hours ahead of the session clock.
 Status counters aggregate both cameras and outputs. Telemetry uses `camera`
 0 or 1 and `bus` `programme` or `preview` where applicable.
 

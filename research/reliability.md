@@ -48,6 +48,9 @@ The control test `bad_or_abandoned_clients_spend_budget_without_blocking_the_nex
 queues five local datagrams. A departed client, two invalid packets and an
 unnamed sender exhaust one turn. Only the next turn processes the valid
 stop command. The test checks the actual replies and control counters.
+The parser mutation test substitutes all 256 byte values at each position
+of a valid example of every verb and checks rejection of appended commands,
+embedded NULs and malformed UTF-8.
 
 The Linux adapter encodes a 16-bit slot and a 48-bit generation in SQE
 `user_data`. Each accepted SQE, including a short-transfer continuation,

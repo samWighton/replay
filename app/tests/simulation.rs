@@ -619,12 +619,28 @@ impl CameraMedia {
 
 // Plan the first half of each block in advance. The oracle stores the
 // camera pair at each tick, not an ordered cut queue like the switcher.
-fn route_block(
-    switch: &mut Switcher,
-    rng: &mut Seed,
-    t: u64,
-    initial: [usize; 2],
-) -> [[usize; 2]; 8] {
+#[derive(Default)]
+struct RoutePlan {
+    expected: [[usize; 2]; 8],
+    cut_bus: usize,
+}
+
+impl RoutePlan {
+    fn step(&mut self, switch: &mut Switcher, rng: &mut Seed, t: u64, routes: &mut [usize; 2]) {
+        match t % 16 {
+            0 => *self = route_block(switch, rng, t, *routes),
+            3 => revise_routes(switch, t, self),
+            _ => {}
+        }
+        if let Some(&selection) = self.expected.get(usize::try_from(t % 16).unwrap()) {
+            *routes = selection;
+        } else {
+            immediate_route(switch, rng, t, routes);
+        }
+    }
+}
+
+fn route_block(switch: &mut Switcher, rng: &mut Seed, t: u64, initial: [usize; 2]) -> RoutePlan {
     let mut expected = [initial; 8];
     let bus = rng.pick(2);
     let camera = 1 - initial[bus];
@@ -646,7 +662,50 @@ fn route_block(
         pair[bus] = camera;
     }
     assert!(switch.take_at(t + 5, t).is_err());
-    expected
+    RoutePlan {
+        expected,
+        cut_bus: bus,
+    }
+}
+
+// Revise the first take one tick before it would air. The single cut at
+// offset five and the second take at seven retain their original values.
+fn revise_routes(switch: &mut Switcher, t: u64, plan: &mut RoutePlan) {
+    let expected = &mut plan.expected;
+    let first = expected[4];
+    let old = t + 1;
+    let stale = [first[0], 1 - first[1]];
+    let snapshot = |s: &Switcher| Bus::ALL.map(|b| s.cuts(b).collect::<Vec<_>>());
+    let before = snapshot(switch);
+    for (sources, destination) in [(stale, None), (first, Some(t + 2)), (first, Some(t - 1))] {
+        assert!(switch.revise_take(sources, old, destination, t).is_err());
+        assert_eq!(snapshot(switch), before);
+    }
+    let destination = match (t / 16) % 4 {
+        0 => return,
+        1 => {
+            expected[3] = first;
+            Some(t)
+        }
+        mode => {
+            let mut selection = expected[3];
+            expected[4] = selection;
+            selection[plan.cut_bus] = 1 - selection[plan.cut_bus];
+            expected[5] = selection;
+            if mode == 2 {
+                expected[6] = first;
+                Some(t + 3)
+            } else {
+                expected[6] = selection;
+                None
+            }
+        }
+    };
+    switch.revise_take(first, old, destination, t).unwrap();
+    assert!(switch.revise_take(first, old, None, t).is_err());
+    for b in Bus::ALL {
+        assert!(switch.cuts(b).all(|cut| cut.at != old));
+    }
 }
 
 fn immediate_route(switch: &mut Switcher, rng: &mut Seed, t: u64, routes: &mut [usize; 2]) {
@@ -681,7 +740,7 @@ fn delayed_edits_against_expanded_picture_identities() {
         let mut switch = Switcher::new(delay);
         let mut rng = Seed(0xdeadbeef + delay as u64);
         let mut routes = [0, 1];
-        let mut planned = [routes; 8];
+        let mut planned = RoutePlan::default();
         let mut media = [CameraMedia::default(), CameraMedia::default()];
         let mut expected = [VecDeque::new(), VecDeque::new()];
         let mut pause = None;
@@ -700,14 +759,7 @@ fn delayed_edits_against_expanded_picture_identities() {
             } else if let Some(plan) = &pause {
                 plan.edit(&mut pair, &mut expected[0], t);
             }
-            if t % 16 == 0 {
-                planned = route_block(&mut switch, &mut rng, t, routes);
-            }
-            if let Some(&selection) = planned.get(usize::try_from(t % 16).unwrap()) {
-                routes = selection;
-            } else {
-                immediate_route(&mut switch, &mut rng, t, &mut routes);
-            }
+            planned.step(&mut switch, &mut rng, t, &mut routes);
             for (s, camera) in pair.iter_mut().zip(&mut media) {
                 camera.deliver(s);
             }

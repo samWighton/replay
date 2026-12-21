@@ -95,8 +95,12 @@ Each round marks footage, books two preview angles at independently chosen
 rates, promotes either the whole sequence or an excerpt cropped by one
 or two source frames at each end, rejects an overlap and sometimes cancels
 the second preview angle. Every 16 ticks the test queues two future takes,
-moves a preceding cut between them and attempts a conflicting take. An
-independent table checks both underlying camera selections even during
+moves a preceding cut between them and attempts a conflicting take. One
+tick before the first take, a stale preview selection, occupied destination
+and aired destination must each leave both queues identical. Across 3,072
+blocks the model alternates between keeping the take, moving it to the next
+unpublished tick, moving it past the single cut and cancelling it (768
+blocks each). An independent table checks both underlying selections even during
 inserts. Random immediate cuts and takes fill the second half of each block.
 Zero-lag runs derive a pause point from the expanded pictures in the
 second programme shot, hold its second Grain for four extra ticks and

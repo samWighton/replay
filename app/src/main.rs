@@ -25,6 +25,7 @@ const USAGE: &str = "usage:
   replay mark /dev/shm/SESSION FRAMES TTL
   replay holds /dev/shm/SESSION SOURCE_UUID
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half]
+  replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half [...]
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview
   replay cancel /dev/shm/SESSION programme|preview SOURCE_UUID AT
@@ -136,6 +137,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ("take", [])
+        | ("sequence", [_, _, _, _, _, _, ..])
         | ("move-cut" | "hold" | "release", [_, _, _, _])
         | ("roll" | "cancel" | "cut" | "uncut", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])

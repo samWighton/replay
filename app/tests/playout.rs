@@ -290,7 +290,7 @@ fn verify_held_footage(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn book_cut(path: &Path) -> Result<()> {
+fn protect_and_check(path: &Path) -> Result<()> {
     ensure!(command("hold", path).args(HIGHLIGHT).status()?.success());
     let snapshot = command("available", path).args([SECOND, "12"]).output()?;
     ensure!(snapshot.status.success());
@@ -300,6 +300,11 @@ fn book_cut(path: &Path) -> Result<()> {
             && view["ranges"][0][0] == 12
             && view["ranges"][0][1].as_u64().unwrap() >= 27
     );
+    Ok(())
+}
+
+fn book_cut(path: &Path) -> Result<()> {
+    protect_and_check(path)?;
     ensure!(
         command("play", path)
             .args([SECOND, "0", "3", "110"])
@@ -326,22 +331,27 @@ fn book_cut(path: &Path) -> Result<()> {
             .success()
     );
     ensure!(
-        command("play", path)
-            .args([SOURCE, "0", "12", "80"])
+        command("sequence", path)
+            .args([
+                "programme",
+                "80",
+                SOURCE,
+                "0",
+                "12",
+                "normal",
+                SECOND,
+                "12",
+                "24",
+                "normal"
+            ])
             .status()?
             .success()
     );
-    // Reject a one-tick overlap before booking the cut on the exact boundary.
+    // Reject a one-tick overlap with the start of the sequence.
     ensure!(
         !command("play", path)
-            .args([SECOND, "12", "24", "91"])
+            .args([SECOND, "12", "24", "69"])
             .stderr(Stdio::null())
-            .status()?
-            .success()
-    );
-    ensure!(
-        command("play", path)
-            .args([SECOND, "12", "24", "92"])
             .status()?
             .success()
     );

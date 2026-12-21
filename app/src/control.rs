@@ -20,7 +20,8 @@ pub const SOURCE_B: &str = "508e5b21-824c-4eda-9601-84be40958302";
 pub const CAMERA_B: &str = "3cb163ce-1bf7-4de4-9f72-43ab915da620";
 pub const PREVIEW: &str = "11bfdf58-df14-41b3-b5ae-568e187186b9";
 pub const B_MARK: u64 = 1 << 63;
-const MAX: usize = 256;
+const MAX: usize = 512;
+const SHOTS: usize = 4;
 const RESPONSE: usize = 8192;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
@@ -41,6 +42,7 @@ enum Command {
     Status,
     Metrics,
     Play(Bus, usize, Clip),
+    Sequence(Bus, [(usize, Clip); SHOTS], usize),
     Replace(Bus, usize, usize, Clip),
     Roll(Bus, u64, u64),
     Timeline(Bus),
@@ -120,6 +122,41 @@ fn source_command(
     }
 }
 
+fn sequence(
+    bus: Bus,
+    parts: &mut std::str::SplitAsciiWhitespace<'_>,
+) -> Result<Command, &'static str> {
+    let mut at = tick(parts.next())?;
+    let empty = Clip {
+        start: 0,
+        end: 0,
+        at: 0,
+        speed: Speed::Normal,
+    };
+    let mut shots = [(0, empty); SHOTS];
+    let mut n = 0;
+    for shot in &mut shots {
+        let Some(id) = parts.next() else { break };
+        let clip = Clip {
+            start: tick(parts.next())?,
+            end: tick(parts.next())?,
+            at,
+            speed: match parts.next() {
+                Some("normal") => Speed::Normal,
+                Some("half") => Speed::Half,
+                _ => return Err("expected normal or half"),
+            },
+        };
+        at = clip.finish().ok_or("invalid sequence timing")?;
+        *shot = (camera(Some(id))?, clip);
+        n += 1;
+    }
+    if n == 0 {
+        return Err("empty sequence");
+    }
+    Ok(Command::Sequence(bus, shots, n))
+}
+
 fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     if bytes.len() > MAX {
         return Err("command too large");
@@ -136,7 +173,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
         Some(
             op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes" | "uncut"
-            | "move-cut"),
+            | "move-cut" | "sequence"),
         ) => {
             let bus = match parts.next() {
                 Some("programme") => Bus::Programme,
@@ -144,6 +181,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
                 _ => return Err("unknown output"),
             };
             match op {
+                "sequence" => sequence(bus, &mut parts)?,
                 "uncut" | "move-cut" => {
                     let old = cut(&mut parts)?;
                     let new = if op == "move-cut" {
@@ -424,6 +462,13 @@ pub fn service(
     Ok(false)
 }
 
+fn accepted(speed: Speed) -> &'static str {
+    match speed {
+        Speed::Normal => "accepted",
+        Speed::Half => "accepted_half",
+    }
+}
+
 fn apply_edit(
     cmd: Command,
     schedules: &mut [Schedule],
@@ -431,6 +476,12 @@ fn apply_edit(
     rolled: &mut impl FnMut(Bus, u64, u64),
 ) -> Result<&'static str, &'static str> {
     match cmd {
+        Command::Sequence(bus, shots, n) => {
+            Schedule::sequence(schedules, bus, &shots[..n])?;
+            for &(camera, clip) in &shots[..n] {
+                edited(bus, camera, clip, accepted(clip.speed));
+            }
+        }
         Command::Hold(camera, h) => schedules
             .get_mut(camera)
             .ok_or("requires --dual")?
@@ -471,15 +522,7 @@ fn apply_edit(
                 return Err("output overlap");
             }
             schedules[camera].book_on(bus, clip)?;
-            edited(
-                bus,
-                camera,
-                clip,
-                match clip.speed {
-                    Speed::Normal => "accepted",
-                    Speed::Half => "accepted_half",
-                },
-            );
+            edited(bus, camera, clip, accepted(clip.speed));
         }
         Command::Metrics
         | Command::Mark(_, _)
@@ -514,6 +557,26 @@ pub fn send(session: &Path, command: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_sequence_advances_by_output_duration_and_never_truncates() {
+        let text = format!("sequence preview 20 {SOURCE} 11 15 half {SOURCE_B} 2 3 normal");
+        let Command::Sequence(bus, shots, n) = parse(text.as_bytes()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (bus, n, shots[1].0, shots[1].1.at),
+            (Bus::Preview, 2, 1, 28)
+        );
+        let shot = format!(" {SOURCE} 1 2 normal");
+        for invalid in [
+            format!("sequence preview 20{}", shot.repeat(SHOTS + 1)),
+            format!("sequence programme {}{shot}", u64::MAX),
+            format!("{text} {SOURCE} 1 3"),
+            format!("{text} {SOURCE} 1 3 fast"),
+        ] {
+            assert!(parse(invalid.as_bytes()).is_err());
+        }
+    }
     #[test]
     fn availability_pages_cover_all_sparse_ranges_without_truncation() {
         let mut s = Schedule::new(MAX_FRAMES);

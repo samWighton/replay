@@ -11,6 +11,59 @@ fn recorded(frames: usize) -> Schedule {
 }
 
 #[test]
+fn sequence_is_atomic_on_late_conflict_and_second_camera_rejection() {
+    let mut pair = [recorded(8), recorded(8)];
+    let first = Clip {
+        at: 2,
+        start: 0,
+        end: 2,
+        speed: Speed::Half,
+    };
+    let last = Clip {
+        at: 6,
+        start: 0,
+        end: 4,
+        speed: Speed::Normal,
+    };
+    let shots = [(0, first), (1, last)];
+    let other = Clip {
+        at: 9,
+        start: 4,
+        end: 5,
+        ..last
+    };
+    pair[0].book(other).unwrap();
+    assert_eq!(
+        Schedule::sequence(&mut pair, Bus::Programme, &shots),
+        Err("output overlap")
+    );
+    assert!(pair[0].timeline(Bus::Programme).eq([other]));
+    pair[0].cancel(Bus::Programme, 9).unwrap();
+    pair[1].book_on(Bus::Preview, other).unwrap();
+    assert_eq!(
+        Schedule::sequence(&mut pair, Bus::Programme, &shots),
+        Err("no room for ingest")
+    );
+    assert!(
+        pair.iter()
+            .all(|s| s.timeline(Bus::Programme).next().is_none())
+    );
+    assert!(pair[0].storage.prefetch().is_none());
+    pair[1].cancel(Bus::Preview, 9).unwrap();
+    Schedule::sequence(&mut pair, Bus::Programme, &shots).unwrap();
+    for tick in 0..11 {
+        assert_eq!(
+            play(&mut pair[0], Bus::Programme),
+            (2..6).contains(&tick).then(|| (tick - 2) / 2)
+        );
+        assert_eq!(
+            play(&mut pair[1], Bus::Programme),
+            (6..10).contains(&tick).then(|| tick - 6)
+        );
+    }
+}
+
+#[test]
 fn full_timeline_can_be_edited_and_recycles_slots() {
     use replay_app::schedule::MAX_CLIPS;
     let mut s = recorded(32);

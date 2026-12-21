@@ -45,7 +45,7 @@ pub struct Clip {
 }
 
 impl Clip {
-    fn finish(self) -> Option<u64> {
+    pub fn finish(self) -> Option<u64> {
         let duration = self
             .end
             .checked_sub(self.start)?
@@ -280,6 +280,45 @@ impl Schedule {
         let mut proposed = self.clips;
         proposed[bus as usize].insert(clip)?;
         self.apply(proposed)
+    }
+
+    /// Admit a contiguous sequence in one transaction. Each shot must
+    /// abut its predecessor, so only existing bookings can conflict.
+    pub fn sequence(
+        schedules: &mut [Self],
+        bus: Bus,
+        shots: &[(usize, Clip)],
+    ) -> Result<(), &'static str> {
+        assert!((1..=2).contains(&schedules.len()));
+        if bus as usize >= schedules.len() {
+            return Err("requires --dual");
+        }
+        if shots.is_empty() || shots.len() > MAX_CLIPS {
+            return Err("invalid sequence length");
+        }
+        let mut proposed = [schedules[0].clips, schedules[0].clips];
+        if let Some(b) = schedules.get(1) {
+            proposed[1] = b.clips
+        }
+        let mut next = shots[0].1.at;
+        for &(camera, clip) in shots {
+            if clip.at != next {
+                return Err("sequence is not contiguous");
+            }
+            schedules
+                .get(camera)
+                .ok_or("requires --dual")?
+                .validate(clip)?;
+            if schedules.iter().any(|s| s.conflicts(bus, clip)) {
+                return Err("output overlap");
+            }
+            proposed[camera][bus as usize].insert(clip)?;
+            next = exclusive_end(clip);
+        }
+        if schedules.len() == 1 {
+            return schedules[0].apply(proposed[0]);
+        }
+        Self::apply_pair(schedules, 0, proposed[0], proposed[1])
     }
 
     fn validate(&self, clip: Clip) -> Result<(), &'static str> {

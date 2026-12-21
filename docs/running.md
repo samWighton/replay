@@ -181,6 +181,20 @@ with a new booking. Cancellation and rebooking are separate commands.
 Shared footage remains protected for the other clips that still need it.
 Programme timeline operations also work in single-camera mode.
 
+### Booking a sequence
+
+`replay sequence SESSION BUS AT SOURCE_UUID START END SPEED [...]` books
+one to four contiguous shots. Repeat the final four arguments for each
+angle. Specify `normal` or `half` for each shot. For example:
+
+```sh
+"$bin" sequence "$session" programme 300 "$a" 100 110 normal "$b" 110 120 half
+```
+
+A occupies ticks 300–309, B occupies 310–329. If any range is missing,
+overlaps an existing booking, or exceeds either camera's capacity, the
+whole sequence is rejected. Accepted shots are individually editable.
+
 ### Replacing a clip in place
 
 `replay replace SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half]`

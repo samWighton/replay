@@ -40,6 +40,23 @@ frame is `(i - first) % loop_frames`, using the values printed at startup.
 Late pairs are skipped rather than shifting the action. The producer does
 not write decoded frames to disk; Replay still records at its normal rate.
 
+## Anticipate a play
+
+Use the current producer's `first` and `loop_frames` to preview the next
+loop's events in source-time order, starting at the session's `next` tick:
+
+```sh
+session=/dev/shm/practice-replay
+target/release/replay status "$session" |
+  target/release/examples/practice upcoming "$set_dir/cues.jsonl" "$first" "$loop_frames" 10 10
+```
+
+`in_ticks` counts down to the action at 50 Hz. `check_from` is the earliest
+session `next` after the last capture attempt for `[start,end)`, including
+input lag. Windows crossing a loop seam or starting before the session are
+omitted. These are predictions: check both recordings below before marking,
+as writes may still be pending or pictures may have been skipped.
+
 ## Find recorded events
 
 Copy `first` and `loop_frames` from the **current** producer. With the same

@@ -163,8 +163,11 @@ impl Drop for Camera {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).take(7).collect();
-    if args.first().is_some_and(|arg| arg == "cues") {
-        return cues::run(&args[1..]);
+    if let Some(op) = args
+        .first()
+        .filter(|arg| *arg == "cues" || *arg == "upcoming")
+    {
+        return cues::run(&args[1..], op == "upcoming");
     }
     let (left, right, check) = match args.as_slice() {
         [left, right] => (left, right, false),

@@ -294,6 +294,22 @@ the network protocol remains open.
 
 ## Observing a run
 
+`replay metrics SESSION` returns cumulative timing distributions for the
+current session. `reads` and `writes` measure elapsed time from queueing a
+logical transfer to observing its terminal completion, including submission,
+short-transfer continuations and polling delays. These are application-visible
+latencies, not isolated device service times. Completed operations include
+errors and discarded reads; simulated withheld reads never enter the ring.
+`capture` and `publish` each measure the complete stage across all cameras
+or outputs, once per tick.
+
+Each distribution gives `samples`, `p50_le_us`, `p99_le_us` and `max_us`.
+Percentiles are upper bounds from fixed buckets, capped at the observed
+maximum. Timings are in microseconds; a null latency means no samples.
+`oldest_inflight_us` reports the age of the oldest outstanding transfer.
+`peak_inflight`, `inflight`, `errors` and `discarded` span all partitions.
+Individual terminal I/O events also carry `io_us` in the JSONL log.
+
 `status` reports occupancy, eviction count, missed frames, late MXL commits,
 capture gaps and telemetry drops. A late commit means publication finished
 after its 20 ms slot. A miss means the expected picture wasn't ready, even if

@@ -39,6 +39,7 @@ pub struct Status {
 #[derive(Debug, PartialEq)]
 enum Command {
     Status,
+    Metrics,
     Play(Bus, usize, Clip),
     Replace(Bus, usize, usize, Clip),
     Roll(Bus, u64, u64),
@@ -93,6 +94,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         .split_ascii_whitespace();
     let cmd = match parts.next() {
         Some("status") => Command::Status,
+        Some("metrics") => Command::Metrics,
         Some("stop") => Command::Stop,
         Some("take") => Command::Take,
         Some("available") => Command::Available(
@@ -297,6 +299,7 @@ pub fn service(
     status: &Status,
     mut edited: impl FnMut(Bus, usize, Clip, &'static str),
     mut rolled: impl FnMut(Bus, u64, u64),
+    metrics: &crate::metrics::Metrics,
 ) -> Result<bool> {
     let mut packet = [0; MAX + 1];
     for _ in 0..4 {
@@ -331,6 +334,7 @@ pub fn service(
             }
             Command::Timeline(bus) => timeline(schedules, bus, &mut response),
             Command::Status => json(&mut response, status),
+            Command::Metrics => json(&mut response, &metrics.summary()),
             Command::Stop => {
                 stop = true;
                 Ok("stopping")
@@ -394,7 +398,8 @@ fn apply_edit(
                 },
             );
         }
-        Command::Revise(_, _, _)
+        Command::Metrics
+        | Command::Revise(_, _, _)
         | Command::Take
         | Command::Status
         | Command::Stop

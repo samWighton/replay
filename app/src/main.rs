@@ -1,5 +1,6 @@
 mod control;
 mod driver;
+mod metrics;
 use replay_app::fixture;
 mod telemetry;
 
@@ -18,7 +19,7 @@ const USAGE: &str = "usage:
   replay move-cut /dev/shm/SESSION programme|preview SOURCE_UUID OLD_AT NEW_AT
   replay take /dev/shm/SESSION
   replay routes /dev/shm/SESSION programme|preview
-  replay status|stop /dev/shm/SESSION
+  replay status|metrics|stop /dev/shm/SESSION
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half]
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
@@ -115,7 +116,7 @@ fn main() -> Result<()> {
             driver::run(session, Path::new(root), true, ticks)
         }
         ("verify", args) => verify(session, args),
-        ("status" | "stop", []) => {
+        ("status" | "metrics" | "stop", []) => {
             println!("{}", control::send(session, op)?);
             Ok(())
         }

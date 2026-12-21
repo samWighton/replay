@@ -1,6 +1,7 @@
 use crate::{
     control::{self, CAMERA, PROGRAM, Status},
     fixture,
+    metrics::Metrics,
     telemetry::{Event, Log},
 };
 use anyhow::{Context, Result, ensure};
@@ -17,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -102,19 +103,19 @@ impl Partition {
         assert!(local < SLOTS);
         self.camera * SLOTS + local
     }
-    fn start(&self, ring: &mut Ring, r: Request) -> io::Result<()> {
+    fn start(&self, ring: &mut Ring, metrics: &mut Metrics, r: Request) -> io::Result<()> {
         assert!(r.disk < self.frames);
         assert_eq!(r.window.is_none(), r.buffer < WRITES);
         let disk = self.camera * self.frames + r.disk;
-        ring.start(
-            self.slot(r.buffer),
-            disk as u64 * BYTES as u64,
-            r.window.is_none(),
-        )
+        let slot = self.slot(r.buffer);
+        ring.start(slot, disk as u64 * BYTES as u64, r.window.is_none())?;
+        metrics.start(slot);
+        Ok(())
     }
 }
 
 struct Driver {
+    metrics: Metrics,
     switcher: Switcher,
     schedules: Vec<Schedule>,
     frames: usize,
@@ -193,6 +194,7 @@ pub fn run(session: &Path, root: &Path, dual: bool, delay: usize) -> Result<()> 
     fixture::black(&mut black);
     let fault = setting("REPLAY_WITHHOLD", u64::MAX)?;
     let mut d = Driver {
+        metrics: Metrics::default(),
         switcher: Switcher::new(delay),
         schedules,
         frames,
@@ -246,6 +248,7 @@ fn event(
     detail: i64,
 ) -> Event {
     Event {
+        io_us: None,
         previous_due: None,
         camera: Some(camera),
         bus: None,
@@ -285,6 +288,7 @@ impl Driver {
             let status = self.status();
             let tick = status.next;
             let inflight = self.schedules.iter().map(|s| s.storage.inflight()).sum();
+            self.metrics.check(inflight);
             if control::service(
                 &self.control,
                 &mut self.schedules,
@@ -292,6 +296,7 @@ impl Driver {
                 &status,
                 |bus, camera, c, kind| {
                     self.log.record(Event {
+                        io_us: None,
                         previous_due: None,
                         camera: Some(camera),
                         bus: Some(bus_name(bus)),
@@ -316,6 +321,7 @@ impl Driver {
                         ..Event::default()
                     });
                 },
+                &self.metrics,
             )? {
                 break;
             }
@@ -326,22 +332,30 @@ impl Driver {
                 thread::sleep(Duration::from_micros(500));
                 continue;
             }
+            let start = Instant::now();
             self.publish(target)?;
+            self.metrics.publish.elapsed(start);
             for schedule in &mut self.schedules {
                 assert_eq!(schedule.next(), tick);
                 schedule.advance();
             }
+            let start = Instant::now();
             self.capture(tick, target)?;
+            self.metrics.capture.elapsed(start);
         }
         Ok(())
     }
     fn poll(&mut self) -> Result<()> {
         let mut fatal = None;
-        self.ring.poll(&mut |slot, result| {
-            let camera = slot / SLOTS;
-            let slot = slot % SLOTS;
+        self.ring.poll(&mut |global, result| {
+            let camera = global / SLOTS;
+            let slot = global % SLOTS;
             let schedule = &mut self.schedules[camera];
             let r = schedule.storage.complete(slot, result.is_ok());
+            let discarded = r.window.is_some()
+                && result.is_ok()
+                && schedule.storage.ready(r.source) != Some(slot);
+            let io_us = self.metrics.complete(global, result.is_ok(), discarded);
             let detail = result
                 .as_ref()
                 .err()
@@ -353,18 +367,20 @@ impl Driver {
                     fatal = Some(e);
                     "write_error"
                 }
-                (Some(_), Ok(())) if schedule.storage.ready(r.source) == Some(slot) => "ready",
+                (Some(_), Ok(())) if !discarded => "ready",
                 (Some(_), Ok(())) => "discarded",
                 (Some(_), Err(_)) => "read_error",
             };
-            self.log.record(event(
+            let mut row = event(
                 schedule,
                 camera,
                 kind,
                 r.source,
                 r.window.and_then(|w| w.deadline).unwrap_or_default(),
                 detail,
-            ));
+            );
+            row.io_us = Some(io_us);
+            self.log.record(row);
         })?;
         if let Some(e) = fatal {
             return Err(e).context("recording failed");
@@ -387,7 +403,7 @@ impl Driver {
                     self.log
                         .record(event(schedule, camera, "withheld", req.source, due, 0));
                 } else {
-                    partition.start(&mut self.ring, req)?;
+                    partition.start(&mut self.ring, &mut self.metrics, req)?;
                     self.log
                         .record(event(schedule, camera, "read", req.source, due, 0));
                 }
@@ -470,7 +486,7 @@ impl Driver {
                 input
                     .reader
                     .read(target, self.ring.buffer_mut(partition.slot(req.buffer)), 5)?;
-                partition.start(&mut self.ring, req)?;
+                partition.start(&mut self.ring, &mut self.metrics, req)?;
                 self.log.record(event(
                     schedule,
                     camera,

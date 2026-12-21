@@ -15,6 +15,8 @@ const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub io_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_due: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<usize>,

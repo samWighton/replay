@@ -43,6 +43,28 @@ fn status(session: &Path) -> Result<Value> {
     ensure!(output.status.success(), "no status");
     Ok(serde_json::from_slice(&output.stdout)?)
 }
+
+fn check_metrics(path: &Path) -> Result<()> {
+    let output = command("metrics", path).output()?;
+    ensure!(output.status.success());
+    let m: Value = serde_json::from_slice(&output.stdout)?;
+    println!("driver timings {m}");
+    ensure!(
+        m["errors"] == 0
+            && m["peak_inflight"]
+                .as_u64()
+                .is_some_and(|n| (2..=24).contains(&n))
+    );
+    for key in ["reads", "writes", "capture", "publish"] {
+        let row = &m[key];
+        ensure!(row["samples"].as_u64().is_some_and(|n| n >= 100));
+        let p50 = row["p50_le_us"].as_u64().context("no median")?;
+        let p99 = row["p99_le_us"].as_u64().context("no p99")?;
+        let max = row["max_us"].as_u64().context("no maximum")?;
+        ensure!(p50 <= p99 && p99 <= max);
+    }
+    Ok(())
+}
 fn wait_until(session: &Path, tick: u64) -> Result<Value> {
     for _ in 0..250 {
         if let Ok(s) = status(session)
@@ -411,6 +433,7 @@ fn delayed() -> Result<()> {
     drop((programme, preview));
     let metrics = status(path)?;
     println!("verified 200 delayed output ticks {metrics}");
+    check_metrics(path)?;
     ensure!(
         metrics["misses"] == 0
             && metrics["late_outputs"] == 0

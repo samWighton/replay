@@ -74,7 +74,10 @@ fn edit(pair: &mut [Schedule; 2], at: u64) {
 
 #[test]
 fn steady_state_capture_and_editing_use_no_heap() {
-    let mut pair = [Schedule::dual(64), Schedule::dual(64)];
+    let mut pair = [
+        Schedule::delayed(64, 8).unwrap(),
+        Schedule::delayed(64, 8).unwrap(),
+    ];
     let before = ACTIVITY.get();
     drop(std::hint::black_box(Box::new(1_u64)));
     assert!(

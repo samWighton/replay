@@ -1,7 +1,7 @@
 //! Per-camera playout decisions. All times are session ticks.
 #![forbid(unsafe_code)]
 
-use replay_engine::residency::{MAX_FRAMES, READS, Requirement, Residency, Window};
+use replay_engine::residency::{MAX_FRAMES, READS, Requirement, Residency, WRITES, Window};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Bus {
@@ -124,6 +124,8 @@ pub struct Schedule {
     clips: [Timeline; 2],
     lookahead: u64,
     plan: Vec<Requirement>,
+    delay: usize,
+    frames: usize,
 }
 
 impl Schedule {
@@ -134,6 +136,8 @@ impl Schedule {
             clips: [Timeline([None; MAX_CLIPS]); 2],
             lookahead: READS as u64,
             plan: Vec::with_capacity(MAX_FRAMES),
+            delay: 0,
+            frames,
         }
     }
 
@@ -141,6 +145,17 @@ impl Schedule {
         let mut s = Self::new(frames);
         s.lookahead /= Bus::ALL.len() as u64;
         s
+    }
+
+    /// Both camera partitions follow the live edge, regardless of selection.
+    /// Keep enough history for every delay tick plus concurrent writes.
+    pub fn delayed(frames: usize, delay: usize) -> Result<Self, &'static str> {
+        if !(WRITES + 1..=MAX_FRAMES).contains(&frames) || !(2..=frames - WRITES).contains(&delay) {
+            return Err("delay must be at least two ticks and leave four capture slots per camera");
+        }
+        let mut s = Self::dual(frames);
+        s.delay = delay;
+        Ok(s)
     }
 
     pub fn next(&self) -> u64 {
@@ -242,6 +257,21 @@ impl Schedule {
                 end = exclusive_end(c);
                 self.append(c)?;
             }
+        }
+        if self.delay != 0 {
+            // Reserve the full steady-state budget even during startup and
+            // even if a booked Grain happens to overlap the sliding window.
+            if self.plan.len() > self.frames - WRITES - self.delay {
+                return Err("clip exceeds remaining delayed-playout capacity");
+            }
+            let delay = self.delay as u64;
+            let start = self.next.saturating_sub(delay);
+            self.append(Clip {
+                start,
+                end: self.next,
+                at: start + delay,
+                speed: Speed::Normal,
+            })?;
         }
         Ok(())
     }
@@ -359,6 +389,17 @@ impl Schedule {
         let Some(source) = self.clips[bus as usize].0[0].and_then(|c| c.source(self.next())) else {
             return Output::Black;
         };
+        self.picture(source)
+    }
+
+    fn delayed_picture(&self) -> Output {
+        assert_ne!(self.delay, 0);
+        self.next
+            .checked_sub(self.delay as u64)
+            .map_or(Output::Black, |s| self.picture(s))
+    }
+
+    fn picture(&self, source: u64) -> Output {
         match self.storage.ready(source) {
             Some(buffer) => Output::Frame { source, buffer },
             None => Output::Miss { source },
@@ -372,6 +413,96 @@ impl Schedule {
         for timeline in &mut self.clips {
             timeline.expire(self.next);
         }
+        if self.delay != 0 {
+            self.apply(self.clips)
+                .expect("delay budget reserved at admission");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    pub camera: usize,
+    pub at: u64,
+}
+
+/// Each bus has an underlying delayed camera selection. A scheduled clip
+/// overrides it for its own duration, including any missed frames.
+pub struct Switcher {
+    selected: [usize; 2],
+    pending: [[Option<Cut>; MAX_CLIPS]; 2],
+    delay: usize,
+}
+
+impl Switcher {
+    pub fn new(delay: usize) -> Self {
+        Self {
+            selected: [0, 1],
+            pending: [[None; MAX_CLIPS]; 2],
+            delay,
+        }
+    }
+
+    pub fn delay(&self) -> usize {
+        self.delay
+    }
+    pub fn selected(&self, bus: Bus) -> usize {
+        self.selected[bus as usize]
+    }
+    pub fn cuts(&self, bus: Bus) -> impl Iterator<Item = Cut> + '_ {
+        self.pending[bus as usize].iter().flatten().copied()
+    }
+    pub fn cut(&mut self, bus: Bus, cut: Cut, next: u64) -> Result<(), &'static str> {
+        if self.delay == 0 {
+            return Err("requires delayed mode");
+        }
+        if cut.camera >= 2 {
+            return Err("unknown camera");
+        }
+        if cut.at < next {
+            return Err("cut already aired");
+        }
+        let entries = &mut self.pending[bus as usize];
+        let i = entries.partition_point(|c| c.is_some_and(|c| c.at < cut.at));
+        if !entries
+            .get(i)
+            .is_some_and(|c| c.is_some_and(|c| c.at == cut.at))
+        {
+            if entries[MAX_CLIPS - 1].is_some() {
+                return Err("cut queue full");
+            }
+            entries[i..].rotate_right(1);
+        }
+        entries[i] = Some(cut);
+        Ok(())
+    }
+
+    pub fn select(&mut self, schedules: &[Schedule], bus: Bus) -> (usize, Output) {
+        let entries = &mut self.pending[bus as usize];
+        let next = schedules[0].next();
+        if let Some(cut) = entries[0]
+            && cut.at <= next
+        {
+            assert_eq!(cut.at, next);
+            self.selected[bus as usize] = cut.camera;
+            entries[0] = None;
+            entries.rotate_left(1);
+        }
+        let mut clips = schedules
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, s.on(bus)))
+            .filter(|(_, out)| *out != Output::Black);
+        if let Some(clip) = clips.next() {
+            assert!(clips.next().is_none(), "overlapping output decisions");
+            return clip;
+        }
+        if self.delay == 0 {
+            return (0, Output::Black);
+        }
+        let camera = self.selected(bus);
+        assert_eq!(schedules[camera].delay, self.delay);
+        (camera, schedules[camera].delayed_picture())
     }
 }
 

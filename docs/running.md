@@ -187,6 +187,47 @@ An accepted edit still uses exact presentation times. Allow time for reads:
 a missing picture at the new cut produces black and a miss. See the
 [future suggested-cut policy](first-milestone.md#future-option-suggested-cuts).
 
+## Continuous delayed switching
+
+Start two cameras with a 25-tick (500 ms) delay:
+
+```sh
+target/release/replay run /dev/shm/dmf-delay recordings --dual --delay 25
+```
+
+After the initial 25 black frames, programme follows A and preview follows
+B. At output tick `t` both angles show source tick `t - 25`. Switching
+changes the angle while preserving this time mapping. In a second terminal:
+
+```sh
+bin=target/release/replay
+session=/dev/shm/dmf-delay
+b=508e5b21-824c-4eda-9601-84be40958302
+n=$("$bin" status "$session" | python3 -c 'import sys,json; print(json.load(sys.stdin)["next"])')
+"$bin" cut "$session" programme "$b" "$((n+50))"
+"$bin" routes "$session" programme
+"$bin" stop "$session"
+```
+
+`cut SESSION programme|preview SOURCE_UUID AT` queues a selection. Each
+bus can hold 16 upcoming cuts; sending the same tick replaces the selection.
+`routes` shows the current underlying Source, delay, next tick and pending
+cuts. An inserted replay takes priority for its whole duration, including
+misses. The underlying selection continues to follow cuts during the replay,
+so the output returns to the current delayed picture when the replay ends.
+`timeline` shows the inserted clips; `routes` shows the underlying feed.
+
+Both angles are continuously retrieved, even while off air. Budget roughly
+553 MB/s each for reads and writes, plus replay reads. Delay must be at
+least two ticks. Each camera reserves the delay in frames plus four write
+slots; remaining slots bound the total outstanding replay requirements on
+that camera, even if some currently overlap. No additional disk is allocated.
+Run the local, 354 MB delayed-mode acceptance test with:
+
+```sh
+cargo test --release --locked -p replay-app --test playout -- --ignored --exact delayed --nocapture
+```
+
 ## Limits and semantics
 
 | Environment variable | Default | Meaning |

@@ -325,6 +325,89 @@ fn book_cut(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn route_cameras(path: &Path) -> Result<()> {
+    const B: &str = "508e5b21-824c-4eda-9601-84be40958302";
+    for args in [
+        ["programme", SOURCE, "56"],
+        ["programme", B, "30"],
+        ["preview", SOURCE, "35"],
+    ] {
+        ensure!(command("cut", path).args(args).status()?.success());
+    }
+    let routes = command("routes", path).arg("programme").output()?;
+    let view: Value = serde_json::from_slice(&routes.stdout)?;
+    ensure!(view["pending"][0]["at"] == 30 && view["pending"][1]["at"] == 56);
+    Ok(())
+}
+
+#[test]
+#[ignore = "continuous delayed switching, two inputs and outputs, 354 MB recording file"]
+fn delayed() -> Result<()> {
+    use replay_mxl::{BYTES, Reader, now};
+    let session = tempfile::tempdir_in("/dev/shm")?;
+    let path = session.path();
+    fs::remove_dir(path)?;
+    let root = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    let mut engine = Process(
+        command("run", path)
+            .arg(root.path())
+            .args(["--dual", "--delay", "12"])
+            .env("REPLAY_FRAMES", "64")
+            .env_remove("REPLAY_WITHHOLD")
+            .spawn()?,
+    );
+    let initial = wait_until(path, 0)?;
+    ensure!(initial["delay"] == 12);
+    let epoch = initial["epoch"].as_u64().unwrap();
+    let domain = path.join("domain");
+    let mut programme = Reader::new(&domain, "d9589b79-25b9-4182-8f15-48c090c687b4")?;
+    let mut preview = Reader::new(&domain, "11bfdf58-df14-41b3-b5ae-568e187186b9")?;
+    route_cameras(path)?;
+    let mut frame = vec![0; BYTES];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for tick in 0..100u64 {
+        while now() < epoch + tick {
+            ensure!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        if tick == 20 {
+            ensure!(
+                command("play", path)
+                    .args([SOURCE, "4", "10", "50", "--half"])
+                    .status()?
+                    .success()
+            );
+        }
+        let live = tick.checked_sub(12).map(|t| epoch + t);
+        let expected = match tick {
+            30..50 => live.map(|t| t ^ (1 << 63)),
+            50..62 => Some(epoch + 4 + (tick - 50) / 2),
+            _ => live,
+        };
+        programme.read(epoch + tick, &mut frame, 250)?;
+        replay_app::fixture::verify(&frame, expected)
+            .with_context(|| format!("programme {tick}"))?;
+        preview.read(epoch + tick, &mut frame, 250)?;
+        replay_app::fixture::verify(
+            &frame,
+            live.map(|t| if tick < 35 { t ^ (1 << 63) } else { t }),
+        )
+        .with_context(|| format!("preview {tick}"))?;
+    }
+    drop((programme, preview));
+    let metrics = status(path)?;
+    println!("verified 200 delayed output ticks {metrics}");
+    ensure!(
+        metrics["misses"] == 0
+            && metrics["late_outputs"] == 0
+            && metrics["capture_gaps"] == 0
+            && metrics["dropped"] == 0
+    );
+    ensure!(command("stop", path).status()?.success());
+    engine.finish(3)?;
+    Ok(())
+}
+
 #[test]
 #[ignore = "opt-in endurance experiment; writes ~276 MB/s, even with bounded retention"]
 fn endurance() -> Result<()> {

@@ -1,6 +1,6 @@
 //! Bounded local control of the programme and preview buses.
 use anyhow::{Result, ensure};
-use replay_app::schedule::{Bus, Clip, MAX_CLIPS, Schedule, Speed};
+use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Schedule, Speed, Switcher};
 use replay_engine::residency::MAX_FRAMES;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -25,6 +25,7 @@ const RESPONSE: usize = 8192;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Status {
+    pub delay: usize,
     pub cameras: usize,
     pub epoch: u64,
     pub next: u64,
@@ -42,6 +43,8 @@ enum Command {
     Replace(Bus, usize, usize, Clip),
     Roll(Bus, u64, u64),
     Timeline(Bus),
+    Cut(Bus, Cut),
+    Routes(Bus),
     Available(usize, u64),
     Cancel(Bus, usize, u64),
     Stop,
@@ -90,13 +93,21 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
                 .transpose()?
                 .unwrap_or(0),
         ),
-        Some(op @ ("roll" | "timeline" | "cancel" | "replace")) => {
+        Some(op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes")) => {
             let bus = match parts.next() {
                 Some("programme") => Bus::Programme,
                 Some("preview") => Bus::Preview,
                 _ => return Err("unknown output"),
             };
             match op {
+                "cut" => Command::Cut(
+                    bus,
+                    Cut {
+                        camera: camera(parts.next())?,
+                        at: tick(parts.next())?,
+                    },
+                ),
+                "routes" => Command::Routes(bus),
                 "replace" => Command::Replace(
                     bus,
                     camera(parts.next())?,
@@ -123,6 +134,49 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         return Err("trailing data");
     }
     Ok(cmd)
+}
+
+#[derive(Serialize, Default, Copy, Clone)]
+struct Route {
+    source: &'static str,
+    at: u64,
+}
+#[derive(Serialize)]
+struct Routes<'a> {
+    selected: &'static str,
+    delay: usize,
+    next: u64,
+    pending: &'a [Route],
+}
+
+fn routes<'a>(
+    switcher: &Switcher,
+    bus: Bus,
+    next: u64,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    if switcher.delay() == 0 {
+        return Err("requires delayed mode");
+    }
+    let sources = [SOURCE, SOURCE_B];
+    let mut pending = [Route::default(); MAX_CLIPS];
+    let mut count = 0;
+    for cut in switcher.cuts(bus) {
+        pending[count] = Route {
+            source: sources[cut.camera],
+            at: cut.at,
+        };
+        count += 1;
+    }
+    json(
+        response,
+        &Routes {
+            selected: sources[switcher.selected(bus)],
+            delay: switcher.delay(),
+            next,
+            pending: &pending[..count],
+        },
+    )
 }
 
 const PAGE: usize = 128;
@@ -223,6 +277,7 @@ pub fn listen(session: &Path) -> Result<UnixDatagram> {
 pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
+    switcher: &mut Switcher,
     status: &Status,
     mut edited: impl FnMut(Bus, usize, Clip, &'static str),
     mut rolled: impl FnMut(Bus, u64, u64),
@@ -242,6 +297,11 @@ pub fn service(
         let mut response = [0; RESPONSE];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Cut(bus, cut) => {
+                switcher.cut(bus, cut, status.next)?;
+                Ok("accepted")
+            }
+            Command::Routes(bus) => routes(switcher, bus, status.next, &mut response),
             Command::Available(camera, start) => {
                 available(schedules, camera, start, status, &mut response)
             }
@@ -310,7 +370,12 @@ fn apply_edit(
                 },
             );
         }
-        Command::Status | Command::Stop | Command::Timeline(_) | Command::Available(_, _) => {
+        Command::Status
+        | Command::Stop
+        | Command::Timeline(_)
+        | Command::Available(_, _)
+        | Command::Routes(_)
+        | Command::Cut(_, _) => {
             unreachable!("not an edit")
         }
     }

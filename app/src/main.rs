@@ -12,7 +12,9 @@ use std::{
 };
 
 const USAGE: &str = "usage:
-  replay run /dev/shm/SESSION RECORDING_ROOT [--dual]
+  replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]]
+  replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
+  replay routes /dev/shm/SESSION programme|preview
   replay status|stop /dev/shm/SESSION
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half]
@@ -102,8 +104,13 @@ fn main() -> Result<()> {
     };
     let session = Path::new(path);
     match (op.as_str(), rest) {
-        ("run", [root]) => driver::run(session, Path::new(root), false),
-        ("run", [root, flag]) if flag == "--dual" => driver::run(session, Path::new(root), true),
+        ("run", [root]) => driver::run(session, Path::new(root), false, 0),
+        ("run", [root, flag]) if flag == "--dual" => driver::run(session, Path::new(root), true, 0),
+        ("run", [root, dual, delay, ticks]) if dual == "--dual" && delay == "--delay" => {
+            let ticks = ticks.parse()?;
+            ensure!(ticks >= 2, "delay must be at least two ticks");
+            driver::run(session, Path::new(root), true, ticks)
+        }
         ("verify", args) => verify(session, args),
         ("status" | "stop", []) => {
             println!("{}", control::send(session, op)?);
@@ -115,13 +122,13 @@ fn main() -> Result<()> {
             println!("{result}");
             Ok(())
         }
-        ("available", [_] | [_, _]) => {
-            let result = control::send(session, &format!("available {}", rest.join(" ")))?;
+        ("available", [_] | [_, _]) | ("routes", [_]) => {
+            let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result.starts_with('{'), "{result}");
             println!("{result}");
             Ok(())
         }
-        ("roll" | "cancel", [_, _, _])
+        ("roll" | "cancel" | "cut", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
         | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])
             if !matches!(rest.len(), 5 | 7) || rest.last().is_some_and(|opt| opt == "--half") =>

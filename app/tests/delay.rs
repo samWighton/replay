@@ -1,0 +1,99 @@
+use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, Switcher};
+use replay_engine::residency::READS;
+
+#[test]
+fn full_cut_queue_accepts_revisions_without_disturbing_other_ticks() {
+    let mut switch = Switcher::new(4);
+    for i in (0..MAX_CLIPS).rev() {
+        switch
+            .cut(
+                Bus::Programme,
+                Cut {
+                    at: i as u64,
+                    camera: 0,
+                },
+                0,
+            )
+            .unwrap();
+    }
+    assert!(
+        switch
+            .cut(Bus::Programme, Cut { at: 100, camera: 1 }, 0)
+            .is_err()
+    );
+    switch
+        .cut(Bus::Programme, Cut { at: 3, camera: 1 }, 0)
+        .unwrap();
+    assert!(
+        switch
+            .cut(Bus::Preview, Cut { at: 4, camera: 0 }, 5)
+            .is_err()
+    );
+    let mut pair = [
+        Schedule::delayed(8, 4).unwrap(),
+        Schedule::delayed(8, 4).unwrap(),
+    ];
+    for tick in 0..MAX_CLIPS {
+        let (camera, _) = switch.select(&pair, Bus::Programme);
+        assert_eq!(camera, usize::from(tick == 3));
+        for s in &mut pair {
+            s.advance()
+        }
+    }
+    assert_eq!(switch.cuts(Bus::Programme).count(), 0);
+}
+
+#[test]
+fn delayed_playout_survives_wrap_read_failure_and_missing_capture() {
+    for delay in [2, 5, 12] {
+        let mut pair =
+            std::array::from_fn::<_, 2, _>(|_| Schedule::delayed(delay + 4, delay).unwrap());
+        let mut switch = Switcher::new(delay);
+        for tick in 0..200u64 {
+            let camera = usize::from(tick % 2 != 0);
+            switch
+                .cut(Bus::Programme, Cut { at: tick, camera }, tick)
+                .unwrap();
+            for s in &mut pair {
+                for _ in 0..READS {
+                    let Some(r) = s.storage.prefetch() else { break };
+                    s.storage.complete(r.buffer, r.source != 48);
+                }
+            }
+            let (selected, out) = switch.select(&pair, Bus::Programme);
+            assert_eq!(selected, camera);
+            match tick.checked_sub(delay as u64) {
+                None => assert_eq!(out, Output::Black),
+                Some(source @ (22 | 48)) => assert_eq!(out, Output::Miss { source }),
+                Some(expected) => {
+                    assert!(matches!(out,Output::Frame{source,..} if source==expected))
+                }
+            }
+            for s in &mut pair {
+                s.advance();
+                let r = s.storage.capture(tick).unwrap();
+                s.storage.complete(r.buffer, tick != 22);
+            }
+        }
+    }
+}
+
+#[test]
+fn reserve_full_delay_even_before_warmup() {
+    assert!(Schedule::delayed(8, 5).is_err());
+    assert!(Schedule::delayed(8, 1).is_err());
+    let mut s = Schedule::delayed(8, 4).unwrap();
+    s.advance();
+    let write = s.storage.capture(0).unwrap();
+    s.storage.complete(write.buffer, true);
+    assert!(
+        s.book(Clip {
+            start: 0,
+            end: 1,
+            at: 10,
+            speed: Speed::Normal
+        })
+        .is_err()
+    );
+    assert!(s.timeline(Bus::Programme).next().is_none());
+}

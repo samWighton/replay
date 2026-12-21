@@ -4,7 +4,7 @@ use crate::{
     telemetry::{Event, Log},
 };
 use anyhow::{Context, Result, ensure};
-use replay_app::schedule::{Bus, Output, Schedule};
+use replay_app::schedule::{Bus, Output, Schedule, Switcher};
 use replay_engine::{
     residency::{MAX_FRAMES, READS, Request, SLOTS, WRITES},
     ring::Ring,
@@ -115,6 +115,7 @@ impl Partition {
 }
 
 struct Driver {
+    switcher: Switcher,
     schedules: Vec<Schedule>,
     frames: usize,
     ring: Ring,
@@ -140,11 +141,15 @@ fn setting(name: &str, default: u64) -> Result<u64> {
     }
 }
 
-fn storage(root: &Path, count: usize) -> Result<(Store, Ring, usize)> {
+fn storage(root: &Path, count: usize, delay: usize) -> Result<(Store, Ring, usize)> {
     let frames = usize::try_from(setting("REPLAY_FRAMES", 100)?)?;
     ensure!(
         (count * (WRITES + 1)..=MAX_FRAMES).contains(&frames) && frames.is_multiple_of(count),
         "REPLAY_FRAMES must divide evenly with at least five frames per input"
+    );
+    ensure!(
+        delay == 0 || (count == 2 && (2..=frames / count - WRITES).contains(&delay)),
+        "delay requires two cameras, at least two ticks and four spare slots per camera"
     );
     let store = Store::open(
         root,
@@ -157,10 +162,10 @@ fn storage(root: &Path, count: usize) -> Result<(Store, Ring, usize)> {
     Ok((store, ring, frames / count))
 }
 
-pub fn run(session: &Path, root: &Path, dual: bool) -> Result<()> {
+pub fn run(session: &Path, root: &Path, dual: bool, delay: usize) -> Result<()> {
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let count = if dual { 2 } else { 1 };
-    let (store, ring, frames) = storage(root, count)?;
+    let (store, ring, frames) = storage(root, count, delay)?;
     let _session = Session::create(session)?;
     let domain = session.join("domain");
     let mut inputs = Vec::with_capacity(count);
@@ -176,7 +181,9 @@ pub fn run(session: &Path, root: &Path, dual: bool) -> Result<()> {
             reader: Reader::new(&domain, input)?,
         });
         outputs.push(Writer::new(&domain, output)?);
-        schedules.push(if dual {
+        schedules.push(if delay > 0 {
+            Schedule::delayed(frames, delay).map_err(anyhow::Error::msg)?
+        } else if dual {
             Schedule::dual(frames)
         } else {
             Schedule::new(frames)
@@ -186,6 +193,7 @@ pub fn run(session: &Path, root: &Path, dual: bool) -> Result<()> {
     fixture::black(&mut black);
     let fault = setting("REPLAY_WITHHOLD", u64::MAX)?;
     let mut d = Driver {
+        switcher: Switcher::new(delay),
         schedules,
         frames,
         ring,
@@ -254,6 +262,7 @@ fn event(
 impl Driver {
     fn status(&self) -> Status {
         Status {
+            delay: self.switcher.delay(),
             cameras: self.schedules.len(),
             epoch: self.epoch,
             next: self.schedules[0].next(),
@@ -279,6 +288,7 @@ impl Driver {
             if control::service(
                 &self.control,
                 &mut self.schedules,
+                &mut self.switcher,
                 &status,
                 |bus, camera, c, kind| {
                     self.log.record(Event {
@@ -387,14 +397,22 @@ impl Driver {
     }
     fn publish(&mut self, target: u64) -> Result<()> {
         for (bus, writer) in Bus::ALL.into_iter().zip(&mut self.outputs) {
-            let mut selected = self
-                .schedules
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (i, s.on(bus)))
-                .filter(|(_, out)| *out != Output::Black);
-            let (camera, out) = selected.next().unwrap_or((0, Output::Black));
-            assert!(selected.next().is_none(), "overlapping output decisions");
+            let previous = self.switcher.selected(bus);
+            let (camera, out) = self.switcher.select(&self.schedules, bus);
+            let routed = self.switcher.selected(bus);
+            if previous != routed {
+                let s = &self.schedules[routed];
+                let mut change = event(
+                    s,
+                    routed,
+                    "cut",
+                    s.next().saturating_sub(self.switcher.delay() as u64),
+                    s.next(),
+                    0,
+                );
+                change.bus = Some(bus_name(bus));
+                self.log.record(change);
+            }
             let partition = Partition {
                 camera,
                 frames: self.frames,

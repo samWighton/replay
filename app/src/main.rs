@@ -19,6 +19,7 @@ const USAGE: &str = "usage:
   replay events /dev/shm/SESSION [--summary]
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
+  replay return-cut /dev/shm/SESSION programme|preview ALTERNATE_SOURCE_UUID EXPECTED_RETURN
   replay uncut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay move-cut /dev/shm/SESSION programme|preview SOURCE_UUID OLD_AT NEW_AT
   replay take /dev/shm/SESSION [AT]
@@ -231,7 +232,8 @@ fn main() -> Result<()> {
         )
         | ("untake", [_, _, _])
         | (
-            "roll" | "cancel" | "cut" | "uncut" | "promote" | "promote-range" | "unmark",
+            "roll" | "cancel" | "cut" | "return-cut" | "uncut" | "promote" | "promote-range"
+            | "unmark",
             [_, _, _],
         )
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])

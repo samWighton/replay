@@ -480,6 +480,15 @@ even if both buses are routed to the same Source. If `feed` has a known
 gap, compare `alternate.delivery` before scheduling a cut at `at`. A
 `recorded` picture still needs a read; only `ready` is in memory for
 delivery. Inspection never switches cameras automatically.
+
+To switch at the current replay's return, use `replay return-cut SESSION
+BUS ALTERNATE_SOURCE_UUID EXPECTED_RETURN` with `return_point.alternate.source`
+and `return_point.at`. For example, `replay return-cut SESSION preview "$a" 140`
+queues A only if the current preview block still ends at 140, B is selected
+for the return and no cut already occupies 140. The alternate Grain must
+be `recorded`, `reading` or `ready`. This checks availability at command
+time, not eventual read success. The resulting cut is fixed at that tick;
+use `move-cut` or `uncut` if you subsequently change the replay duration.
 For example, shots `[100,120)` and `[120,140)` inspected at 115 have
 25 ticks remaining even though the current shot ends in five. A gap ends
 the block. If the final insert reaches the clock limit, the exclusive

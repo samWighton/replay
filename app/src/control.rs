@@ -149,6 +149,7 @@ enum Command {
     Roll(Bus, u64, u64),
     Timeline(Bus),
     Cut(Bus, Cut),
+    ReturnCut(Bus, Cut),
     Revise(Bus, Cut, Option<u64>),
     ReviseTake([usize; 2], u64, Option<u64>),
     Take(u64),
@@ -301,7 +302,7 @@ impl Command {
                 .checked_sub(*start)
                 .and_then(|span| span.checked_sub(1))
                 .and_then(|offset| at.checked_add(offset)),
-            Self::Cut(_, cut) => Some(cut.at),
+            Self::Cut(_, cut) | Self::ReturnCut(_, cut) => Some(cut.at),
             Self::Revise(_, _, Some(at)) | Self::ReviseTake(_, _, Some(at)) | Self::Take(at) => {
                 Some(*at)
             }
@@ -580,6 +581,7 @@ fn bus_command(
             Command::Revise(bus, old, new)
         }
         "cut" => Command::Cut(bus, cut(parts)?),
+        "return-cut" => Command::ReturnCut(bus, cut(parts)?),
         "replace" => Command::Replace(
             bus,
             camera(parts.next())?,
@@ -1213,8 +1215,14 @@ fn clear<'a>(
     json(response, &Cleared { at, removed })
 }
 
-fn route(cmd: Command, switcher: &mut Switcher, next: u64) -> Result<&'static str, &'static str> {
+fn route(
+    cmd: Command,
+    switcher: &mut Switcher,
+    schedules: &[Schedule],
+) -> Result<&'static str, &'static str> {
+    let next = schedules[0].next();
     match cmd {
+        Command::ReturnCut(bus, cut) => switcher.return_cut(schedules, bus, cut)?,
         Command::Revise(bus, old, new) => switcher.revise(bus, old, new, next)?,
         Command::ReviseTake(cameras, old, new) => switcher.revise_take(cameras, old, new, next)?,
         Command::Take(at) => switcher.take_at(at, next)?,
@@ -1264,7 +1272,8 @@ pub fn service(
                 Command::Revise(..)
                 | Command::ReviseTake(..)
                 | Command::Take(_)
-                | Command::Cut(..) => route(cmd, switcher, status.next),
+                | Command::ReturnCut(..)
+                | Command::Cut(..) => route(cmd, switcher, schedules),
                 Command::Timing(bus, camera, at, cut, edit) => {
                     let cut = cut.resolve(schedules, bus, camera, at)?;
                     let changes = edit.apply(schedules, bus, camera, at, cut, status.epoch)?;
@@ -1425,6 +1434,7 @@ fn apply_edit(
         | Command::Available(_, _)
         | Command::Common(_)
         | Command::Routes(_)
+        | Command::ReturnCut(..)
         | Command::Cut(_, _) => {
             unreachable!("not an edit")
         }
@@ -1514,6 +1524,7 @@ mod tests {
             format!("promote 10 12 {last}"),
             format!("promote-range 10 12 {last}"),
             format!("cut programme {SOURCE} {invalid}"),
+            format!("return-cut programme {SOURCE} {invalid}"),
             format!("take {invalid}"),
             format!("move-cut preview {SOURCE_B} 2 {}", u64::MAX),
             format!("move-take {SOURCE} {SOURCE_B} 2 {invalid}"),
@@ -1527,6 +1538,7 @@ mod tests {
         for request in [
             format!("play {SOURCE} 0 1 {last}"),
             format!("cut preview {SOURCE_B} {last}"),
+            format!("return-cut preview {SOURCE_B} {last}"),
             format!("promote 0 2 {}", last - 1),
         ] {
             assert!(parse(request.as_bytes()).is_ok(), "{request}");
@@ -2146,6 +2158,56 @@ mod tests {
     }
 
     #[test]
+    fn guarded_return_requires_current_block_and_available_alternate() {
+        let (mut pair, _) = lagged_preview_with_gaps();
+        let mut switcher = Switcher::new(6);
+        let bus = Bus::Preview;
+        let cut = Cut { camera: 0, at: 14 };
+        let request = format!("return-cut preview {SOURCE} 14");
+        let apply = |s: &mut Switcher, pair: &[Schedule]| {
+            route(
+                parse_request(request.as_bytes(), 100, pair[0].next()).unwrap(),
+                s,
+                pair,
+            )
+        };
+        assert_eq!(
+            apply(&mut switcher, &pair),
+            Err("alternate return grain not available")
+        );
+        for n in 7..=8 {
+            for s in &mut pair {
+                s.advance();
+            }
+            let w = pair[0].storage.capture(n).unwrap();
+            assert!(apply(&mut switcher, &pair).is_err());
+            pair[0].storage.complete(w.buffer, true);
+        }
+        assert!(switcher.return_cut(&pair, Bus::Programme, cut).is_err());
+        assert!(
+            switcher
+                .return_cut(&pair, bus, Cut { at: 13, ..cut })
+                .is_err()
+        );
+        assert!(
+            switcher
+                .return_cut(&pair, bus, Cut { camera: 1, ..cut })
+                .is_err()
+        );
+        assert!(switcher.cuts(bus).next().is_none());
+        switcher.cut(bus, Cut { camera: 1, at: 18 }, 12).unwrap();
+        assert_eq!(apply(&mut switcher, &pair), Ok("accepted"));
+        assert_eq!(
+            apply(&mut switcher, &pair),
+            Err("another cut occupies that tick")
+        );
+        assert!(switcher.decision(&pair, bus, 13).unwrap().insert.is_some());
+        assert_eq!(switcher.underlying(bus, 14).unwrap().camera, 0);
+        assert_eq!(switcher.underlying(bus, 18).unwrap().camera, 1);
+        assert!(switcher.cuts(Bus::Programme).next().is_none());
+    }
+
+    #[test]
     fn return_point_follows_adjacent_inserts_and_includes_cut_at_first_gap() {
         let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap());
         for s in &mut pair {
@@ -2462,6 +2524,7 @@ mod tests {
             "available B 1",
             "common 12",
             "cut programme B 1",
+            "return-cut programme B 1",
             "uncut preview A 4",
             "move-cut programme A 4 6",
             "untake B A 4",

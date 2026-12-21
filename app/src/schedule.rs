@@ -1324,6 +1324,43 @@ impl Switcher {
         Ok(())
     }
 
+    /// Change only the current replay's return, without replacing a queued cut.
+    pub fn return_cut(
+        &mut self,
+        schedules: &[Schedule],
+        bus: Bus,
+        cut: Cut,
+    ) -> Result<(), &'static str> {
+        use replay_engine::residency::Delivery;
+        if self.delay == 0 || schedules.len() != 2 {
+            return Err("requires delayed mode");
+        }
+        let next = schedules[0].next();
+        let current = self
+            .decision(schedules, bus, next)
+            .and_then(|d| d.insert)
+            .ok_or("no current replay")?;
+        if Schedule::block_finish(schedules, bus, current) != cut.at {
+            return Err("replay return changed");
+        }
+        if self.cuts(bus).any(|c| c.at == cut.at) {
+            return Err("another cut occupies that tick");
+        }
+        let feed = self
+            .underlying(bus, cut.at)
+            .ok_or("no delayed feed at return")?;
+        if cut.camera != 1 - feed.camera {
+            return Err("expected alternate return camera");
+        }
+        if !matches!(
+            schedules[cut.camera].storage.delivery(feed.source),
+            Delivery::Recorded | Delivery::Reading | Delivery::Ready
+        ) {
+            return Err("alternate return grain not available");
+        }
+        self.cut(bus, cut, next)
+    }
+
     /// Remove a specific pending selection, or retime it without overwriting
     /// a neighbouring decision. The source is part of the precondition.
     pub fn revise(

@@ -28,6 +28,11 @@ impl InputHealth {
     pub fn gaps(&self) -> u64 {
         self.input_gaps + self.write_buffer_gaps + self.disk_gaps
     }
+    pub fn check(&self, expected: u64, writing: usize) {
+        assert_eq!(self.attempted, expected);
+        assert_eq!(self.queued + self.gaps(), expected);
+        assert_eq!(self.recorded + writing as u64, self.queued);
+    }
 
     pub fn gap(&mut self, source: u64, cause: Gap) -> &'static str {
         assert_eq!(source, self.attempted);
@@ -208,6 +213,9 @@ impl Metrics {
             self.inflight, active,
             "driver and scheduler disagree about outstanding I/O"
         );
+    }
+    pub fn tracking(&self, slot: usize) -> bool {
+        self.started[slot].is_some()
     }
     pub fn summary(&self) -> Summary {
         Summary {

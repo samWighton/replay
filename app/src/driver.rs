@@ -413,7 +413,6 @@ impl Driver {
     fn service_control(&mut self, status: &Status) -> Result<bool> {
         let tick = status.next;
         let inflight = self.schedules.iter().map(|s| s.storage.inflight()).sum();
-        self.metrics.check(inflight);
         control::service(
             &self.control,
             &mut self.schedules,
@@ -455,6 +454,7 @@ impl Driver {
             ..Event::default()
         });
         while !STOP.load(Ordering::Relaxed) {
+            self.check_ownership();
             self.poll()?;
             let status = self.status();
             let tick = status.next;
@@ -480,10 +480,42 @@ impl Driver {
             self.capture(tick, target)?;
             self.metrics.capture.elapsed(start);
         }
+        self.check_ownership();
         for schedule in &self.schedules {
             schedule.storage.assert_consistent();
         }
         Ok(())
+    }
+    // Check before draining CQEs so even immediately completed operations
+    // are checked. No disk index scan: at most 24 fixed buffers per turn.
+    fn check_ownership(&self) {
+        let mut active = 0;
+        for (camera, schedule) in self.schedules.iter().enumerate() {
+            let mut writing = 0;
+            for local in 0..SLOTS {
+                let global = camera * SLOTS + local;
+                let expected = schedule.storage.outstanding(local).map(|r| {
+                    assert_eq!(r.buffer, local);
+                    assert!(r.disk < self.frames);
+                    let write = local < WRITES;
+                    assert_eq!(write, r.window.is_none());
+                    writing += usize::from(write);
+                    active += 1;
+                    ((camera * self.frames + r.disk) as u64 * BYTES as u64, write)
+                });
+                assert_eq!(
+                    self.ring.transfer(global),
+                    expected,
+                    "transfer mismatch at {global}"
+                );
+                assert_eq!(self.metrics.tracking(global), expected.is_some());
+            }
+            self.inputs[camera].health.check(
+                schedule.next().saturating_sub(schedule.capture_lag()),
+                writing,
+            );
+        }
+        self.metrics.check(active);
     }
     fn poll(&mut self) -> Result<()> {
         let mut fatal = None;

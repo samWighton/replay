@@ -216,6 +216,13 @@ impl Residency {
             .filter(|b| matches!(b, Buffer::Busy(_) | Buffer::Retired(_)))
             .count()
     }
+    /// A retired read still owns its slot until the terminal completion.
+    pub fn outstanding(&self, buffer: usize) -> Option<Request> {
+        match self.buffers[buffer] {
+            Buffer::Busy(r) | Buffer::Retired(r) => Some(r),
+            Buffer::Free | Buffer::Ready(_) | Buffer::Failed(_) => None,
+        }
+    }
     fn resident_ticks(&self) -> impl Iterator<Item = u64> + '_ {
         self.disk.iter().filter_map(|cell| match *cell {
             Cell::Recorded(n) | Cell::Reading(n) => Some(n),

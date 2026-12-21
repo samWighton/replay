@@ -126,6 +126,12 @@ impl Ring {
         unsafe { slice::from_raw_parts_mut(self.idle_ptr(slot), self.bytes) }
     }
 
+    /// Original file offset and direction, including while a short transfer
+    /// is being continued. Ownership ends at terminal CQE processing.
+    pub fn transfer(&self, slot: usize) -> Option<(u64, bool)> {
+        self.active[slot].transfer.map(|op| (op.offset, op.write))
+    }
+
     pub fn start(&mut self, slot: usize, offset: u64, write: bool) -> io::Result<()> {
         if slot >= self.active.len() || offset > i64::MAX as u64 - self.bytes as u64 {
             return Err(ErrorKind::InvalidInput.into());
@@ -379,6 +385,7 @@ mod tests {
         for slot in 0..2 {
             ring.buffer_mut(slot).fill(u8::try_from(slot)? + 1);
             ring.start(slot, slot as u64 * 4096, true)?;
+            assert_eq!(ring.transfer(slot), Some((slot as u64 * 4096, true)));
         }
         assert_eq!(
             ring.start(0, 0, false).unwrap_err().kind(),
@@ -391,8 +398,10 @@ mod tests {
             for (expected, (slot, result)) in results.into_iter().enumerate() {
                 result?;
                 assert_eq!(slot, expected);
+                assert_eq!(ring.transfer(slot), None);
                 if write {
                     ring.start(slot, (1 - slot) as u64 * 4096, false)?;
+                    assert_eq!(ring.transfer(slot), Some(((1 - slot) as u64 * 4096, false)));
                 } else {
                     assert_eq!(ring.buffer(slot), &[2 - u8::try_from(slot)?; 4096]);
                 }

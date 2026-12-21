@@ -37,7 +37,10 @@ fn trimmed_tail_keeps_kernel_ownership_and_shared_preview_delivery() {
     assert_eq!(s.storage.occupancy().retired, 1);
     s.storage.assert_consistent();
     for read in reads.into_iter().rev() {
+        let owner = s.storage.outstanding(read.buffer).unwrap();
+        assert_eq!((owner.source, owner.disk), (read.source, read.disk));
         s.storage.complete(read.buffer, true);
+        assert_eq!(s.storage.outstanding(read.buffer), None);
         s.storage.assert_consistent();
     }
     assert_eq!(s.storage.ready(3), None);

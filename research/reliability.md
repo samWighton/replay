@@ -7,6 +7,14 @@ would expose it? What must a release binary do if it happens anyway?
 
 ## Local regression checks
 
+Before draining completions and at clean shutdown the release driver
+checks every registered slot (12 or 24). A queued or retired request must
+agree with the ring's original byte offset and direction, and have a live
+timing record. A short transfer keeps its original offset for this check.
+Each input's queued count must equal successful completions plus outstanding
+writes, and queued writes plus gaps must account for every elapsed source
+tick after capture lag. These checks do not scan recording history.
+
 ### Local acceptance sample, 21 December 2026
 
 The [short local regression run](../docs/running.md#short-local-regression-run)

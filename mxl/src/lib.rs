@@ -1,0 +1,205 @@
+//! Shared-memory MXL endpoints for 1920x1080 progressive v210 at 50 fps.
+
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
+use std::{
+    ffi::{CString, c_char, c_void},
+    path::Path,
+    ptr::null_mut,
+    time::{Duration, Instant},
+};
+
+pub const BYTES: usize = 5_529_600;
+
+#[repr(C)]
+struct Endpoint {
+    instance: *mut c_void,
+    writer: *mut c_void,
+    reader: *mut c_void,
+}
+
+unsafe extern "C" {
+    fn replay_now() -> u64;
+    fn replay_open(
+        ep: &mut Endpoint,
+        path: *const c_char,
+        flow: *const c_char,
+        publish: bool,
+    ) -> i32;
+    fn replay_close(ep: &mut Endpoint);
+    fn replay_publish(ep: &mut Endpoint, index: u64, bytes: *const u8, len: usize) -> i32;
+    fn replay_read(
+        ep: &mut Endpoint,
+        index: u64,
+        bytes: *mut u8,
+        len: usize,
+        timeout_ns: u64,
+    ) -> i32;
+}
+
+/// Current TAI grain index at 50 fps.
+pub fn now() -> u64 {
+    unsafe { replay_now() }
+}
+
+fn check(rc: i32) -> Result<()> {
+    match rc {
+        0 => Ok(()),
+        -1 => anyhow::bail!("cannot create MXL instance"),
+        -2 => anyhow::bail!("incompatible MXL flow configuration"),
+        -3 => anyhow::bail!("invalid, incomplete or overwritten grain"),
+        -4 => anyhow::bail!("timed out waiting for the first grain"),
+        -5 => anyhow::bail!("timed out waiting for grain"),
+        _ => anyhow::bail!("MXL status {rc}"),
+    }
+}
+
+impl Endpoint {
+    fn open(domain: &Path, flow: &str, publish: bool) -> Result<Self> {
+        let path = CString::new(domain.as_os_str().as_encoded_bytes())?;
+        let arg = if publish {
+            // The SDK uses domain-wide history. Its 200 ms default gives ten slots.
+            let options = domain.join("options.json");
+            if options.try_exists()? {
+                let config: serde_json::Value = serde_json::from_slice(&std::fs::read(options)?)?;
+                if let Some(ns) = config.get("urn:x-mxl:option:history_duration/v1.0") {
+                    ensure!(
+                        ns.as_f64()
+                            .is_some_and(|n| (40_000_000.0..360_000_000.0).contains(&n)),
+                        "MXL history must provide 2 to 17 frames"
+                    );
+                }
+            }
+            CString::new(
+                json!({
+                    "id": flow, "label": flow, "description": "Replay video", "parents": [],
+                    "tags": {"urn:x-nmos:tag:grouphint/v1.0": [format!("{flow}:Video")]},
+                    "format": "urn:x-nmos:format:video", "media_type": "video/v210",
+                    "grain_rate": {"numerator": 50, "denominator": 1}, "colorspace": "BT709",
+                    "frame_width": 1920, "frame_height": 1080, "interlace_mode": "progressive",
+                    "components": [
+                        {"name":"Y","width":1920,"height":1080,"bit_depth":10},
+                        {"name":"Cb","width":960,"height":1080,"bit_depth":10},
+                        {"name":"Cr","width":960,"height":1080,"bit_depth":10}
+                    ]
+                })
+                .to_string(),
+            )?
+        } else {
+            CString::new(flow)?
+        };
+        let mut ep = Self {
+            instance: null_mut(),
+            writer: null_mut(),
+            reader: null_mut(),
+        };
+        // The SDK consumes both strings during open. Drop also handles partial opens.
+        check(unsafe { replay_open(&mut ep, path.as_ptr(), arg.as_ptr(), publish) })
+            .with_context(|| format!("open MXL flow {flow} in {}", domain.display()))?;
+        Ok(ep)
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        unsafe { replay_close(self) };
+    }
+}
+
+pub struct Writer(Endpoint);
+pub struct Reader(Endpoint);
+
+impl Writer {
+    /// Create or open a video flow by UUID.
+    pub fn new(domain: &Path, flow: &str) -> Result<Self> {
+        Endpoint::open(domain, flow, true).map(Self)
+    }
+
+    /// Publish one complete frame. Indices must increase.
+    pub fn publish(&mut self, index: u64, frame: &[u8]) -> Result<()> {
+        ensure!(index != u64::MAX, "undefined MXL index");
+        ensure!(frame.len() == BYTES, "expected {BYTES} bytes");
+        // The bridge copies the frame before returning and retains no slice pointer.
+        check(unsafe { replay_publish(&mut self.0, index, frame.as_ptr(), frame.len()) })
+            .with_context(|| format!("publish MXL grain {index}"))
+    }
+}
+
+impl Reader {
+    /// Open an existing video flow by UUID.
+    pub fn new(domain: &Path, flow: &str) -> Result<Self> {
+        Endpoint::open(domain, flow, false).map(Self)
+    }
+
+    /// Wait up to `timeout_ms` for the exact grain. Discard the buffer on error.
+    pub fn read(&mut self, index: u64, frame: &mut [u8], timeout_ms: u32) -> Result<()> {
+        ensure!(index != u64::MAX, "undefined MXL index");
+        ensure!(frame.len() == BYTES, "expected {BYTES} bytes");
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // The bridge checks the payload length before copying into this slice.
+            let rc = unsafe {
+                replay_read(
+                    &mut self.0,
+                    index,
+                    frame.as_mut_ptr(),
+                    frame.len(),
+                    remaining.as_nanos() as u64,
+                )
+            };
+            if rc != -4 || Instant::now() >= deadline {
+                return check(rc).with_context(|| format!("read MXL grain {index}"));
+            }
+            std::thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(1)),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FLOW: &str = "bcb14d25-01ed-4522-bb9a-e3b3f4367501";
+
+    #[test]
+    fn exact_reads_reject_gaps_and_recycled_slots() -> Result<()> {
+        let domain = tempfile::tempdir()?;
+        let path = domain.path();
+        assert!(Reader::new(path, FLOW).is_err());
+        let mut writer = Writer::new(path, FLOW)?;
+        let mut reader = Reader::new(path, FLOW)?;
+        let index = now();
+        let mut output = vec![0; BYTES];
+        let mut input = vec![123; BYTES];
+        assert!(reader.read(index, &mut output, 0).is_err());
+        assert!(writer.publish(index, &input[..BYTES - 1]).is_err());
+        writer.publish(index, &input)?;
+        assert!(writer.publish(index, &input).is_err());
+        reader.read(index, &mut output, 0)?;
+        assert_eq!(output, input);
+        let start = Instant::now();
+        assert!(reader.read(index + 1, &mut output, 5).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        input.fill(42);
+        writer.publish(index + 2, &input)?;
+        assert!(reader.read(index + 1, &mut output, 0).is_err());
+        writer.publish(index + 10, &input)?;
+        assert!(reader.read(index, &mut output, 0).is_err());
+        reader.read(index + 10, &mut output, 0)?;
+        assert_eq!(output, input);
+
+        // Simulate a dirty slot: the SDK range check alone accepts this header.
+        use std::os::unix::fs::FileExt;
+        let slot = path.join(format!("{FLOW}.mxl-flow/grains/data.{}", index % 10));
+        let file = std::fs::OpenOptions::new().write(true).open(slot)?;
+        // mxlGrainInfo.index follows the two u32 version and size fields.
+        file.write_all_at(&index.to_ne_bytes(), 8)?;
+        assert!(reader.read(index + 10, &mut output, 0).is_err());
+        Ok(())
+    }
+}

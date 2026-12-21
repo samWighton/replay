@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["engine", "mxl", "app"]
+
+[profile.release]
+overflow-checks = true
+panic = "abort"

@@ -1,0 +1,83 @@
+#include <mxl/flow.h>
+#include <mxl/time.h>
+#include <string.h>
+
+typedef struct {
+    mxlInstance instance;
+    mxlFlowWriter writer;
+    mxlFlowReader reader;
+} Endpoint;
+
+uint64_t replay_now(void) {
+    const mxlRational rate = {50, 1};
+    return mxlGetCurrentIndex(&rate);
+}
+
+int replay_open(Endpoint *ep, const char *domain, const char *flow, bool publish) {
+    ep->instance = mxlCreateInstance(domain, "{}");
+    if (!ep->instance) return -1;
+    mxlFlowConfigInfo config = {0};
+    mxlStatus rc;
+    if (publish) {
+        rc = mxlCreateFlowWriter(ep->instance, flow, NULL, &ep->writer, &config, NULL);
+    } else {
+        rc = mxlCreateFlowReader(ep->instance, flow, NULL, &ep->reader);
+        if (!rc) rc = mxlFlowReaderGetConfigInfo(ep->reader, &config);
+    }
+    if (rc) return rc;
+    if (config.common.format != MXL_DATA_FORMAT_VIDEO ||
+        config.common.payloadLocation != MXL_PAYLOAD_LOCATION_HOST_MEMORY ||
+        config.common.grainRate.numerator != 50 || config.common.grainRate.denominator != 1 ||
+        config.discrete.sliceSizes[0] != 5120 || config.discrete.sliceSizes[1] != 0 ||
+        config.discrete.grainCount < 2 || (publish && config.discrete.grainCount > 17)) return -2;
+    return 0;
+}
+
+void replay_close(Endpoint *ep) {
+    if (ep->writer) mxlReleaseFlowWriter(ep->instance, ep->writer);
+    if (ep->reader) mxlReleaseFlowReader(ep->instance, ep->reader);
+    if (ep->instance) mxlDestroyInstance(ep->instance);
+}
+
+int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t len) {
+    mxlGrainInfo g = {.size = sizeof(g)};
+    uint8_t *payload = NULL;
+    int rc = mxlFlowWriterOpenGrain(ep->writer, index, &g, &payload);
+    if (rc) return rc;
+    if (!payload || g.index != index || g.grainSize != len || g.totalSlices != 1080) {
+        rc = -3;
+    } else {
+        memcpy(payload, bytes, len);
+        g.flags = 0;
+        g.validSlices = g.totalSlices;
+        rc = mxlFlowWriterCommitGrain(ep->writer, &g);
+    }
+    if (rc) mxlFlowWriterCancelGrain(ep->writer);
+    return rc;
+}
+
+static bool complete(const mxlGrainInfo *g, uint64_t index, size_t len) {
+    return g->index == index && !(g->flags & MXL_GRAIN_FLAG_INVALID) &&
+           g->grainSize == len && g->totalSlices == 1080 && g->validSlices == g->totalSlices;
+}
+
+int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64_t timeout_ns) {
+    // An empty ring has head UINT64_MAX, so the SDK treats every request as old.
+    mxlFlowRuntimeInfo runtime;
+    int rc = mxlFlowReaderGetRuntimeInfo(ep->reader, &runtime);
+    if (rc) return rc;
+    if (runtime.headIndex == MXL_UNDEFINED_INDEX) return -4;
+
+    mxlGrainInfo g = {.size = sizeof(g)};
+    uint8_t *payload = NULL;
+    rc = mxlFlowReaderGetGrain(ep->reader, index, timeout_ns, &g, &payload);
+    if (rc == MXL_ERR_OUT_OF_RANGE_TOO_EARLY || rc == MXL_ERR_TIMEOUT) return -5;
+    if (rc == MXL_ERR_OUT_OF_RANGE_TOO_LATE) return -3;
+    if (rc) return rc;
+    if (!payload || !complete(&g, index, len)) return -3;
+    memcpy(bytes, payload, len);
+    // A producer can recycle the slot while the copy is in progress.
+    rc = mxlFlowReaderGetGrainNonBlocking(ep->reader, index, &g, &payload);
+    if (rc) return rc;
+    return complete(&g, index, len) ? 0 : -3;
+}

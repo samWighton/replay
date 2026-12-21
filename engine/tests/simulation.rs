@@ -1,0 +1,298 @@
+use replay_engine::schedule::{Clip, Output, READS, Request, SLOTS, Schedule, WRITES};
+use std::collections::VecDeque;
+
+// The driver knows actual disk contents, outstanding I/O and the result of
+// each completed read. The editorial oracle is a queue of (tick, source)
+// pairs, independent of Clip::source and the scheduler's reservation logic.
+struct Sim {
+    schedule: Schedule,
+    disk: Vec<Option<u64>>,
+    pending: Vec<Request>,
+    held: Vec<(Request, bool)>,
+    programme: VecDeque<(u64, u64)>,
+    tick: u64,
+    evicted: u64,
+}
+
+impl Sim {
+    fn new(size: usize) -> Self {
+        Self {
+            schedule: Schedule::new(size),
+            disk: vec![None; size],
+            pending: vec![],
+            held: vec![],
+            programme: VecDeque::new(),
+            tick: 0,
+            evicted: 0,
+        }
+    }
+
+    fn check(&self) {
+        assert_eq!(self.schedule.next(), self.tick);
+        assert_eq!(self.schedule.inflight(), self.pending.len());
+        assert_eq!(self.schedule.evicted(), self.evicted);
+        assert_eq!(self.schedule.stored(), self.disk.iter().flatten().count());
+        for &source in self.disk.iter().flatten() {
+            assert!(
+                self.schedule.contains(source),
+                "lost {source} at {}",
+                self.tick
+            );
+        }
+    }
+
+    fn submit(&mut self, req: Request) {
+        assert!(
+            !self
+                .pending
+                .iter()
+                .any(|r| r.buffer == req.buffer || r.disk == req.disk)
+        );
+        assert!(!self.held.iter().any(|(r, _)| r.buffer == req.buffer));
+        self.pending.push(req);
+    }
+
+    fn capture(&mut self, source: u64) -> Option<Request> {
+        let victim = self
+            .disk
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.pending.iter().any(|r| r.disk == *i))
+            .map(|(_, &content)| content)
+            .filter(|content| !self.programme.iter().any(|&(_, s)| Some(s) == *content))
+            .min(); // Empty (None) precedes even the oldest eligible recording.
+        let writes = self.pending.iter().filter(|r| r.due.is_none()).count();
+        let result = self.schedule.capture(source);
+        assert_eq!(result.is_some(), writes < WRITES && victim.is_some());
+        let req = result?;
+        assert!(req.buffer < WRITES);
+        assert_eq!((req.source, req.due), (source, None));
+        self.submit(req);
+        let old = self.disk[req.disk].take();
+        assert_eq!(Some(old), victim);
+        if let Some(s) = old {
+            self.evicted += 1;
+            assert!(!self.schedule.contains(s));
+        }
+        assert!(!self.schedule.contains(source));
+        Some(req)
+    }
+
+    fn complete(&mut self, index: usize, ok: bool) {
+        let req = self.pending.swap_remove(index);
+        assert_eq!(self.schedule.complete(req.buffer, ok), req);
+        if let Some(due) = req.due {
+            assert_eq!(self.disk[req.disk], Some(req.source));
+            if due >= self.tick {
+                self.held.push((req, ok));
+            }
+        } else {
+            assert_eq!(self.disk[req.disk], None);
+            self.disk[req.disk] = ok.then_some(req.source);
+            assert_eq!(self.schedule.contains(req.source), ok);
+        }
+    }
+
+    fn book(&mut self, start: u64, end: u64, at: u64) -> bool {
+        let length = end.saturating_sub(start);
+        let valid = self.programme.is_empty()
+            && (1..=(self.disk.len() - WRITES) as u64).contains(&length)
+            && at >= self.tick
+            && length <= u64::MAX - at
+            && (start..end).all(|s| self.disk.contains(&Some(s)));
+        let clip = Clip { start, end, at };
+        let result = self.schedule.book(clip);
+        assert_eq!(
+            result.is_ok(),
+            valid,
+            "{clip:?} at {}: {result:?}",
+            self.tick
+        );
+        if valid {
+            self.programme.extend((at..).zip(start..end));
+        }
+        valid
+    }
+
+    fn prefetch(&mut self) {
+        loop {
+            let reads = self.pending.iter().filter(|r| r.due.is_some()).count();
+            let expected = self.programme.iter().copied().find(|&(due, source)| {
+                due - self.tick < READS as u64
+                    && !self.pending.iter().any(|r| r.due == Some(due))
+                    && !self.pending.iter().any(|r| r.source == source)
+                    && !self.held.iter().any(|(r, _)| r.due == Some(due))
+            });
+            let result = self.schedule.prefetch();
+            assert_eq!(
+                result.is_some(),
+                expected.is_some() && reads + self.held.len() < READS
+            );
+            let Some(req) = result else { break };
+            assert!((WRITES..SLOTS).contains(&req.buffer));
+            assert_eq!(Some((req.due.unwrap(), req.source)), expected);
+            assert_eq!(self.disk[req.disk], Some(req.source));
+            self.submit(req);
+        }
+    }
+
+    fn publish(&mut self) {
+        self.check();
+        let expected = match self.programme.front().copied() {
+            Some((due, source)) if due == self.tick => {
+                self.programme.pop_front();
+                match self.held.iter().position(|(r, _)| r.due == Some(due)) {
+                    Some(i) => match self.held.swap_remove(i) {
+                        (r, true) => Output::Frame {
+                            source,
+                            buffer: r.buffer,
+                        },
+                        (_, false) => Output::Miss { source },
+                    },
+                    None => Output::Miss { source },
+                }
+            }
+            _ => Output::Black,
+        };
+        assert_eq!(self.schedule.output(), expected, "tick {}", self.tick);
+        self.schedule.advance();
+        self.tick += 1;
+    }
+}
+
+#[test]
+fn full_pools_and_late_reads_during_continuous_capture() {
+    let size = WRITES + READS;
+    let mut sim = Sim::new(size);
+    for source in 0..size as u64 {
+        sim.capture(source).unwrap();
+        sim.complete(0, true);
+        sim.publish();
+    }
+    let at = sim.tick + READS as u64;
+    assert!(sim.book(0, READS as u64, at));
+    while sim.tick < at {
+        sim.prefetch();
+        sim.capture(sim.tick).unwrap();
+        sim.complete(sim.pending.len() - 1, true);
+        sim.publish();
+    }
+    sim.prefetch();
+    for _ in 0..WRITES {
+        sim.capture(sim.tick).unwrap();
+        sim.publish();
+    }
+    assert_eq!(sim.pending.len(), SLOTS);
+    assert!(sim.capture(sim.tick).is_none());
+    sim.publish();
+    sim.complete(SLOTS - 1, true);
+    sim.capture(sim.tick).unwrap();
+    // One late success, one timely error, then the last frame first.
+    sim.complete(0, true);
+    sim.complete(WRITES + 1, false);
+    sim.complete(READS - 1, true);
+    while !sim.pending.is_empty() {
+        sim.complete(sim.pending.len() - 1, true);
+    }
+    while !sim.programme.is_empty() {
+        sim.publish();
+        sim.capture(sim.tick).unwrap();
+        sim.complete(0, true);
+    }
+    sim.publish();
+    assert!(sim.evicted > size as u64);
+}
+
+struct Seed(u64);
+
+impl Seed {
+    fn pick(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 as usize % n
+    }
+}
+
+#[test]
+fn seeded_live_programmes() {
+    for (seed, size) in [(17, WRITES + 1), (0xcafe, 13), (0x51de, 31)] {
+        eprintln!("seed={seed:#x}, disk={size}");
+        let mut rng = Seed(seed);
+        let mut sim = Sim::new(size);
+        let mut accepted = 0;
+        for source in 0..3000 {
+            sim.capture(source);
+            if rng.pick(3) == 0 {
+                let start = sim.disk[rng.pick(size)].unwrap_or(source);
+                let end = match rng.pick(12) {
+                    0 => start.saturating_sub(1),
+                    1 => start,
+                    2 => start + size as u64,
+                    3..=6 => start + 1,
+                    _ => start + 1 + rng.pick(size - WRITES) as u64,
+                };
+                let at = match rng.pick(16) {
+                    0 => u64::MAX,
+                    1 => source.saturating_sub(1),
+                    _ => source + rng.pick(READS + 4) as u64,
+                };
+                accepted += usize::from(sim.book(start, end, at));
+            }
+            sim.prefetch();
+            for _ in 0..rng.pick(4) {
+                if sim.pending.is_empty() {
+                    break;
+                }
+                sim.complete(rng.pick(sim.pending.len()), rng.pick(9) != 0);
+            }
+            sim.prefetch();
+            sim.publish();
+        }
+        assert!(accepted > 30);
+        while !sim.pending.is_empty() {
+            sim.complete(0, true);
+        }
+        while !sim.programme.is_empty() {
+            sim.publish();
+        }
+        sim.publish();
+        assert!(sim.held.is_empty());
+    }
+}
+
+#[test]
+fn rebook_after_miss_while_previous_read_is_still_pending() {
+    let mut schedule = Schedule::new(WRITES + 1);
+    let write = schedule.capture(0).unwrap();
+    schedule.complete(write.buffer, true);
+    let clip = Clip {
+        start: 0,
+        end: 1,
+        at: 0,
+    };
+    schedule.book(clip).unwrap();
+    let late = schedule.prefetch().unwrap();
+    assert_eq!(schedule.output(), Output::Miss { source: 0 });
+    schedule.advance();
+
+    let next = Clip { at: 1, ..clip };
+    let accepted = schedule.book(next).is_ok();
+    let early = schedule.prefetch();
+    schedule.complete(late.buffer, true);
+    if !accepted {
+        assert!(early.is_none());
+        schedule.book(next).unwrap();
+    }
+    assert_eq!(schedule.output(), Output::Miss { source: 0 });
+    let fresh = early.or_else(|| schedule.prefetch()).unwrap();
+    assert_eq!(fresh.due, Some(1));
+    schedule.complete(fresh.buffer, true);
+    assert_eq!(
+        schedule.output(),
+        Output::Frame {
+            source: 0,
+            buffer: fresh.buffer
+        }
+    );
+}

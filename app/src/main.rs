@@ -21,7 +21,7 @@ const USAGE: &str = "usage:
   replay take /dev/shm/SESSION [AT]
   replay untake /dev/shm/SESSION PROGRAMME_SOURCE PREVIEW_SOURCE AT
   replay move-take /dev/shm/SESSION PROGRAMME_SOURCE PREVIEW_SOURCE OLD_AT NEW_AT
-  replay routes /dev/shm/SESSION programme|preview
+  replay routes /dev/shm/SESSION [programme|preview]
   replay status|metrics|stop /dev/shm/SESSION
   replay inspect /dev/shm/SESSION [AT]
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
@@ -199,7 +199,8 @@ fn main() -> Result<()> {
         | ("marks", [])
         | ("recall", [_, _, _, _, _] | [_, _, _, _, _, _])
         | ("inspect" | "common", [] | [_])
-        | ("routes" | "clear", [_])
+        | ("routes", [] | [_])
+        | ("clear", [_])
         | ("mark", [_, _])
         | ("mark-range", [_, _, _])
         | ("speed" | "pause" | "resume", [_, _, _, _, _])

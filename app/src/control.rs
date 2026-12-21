@@ -124,7 +124,7 @@ enum Command {
     ReviseTake([usize; 2], u64, Option<u64>),
     Take(u64),
     Promote(u64, u64, u64, Promotion),
-    Routes(Bus),
+    Routes(Option<Bus>),
     Available(usize, u64),
     Common(u64),
     Holds(usize),
@@ -412,14 +412,9 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
     let cmd = match verb {
         Some("status") => Command::Status,
         Some("metrics") => Command::Metrics,
+        Some("routes") => Command::Routes(parts.next().map(|b| bus_name(Some(b))).transpose()?),
         Some("inspect") => Command::Inspect(parts.next().map(|n| tick(Some(n))).transpose()?),
-        Some("common") => Command::Common(
-            parts
-                .next()
-                .map(|n| tick(Some(n)))
-                .transpose()?
-                .unwrap_or(0),
-        ),
+        Some("common") => Command::Common(parts.next().map_or(Ok(0), |n| tick(Some(n)))?),
         Some("stop") => Command::Stop,
         Some("take") => Command::Take(parts.next().map_or(Ok(next), |n| tick(Some(n)))?),
         Some(op @ ("untake" | "move-take")) => Command::ReviseTake(
@@ -497,7 +492,6 @@ fn bus_command(
             Command::Revise(bus, old, new)
         }
         "cut" => Command::Cut(bus, cut(parts)?),
-        "routes" => Command::Routes(bus),
         "replace" => Command::Replace(
             bus,
             camera(parts.next())?,
@@ -541,22 +535,15 @@ struct Route {
 #[derive(Serialize)]
 struct Routes<'a> {
     selected: &'static str,
-    delay: usize,
-    next: u64,
     pending: &'a [Route],
 }
 
-fn routes<'a>(
+fn bus_routes<'a>(
     switcher: &Switcher,
     bus: Bus,
-    next: u64,
-    response: &'a mut [u8],
-) -> Result<&'a str, &'static str> {
-    if switcher.delay() == 0 {
-        return Err("requires delayed mode");
-    }
+    pending: &'a mut [Route; MAX_CLIPS],
+) -> Routes<'a> {
     let sources = [SOURCE, SOURCE_B];
-    let mut pending = [Route::default(); MAX_CLIPS];
     let mut count = 0;
     for cut in switcher.cuts(bus) {
         pending[count] = Route {
@@ -565,13 +552,54 @@ fn routes<'a>(
         };
         count += 1;
     }
+    Routes {
+        selected: sources[switcher.selected(bus)],
+        pending: &pending[..count],
+    }
+}
+
+fn routes<'a>(
+    switcher: &Switcher,
+    bus: Option<Bus>,
+    status: &Status,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Selection<'a> {
+        Single(Routes<'a>),
+        Both {
+            programme: Routes<'a>,
+            preview: Routes<'a>,
+        },
+    }
+    #[derive(Serialize)]
+    struct Snapshot<'a> {
+        epoch: u64,
+        next: u64,
+        delay: usize,
+        #[serde(flatten)]
+        selection: Selection<'a>,
+    }
+    if switcher.delay() == 0 {
+        return Err("requires delayed mode");
+    }
+    let mut first = [Route::default(); MAX_CLIPS];
+    let mut second = [Route::default(); MAX_CLIPS];
+    let selection = match bus {
+        Some(bus) => Selection::Single(bus_routes(switcher, bus, &mut first)),
+        None => Selection::Both {
+            programme: bus_routes(switcher, Bus::Programme, &mut first),
+            preview: bus_routes(switcher, Bus::Preview, &mut second),
+        },
+    };
     json(
         response,
-        &Routes {
-            selected: sources[switcher.selected(bus)],
+        &Snapshot {
+            epoch: status.epoch,
+            next: status.next,
             delay: switcher.delay(),
-            next,
-            pending: &pending[..count],
+            selection,
         },
     )
 }
@@ -1038,7 +1066,7 @@ pub fn service(
                     let reply = report_timing(bus, camera, cut, changes, &mut edited);
                     json(&mut response, &reply)
                 }
-                Command::Routes(bus) => routes(switcher, bus, status.next, &mut response),
+                Command::Routes(bus) => routes(switcher, bus, status, &mut response),
                 Command::Common(start) => common(schedules, start, status, &mut response),
                 Command::Available(camera, start) => {
                     available(schedules, camera, start, status, &mut response)
@@ -1837,6 +1865,43 @@ mod tests {
     }
 
     #[test]
+    fn route_snapshot_covers_both_full_queues_and_preserves_single_bus_fields() {
+        let status = Status {
+            epoch: 42,
+            next: 15,
+            ..Default::default()
+        };
+        let mut response = [0; RESPONSE];
+        assert!(routes(&Switcher::new(0), None, &status, &mut response).is_err());
+        let mut switcher = Switcher::new(6);
+        for i in 0..MAX_CLIPS {
+            switcher.take_at(15 + i as u64, status.next).unwrap();
+        }
+        let query = |bus| {
+            let mut bytes = [0; RESPONSE];
+            let reply = routes(&switcher, bus, &status, &mut bytes).unwrap();
+            serde_json::from_str::<serde_json::Value>(reply).unwrap()
+        };
+        let both = query(None);
+        assert_eq!(both["epoch"], 42);
+        assert_eq!(both["next"], 15);
+        assert_eq!(both["delay"], 6);
+        for (bus, name, selected, incoming) in [
+            (Bus::Programme, "programme", SOURCE, SOURCE_B),
+            (Bus::Preview, "preview", SOURCE_B, SOURCE),
+        ] {
+            let single = query(Some(bus));
+            assert_eq!(single["epoch"], both["epoch"]);
+            assert_eq!(single["selected"], selected);
+            assert_eq!(both[name]["selected"], selected);
+            assert_eq!(single["pending"], both[name]["pending"]);
+            assert_eq!(single["pending"].as_array().unwrap().len(), MAX_CLIPS);
+            assert_eq!(single["pending"][0]["source"], incoming);
+            assert_eq!(single["pending"][1]["source"], selected);
+        }
+    }
+
+    #[test]
     fn mutate_every_control_verb_and_reject_appended_commands() {
         for command in [
             "stop",
@@ -1854,6 +1919,7 @@ mod tests {
             "promote 1 20 60",
             "timeline preview",
             "routes programme",
+            "routes",
             "roll programme 12 16",
             "play A 12 40 300",
             "preview B 4 6 12 --half",

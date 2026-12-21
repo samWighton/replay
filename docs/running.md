@@ -644,8 +644,11 @@ n=$("$bin" status "$session" | python3 -c 'import sys,json; print(json.load(sys.
 
 `cut SESSION programme|preview SOURCE_UUID AT` queues a selection. Each
 bus can hold 16 upcoming cuts; sending the same tick replaces the selection.
-`routes` shows the current underlying Source, delay, next tick and pending
-cuts. An inserted replay takes priority for its whole duration, including
+`routes SESSION` returns both `programme` and `preview` in one control
+turn with a shared `epoch`, `delay` and `next`. Each bus gives its current
+underlying `selected` Source and `pending` cuts. `routes SESSION BUS`
+returns `selected` and `pending` at the top level for just that bus.
+An inserted replay takes priority for its whole duration, including
 misses. The underlying selection continues to follow cuts during the replay,
 so the output returns to the current delayed picture when the replay ends.
 `timeline` shows the inserted clips; `routes` shows the underlying feed.

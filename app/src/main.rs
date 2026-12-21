@@ -13,7 +13,7 @@ use std::{
 };
 
 const USAGE: &str = "usage:
-  replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B]]
+  replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay uncut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay move-cut /dev/shm/SESSION programme|preview SOURCE_UUID OLD_AT NEW_AT

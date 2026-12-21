@@ -6,6 +6,7 @@ typedef struct {
     mxlInstance instance;
     mxlFlowWriter writer;
     mxlFlowReader reader;
+    uint64_t history;
 } Endpoint;
 
 uint64_t replay_now(void) {
@@ -30,6 +31,7 @@ int replay_open(Endpoint *ep, const char *domain, const char *flow, bool publish
         config.common.grainRate.numerator != 50 || config.common.grainRate.denominator != 1 ||
         config.discrete.sliceSizes[0] != 5120 || config.discrete.sliceSizes[1] != 0 ||
         config.discrete.grainCount < 2 || (publish && config.discrete.grainCount > 17)) return -2;
+    ep->history = config.discrete.grainCount;
     return 0;
 }
 

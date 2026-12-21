@@ -16,6 +16,7 @@ struct Endpoint {
     instance: *mut c_void,
     writer: *mut c_void,
     reader: *mut c_void,
+    history: u64,
 }
 
 unsafe extern "C" {
@@ -125,6 +126,7 @@ impl Endpoint {
             instance: null_mut(),
             writer: null_mut(),
             reader: null_mut(),
+            history: 0,
         };
         // The SDK consumes both strings during open. Drop also handles partial opens.
         check(unsafe { replay_open(&mut ep, path.as_ptr(), arg.as_ptr(), publish) })
@@ -190,6 +192,9 @@ impl Writer {
 }
 
 impl Reader {
+    pub fn history(&self) -> u64 {
+        self.0.history
+    }
     /// Open an existing video flow by UUID.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
         let ep = Endpoint::open(domain, flow, false)?;
@@ -274,6 +279,7 @@ mod tests {
         assert!(Reader::new(path, FLOW).is_err());
         let mut writer = Writer::new(path, FLOW)?;
         let mut reader = Reader::new(path, FLOW)?;
+        assert_eq!(reader.history(), 10);
         let index = now();
         let mut output = vec![0; BYTES];
         let mut input = vec![123; BYTES];

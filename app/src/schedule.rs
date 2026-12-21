@@ -128,6 +128,7 @@ impl Timeline {
 
 pub struct Schedule {
     next: u64,
+    capture_lag: u64,
     pub storage: Residency,
     clips: [Timeline; 2],
     lookahead: u64,
@@ -140,6 +141,7 @@ impl Schedule {
     pub fn new(frames: usize) -> Self {
         Self {
             next: 0,
+            capture_lag: 0,
             storage: Residency::new(frames),
             clips: [Timeline([None; MAX_CLIPS]); 2],
             lookahead: READS as u64,
@@ -169,6 +171,31 @@ impl Schedule {
 
     pub fn next(&self) -> u64 {
         self.next
+    }
+
+    pub fn with_capture_lag(mut self, lag: u64) -> Self {
+        assert_eq!(self.next, 0);
+        assert!(lag <= MAX_FRAMES as u64);
+        assert!(self.delay == 0 || self.delay as u64 >= lag + 2);
+        self.capture_lag = lag;
+        self
+    }
+    pub fn capture_lag(&self) -> u64 {
+        self.capture_lag
+    }
+
+    fn recent_end(&self) -> Result<u64, &'static str> {
+        let end = self
+            .storage
+            .newest()
+            .ok_or("no complete frames")?
+            .checked_add(1)
+            .ok_or("source overflow")?;
+        let expected = self.next.saturating_sub(self.capture_lag);
+        if end > expected || expected - end > WRITES as u64 {
+            return Err("recording is too far behind");
+        }
+        Ok(end)
     }
 
     pub fn book(&mut self, clip: Clip) -> Result<(), &'static str> {
@@ -201,15 +228,7 @@ impl Schedule {
         speed: Speed,
     ) -> Result<Clip, &'static str> {
         let schedule = schedules.get(camera).ok_or("requires --dual")?;
-        let end = schedule
-            .storage
-            .newest()
-            .ok_or("no complete frames")?
-            .checked_add(1)
-            .ok_or("source overflow")?;
-        if end > schedule.next || schedule.next - end > WRITES as u64 {
-            return Err("recording is too far behind");
-        }
+        let end = schedule.recent_end()?;
         let clip = Clip {
             start: end
                 .checked_sub(frames)
@@ -233,11 +252,8 @@ impl Schedule {
         let mut end = next;
         for s in schedules.iter() {
             assert_eq!(s.next, next);
-            let newest = s.storage.newest().ok_or("no complete frames")?;
-            end = end.min(newest.saturating_add(1));
-        }
-        if next - end > WRITES as u64 {
-            return Err("recording is too far behind");
+            assert_eq!(s.capture_lag, schedules[0].capture_lag);
+            end = end.min(s.recent_end()?);
         }
         let h = Hold {
             start: end

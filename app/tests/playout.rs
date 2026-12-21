@@ -657,12 +657,13 @@ fn external() -> Result<()> {
             .args(["--dual", "--delay", "8", "--input"])
             .arg(source.path())
             .args(EXTERNAL)
+            .args(["--lag", "5"])
             .env("REPLAY_FRAMES", "64")
             .env_remove("REPLAY_WITHHOLD")
             .spawn()?,
     );
     let initial = wait_until(path, 0)?;
-    ensure!(initial["capture_lag"] == 1 && initial["input_flows"] == serde_json::json!(EXTERNAL));
+    ensure!(initial["capture_lag"] == 5 && initial["input_flows"] == serde_json::json!(EXTERNAL));
     let epoch = initial["epoch"].as_u64().unwrap();
     external_pictures(epoch, path, &mut cameras)?;
     let state = status(path)?;

@@ -112,6 +112,7 @@ struct Input {
 }
 
 struct Config {
+    lag: u64,
     dual: bool,
     delay: usize,
     external: Option<PathBuf>,
@@ -131,6 +132,17 @@ impl Config {
                 (n, rest)
             }
             _ => (0, rest),
+        };
+        let (lag, rest) = match rest {
+            [args @ .., flag, value] if flag == "--lag" => {
+                let n = value.parse::<u64>()?;
+                ensure!(
+                    !args.is_empty() && (1..=MAX_FRAMES as u64).contains(&n),
+                    "expected positive external capture lag"
+                );
+                (n, args)
+            }
+            _ => (u64::from(!rest.is_empty()), rest),
         };
         let mut flows = [FlowId::parse(CAMERA)?, FlowId::parse(control::CAMERA_B)?];
         let external = match rest {
@@ -154,14 +166,15 @@ impl Config {
                 }
                 ensure!(!dual || flows[0] != flows[1], "duplicate camera Flow");
                 ensure!(
-                    delay == 0 || delay >= 3,
-                    "external delayed mode requires at least three ticks"
+                    delay == 0 || delay as u64 >= lag + 2,
+                    "delay must exceed external capture lag by at least two ticks"
                 );
                 Some(domain)
             }
             _ => anyhow::bail!("{}", crate::USAGE),
         };
         Ok(Self {
+            lag,
             dual,
             delay,
             external,
@@ -178,6 +191,12 @@ impl Config {
             Some(Writer::new(source, flow.text())?)
         };
         let reader = Reader::new(source, flow.text())?;
+        ensure!(
+            self.lag < reader.history(),
+            "capture lag must be less than the {}-Grain history of {}",
+            reader.history(),
+            flow.text()
+        );
         Ok(Input {
             health: InputHealth::default(),
             flow,
@@ -274,13 +293,14 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     {
         inputs.push(config.input(&domain, i)?);
         outputs.push(Writer::new(&domain, output)?);
-        schedules.push(if delay > 0 {
+        let schedule = if delay > 0 {
             Schedule::delayed(frames, delay).map_err(anyhow::Error::msg)?
         } else if dual {
             Schedule::dual(frames)
         } else {
             Schedule::new(frames)
-        });
+        };
+        schedules.push(schedule.with_capture_lag(config.lag));
     }
     let mut black = vec![0; BYTES];
     fixture::black(&mut black);
@@ -377,7 +397,7 @@ impl Driver {
         Status {
             input_health: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.health)),
             input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),
-            capture_lag: u64::from(self.inputs[0].camera.is_none()),
+            capture_lag: self.schedules[0].capture_lag(),
             delay: self.switcher.delay(),
             cameras: self.schedules.len(),
             epoch: self.epoch,
@@ -617,7 +637,7 @@ impl Driver {
                 writer.publish(target, &self.image)?;
                 tick
             } else {
-                let Some(previous) = tick.checked_sub(1) else {
+                let Some(previous) = tick.checked_sub(schedule.capture_lag()) else {
                     continue;
                 };
                 previous

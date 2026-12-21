@@ -170,12 +170,16 @@ are local editorial aliases for inputs A and B, in argument order.
 `status.input_flows` and `available.flow` identify the actual input Flows.
 
 The producer and replay engine must share the MXL TAI clock. Replay samples
-the preceding tick without waiting (`capture_lag: 1`). For session tick `t`
+the preceding tick without waiting by default (`capture_lag: 1`). Append
+`--lag N` after the UUIDs for producers that take longer to finish a Grain.
+Use a positive number of 20 ms ticks smaller than each producer's MXL
+ring depth. `mark` and `instant` measure freshness from this capture edge.
+For session tick `t`
 the stored picture is still the producer's absolute Grain `epoch + t`.
 An absent, incomplete or overwritten picture increments `capture_gaps`
 and logs `input_gap`. No disk slot is evicted for that missing picture.
 If needed on a delayed output it presents as black at its original time.
-External delayed switching requires at least three ticks of delay.
+External delayed switching requires at least `lag + 2` ticks of total delay.
 `status.input_health` gives separate A and B counters. `attempted` counts
 source ticks sampled, `queued` counts accepted writes, and `recorded`
 counts successful completions, including footage since evicted.

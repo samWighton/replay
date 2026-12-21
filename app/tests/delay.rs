@@ -2,6 +2,31 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn recent_edits_allow_configured_lag_but_reject_a_stalled_producer() {
+    let mut pair = [0, 1].map(|_| Schedule::dual(16).with_capture_lag(6));
+    for tick in 0u64..16 {
+        for s in &mut pair {
+            s.advance();
+            if let Some(source) = tick.checked_sub(6) {
+                let w = s.storage.capture(source).unwrap();
+                s.storage.complete(w.buffer, true);
+            }
+        }
+    }
+    let h = Schedule::mark(&mut pair, 4, 20).unwrap();
+    assert_eq!((h.start, h.end, h.until), (6, 10, 36));
+    let c = Schedule::instant(&mut pair, Bus::Programme, 0, 4, Speed::Normal).unwrap();
+    assert_eq!((c.start, c.end, c.at), (6, 10, 19));
+    for _ in 0..5 {
+        for s in &mut pair {
+            s.advance()
+        }
+    }
+    assert!(Schedule::mark(&mut pair, 2, 20).is_err());
+    assert!(Schedule::instant(&mut pair, Bus::Preview, 1, 2, Speed::Normal).is_err());
+}
+
+#[test]
 fn instant_uses_latest_complete_picture_and_rejects_gaps_or_conflicts() {
     let mut pair = [Schedule::dual(16), Schedule::dual(16)];
     for tick in 0..10 {

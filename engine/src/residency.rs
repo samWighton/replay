@@ -203,9 +203,42 @@ impl Residency {
         if until.is_some_and(|t| t <= old.until) {
             return Err("expected a later expiry");
         }
+        self.replace_hold(other, old, until.map(|until| Hold { until, ..old }))
+    }
+
+    /// Shrinking a live hold cannot increase the protected set. Keep the
+    /// original table slot so a trim also works at the hold limit.
+    pub fn trim_hold(
+        &mut self,
+        other: Option<&mut Self>,
+        old: Hold,
+        range: Range<u64>,
+    ) -> Result<Hold, &'static str> {
+        if range.is_empty()
+            || range.start < old.start
+            || range.end > old.end
+            || range == (old.start..old.end)
+        {
+            return Err("expected a shorter interval inside the mark");
+        }
+        let new = Hold {
+            start: range.start,
+            end: range.end,
+            ..old
+        };
+        self.replace_hold(other, old, Some(new))?;
+        Ok(new)
+    }
+
+    fn replace_hold(
+        &mut self,
+        other: Option<&mut Self>,
+        old: Hold,
+        replacement: Option<Hold>,
+    ) -> Result<(), &'static str> {
         let locate = |store: &Self| {
-            if until.is_some_and(|t| store.holds.contains(&Hold { until: t, ..old })) {
-                return Err("another hold has that expiry");
+            if replacement.is_some_and(|h| store.holds.contains(&h)) {
+                return Err("another hold has that range and expiry");
             }
             store
                 .holds
@@ -215,8 +248,9 @@ impl Residency {
         };
         let commit = |store: &mut Self, i: usize| {
             assert_eq!(store.holds[i], old);
-            if let Some(t) = until {
-                store.holds[i].until = t;
+            if let Some(h) = replacement {
+                assert!(old.start <= h.start && h.end <= old.end && h.until >= old.until);
+                store.holds[i] = h;
             } else {
                 store.holds.remove(i);
             }

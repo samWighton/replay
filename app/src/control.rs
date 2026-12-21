@@ -181,6 +181,7 @@ enum MarkRequest {
     Recent(u64, u64),
     Feed(u64, u64),
     Exact(Hold),
+    Trim(Hold, u64, u64),
 }
 
 #[derive(Debug, PartialEq)]
@@ -303,6 +304,21 @@ fn hold_args(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Hold, &'s
         end: tick(parts.next())?,
         until: tick(parts.next())?,
     })
+}
+
+fn mark_command(
+    op: &str,
+    parts: &mut std::str::SplitAsciiWhitespace<'_>,
+) -> Result<Command, &'static str> {
+    Ok(Command::Mark(match op {
+        "mark" => MarkRequest::Recent(tick(parts.next())?, tick(parts.next())?),
+        "mark-feed" => MarkRequest::Feed(tick(parts.next())?, tick(parts.next())?),
+        "mark-range" => MarkRequest::Exact(hold_args(parts)?),
+        "trim-mark" => {
+            MarkRequest::Trim(hold_args(parts)?, tick(parts.next())?, tick(parts.next())?)
+        }
+        _ => unreachable!(),
+    }))
 }
 
 fn source_command(
@@ -437,16 +453,9 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
                 Promotion::Range
             },
         ),
-        Some(op @ ("mark" | "mark-feed")) => {
-            let frames = tick(parts.next())?;
-            let ttl = tick(parts.next())?;
-            Command::Mark(if op == "mark" {
-                MarkRequest::Recent(frames, ttl)
-            } else {
-                MarkRequest::Feed(frames, ttl)
-            })
+        Some(op @ ("mark" | "mark-feed" | "mark-range" | "trim-mark")) => {
+            mark_command(op, &mut parts)?
         }
-        Some("mark-range") => Command::Mark(MarkRequest::Exact(hold_args(&mut parts)?)),
         Some("marks") => Command::Marks,
         Some("renew") => Command::ReviseMark(hold_args(&mut parts)?, Some(tick(parts.next())?)),
         Some("unmark") => Command::ReviseMark(hold_args(&mut parts)?, None),
@@ -1018,6 +1027,7 @@ fn mark<'a>(
         MarkRequest::Recent(frames, ttl) => Schedule::mark(schedules, frames, ttl)?,
         MarkRequest::Feed(frames, ttl) => Schedule::mark_feed(schedules, frames, ttl)?,
         MarkRequest::Exact(h) => Schedule::mark_range(schedules, h)?,
+        MarkRequest::Trim(old, start, end) => Schedule::trim_mark(schedules, old, start..end)?,
     };
     json(
         response,
@@ -2072,6 +2082,7 @@ mod tests {
             "mark 3 20",
             "mark-feed 3 20",
             "mark-range 1 4 40",
+            "trim-mark 1 4 40 2 3",
             "marks",
             "renew 1 4 20 40",
             "unmark 1 4 40",

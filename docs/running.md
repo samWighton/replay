@@ -181,6 +181,13 @@ triples present on every camera appear. In single-camera mode this includes
 every hold. Subtract `next` from `until` for the remaining ticks at the
 snapshot. Pin `REPLAY_EXPECT_EPOCH` to the returned epoch when editing.
 
+`replay trim-mark SESSION START END UNTIL NEW_START NEW_END` narrows a
+mark on every angle in one operation. For example, `trim-mark SESSION
+100 110 3100 102 109` keeps `[102,109)` until 3100 and returns the new
+mark. Existing bookings keep their own protection. The trim works with
+full hold tables and rejects a stale triple, an empty or non-shrinking
+range, or a collision with another exact hold on either angle.
+
 To play a mark immediately on a chosen angle, use `replay recall SESSION
 programme|preview SOURCE_UUID START END UNTIL [--half|--quarter]`. For example:
 

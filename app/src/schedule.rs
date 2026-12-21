@@ -475,6 +475,18 @@ impl Schedule {
         Ok(h)
     }
 
+    pub fn trim_mark(
+        schedules: &mut [Self],
+        old: Hold,
+        range: std::ops::Range<u64>,
+    ) -> Result<Hold, &'static str> {
+        match schedules {
+            [a] => a.storage.trim_hold(None, old, range),
+            [a, b] => a.storage.trim_hold(Some(&mut b.storage), old, range),
+            _ => unreachable!("one or two cameras"),
+        }
+    }
+
     pub fn revise_mark(
         schedules: &mut [Self],
         old: Hold,

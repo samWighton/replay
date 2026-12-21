@@ -114,6 +114,55 @@ fn expired_delayed_reads_do_not_stop_clock_or_steal_more_headroom() {
 }
 
 #[test]
+fn trim_full_mark_tables_frees_only_footage_not_needed_by_existing_bookings() {
+    use replay_engine::residency::{Hold, MAX_HOLDS};
+    let mut pair = [Schedule::dual(12), Schedule::dual(12)];
+    for s in &mut pair {
+        for tick in 0..8 {
+            let w = s.storage.capture(tick).unwrap();
+            s.storage.complete(w.buffer, true);
+            s.advance();
+        }
+    }
+    let old = Schedule::mark(&mut pair, 8, 50).unwrap();
+    let new = Hold {
+        start: 2,
+        end: 6,
+        ..old
+    };
+    pair[1].hold(new).unwrap();
+    for bad in [2..6, 0..8, 1..9, 3..3] {
+        assert!(Schedule::trim_mark(&mut pair, old, bad).is_err());
+        assert_eq!(pair[0].storage.holds(), [old]);
+        assert_eq!(pair[1].storage.holds(), [old, new]);
+    }
+    pair[1].storage.release(new).unwrap();
+    for s in &mut pair {
+        for i in 1..MAX_HOLDS {
+            s.hold(Hold {
+                until: 60 + i as u64,
+                ..new
+            })
+            .unwrap();
+        }
+        assert_eq!(s.additional_frames(), 0);
+    }
+    let shot = Schedule::recall(&mut pair, Bus::Preview, 0, old, Speed::Normal).unwrap();
+    assert_eq!(Schedule::trim_mark(&mut pair, old, 2..6), Ok(new));
+    assert!(Schedule::trim_mark(&mut pair, old, 1..7).is_err());
+    assert!(Schedule::recall(&mut pair, Bus::Programme, 1, old, Speed::Normal).is_err());
+    assert_eq!(pair[0].additional_frames(), 0);
+    assert_eq!(pair[1].additional_frames(), 4);
+    assert!(pair[0].timeline(Bus::Preview).eq([shot]));
+    let replay = Schedule::recall(&mut pair, Bus::Programme, 1, new, Speed::Half).unwrap();
+    assert_eq!((replay.start, replay.end), (2, 6));
+    for s in &pair {
+        assert_eq!(s.storage.holds().len(), MAX_HOLDS);
+        s.storage.assert_consistent();
+    }
+}
+
+#[test]
 fn renew_full_mark_tables_rejects_collisions_and_stale_releases_atomically() {
     use replay_engine::residency::{Hold, MAX_HOLDS};
     let mut pair = [Schedule::dual(12), Schedule::dual(12)];

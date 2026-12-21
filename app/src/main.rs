@@ -30,6 +30,7 @@ const USAGE: &str = "usage:
   replay mark /dev/shm/SESSION FRAMES TTL
   replay mark-feed /dev/shm/SESSION FRAMES TTL
   replay mark-range /dev/shm/SESSION START END UNTIL
+  replay trim-mark /dev/shm/SESSION START END UNTIL NEW_START NEW_END
   replay marks /dev/shm/SESSION
   replay renew /dev/shm/SESSION START END UNTIL NEW_UNTIL
   replay unmark /dev/shm/SESSION START END UNTIL
@@ -207,7 +208,7 @@ fn main() -> Result<()> {
         | ("clear-current", [_, _])
         | ("mark" | "mark-feed", [_, _])
         | ("mark-range", [_, _, _])
-        | ("speed" | "pause" | "resume", [_, _, _, _, _])
+        | ("speed" | "pause" | "resume" | "trim-mark", [_, _, _, _, _])
         | ("instant" | "instant-feed", [_, _, _] | [_, _, _, _]) => {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result.starts_with('{'), "{result}");

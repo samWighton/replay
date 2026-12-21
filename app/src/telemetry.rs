@@ -11,6 +11,7 @@ use serde::Serialize;
 
 const QUEUE_SIZE: usize = 1024;
 const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
+const ROW_BYTES: usize = 512;
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
@@ -47,6 +48,14 @@ pub struct Log {
     worker: Option<JoinHandle<()>>,
 }
 
+fn encode<'a>(row: &Row, scratch: &'a mut [u8; ROW_BYTES]) -> Option<&'a [u8]> {
+    let mut out = io::Cursor::new(scratch.as_mut_slice());
+    serde_json::to_writer(&mut out, row).ok()?;
+    out.write_all(b"\n").ok()?;
+    let n = usize::try_from(out.position()).expect("bounded telemetry row");
+    Some(&scratch[..n])
+}
+
 impl Log {
     /// Reserve two segments in a fresh run directory. Use `seq` to order
     /// retained rows across `path` and `path.1` after wraparound.
@@ -71,7 +80,7 @@ impl Log {
             .name("telemetry".into())
             .spawn(move || {
                 let mut used = 0;
-                let mut line = Vec::with_capacity(256);
+                let mut scratch = [0; ROW_BYTES];
                 let mut failed = false;
                 for (seq, (elapsed_us, event)) in receiver.into_iter().enumerate() {
                     if failed {
@@ -84,15 +93,10 @@ impl Log {
                         dropped: counter.load(Relaxed),
                         event,
                     };
-                    line.clear();
-                    if event.kind.len() >= limit
-                        || serde_json::to_writer(&mut line, &row).is_err()
-                        || line.len() >= limit
-                    {
+                    let Some(line) = encode(&row, &mut scratch).filter(|s| s.len() <= limit) else {
                         counter.fetch_add(1, Relaxed);
                         continue;
-                    }
-                    line.push(b'\n');
+                    };
                     let mut write = || -> io::Result<()> {
                         if used + line.len() > limit {
                             std::mem::swap(&mut current, &mut spare);
@@ -100,7 +104,7 @@ impl Log {
                             current.set_len(0)?;
                             used = 0;
                         }
-                        current.write_all(&line)?;
+                        current.write_all(line)?;
                         used += line.len();
                         Ok(())
                     };
@@ -177,6 +181,46 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn full_width_event_fits_and_an_oversized_row_does_not_corrupt_the_next() {
+        let mut scratch = [0; ROW_BYTES];
+        let mut row = Row {
+            seq: u64::MAX,
+            elapsed_us: u64::MAX,
+            dropped: u64::MAX,
+            event: Event {
+                kind: "replaced_half",
+                camera: Some(usize::MAX),
+                bus: Some("programme"),
+                tick: u64::MAX,
+                source: u64::MAX,
+                due: u64::MAX,
+                previous_due: Some(u64::MAX),
+                detail: i64::MIN,
+                io_us: Some(u64::MAX),
+                stored: usize::MAX,
+                inflight: usize::MAX,
+            },
+        };
+        let bytes = encode(&row, &mut scratch).unwrap();
+        assert!(bytes.ends_with(b"\n"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["io_us"],
+            u64::MAX
+        );
+        row.event.kind = concat!(
+            "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+        );
+        assert!(encode(&row, &mut scratch).is_none());
+        row.event = Event::default();
+        let short = encode(&row, &mut scratch).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(short).unwrap()["kind"],
+            ""
+        );
     }
 
     #[test]

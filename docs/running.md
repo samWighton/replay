@@ -371,6 +371,8 @@ maximum. Timings are in microseconds; a null latency means no samples.
 `oldest_inflight_us` reports the age of the oldest outstanding transfer.
 `peak_inflight`, `inflight`, `errors` and `discarded` span all partitions.
 Individual terminal I/O events also carry `io_us` in the JSONL log.
+The telemetry worker serializes into a fixed 512-byte buffer including the
+newline. Oversized rows count as dropped and never enter either segment.
 
 `status` reports occupancy, eviction count, missed frames, late MXL commits,
 capture gaps and telemetry drops. A late commit means publication finished

@@ -89,6 +89,7 @@ impl Timing {
 
 #[derive(Default)]
 pub struct Metrics {
+    pub control: ControlStats,
     started: [Option<Instant>; 2 * SLOTS],
     reads: Timing,
     writes: Timing,
@@ -101,8 +102,19 @@ pub struct Metrics {
     discarded: u64,
 }
 
+#[derive(Default, Clone, Copy, Serialize)]
+pub struct ControlStats {
+    pub received: u64,
+    pub rejected: u64,
+    pub ignored: u64,
+    pub unanswered: u64,
+    pub full_turns: u64,
+    pub max_turn_us: u64,
+}
+
 #[derive(Serialize)]
 pub struct Summary {
+    control: ControlStats,
     reads: Distribution,
     writes: Distribution,
     publish: Distribution,
@@ -143,6 +155,7 @@ impl Metrics {
     }
     pub fn summary(&self) -> Summary {
         Summary {
+            control: self.control,
             reads: self.reads.summary(),
             writes: self.writes.summary(),
             capture: self.capture.summary(),

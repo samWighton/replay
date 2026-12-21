@@ -35,6 +35,11 @@ checks that every hold remains recorded, and verifies that all retained
 delivery buffers match the active merged windows. The audit uses fixed
 scratch arrays. It is kept off the live per-frame path.
 
+The control test `bad_or_abandoned_clients_spend_budget_without_blocking_the_next_turn`
+queues five local datagrams. A departed client, two invalid packets and an
+unnamed sender exhaust one turn. Only the next turn processes the valid
+stop command. The test checks the actual replies and control counters.
+
 The Linux adapter encodes a 16-bit slot and a 48-bit generation in SQE
 `user_data`. Each accepted SQE, including a short-transfer continuation,
 advances the slot's generation. A CQE must match the current tag before

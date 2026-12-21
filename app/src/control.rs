@@ -21,6 +21,7 @@ pub const CAMERA_B: &str = "3cb163ce-1bf7-4de4-9f72-43ab915da620";
 pub const PREVIEW: &str = "11bfdf58-df14-41b3-b5ae-568e187186b9";
 pub const B_MARK: u64 = 1 << 63;
 const MAX: usize = 512;
+const COMMANDS_PER_TURN: usize = 4;
 const SHOTS: usize = 4;
 const RESPONSE: usize = 8192;
 
@@ -427,22 +428,27 @@ pub fn service(
     status: &Status,
     mut edited: impl FnMut(Bus, usize, Clip, &'static str),
     mut rolled: impl FnMut(Bus, u64, u64),
-    metrics: &crate::metrics::Metrics,
+    metrics: &mut crate::metrics::Metrics,
 ) -> Result<bool> {
+    let start = std::time::Instant::now();
     let mut packet = [0; MAX + 1];
-    for _ in 0..4 {
+    let mut stop = false;
+    let mut count = 0;
+    for _ in 0..COMMANDS_PER_TURN {
         let (n, addr) = match socket.recv_from(&mut packet) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
             other => other?,
         };
+        count += 1;
+        metrics.control.received += 1;
         if !addr
             .as_abstract_name()
             .is_some_and(|s| s.starts_with(b"replay-"))
         {
+            metrics.control.ignored += 1;
             continue;
         }
         let mut response = [0; RESPONSE];
-        let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
             Command::Instant(bus, camera, frames, speed) => {
                 let clip = Schedule::instant(schedules, bus, camera, frames, speed)?;
@@ -477,12 +483,19 @@ pub fn service(
             edit => apply_edit(edit, schedules, &mut edited, &mut rolled),
         });
         // A departed command client must not interrupt playout.
-        let _ = socket.send_to_addr(result.unwrap_or_else(|msg| msg).as_bytes(), &addr);
+        metrics.control.rejected += u64::from(result.is_err());
+        let sent = socket.send_to_addr(result.unwrap_or_else(|msg| msg).as_bytes(), &addr);
+        metrics.control.unanswered += u64::from(sent.is_err());
         if stop {
-            return Ok(true);
+            break;
         }
     }
-    Ok(false)
+    if count > 0 {
+        metrics.control.full_turns += u64::from(count == COMMANDS_PER_TURN);
+        let us = start.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
+        metrics.control.max_turn_us = metrics.control.max_turn_us.max(us);
+    }
+    Ok(stop)
 }
 
 fn accepted(speed: Speed) -> &'static str {
@@ -583,6 +596,57 @@ pub fn send(session: &Path, command: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bad_or_abandoned_clients_spend_budget_without_blocking_the_next_turn() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let server = listen(dir.path())?;
+        let path = dir.path().join("control");
+        let client = |suffix: &str| -> Result<UnixDatagram> {
+            let name = format!("replay-test-{}-{suffix}", std::process::id());
+            let sock = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
+            sock.connect(&path)?;
+            sock.set_nonblocking(true)?;
+            Ok(sock)
+        };
+        let gone = client("gone")?;
+        gone.send(b"status")?;
+        drop(gone);
+        let socket = client("live")?;
+        let mut huge = [b' '; MAX + 64];
+        huge[..4].copy_from_slice(b"stop");
+        socket.send(&huge)?;
+        socket.send(b"stop\xff")?;
+        UnixDatagram::unbound()?.send_to(b"stop", &path)?;
+        socket.send(b"stop")?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut schedules = [Schedule::new(8)];
+        let mut switch = Switcher::new(0);
+        let mut turn = |metrics: &mut crate::metrics::Metrics| {
+            service(
+                &server,
+                &mut schedules,
+                &mut switch,
+                &Status::default(),
+                |_, _, _, _| panic!(),
+                |_, _, _| panic!(),
+                metrics,
+            )
+        };
+        assert!(!turn(&mut metrics)?);
+        assert_eq!(metrics.control.received, 4);
+        assert_eq!(metrics.control.full_turns, 1);
+        assert_eq!(metrics.control.rejected, 2);
+        assert_eq!(metrics.control.ignored, 1);
+        assert_eq!(metrics.control.unanswered, 1);
+        assert!(turn(&mut metrics)?);
+        assert_eq!(metrics.control.received, 5);
+        let mut reply = [0; 64];
+        for expected in ["command too large", "invalid UTF-8", "stopping"] {
+            let len = socket.recv(&mut reply)?;
+            assert_eq!(&reply[..len], expected.as_bytes());
+        }
+        Ok(())
+    }
     #[test]
     fn mixed_sequence_advances_by_output_duration_and_never_truncates() {
         let text = format!("sequence preview 20 {SOURCE} 11 15 half {SOURCE_B} 2 3 normal");

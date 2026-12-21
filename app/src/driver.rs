@@ -326,7 +326,7 @@ impl Driver {
                     ..Event::default()
                 });
             },
-            &self.metrics,
+            &mut self.metrics,
         )
     }
     fn drive(&mut self) -> Result<()> {

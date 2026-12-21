@@ -105,6 +105,69 @@ fn freeze_angle_rejects_missing_grain_and_roll_rejects_overlong_still() {
 }
 
 #[test]
+fn pause_at_next_resumes_original_cadence_and_keeps_later_bookings_fixed() {
+    let mut pair = [recorded(24), recorded(24)];
+    let bus = Bus::Programme;
+    let shot = Clip {
+        start: 6,
+        end: 11,
+        at: 0,
+        speed: Speed::Half,
+    };
+    pair[0].book(shot).unwrap();
+    pair[1].book(Clip::freeze(13, 14, 2).unwrap()).unwrap();
+    for source in [6, 6, 7, 7] {
+        assert_eq!(play(&mut pair[0], bus), Some(source));
+        assert_eq!(play(&mut pair[1], bus), None);
+    }
+    for (cut, duration, last) in [
+        (2, 6, 13),
+        (5, 6, 13),
+        (4, 2, 13),
+        (4, 7, 20),
+        (4, 6, 12),
+        (4, 65536, 99999),
+    ] {
+        assert!(Schedule::pause(&mut pair, bus, 0, 0, cut, duration, last).is_err());
+        assert!(pair[0].timeline(bus).eq([shot]));
+    }
+    let (_, still, resume) = Schedule::pause(&mut pair, bus, 0, 0, 4, 6, 13).unwrap();
+    assert_eq!(still, Clip::freeze(8, 4, 6).unwrap());
+    assert_eq!(
+        resume,
+        Some(Clip {
+            start: 9,
+            at: 10,
+            ..shot
+        })
+    );
+    for source in [8, 8, 8, 8, 8, 8, 9, 9, 10, 10] {
+        assert_eq!(play(&mut pair[0], bus), Some(source));
+        assert_eq!(play(&mut pair[1], bus), None);
+    }
+    assert_eq!(play(&mut pair[0], bus), None);
+    assert_eq!(play(&mut pair[1], bus), Some(13));
+}
+
+#[test]
+fn pause_on_last_grain_ends_without_an_empty_resume_shot() {
+    let mut one = [recorded(16)];
+    one[0]
+        .book(Clip {
+            start: 3,
+            end: 6,
+            at: 0,
+            speed: Speed::Normal,
+        })
+        .unwrap();
+    let (prefix, still, resume) =
+        Schedule::pause(&mut one, Bus::Programme, 0, 0, 2, 50, 51).unwrap();
+    assert_eq!(resume, None);
+    assert_eq!(still, Clip::freeze(5, 2, 50).unwrap());
+    assert!(one[0].timeline(Bus::Programme).eq([prefix, still]));
+}
+
+#[test]
 fn live_speed_changes_keep_source_order_and_independent_preview() {
     let mut pair = [recorded(16), recorded(16)];
     let shot = Clip {

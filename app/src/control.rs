@@ -135,8 +135,39 @@ enum Command {
     Cancel(Bus, usize, u64),
     Trim(Bus, usize, u64, u64),
     Angle(Bus, usize, u64, u64),
-    Speed(Bus, usize, u64, u64, Speed),
+    Timing(Bus, usize, u64, u64, TimingEdit),
     Stop,
+}
+
+#[derive(Debug, PartialEq)]
+enum TimingEdit {
+    Speed(Speed),
+    Pause(u64),
+}
+
+impl TimingEdit {
+    fn apply(
+        self,
+        schedules: &mut [Schedule],
+        bus: Bus,
+        camera: usize,
+        at: u64,
+        cut: u64,
+        epoch: u64,
+    ) -> Result<(Clip, Clip, Option<Clip>), &'static str> {
+        let last = replay_mxl::MAX_CLOCK_INDEX
+            .checked_sub(epoch)
+            .ok_or("invalid epoch")?;
+        match self {
+            Self::Speed(speed) => {
+                let (left, right) = Schedule::retime(schedules, bus, camera, at, cut, speed, last)?;
+                Ok((left, right, None))
+            }
+            Self::Pause(duration) => {
+                Schedule::pause(schedules, bus, camera, at, cut, duration, last)
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -207,9 +238,8 @@ impl Command {
                 .finish()
                 .and_then(|end| end.checked_sub(1))
             }
-            // A speed edit depends on the existing shot. Schedule::retime
-            // checks its computed end against the clock before commit.
-            Self::Speed(..) => return Ok(()),
+            // Timing edits check the computed end of the existing shot before commit.
+            Self::Timing(..) => return Ok(()),
             // Other edits either preserve existing outer bounds or derive
             // their output tick from the live clock, not a supplied time.
             _ => return Ok(()),
@@ -460,14 +490,23 @@ fn bus_command(
             clip(parts)?,
         ),
         "timeline" => Command::Timeline(bus),
-        "trim" | "angle" | "speed" => {
+        "trim" | "angle" | "speed" | "pause" => {
             let from = camera(parts.next())?;
             let at = tick(parts.next())?;
             let end = tick(parts.next())?;
             match op {
                 "trim" => Command::Trim(bus, from, at, end),
                 "angle" => Command::Angle(bus, from, at, end),
-                _ => Command::Speed(bus, from, at, end, named_speed(parts.next())?),
+                "pause" => {
+                    Command::Timing(bus, from, at, end, TimingEdit::Pause(tick(parts.next())?))
+                }
+                _ => Command::Timing(
+                    bus,
+                    from,
+                    at,
+                    end,
+                    TimingEdit::Speed(named_speed(parts.next())?),
+                ),
             }
         }
         "cancel" => Command::Cancel(bus, camera(parts.next())?, tick(parts.next())?),
@@ -937,14 +976,14 @@ pub fn service(
                 Command::Revise(..) | Command::Take(_) | Command::Cut(..) => {
                     route(cmd, switcher, status.next)
                 }
-                Command::Speed(bus, camera, at, cut, speed) => {
-                    let last = replay_mxl::MAX_CLOCK_INDEX
-                        .checked_sub(status.epoch)
-                        .ok_or("invalid epoch")?;
-                    let (left, right) =
-                        Schedule::retime(schedules, bus, camera, at, cut, speed, last)?;
+                Command::Timing(bus, camera, at, cut, edit) => {
+                    let (left, right, resume) =
+                        edit.apply(schedules, bus, camera, at, cut, status.epoch)?;
                     edited(bus, camera, left, "trimmed");
-                    edited(bus, camera, right, accepted(speed));
+                    edited(bus, camera, right, accepted(right.speed));
+                    if let Some(shot) = resume {
+                        edited(bus, camera, shot, accepted(shot.speed));
+                    }
                     json(&mut response, &entry(camera, right))
                 }
                 Command::Routes(bus) => routes(switcher, bus, status.next, &mut response),
@@ -1055,7 +1094,7 @@ fn apply_edit(
             edited(bus, camera, clip, accepted(clip.speed));
         }
         Command::Metrics
-        | Command::Speed(..)
+        | Command::Timing(..)
         | Command::Clear(_)
         | Command::Inspect(_)
         | Command::Instant(_, _, _, _)
@@ -1732,6 +1771,7 @@ mod tests {
             "trim programme B 1 4",
             "angle programme B 1 4",
             "speed programme B 1 4 quarter",
+            "pause programme B 1 4 50",
             "freeze preview B 4 80 50",
             "cancel preview A 5",
         ] {

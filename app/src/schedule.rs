@@ -708,6 +708,47 @@ impl Schedule {
         Ok((left, right))
     }
 
+    /// Replace one moving Grain with a timed still, resuming the original
+    /// cadence on the following Grain. Commit all parts or none.
+    pub fn pause(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        at: u64,
+        cut: u64,
+        duration: u64,
+        last_tick: u64,
+    ) -> Result<(Clip, Clip, Option<Clip>), &'static str> {
+        if camera >= schedules.len() || bus as usize >= schedules.len() {
+            return Err("requires --dual");
+        }
+        let next = schedules[camera].next;
+        if cut < next {
+            return Err("cut already aired");
+        }
+        let mut proposal = schedules[camera].clips;
+        let timeline = &mut proposal[bus as usize];
+        let old = timeline.remove(at)?;
+        if matches!(old.speed, Speed::Freeze(_)) || duration <= old.speed.ticks_per_grain() {
+            return Err("pause must extend a moving grain");
+        }
+        let (left, right) = old.split(cut)?;
+        let still = Clip::freeze(right.start, cut, duration)?;
+        let resume = (still.end < right.end).then(|| Clip {
+            start: still.end,
+            at: exclusive_end(still),
+            ..right
+        });
+        Self::check_extension(schedules, bus, old, resume.unwrap_or(still), last_tick)?;
+        timeline.retain_outgoing(left, next)?;
+        timeline.insert(still)?;
+        if let Some(shot) = resume {
+            timeline.insert(shot)?;
+        }
+        schedules[camera].apply(proposal)?;
+        Ok((left, still, resume))
+    }
+
     /// Change speed from a whole Grain boundary. The source out point
     /// stays fixed; only the output end moves, never neighbouring shots.
     pub fn retime(
@@ -737,6 +778,20 @@ impl Schedule {
         }
         let (left, mut right) = old.split(cut)?;
         right.speed = speed;
+        Self::check_extension(schedules, bus, old, right, last_tick)?;
+        timeline.retain_outgoing(left, next)?;
+        timeline.insert(right)?;
+        schedules[camera].apply(proposal)?;
+        Ok((left, right))
+    }
+
+    fn check_extension(
+        schedules: &[Self],
+        bus: Bus,
+        old: Clip,
+        right: Clip,
+        last_tick: u64,
+    ) -> Result<(), &'static str> {
         let end = right.finish().ok_or("presentation overflow")?;
         if end - 1 > last_tick {
             return Err("invalid output timestamp");
@@ -751,10 +806,7 @@ impl Schedule {
         {
             return Err("output overlap");
         }
-        timeline.retain_outgoing(left, next)?;
-        timeline.insert(right)?;
-        schedules[camera].apply(proposal)?;
-        Ok((left, right))
+        Ok(())
     }
 
     /// Replace an upcoming shot in place. The occupied interval on the

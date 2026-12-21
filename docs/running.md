@@ -511,6 +511,27 @@ picture. A cut between two freezes can roll by individual ticks while
 each duration remains in 1–65,535. A freeze cannot roll against a moving
 shot or accept a `speed` edit.
 
+### Pausing a moving shot and resuming automatically
+
+`replay pause SESSION BUS SOURCE_UUID AT CUT DURATION` holds the picture
+due at `CUT` for **DURATION total ticks**, then resumes on the next source
+picture at the original speed. For example:
+
+```sh
+"$bin" play "$session" "$a" 100 120 300 --half
+"$bin" pause "$session" programme "$a" 300 310 50
+```
+
+Source 105 stays on air from 310 through 359. Source 106 resumes at 360,
+and the replay ends at 388 instead of 340. The reply describes the still;
+its `finish` is the resume tick unless the paused picture was the last
+one. Use `timeline` to see the resulting separate shots.
+
+Choose a whole-Grain boundary strictly inside the original shot, at or
+after `next`. Duration must exceed the picture's normal repeat count and
+cannot exceed 65,535. The edit needs up to two extra timeline slots. A
+conflict on either camera rejects the whole edit; later bookings never move.
+
 ### Changing speed inside a replay
 
 `replay speed SESSION BUS SOURCE_UUID AT CUT normal|half|quarter` changes

@@ -137,7 +137,14 @@ until **absolute** session tick 3100. It returns the same JSON as `mark`.
 If either angle has lost any of those pictures since the query, the entire
 request fails. Repeating an identical live triple is safe.
 
-Use the exact `start`, `end` and `until` from that reply to extend or
+Use `replay marks SESSION` to recover the current list after reconnecting
+or missing a reply. One snapshot returns `epoch`, `next`, `cameras` and
+`marks` as `[start,end,until]` rows, soonest expiry first. Only exact
+triples present on every camera appear. In single-camera mode this includes
+every hold. Subtract `next` from `until` for the remaining ticks at the
+snapshot. Pin `REPLAY_EXPECT_EPOCH` to the returned epoch when editing.
+
+Use the exact `start`, `end` and `until` from the mark to extend or
 release the highlight on **all** cameras together:
 
 ```sh

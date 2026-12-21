@@ -100,6 +100,7 @@ enum Command {
     Available(usize, u64),
     Common(u64),
     Holds(usize),
+    Marks,
     Mark(MarkRequest),
     ReviseMark(Hold, Option<u64>),
     Hold(usize, Hold),
@@ -342,6 +343,7 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
             tick(parts.next())?,
         )),
         Some("mark-range") => Command::Mark(MarkRequest::Exact(hold_args(&mut parts)?)),
+        Some("marks") => Command::Marks,
         Some("renew") => Command::ReviseMark(hold_args(&mut parts)?, Some(tick(parts.next())?)),
         Some("unmark") => Command::ReviseMark(hold_args(&mut parts)?, None),
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
@@ -711,6 +713,41 @@ fn holds<'a>(
     json(response, &rows[..holds.len()])
 }
 
+fn marks<'a>(
+    schedules: &[Schedule],
+    status: &Status,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    #[derive(Serialize)]
+    struct Snapshot<'a> {
+        epoch: u64,
+        next: u64,
+        cameras: usize,
+        marks: &'a [[u64; 3]],
+    }
+    let [first, others @ ..] = schedules else {
+        unreachable!()
+    };
+    let mut rows = [[0; 3]; MAX_HOLDS];
+    let mut len = 0;
+    for h in first.storage.holds() {
+        if others.iter().all(|s| s.storage.holds().contains(h)) {
+            rows[len] = [h.start, h.end, h.until];
+            len += 1;
+        }
+    }
+    rows[..len].sort_unstable_by_key(|&[start, end, until]| (until, start, end));
+    json(
+        response,
+        &Snapshot {
+            epoch: status.epoch,
+            next: status.next,
+            cameras: schedules.len(),
+            marks: &rows[..len],
+        },
+    )
+}
+
 #[derive(Serialize)]
 struct Mark {
     cameras: usize,
@@ -790,10 +827,7 @@ pub fn service(
         };
         count += 1;
         metrics.control.received += 1;
-        if !addr
-            .as_abstract_name()
-            .is_some_and(|s| s.starts_with(b"replay-"))
-        {
+        if !is_control_client(&addr) {
             metrics.control.ignored += 1;
             continue;
         }
@@ -809,6 +843,7 @@ pub fn service(
                 }
                 Command::Mark(request) => mark(schedules, request, &mut response),
                 Command::Holds(camera) => holds(schedules, camera, &mut response),
+                Command::Marks => marks(schedules, status, &mut response),
                 Command::Revise(..) | Command::Take | Command::Cut(..) => {
                     route(cmd, switcher, status.next)
                 }
@@ -852,6 +887,11 @@ pub fn service(
     Ok(stop)
 }
 
+fn is_control_client(addr: &SocketAddr) -> bool {
+    addr.as_abstract_name()
+        .is_some_and(|s| s.starts_with(b"replay-"))
+}
+
 fn accepted(speed: Speed) -> &'static str {
     match speed {
         Speed::Normal => "accepted",
@@ -868,6 +908,10 @@ fn replaced(speed: Speed) -> &'static str {
         Speed::Quarter => "replaced_quarter",
         Speed::Freeze(_) => "replaced_freeze",
     }
+}
+
+fn camera_mut(schedules: &mut [Schedule], camera: usize) -> Result<&mut Schedule, &'static str> {
+    schedules.get_mut(camera).ok_or("requires --dual")
 }
 
 fn apply_edit(
@@ -889,14 +933,8 @@ fn apply_edit(
             }
         }
         Command::ReviseMark(h, until) => Schedule::revise_mark(schedules, h, until)?,
-        Command::Hold(camera, h) | Command::Release(camera, h) => {
-            let s = schedules.get_mut(camera).ok_or("requires --dual")?;
-            if matches!(cmd, Command::Hold(..)) {
-                s.hold(h)?
-            } else {
-                s.storage.release(h)?
-            }
-        }
+        Command::Hold(camera, h) => camera_mut(schedules, camera)?.hold(h)?,
+        Command::Release(camera, h) => camera_mut(schedules, camera)?.storage.release(h)?,
         Command::Angle(bus, from, at, cut) => {
             let (left, right) = Schedule::angle(schedules, bus, from, at, cut)?;
             edited(bus, from, left, "trimmed");
@@ -933,6 +971,7 @@ fn apply_edit(
         | Command::Instant(_, _, _, _)
         | Command::Mark(_)
         | Command::Holds(_)
+        | Command::Marks
         | Command::Revise(_, _, _)
         | Command::Take
         | Command::Status
@@ -1188,6 +1227,63 @@ mod tests {
         }
     }
     #[test]
+    fn marks_require_matching_expiry_and_follow_renewal_and_release() {
+        let mut pair = [Schedule::dual(16), Schedule::dual(16)];
+        let early = Hold {
+            start: 2,
+            end: 4,
+            until: 20,
+        };
+        let late = Hold {
+            start: 0,
+            end: 2,
+            until: 30,
+        };
+        for (i, s) in pair.iter_mut().enumerate() {
+            for n in 0..4 {
+                let w = s.storage.capture(n).unwrap();
+                s.storage.complete(w.buffer, true);
+            }
+            s.hold(late).unwrap();
+            s.hold(Hold {
+                until: 40 + i as u64,
+                ..early
+            })
+            .unwrap();
+            s.hold(early).unwrap();
+        }
+        let snapshot = |schedules: &[Schedule]| {
+            let mut response = [0; RESPONSE];
+            let status = Status {
+                epoch: 100,
+                next: 5,
+                ..Default::default()
+            };
+            serde_json::from_str::<serde_json::Value>(
+                marks(schedules, &status, &mut response).unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            snapshot(&pair),
+            serde_json::json!({
+                "epoch":100, "next":5, "cameras":2, "marks":[[2,4,20],[0,2,30]]
+            })
+        );
+        Schedule::revise_mark(&mut pair, early, Some(50)).unwrap();
+        assert_eq!(
+            snapshot(&pair)["marks"],
+            serde_json::json!([[0, 2, 30], [2, 4, 50]])
+        );
+        Schedule::revise_mark(&mut pair, late, None).unwrap();
+        assert_eq!(snapshot(&pair)["marks"], serde_json::json!([[2, 4, 50]]));
+        assert_eq!(
+            snapshot(&pair[..1])["marks"],
+            serde_json::json!([[2, 4, 40], [2, 4, 50]])
+        );
+    }
+
+    #[test]
     fn common_ranges_skip_writes_and_gaps_but_keep_pending_reads() {
         let mut pair = [Schedule::dual(16), Schedule::dual(16)];
         for (i, s) in pair.iter_mut().enumerate() {
@@ -1390,6 +1486,7 @@ mod tests {
             "take",
             "mark 3 20",
             "mark-range 1 4 40",
+            "marks",
             "renew 1 4 20 40",
             "unmark 1 4 40",
             "promote 1 20 60",

@@ -566,7 +566,7 @@ so the output returns to the current delayed picture when the replay ends.
 
 | Command | Delayed camera selection |
 |---|---|
-| `take SESSION` | Exchange programme and preview on the next unpublished tick. |
+| `take SESSION [AT]` | Exchange underlying selections at `AT` or the next unpublished tick. |
 | `move-cut SESSION BUS SOURCE_UUID OLD_AT NEW_AT` | Retime a pending cut to a free tick. |
 | `uncut SESSION BUS SOURCE_UUID AT` | Remove a matching pending cut. |
 
@@ -574,6 +574,11 @@ so the output returns to the current delayed picture when the replay ends.
 If either queue is full or already has a cut on that tick, the take fails
 without changing either selection. Takes exchange camera selections only;
 scheduled replay clips stay on their original buses.
+
+`take SESSION 250` uses the routes planned for tick 250, including earlier
+pending cuts. It queues two explicit selections. Changing an earlier cut
+afterwards does not recompute them. Use `routes` to inspect each queue;
+later cuts still run at their original ticks.
 
 Both angles are continuously retrieved, even while off air. Budget roughly
 553 MB/s each for reads and writes, plus replay reads. Delay must be at

@@ -374,6 +374,37 @@ fn delayed_and_two_distinct_inserts_fit_the_delivery_pool() {
 }
 
 #[test]
+fn scheduled_take_snapshots_pending_routes_and_rejects_partial_edits() {
+    let mut switch = Switcher::new(5);
+    let p = Bus::Programme;
+    let v = Bus::Preview;
+    let before = Cut { at: 10, camera: 1 };
+    let after = Cut { at: 30, camera: 0 };
+    switch.cut(p, before, 5).unwrap();
+    switch.cut(v, Cut { at: 12, camera: 0 }, 5).unwrap();
+    switch.cut(v, after, 5).unwrap();
+    assert!(switch.take_at(4, 5).is_err());
+    assert!(switch.take_at(30, 5).is_err());
+    assert!(switch.cuts(p).eq([before]));
+    switch.take_at(20, 5).unwrap();
+    switch.revise(p, before, None, 5).unwrap();
+    assert!(switch.cuts(p).eq([Cut { at: 20, camera: 0 }]));
+    assert!(
+        switch
+            .cuts(v)
+            .eq([Cut { at: 12, camera: 0 }, Cut { at: 20, camera: 1 }, after,])
+    );
+    let pair = [
+        Schedule::delayed(32, 5).unwrap(),
+        Schedule::delayed(32, 5).unwrap(),
+    ];
+    for (tick, camera) in [(19, 0), (20, 1), (29, 1), (30, 0)] {
+        let d = switch.decision(&pair, v, tick).unwrap();
+        assert_eq!((d.camera, d.source), (camera, tick - 5));
+    }
+}
+
+#[test]
 fn take_and_retime_preserve_queues_when_rejected() {
     let mut switch = Switcher::new(5);
     for i in 1..=MAX_CLIPS {

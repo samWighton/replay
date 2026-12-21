@@ -1027,19 +1027,32 @@ impl Switcher {
     /// Exchange the current underlying programme and preview selections
     /// on the next output tick. Clip inserts are independent of routing.
     pub fn take(&mut self, next: u64) -> Result<(), &'static str> {
+        self.take_at(next, next)
+    }
+
+    fn planned_camera(&self, bus: Bus, tick: u64) -> usize {
+        self.cuts(bus)
+            .take_while(|c| c.at <= tick)
+            .last()
+            .map_or(self.selected(bus), |c| c.camera)
+    }
+
+    /// Snapshot the planned routes as two ordinary cuts. Resolve both
+    /// against the original queues, never the partially edited proposal.
+    pub fn take_at(&mut self, at: u64, next: u64) -> Result<(), &'static str> {
         let mut proposal = self.clone();
         for (bus, other) in [
             (Bus::Programme, Bus::Preview),
             (Bus::Preview, Bus::Programme),
         ] {
-            if self.cuts(bus).any(|cut| cut.at == next) {
+            if self.cuts(bus).any(|cut| cut.at == at) {
                 return Err("another cut occupies that tick");
             }
             proposal.cut(
                 bus,
                 Cut {
-                    at: next,
-                    camera: self.selected(other),
+                    at,
+                    camera: self.planned_camera(other, at),
                 },
                 next,
             )?;
@@ -1072,11 +1085,7 @@ impl Switcher {
             return None;
         }
         let source = tick.checked_sub(self.delay as u64)?;
-        let camera = self
-            .cuts(bus)
-            .take_while(|c| c.at <= tick)
-            .last()
-            .map_or(self.selected(bus), |c| c.camera);
+        let camera = self.planned_camera(bus, tick);
         Some(Decision {
             camera,
             source,

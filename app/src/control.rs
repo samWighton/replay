@@ -568,16 +568,55 @@ fn routes<'a>(
 
 const PAGE: usize = 128;
 const _: () = assert!(PAGE * 44 + 1024 <= RESPONSE);
+
+#[derive(Serialize)]
+struct CoveragePage<'a> {
+    ranges: &'a [[u64; 2]],
+    resume: Option<u64>,
+    range_count: usize,
+    recorded_frames: u64,
+    latest_range: Option<[u64; 2]>,
+    longest_range: Option<[u64; 2]>,
+}
+
 fn page(
-    mut iter: impl Iterator<Item = std::ops::Range<u64>>,
+    iter: impl Iterator<Item = std::ops::Range<u64>>,
     ranges: &mut [[u64; 2]; PAGE],
-) -> (&[[u64; 2]], Option<u64>) {
-    let mut count = 0;
-    for range in iter.by_ref().take(PAGE) {
-        ranges[count] = [range.start, range.end];
-        count += 1;
+) -> CoveragePage<'_> {
+    let mut range_count = 0;
+    let mut recorded_frames = 0;
+    let mut resume = None;
+    let mut latest_range = None;
+    let mut longest_range = None;
+    let mut longest = 0;
+    // Scan the bounded snapshot, never the timestamp span. Even a sparse
+    // first page can identify the latest complete interval in this turn.
+    for range in iter {
+        let row = [range.start, range.end];
+        let length = range.end - range.start;
+        assert!(length > 0 && length <= MAX_FRAMES as u64);
+        recorded_frames += length;
+        assert!(recorded_frames <= MAX_FRAMES as u64);
+        if let Some(slot) = ranges.get_mut(range_count) {
+            *slot = row;
+        } else if range_count == PAGE {
+            resume = Some(range.start);
+        }
+        if length >= longest {
+            longest_range = Some(row);
+            longest = length;
+        }
+        latest_range = Some(row);
+        range_count += 1;
     }
-    (&ranges[..count], iter.next().map(|r| r.start))
+    CoveragePage {
+        ranges: &ranges[..range_count.min(PAGE)],
+        resume,
+        range_count,
+        recorded_frames,
+        latest_range,
+        longest_range,
+    }
 }
 
 #[derive(Serialize)]
@@ -585,8 +624,8 @@ struct Common<'a> {
     epoch: u64,
     next: u64,
     flows: [Option<FlowId>; 2],
-    ranges: &'a [[u64; 2]],
-    resume: Option<u64>,
+    #[serde(flatten)]
+    coverage: CoveragePage<'a>,
 }
 
 fn common<'a>(
@@ -601,15 +640,14 @@ fn common<'a>(
     let mut scratch = [[0; MAX_FRAMES]; 2];
     let iter = a.storage.common(&b.storage, start..u64::MAX, &mut scratch);
     let mut entries = [[0; 2]; PAGE];
-    let (ranges, resume) = page(iter, &mut entries);
+    let coverage = page(iter, &mut entries);
     json(
         response,
         &Common {
             epoch: status.epoch,
             next: status.next,
             flows: status.input_flows,
-            ranges,
-            resume,
+            coverage,
         },
     )
 }
@@ -620,8 +658,8 @@ struct Availability<'a> {
     flow: &'a str,
     epoch: u64,
     next: u64,
-    ranges: &'a [[u64; 2]],
-    resume: Option<u64>,
+    #[serde(flatten)]
+    coverage: CoveragePage<'a>,
     empty: usize,
     writing: usize,
     evictable: usize,
@@ -644,7 +682,7 @@ fn available<'a>(
     let mut scratch = [0; MAX_FRAMES];
     let iter = schedule.storage.available(start..u64::MAX, &mut scratch);
     let mut entries = [[0; 2]; PAGE];
-    let (ranges, resume) = page(iter, &mut entries);
+    let coverage = page(iter, &mut entries);
     let used = schedule.storage.occupancy();
     json(
         response,
@@ -656,8 +694,7 @@ fn available<'a>(
                 .text(),
             epoch: status.epoch,
             next: status.next,
-            ranges,
-            resume,
+            coverage,
             empty: used.empty,
             writing: used.writing,
             evictable: used.evictable,
@@ -1479,12 +1516,31 @@ mod tests {
         let data: serde_json::Value = serde_json::from_str(view).unwrap();
         assert_eq!(data["flows"], serde_json::json!([CAMERA, CAMERA_B]));
         assert_eq!(data["ranges"], serde_json::json!([[1, 3], [4, 6], [7, 10]]));
+        assert_eq!(data["recorded_frames"], 7);
+        assert_eq!(data["longest_range"], serde_json::json!([7, 10]));
         assert!(data["resume"].is_null());
         pair[0].storage.complete(writing.buffer, true);
         pair[0].storage.complete(reading.buffer, true);
         let view = common(&pair, 8, &status, &mut response).unwrap();
         let data: serde_json::Value = serde_json::from_str(view).unwrap();
         assert_eq!(data["ranges"], serde_json::json!([[8, 11]]));
+        assert_eq!(data["recorded_frames"], 3);
+        let empty = common(&pair, 11, &status, &mut response).unwrap();
+        let data: serde_json::Value = serde_json::from_str(empty).unwrap();
+        assert_eq!(data["range_count"], 0);
+        assert_eq!(data["recorded_frames"], 0);
+        assert!(data["latest_range"].is_null() && data["longest_range"].is_null());
+    }
+
+    #[test]
+    fn coverage_summary_finds_longest_run_beyond_the_first_page() {
+        let mut rows = [[0; 2]; PAGE];
+        let sparse = (0..PAGE as u64).map(|n| 2 * n..2 * n + 1);
+        let result = page(sparse.chain([300..310, 400..410, 500..502]), &mut rows);
+        assert_eq!(result.resume, Some(300));
+        assert_eq!(result.longest_range, Some([400, 410]));
+        assert_eq!(result.latest_range, Some([500, 502]));
+        assert_eq!(result.recorded_frames, PAGE as u64 + 22);
     }
 
     #[test]
@@ -1506,8 +1562,16 @@ mod tests {
         let data: serde_json::Value = serde_json::from_str(page).unwrap();
         assert_eq!(data["ranges"].as_array().unwrap().len(), PAGE);
         assert_eq!(data["resume"], u64::MAX - 1);
+        assert_eq!(data["range_count"], PAGE + 1);
+        assert_eq!(data["recorded_frames"], PAGE + 1);
+        assert_eq!(
+            data["latest_range"],
+            serde_json::json!([u64::MAX - 1, u64::MAX])
+        );
+        assert_eq!(data["longest_range"], data["latest_range"]);
         let page = available(&schedules, 0, u64::MAX - 1, &status, &mut response).unwrap();
         let data: serde_json::Value = serde_json::from_str(page).unwrap();
+        assert_eq!(data["range_count"], 1);
         assert_eq!(
             data["ranges"],
             serde_json::json!([[u64::MAX - 1, u64::MAX]])

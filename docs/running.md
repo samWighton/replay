@@ -92,6 +92,14 @@ For example, A covering `[10,20)` and B covering `[12,15)` and `[16,24)`
 returns `[[12,15],[16,20]]`. Pending reads remain recorded, but pending
 writes do not count until completion.
 
+Both `common` and `available` summarize the entire snapshot from `FROM`
+onward, even when `ranges` spans multiple pages. `recorded_frames` and
+`range_count` count all matching pictures and intervals. `latest_range`
+is the newest contiguous interval and `longest_range` is the longest,
+preferring the newest on ties. Both are `[start,end)` pairs or null if
+empty. A later page recomputes these fields from its own `FROM`; do not
+add page totals. Use `mark-range` to recheck and protect a chosen interval.
+
 Each page also reports pressure across the entire camera partition:
 `empty`, `writing`, `evictable` and `protected` sum to the disk slot count.
 `protected` includes slots still being read after cancellation. The read

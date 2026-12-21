@@ -1,4 +1,6 @@
 //! Stream two synchronised local practice proxies into an isolated MXL domain.
+#[path = "practice/cues.rs"]
+mod cues;
 use anyhow::{Context, Result, ensure};
 use replay_mxl::{BYTES, Writer, now, until};
 use serde_json::Value;
@@ -92,7 +94,10 @@ impl Drop for Camera {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).take(3).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).take(7).collect();
+    if args.first().is_some_and(|arg| arg == "cues") {
+        return cues::run(&args[1..]);
+    }
     let [left, right] = args.as_slice() else {
         anyhow::bail!("usage: practice ANGLE_A.mp4 ANGLE_B.mp4");
     };

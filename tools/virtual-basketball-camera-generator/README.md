@@ -32,3 +32,35 @@ under increasing absolute MXL indices. For index `i`, the zero-based proxy
 frame is `(i - first) % loop_frames`, using the values printed at startup.
 Late pairs are skipped rather than shifting the action. The producer does
 not write decoded frames to disk; Replay still records at its normal rate.
+
+## Find recorded events
+
+Copy `first` and `loop_frames` from the **current** producer. With the same
+render's cue sheet, this command lists events with ten recorded frames
+before the event and ten starting at the event, on both angles:
+
+```sh
+session=/dev/shm/practice-replay
+set_dir=../virtual_basketball_camera/renders/practice-01
+target/release/replay common "$session" |
+  target/release/examples/practice cues "$set_dir/cues.jsonl" "$first" "$loop_frames" 10 10
+```
+
+Each JSON line identifies the event (`kind`, `id`), proxy frame (`index`),
+zero-based loop (`cycle`), session `tick`, and source interval `[start,end)`.
+No lines means no matching complete interval on that page. Gaps and loop
+boundaries disqualify a window. If a continuation is reported, repeat with
+`replay common "$session" FROM`. Capture lag affects when the event becomes
+available, not its source tick.
+
+This lookup is read-only. To protect a result, use its `epoch`, `start`,
+`end` and `next` promptly:
+
+```sh
+REPLAY_EXPECT_EPOCH="$epoch" target/release/replay mark-range \
+  "$session" "$start" "$end" "$((next + 3000))"
+```
+
+Replay checks coverage again before accepting the mark. A short recording
+ring may evict the event before a manual command arrives. Cue sheets are
+limited to 4,096 events of at most 4,096 bytes per line.

@@ -370,9 +370,16 @@ history may have expired. These fields also apply to the underlying feed.
 During an insert, `underlying` shows what clearing the bus would reveal
 at the inspected tick. It gives the same Source, Flow, timing and delivery
 fields, including any queued camera changes hidden by the insert. It is
-null for underlying black and omitted when no insert is active. To check
-the actual scheduled return, inspect the clip's `finish` tick separately:
-another insert or cut may start there.
+null for underlying black and omitted when no insert is active.
+
+`return_point` looks past all adjacent inserts on that bus. It reports
+the first uncovered tick `at`, `remaining_ticks` from the inspected tick,
+the absolute `output_grain` and the delayed `source` selected at return
+(null for black). This includes cuts queued exactly at the return tick.
+For example, shots `[100,120)` and `[120,140)` inspected at 115 have
+25 ticks remaining even though the current shot ends in five. A gap ends
+the block. If the final insert reaches the clock limit, the exclusive
+return tick has no representable `output_grain` and that field is null.
 
 `replay timeline SESSION programme|preview` prints a JSON array ordered by
 presentation time. Each entry gives the Source UUID, source `start` and `end`,

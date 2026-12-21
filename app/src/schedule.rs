@@ -293,6 +293,37 @@ impl Schedule {
         self.clips[bus as usize].iter()
     }
 
+    /// First tick outside the contiguous block containing `current`.
+    /// Walk the two sorted timelines once, regardless of freeze duration.
+    pub fn block_finish(schedules: &[Self], bus: Bus, current: Clip) -> u64 {
+        assert!((1..=2).contains(&schedules.len()));
+        let mut end = exclusive_end(current);
+        let mut slots = [0; 2];
+        for (camera, schedule) in schedules.iter().enumerate() {
+            slots[camera] = schedule.clips[bus as usize]
+                .0
+                .partition_point(|c| c.is_some_and(|clip| clip.at < end));
+        }
+        for _ in 0..MAX_CLIPS * schedules.len() {
+            let mut adjacent = false;
+            for (camera, schedule) in schedules.iter().enumerate() {
+                let line = &schedule.clips[bus as usize].0;
+                if let Some(Some(clip)) = line.get(slots[camera])
+                    && clip.at == end
+                {
+                    end = exclusive_end(*clip);
+                    slots[camera] += 1;
+                    adjacent = true;
+                    break;
+                }
+            }
+            if !adjacent {
+                return end;
+            }
+        }
+        unreachable!("current clip occupies at least one timeline slot")
+    }
+
     pub fn hold(&mut self, h: Hold) -> Result<(), &'static str> {
         if self.storage.holds().contains(&h) {
             return Ok(());

@@ -801,12 +801,22 @@ struct GrainView {
     capture_gap: Option<crate::metrics::Gap>,
 }
 #[derive(Serialize)]
+struct ReturnPoint {
+    at: u64,
+    remaining_ticks: u64,
+    output_grain: Option<u64>,
+    source: Option<&'static str>,
+}
+
+#[derive(Serialize)]
 struct Picture {
     #[serde(flatten)]
     grain: GrainView,
     insert: Option<Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     underlying: Option<Option<GrainView>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    return_point: Option<ReturnPoint>,
 }
 #[derive(Serialize)]
 struct Inspection {
@@ -830,7 +840,7 @@ fn inspect<'a>(
     if tick < status.next {
         return Err("tick already aired");
     }
-    let output_grain = output_grain(status.epoch, tick)?;
+    let absolute = output_grain(status.epoch, tick)?;
     let view = |d: Decision| {
         assert!(d.source <= tick);
         let state = schedules[d.camera].storage.delivery(d.source);
@@ -868,6 +878,17 @@ fn inspect<'a>(
             grain: view(d),
             insert: d.insert.map(|c| entry(d.camera, c)),
             underlying: d.insert.map(|_| switcher.underlying(bus, tick).map(view)),
+            return_point: d.insert.map(|clip| {
+                let at = Schedule::block_finish(schedules, bus, clip);
+                ReturnPoint {
+                    at,
+                    remaining_ticks: at - tick,
+                    output_grain: output_grain(status.epoch, at).ok(),
+                    source: switcher
+                        .underlying(bus, at)
+                        .map(|feed| [SOURCE, SOURCE_B][feed.camera]),
+                }
+            }),
         })
     };
     json(
@@ -876,7 +897,7 @@ fn inspect<'a>(
             epoch: status.epoch,
             next: status.next,
             tick,
-            output_grain,
+            output_grain: absolute,
             programme: resolve(Bus::Programme),
             preview: (schedules.len() == 2).then(|| resolve(Bus::Preview)),
         },
@@ -1647,6 +1668,11 @@ mod tests {
             }
         }
         let mut response = [0; RESPONSE];
+        let first = pair[1].timeline(Bus::Programme).next().unwrap();
+        assert_eq!(
+            Schedule::block_finish(&pair, Bus::Programme, first),
+            u64::MAX
+        );
         let text = timeline(&pair, Bus::Programme, &mut response).unwrap();
         let rows: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
         assert_eq!(rows.len(), MAX_CLIPS * 2);
@@ -1775,6 +1801,43 @@ mod tests {
     }
 
     #[test]
+    fn return_point_follows_adjacent_inserts_and_includes_cut_at_first_gap() {
+        let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap());
+        for s in &mut pair {
+            let write = s.storage.capture(0).unwrap();
+            s.storage.complete(write.buffer, true);
+        }
+        for (camera, at) in [(0, 10), (1, 15), (0, 20), (0, 26)] {
+            pair[camera].book(Clip::freeze(0, at, 5).unwrap()).unwrap();
+        }
+        let mut switcher = Switcher::new(6);
+        switcher.take_at(25, 0).unwrap();
+        let status = Status {
+            epoch: 100,
+            input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
+            ..Default::default()
+        };
+        for tick in [12, 15, 24, 25] {
+            let mut response = [0; RESPONSE];
+            let text = inspect(&pair, &switcher, &status, Some(tick), &mut response).unwrap();
+            let view: serde_json::Value = serde_json::from_str(text).unwrap();
+            let programme = &view["programme"];
+            if tick == 25 {
+                assert!(programme.get("return_point").is_none());
+                assert_eq!(programme["source"], SOURCE_B);
+            } else {
+                assert_eq!(programme["underlying"]["source"], SOURCE);
+                assert_eq!(
+                    programme["return_point"],
+                    serde_json::json!({
+                        "at":25, "remaining_ticks":25-tick, "output_grain":125, "source":SOURCE_B
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
     fn inspection_distinguishes_hidden_black_from_no_insert() {
         let mut schedules = [Schedule::new(16)];
         let w = schedules[0].storage.capture(0).unwrap();
@@ -1792,6 +1855,12 @@ mod tests {
         let text = inspect(&schedules, &switcher, &status, None, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(view["programme"]["grain"], 100);
+        assert_eq!(
+            view["programme"]["return_point"],
+            serde_json::json!({
+                "at":4, "remaining_ticks":3, "output_grain":104, "source":null
+            })
+        );
         assert_eq!(
             view["programme"].get("underlying"),
             Some(&serde_json::Value::Null)

@@ -150,6 +150,62 @@ fn pause_at_next_resumes_original_cadence_and_keeps_later_bookings_fixed() {
 }
 
 #[test]
+fn early_resume_moves_only_the_continuation_and_rejects_stale_edits() {
+    let mut pair = [recorded(24), recorded(24)];
+    let bus = Bus::Programme;
+    pair[0]
+        .book(Clip {
+            start: 5,
+            end: 9,
+            at: 0,
+            speed: Speed::Half,
+        })
+        .unwrap();
+    Schedule::pause(&mut pair, bus, 0, 0, 2, 8, 13).unwrap();
+    let later = Clip::freeze(15, 14, 2).unwrap();
+    pair[1].book(later).unwrap();
+    for source in [5, 5, 6, 6, 6] {
+        assert_eq!(play(&mut pair[0], bus), Some(source));
+        assert_eq!(play(&mut pair[1], bus), None);
+    }
+    for (old, new) in [(10, 4), (10, 10), (9, 5), (11, 6)] {
+        assert!(Schedule::resume(&mut pair, bus, 0, 2, old, new).is_err());
+    }
+    let (left, right) = Schedule::resume(&mut pair, bus, 0, 2, 10, 5).unwrap();
+    assert_eq!(left, Clip::freeze(6, 2, 3).unwrap());
+    assert_eq!(
+        (right.start, right.end, right.at, right.finish()),
+        (7, 9, 5, Some(9))
+    );
+    assert!(pair[0].timeline(bus).eq([right]));
+    assert!(pair[1].timeline(bus).eq([later]));
+    for source in [Some(7), Some(7), Some(8), Some(8), None] {
+        assert_eq!(play(&mut pair[0], bus), source);
+        assert_eq!(play(&mut pair[1], bus), None);
+    }
+}
+
+#[test]
+fn resume_rejects_unrelated_adjacent_shots_without_shortening_the_still() {
+    let bus = Bus::Preview;
+    for next in [
+        Clip::freeze(4, 10, 5).unwrap(),
+        Clip {
+            start: 5,
+            end: 8,
+            at: 10,
+            speed: Speed::Normal,
+        },
+    ] {
+        let mut pair = [recorded(16), recorded(16)];
+        let still = Clip::freeze(3, 0, 10).unwrap();
+        Schedule::sequence(&mut pair, bus, &[(1, still), (1, next)]).unwrap();
+        assert!(Schedule::resume(&mut pair, bus, 1, 0, 10, 6).is_err());
+        assert!(pair[1].timeline(bus).eq([still, next]));
+    }
+}
+
+#[test]
 fn pause_on_last_grain_ends_without_an_empty_resume_shot() {
     let mut one = [recorded(16)];
     one[0]

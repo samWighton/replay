@@ -143,6 +143,7 @@ enum Command {
 enum TimingEdit {
     Speed(Speed),
     Pause(u64),
+    Resume(u64),
 }
 
 impl TimingEdit {
@@ -165,6 +166,10 @@ impl TimingEdit {
             }
             Self::Pause(duration) => {
                 Schedule::pause(schedules, bus, camera, at, cut, duration, last)
+            }
+            Self::Resume(new) => {
+                let (left, right) = Schedule::resume(schedules, bus, camera, at, cut, new)?;
+                Ok((left, right, None))
             }
         }
     }
@@ -490,7 +495,7 @@ fn bus_command(
             clip(parts)?,
         ),
         "timeline" => Command::Timeline(bus),
-        "trim" | "angle" | "speed" | "pause" => {
+        "trim" | "angle" | "speed" | "pause" | "resume" => {
             let from = camera(parts.next())?;
             let at = tick(parts.next())?;
             let end = tick(parts.next())?;
@@ -499,6 +504,9 @@ fn bus_command(
                 "angle" => Command::Angle(bus, from, at, end),
                 "pause" => {
                     Command::Timing(bus, from, at, end, TimingEdit::Pause(tick(parts.next())?))
+                }
+                "resume" => {
+                    Command::Timing(bus, from, at, end, TimingEdit::Resume(tick(parts.next())?))
                 }
                 _ => Command::Timing(
                     bus,
@@ -977,14 +985,9 @@ pub fn service(
                     route(cmd, switcher, status.next)
                 }
                 Command::Timing(bus, camera, at, cut, edit) => {
-                    let (left, right, resume) =
-                        edit.apply(schedules, bus, camera, at, cut, status.epoch)?;
-                    edited(bus, camera, left, "trimmed");
-                    edited(bus, camera, right, accepted(right.speed));
-                    if let Some(shot) = resume {
-                        edited(bus, camera, shot, accepted(shot.speed));
-                    }
-                    json(&mut response, &entry(camera, right))
+                    let changes = edit.apply(schedules, bus, camera, at, cut, status.epoch)?;
+                    let reply = report_timing(bus, camera, cut, changes, &mut edited);
+                    json(&mut response, &reply)
                 }
                 Command::Routes(bus) => routes(switcher, bus, status.next, &mut response),
                 Command::Common(start) => common(schedules, start, status, &mut response),
@@ -1014,6 +1017,26 @@ pub fn service(
         metrics.control.max_turn_us = metrics.control.max_turn_us.max(us);
     }
     Ok(stop)
+}
+
+fn report_timing(
+    bus: Bus,
+    camera: usize,
+    cut: u64,
+    (left, right, resume): (Clip, Clip, Option<Clip>),
+    edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
+) -> Entry {
+    // An early resume replaces a previously booked continuation at `cut`.
+    if right.at != cut {
+        assert!(right.at < cut && resume.is_none());
+        edited(bus, camera, Clip { at: cut, ..right }, "cancelled");
+    }
+    edited(bus, camera, left, "trimmed");
+    edited(bus, camera, right, accepted(right.speed));
+    if let Some(shot) = resume {
+        edited(bus, camera, shot, accepted(shot.speed));
+    }
+    entry(camera, right)
 }
 
 fn is_control_client(addr: &SocketAddr) -> bool {
@@ -1772,6 +1795,7 @@ mod tests {
             "angle programme B 1 4",
             "speed programme B 1 4 quarter",
             "pause programme B 1 4 50",
+            "resume programme B 4 54 30",
             "freeze preview B 4 80 50",
             "cancel preview A 5",
         ] {

@@ -532,6 +532,20 @@ after `next`. Duration must exceed the picture's normal repeat count and
 cannot exceed 65,535. The edit needs up to two extra timeline slots. A
 conflict on either camera rejects the whole edit; later bookings never move.
 
+To resume early, use `replay resume SESSION BUS SOURCE_UUID FREEZE_AT
+OLD_RESUME NEW_RESUME`. In the example above:
+
+```sh
+"$bin" resume "$session" programme "$a" 310 360 340
+```
+
+Source 106 now resumes at 340 and finishes its half-speed shot at 368.
+The reply describes the moved shot. The new tick must be unpublished and
+strictly inside the freeze. The original resume tick must still join the
+freeze to a moving shot beginning on the next source frame on that camera.
+The edit shortens the freeze and moves only that shot, leaving later bookings
+fixed. To end a freeze without moving a following shot, use `trim`.
+
 ### Changing speed inside a replay
 
 `replay speed SESSION BUS SOURCE_UUID AT CUT normal|half|quarter` changes

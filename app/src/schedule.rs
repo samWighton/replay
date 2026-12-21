@@ -749,6 +749,42 @@ impl Schedule {
         Ok((left, still, resume))
     }
 
+    /// Shorten a freeze and bring its contiguous moving suffix forward.
+    /// The old resume point is a precondition, not a search hint.
+    pub fn resume(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        at: u64,
+        old: u64,
+        new: u64,
+    ) -> Result<(Clip, Clip), &'static str> {
+        if camera >= schedules.len() || bus as usize >= schedules.len() {
+            return Err("requires --dual");
+        }
+        let schedule = &mut schedules[camera];
+        if new < schedule.next || new <= at || new >= old {
+            return Err("expected an unpublished tick inside the freeze");
+        }
+        let mut proposal = schedule.clips;
+        let timeline = &mut proposal[bus as usize];
+        let still = timeline.remove(at)?;
+        if !matches!(still.speed, Speed::Freeze(_)) || exclusive_end(still) != old {
+            return Err("no matching freeze");
+        }
+        let suffix = timeline.remove(old)?;
+        if matches!(suffix.speed, Speed::Freeze(_)) || suffix.start != still.end {
+            return Err("expected moving continuation on the next grain");
+        }
+        let left = Clip::freeze(still.start, at, new - at)?;
+        let right = Clip { at: new, ..suffix };
+        assert_eq!(exclusive_end(right), exclusive_end(suffix) - (old - new));
+        timeline.retain_outgoing(left, schedule.next)?;
+        timeline.insert(right)?;
+        schedule.apply(proposal)?;
+        Ok((left, right))
+    }
+
     /// Change speed from a whole Grain boundary. The source out point
     /// stays fixed; only the output end moves, never neighbouring shots.
     pub fn retime(

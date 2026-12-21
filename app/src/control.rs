@@ -65,6 +65,28 @@ impl Serialize for FlowId {
 }
 
 #[derive(Serialize, Debug, Default)]
+pub struct DirectIo {
+    source: &'static str,
+    memory_alignment_bytes: usize,
+    offset_alignment_bytes: usize,
+}
+
+impl From<replay_engine::ring::Alignment> for DirectIo {
+    fn from(alignment: replay_engine::ring::Alignment) -> Self {
+        use replay_engine::ring::AlignmentSource;
+        Self {
+            source: match alignment.source {
+                AlignmentSource::Statx => "statx",
+                AlignmentSource::Conservative => "fallback",
+                AlignmentSource::Buffered => unreachable!("recording requires direct I/O"),
+            },
+            memory_alignment_bytes: alignment.memory,
+            offset_alignment_bytes: alignment.offset,
+        }
+    }
+}
+
+#[derive(Serialize, Debug, Default)]
 pub struct RecordingSpace {
     btrfs_nocow: bool,
     recording_bytes: u64,
@@ -91,6 +113,8 @@ impl From<replay_engine::store::Space> for RecordingSpace {
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Status {
+    #[serde(skip_deserializing)]
+    pub direct_io: DirectIo,
     #[serde(skip_deserializing)]
     pub recording_space: RecordingSpace,
     #[serde(skip_deserializing)]
@@ -1953,6 +1977,12 @@ mod tests {
             );
         }
         let status = Status {
+            direct_io: replay_engine::ring::Alignment {
+                source: replay_engine::ring::AlignmentSource::Statx,
+                memory: 4096,
+                offset: 512,
+            }
+            .into(),
             input_health: [Some(health); 2],
             input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
             cameras: 2,
@@ -1962,6 +1992,12 @@ mod tests {
         let mut response = [0; RESPONSE];
         let text = json(&mut response, &status).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            view["direct_io"],
+            serde_json::json!({
+                "source":"statx", "memory_alignment_bytes":4096, "offset_alignment_bytes":512
+            })
+        );
         for camera in [0, 1] {
             let input = &view["input_health"][camera];
             assert_eq!(input["recent_gaps"][7]["start"], 12);

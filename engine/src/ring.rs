@@ -25,10 +25,18 @@ const MAX_SUBMISSIONS: u8 = 16;
 const MAX_POOL_BYTES: usize = 256 * 1024 * 1024;
 const POOL_ALIGN: usize = 4096;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignmentSource {
+    Buffered,
+    Statx,
+    Conservative,
+}
+
 #[derive(Clone, Copy)]
-struct Alignment {
-    memory: usize,
-    offset: usize,
+pub struct Alignment {
+    pub source: AlignmentSource,
+    pub memory: usize,
+    pub offset: usize,
 }
 
 impl Alignment {
@@ -40,6 +48,7 @@ impl Alignment {
         if stats.stx_mask & mask.bits() == 0 {
             // Older kernels and some filesystems do not report DIOALIGN.
             return Ok(Self {
+                source: AlignmentSource::Conservative,
                 memory: POOL_ALIGN,
                 offset: POOL_ALIGN,
             });
@@ -50,7 +59,11 @@ impl Alignment {
             memory > 0 && offset > 0,
             "file reports no direct I/O support"
         );
-        Ok(Self { memory, offset })
+        Ok(Self {
+            source: AlignmentSource::Statx,
+            memory,
+            offset,
+        })
     }
 
     fn validate(self, bytes: usize) -> anyhow::Result<()> {
@@ -109,6 +122,11 @@ pub struct Ring {
 }
 
 impl Ring {
+    /// Cached constraints used for initial submissions and continuations.
+    pub fn alignment(&self) -> Alignment {
+        self.alignment
+    }
+
     /// Validate the fixed pool without opening a ring or allocating buffers.
     pub fn pool_bytes(slots: usize, bytes: usize) -> anyhow::Result<usize> {
         Ok(Self::pool_layout(slots, bytes)?.1.size())
@@ -143,6 +161,7 @@ impl Ring {
             Alignment::direct(&file)?
         } else {
             Alignment {
+                source: AlignmentSource::Buffered,
                 memory: 1,
                 offset: 1,
             }
@@ -434,6 +453,7 @@ mod tests {
         let mut ring = Ring::new(tempfile(16384)?, 1, 8192)?;
         // Model a device with different buffer and file offset constraints.
         let alignment = Alignment {
+            source: AlignmentSource::Statx,
             memory: 4096,
             offset: 512,
         };
@@ -441,7 +461,7 @@ mod tests {
         assert!(
             Alignment {
                 memory: 8192,
-                offset: 512
+                ..alignment
             }
             .validate(8192)
             .is_err()
@@ -473,6 +493,38 @@ mod tests {
                 },
             )?;
             drain(&mut ring)?.pop().unwrap().1?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_ring_reports_constraints_from_the_recording_inode() -> anyhow::Result<()> {
+        use rustix::fs::{AtFlags, StatxFlags, statx};
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_TMPFILE | libc::O_DIRECT)
+            .open(std::env::temp_dir())?;
+        file.set_len(8192)?;
+        let mask = StatxFlags::DIOALIGN;
+        let info = statx(&file, "", AtFlags::EMPTY_PATH, mask)?;
+        let mut ring = Ring::new(file, 1, 4096)?;
+        let a = ring.alignment();
+        if info.stx_mask & mask.bits() != 0 {
+            assert_eq!(a.source, AlignmentSource::Statx);
+            assert_eq!(a.memory, info.stx_dio_mem_align as usize);
+            assert_eq!(a.offset, info.stx_dio_offset_align as usize);
+        } else {
+            assert_eq!(a.source, AlignmentSource::Conservative);
+            assert_eq!((a.memory, a.offset), (4096, 4096));
+        }
+        assert!((ring.buffer(0).as_ptr() as usize).is_multiple_of(a.memory));
+        if a.offset > 1 {
+            assert_eq!(
+                ring.start(0, 1, false).unwrap_err().kind(),
+                ErrorKind::InvalidInput
+            );
+            assert!(ring.ring.submission().is_empty());
         }
         Ok(())
     }

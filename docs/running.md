@@ -825,6 +825,12 @@ inode and false on other filesystems. Reading status adds no filesystem query. T
 counts describe the filesystem, while `available` reports how many more
 frames can be protected inside the fixed ring.
 
+`status.direct_io` reports the active ring's `memory_alignment_bytes`
+and `offset_alignment_bytes`. A `source` of `statx` means the inode
+reported its requirements; `fallback` means Replay enforces 4096 bytes
+for both. Both modes require `O_DIRECT`. These values come from startup,
+without a filesystem query on each control request.
+
 Use `plan` on an **existing** directory to check space before recording:
 
 ```sh

@@ -365,6 +365,10 @@ impl StoragePlan {
     fn open(&self, root: &Path) -> Result<(Store, Ring)> {
         let store = Store::open(root, self.frames, BYTES, self.cap_bytes, self.reserve_bytes)?;
         let ring = Ring::new(store.file()?, SLOTS * self.cameras, BYTES)?;
+        ensure!(
+            ring.alignment().source != replay_engine::ring::AlignmentSource::Buffered,
+            "recording descriptor lost O_DIRECT"
+        );
         Ok((store, ring))
     }
 }
@@ -517,6 +521,7 @@ fn event(
 impl Driver {
     fn status(&self) -> Status {
         Status {
+            direct_io: self.ring.alignment().into(),
             recording_space: self.store.space().into(),
             input_health: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.health)),
             input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),

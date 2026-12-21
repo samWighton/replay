@@ -28,6 +28,15 @@ the first deadline across overlapping uses, even when a delayed read cannot
 start until after its first use. Seed `0x2700004245` exposed that distinction
 in the checker; the reduced scenario runs in the default test suite.
 
+The Linux adapter encodes a 16-bit slot and a 48-bit generation in SQE
+`user_data`. Each accepted SQE, including a short-transfer continuation,
+advances the slot's generation. A CQE must match the current tag before
+the adapter releases the transfer. Exhaustion is fatal rather than wrapping.
+One logical transfer permits at most 16 submissions; zero progress or a
+negative CQE terminates it immediately. This bounds attempts, not kernel
+latency. `engine/src/ring.rs` tests stale completion handling, the retry
+limit, short reads and fixed-buffer reuse.
+
 ## From JPL to TigerBeetle
 
 Gerard Holzmann's [Power of Ten](https://spinroot.com/gerard/pdf/P10.pdf)

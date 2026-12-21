@@ -12,7 +12,34 @@ use io_uring::{IoUring, opcode, squeue, types};
 struct Transfer {
     offset: u64,
     done: usize,
+    submissions: u8,
     write: bool,
+}
+
+// Low 16 bits select a registered buffer; the remaining bits identify one
+// particular SQE (including each continuation of a short transfer).
+const GENERATION: u64 = 1 << u16::BITS;
+const SLOT_MASK: u64 = GENERATION - 1;
+const MAX_SUBMISSIONS: u8 = 16;
+
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    tag: u64,
+    transfer: Option<Transfer>,
+}
+
+impl Slot {
+    fn next_tag(&self, index: u16) -> u64 {
+        assert!(self.transfer.is_none());
+        (self.tag & !SLOT_MASK)
+            .checked_add(GENERATION)
+            .expect("I/O generation exhausted")
+            | u64::from(index)
+    }
+    fn finish(&mut self, tag: u64) -> Transfer {
+        assert_eq!(self.tag, tag, "stale completion for reused slot");
+        self.transfer.take().expect("completion for idle slot")
+    }
 }
 
 /// One queued or submitted transfer per slot. The caller handles file wrap
@@ -20,7 +47,7 @@ struct Transfer {
 pub struct Ring {
     ring: IoUring,
     file: File,
-    active: Vec<Option<Transfer>>,
+    active: Vec<Slot>,
     pool: NonNull<u8>,
     layout: Layout,
     stride: usize,
@@ -37,7 +64,7 @@ impl Ring {
             4096,
         )?;
         let ring = IoUring::new(slots.try_into()?).context("create io_uring")?;
-        let active = vec![None; slots];
+        let active = vec![Slot::default(); slots];
         let mut buffers = Vec::with_capacity(slots);
         // SAFETY: nonempty layout; zero initialization permits reading idle slots.
         let pool = NonNull::new(unsafe { alloc_zeroed(layout) }).context("allocate buffer pool")?;
@@ -66,7 +93,10 @@ impl Ring {
     }
 
     fn idle_ptr(&self, slot: usize) -> *mut u8 {
-        assert!(self.active[slot].is_none(), "buffer owned by io_uring");
+        assert!(
+            self.active[slot].transfer.is_none(),
+            "buffer owned by io_uring"
+        );
         self.pool.as_ptr().wrapping_add(slot * self.stride)
     }
 
@@ -84,7 +114,7 @@ impl Ring {
         if slot >= self.active.len() || offset > i64::MAX as u64 - self.bytes as u64 {
             return Err(ErrorKind::InvalidInput.into());
         }
-        if self.active[slot].is_some() {
+        if self.active[slot].transfer.is_some() {
             return Err(ErrorKind::WouldBlock.into());
         }
         self.queue(
@@ -92,15 +122,22 @@ impl Ring {
             Transfer {
                 offset,
                 done: 0,
+                submissions: 0,
                 write,
             },
         )
     }
 
-    fn queue(&mut self, slot: usize, op: Transfer) -> io::Result<()> {
+    fn queue(&mut self, slot: usize, mut op: Transfer) -> io::Result<()> {
+        if op.submissions >= MAX_SUBMISSIONS {
+            return Err(io::Error::other("short I/O retry budget exhausted"));
+        }
+        op.submissions += 1;
+        assert!(op.done < self.bytes);
         let ptr = self.idle_ptr(slot).wrapping_add(op.done);
         let len = u32::try_from(self.bytes - op.done).expect("validated buffer size");
         let fixed = u16::try_from(slot).expect("validated registration depth");
+        let tag = self.active[slot].next_tag(fixed);
         let fd = types::Fd(self.file.as_raw_fd());
         let offset = op.offset + op.done as u64;
         let entry = if op.write {
@@ -113,11 +150,14 @@ impl Ring {
                 .build()
         }
         .flags(squeue::Flags::ASYNC)
-        .user_data(slot as u64);
+        .user_data(tag);
         // SAFETY: file and registered range live through completion. No access
         // to this slot until its single CQE, including after submit errors.
         unsafe { self.ring.submission().push(&entry) }.map_err(|_| ErrorKind::WouldBlock)?;
-        self.active[slot] = Some(op);
+        self.active[slot] = Slot {
+            tag,
+            transfer: Some(op),
+        };
         Ok(())
     }
 
@@ -129,8 +169,9 @@ impl Ring {
             let Some(cqe) = self.ring.completion().next() else {
                 break;
             };
-            let slot = usize::try_from(cqe.user_data()).expect("invalid completion ID");
-            let mut op = self.active[slot].take().expect("completion for idle slot");
+            let tag = cqe.user_data();
+            let slot = usize::try_from(tag & SLOT_MASK).expect("16-bit slot");
+            let mut op = self.active[slot].finish(tag);
             let result = match cqe.result() {
                 n if n < 0 => Err(io::Error::from_raw_os_error(-n)),
                 0 if op.write => Err(ErrorKind::WriteZero.into()),
@@ -172,6 +213,43 @@ mod tests {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn stale_completion_cannot_release_the_current_owner() {
+        let first = Slot::default().next_tag(7);
+        let mut slot = Slot {
+            tag: first,
+            transfer: None,
+        };
+        slot.tag = slot.next_tag(7);
+        slot.transfer = Some(Transfer {
+            offset: 0,
+            done: 0,
+            submissions: 1,
+            write: false,
+        });
+        let stale = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| slot.finish(first)));
+        assert!(stale.is_err());
+        assert!(slot.transfer.is_some());
+        slot.finish(slot.tag);
+        assert!(slot.transfer.is_none());
+    }
+
+    #[test]
+    fn retry_exhaustion_does_not_queue_or_own_the_slot() -> anyhow::Result<()> {
+        let mut ring = Ring::new(tempfile(4096)?, 1, 4096)?;
+        let op = Transfer {
+            offset: 0,
+            done: 2048,
+            submissions: MAX_SUBMISSIONS,
+            write: false,
+        };
+        assert!(ring.queue(0, op).is_err());
+        assert!(ring.ring.submission().is_empty());
+        ring.start(0, 0, false)?;
+        assert_eq!(drain(&mut ring)?.len(), 1);
+        Ok(())
+    }
+
     fn tempfile(len: u64) -> io::Result<File> {
         let file = File::options()
             .read(true)
@@ -185,7 +263,7 @@ mod tests {
     fn drain(ring: &mut Ring) -> io::Result<Vec<(usize, io::Result<()>)>> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut results = Vec::new();
-        while ring.active.iter().any(Option::is_some) {
+        while ring.active.iter().any(|s| s.transfer.is_some()) {
             assert!(Instant::now() < deadline, "io_uring completion timeout");
             ring.poll(&mut |slot, result| results.push((slot, result)))?;
             std::thread::yield_now();

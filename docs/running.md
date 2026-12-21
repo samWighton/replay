@@ -928,6 +928,18 @@ capture gaps and telemetry drops. A late commit means publication finished
 after its 20 ms slot. A miss means the expected picture wasn't ready, even if
 its black replacement went out on time.
 
+After stopping Replay, `replay events SESSION` emits both retained JSONL
+segments in sequence order. For example:
+
+```sh
+target/release/replay events /dev/shm/dmf-test | jq -c 'select(.kind == "miss")'
+```
+
+The command validates both segments before printing, honours
+`REPLAY_EXPECT_EPOCH` and refuses an active session or mixed epochs.
+It warns on stderr and skips an unterminated final row after a crash.
+Logs from before per-row epoch tagging must be read directly.
+
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
 by `seq` within each session. Every row includes the session `epoch`, even
 after the `start` event rotates out. For a `present` or `miss` event,

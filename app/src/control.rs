@@ -1305,13 +1305,20 @@ fn apply_edit(
     Ok("accepted")
 }
 
+pub fn expected_epoch() -> Result<Option<u64>> {
+    std::env::var_os(EXPECT_EPOCH)
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| anyhow::anyhow!("invalid {EXPECT_EPOCH}"))
+        })
+        .transpose()
+}
+
 pub fn send(session: &Path, command: &str) -> Result<String> {
     let guarded;
-    let command = if let Some(value) = std::env::var_os(EXPECT_EPOCH) {
-        let expected = value
-            .to_str()
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(|| anyhow::anyhow!("invalid {EXPECT_EPOCH}"))?;
+    let command = if let Some(expected) = expected_epoch()? {
         guarded = format!("@{expected} {command}");
         guarded.as_str()
     } else {

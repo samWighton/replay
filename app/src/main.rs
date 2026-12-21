@@ -1,5 +1,6 @@
 mod control;
 mod driver;
+mod events;
 mod metrics;
 use replay_app::fixture;
 mod telemetry;
@@ -14,6 +15,7 @@ use std::{
 
 const USAGE: &str = "usage:
   replay plan RECORDING_ROOT [--dual [--delay TICKS]]
+  replay events /dev/shm/SESSION
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay uncut /dev/shm/SESSION programme|preview SOURCE_UUID AT
@@ -187,6 +189,7 @@ fn main() -> Result<()> {
     let session = Path::new(path);
     match (op.as_str(), rest) {
         ("plan", options) => driver::plan(session, options),
+        ("events", []) => events::export(session),
         ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),
         ("verify", args) => verify(session, args),
         ("status" | "metrics" | "stop", []) => {

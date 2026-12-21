@@ -9,8 +9,8 @@ use std::time::Instant;
 use serde::Serialize;
 
 const QUEUE_SIZE: usize = 1024;
-const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
-const ROW_BYTES: usize = 608;
+pub const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
+pub const ROW_BYTES: usize = 608;
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {

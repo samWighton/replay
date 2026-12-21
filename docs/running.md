@@ -896,6 +896,13 @@ or starting media. It uses the same frame, cap, delay and reserve checks as
 `layout.protection_per_camera` is 51 frames (80 slots minus 25 delay and
 four writes). A space shortage returns JSON with `shortfall_bytes` and a
 nonzero exit status. Invalid settings fail before checking free space.
+`frame_range` gives the inclusive range of total `REPLAY_FRAMES` values
+that fit the current delay, camera count, byte cap, filesystem reserve
+and 1,800-slot limit. Use even totals in dual mode. For example, with
+`--dual --delay 25`, the minimum is 58 slots (25 delayed pictures and
+four writes per camera). If the requested ring is too large for the
+available space, the range still shows whether a smaller ring could fit.
+Null means even the minimum would breach the budget.
 Planning and recording use the same count of blocks available to ordinary
 users. Both reject read-only mounts, impossible block counts and byte-count
 overflow. Recording repeats this check after allocation and during capture.

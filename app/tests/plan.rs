@@ -20,6 +20,12 @@ fn preview_budget_without_creating_or_locking_recording_files() -> Result<()> {
     let result = plan(root).args(["--dual", "--delay", "25"]).output()?;
     let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
     let layout = &report["layout"];
+    let available = report["available_bytes"].as_u64().unwrap();
+    let pairs = (available.saturating_sub(20_000_000_000) / 11_059_200).min(80);
+    assert_eq!(
+        report["frame_range"],
+        serde_json::json!((pairs >= 29).then_some([58, pairs * 2]))
+    );
     let shm = &report["shared_memory"];
     let required = 512 * 1024 * 1024u64;
     assert_eq!(shm["required_bytes"], required);
@@ -135,6 +141,7 @@ fn refuses_invalid_layouts_and_insufficient_reserve_without_allocating() -> Resu
         .output()?;
     let report: serde_json::Value = serde_json::from_slice(&short.stdout)?;
     ensure!(!short.status.success() && report["shortfall_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(report.get("frame_range"), Some(&serde_json::Value::Null));
     ensure!(fs::read_dir(root)?.next().is_none());
     Ok(())
 }

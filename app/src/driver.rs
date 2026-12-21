@@ -452,6 +452,20 @@ impl StoragePlan {
         })
     }
 
+    /// Inclusive total slot counts in steps of one complete camera set.
+    fn frame_range(&self, available: u64) -> Option<[usize; 2]> {
+        let budget = available
+            .saturating_sub(self.reserve_bytes)
+            .min(self.cap_bytes);
+        let slots = usize::try_from((budget / BYTES as u64).min(MAX_FRAMES as u64))
+            .expect("bounded by MAX_FRAMES");
+        let maximum = slots - slots % self.cameras;
+        let minimum = self.cameras * (WRITES + self.delay.max(1));
+        assert!(minimum <= self.frames);
+        assert_eq!(maximum >= self.frames, available >= self.required_bytes);
+        (minimum <= maximum).then_some([minimum, maximum])
+    }
+
     fn open(&self, root: &Path) -> Result<(Store, Ring)> {
         let store = Store::open(root, self.frames, BYTES, self.cap_bytes, self.reserve_bytes)?;
         let ring = Ring::new(store.file()?, SLOTS * self.cameras, BYTES)?;
@@ -484,6 +498,7 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
         "{}",
         serde_json::json!({
             "layout":layout,"available_bytes":available_bytes,"shortfall_bytes":shortfall_bytes,
+            "frame_range":layout.frame_range(available_bytes),
             "shared_memory":shared_memory,
             "timing": {
                 "capture_lag":lag,
@@ -956,6 +971,23 @@ impl Driver {
 mod session_tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn frame_range_preserves_reserve_and_admits_only_complete_camera_sets() -> Result<()> {
+        let bytes = BYTES as u64;
+        let reserve = 20_000_000_000;
+        let dual = StoragePlan::new(2, 25, 160, 171 * bytes, reserve)?;
+        assert_eq!(dual.frame_range(reserve - 1), None);
+        assert_eq!(dual.frame_range(reserve + 58 * bytes - 1), None);
+        assert_eq!(dual.frame_range(reserve + 58 * bytes), Some([58, 58]));
+        assert_eq!(dual.frame_range(dual.required_bytes - 1), Some([58, 158]));
+        assert_eq!(dual.frame_range(dual.required_bytes), Some([58, 160]));
+        assert_eq!(dual.frame_range(u64::MAX), Some([58, 170]));
+        let single = StoragePlan::new(1, 0, 5, u64::MAX, reserve)?;
+        assert_eq!(single.frame_range(reserve + 5 * bytes), Some([5, 5]));
+        assert_eq!(single.frame_range(u64::MAX), Some([5, MAX_FRAMES]));
+        Ok(())
+    }
+
     #[test]
     fn external_lag_is_limited_by_both_readers_and_the_delayed_feed() {
         for histories in [[10, 6], [6, 10]] {

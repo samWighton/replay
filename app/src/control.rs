@@ -109,6 +109,39 @@ enum Command {
     Stop,
 }
 
+fn output_grain(epoch: u64, tick: u64) -> Result<u64, &'static str> {
+    epoch
+        .checked_add(tick)
+        .filter(|&n| n != u64::MAX)
+        .ok_or("invalid output timestamp")
+}
+
+impl Command {
+    // Validate the last *inclusive* output index. u64::MAX can be an
+    // exclusive end but is the SDK's undefined sentinel for a Grain.
+    fn check_timestamp(&self, epoch: u64) -> Result<(), &'static str> {
+        let last = match self {
+            Self::Play(_, _, clip) | Self::Replace(_, _, _, clip) => {
+                clip.finish().and_then(|end| end.checked_sub(1))
+            }
+            Self::Sequence(_, shots, n) => {
+                shots[*n - 1].1.finish().and_then(|end| end.checked_sub(1))
+            }
+            Self::Promote(start, end, at) => end
+                .checked_sub(*start)
+                .and_then(|span| span.checked_sub(1))
+                .and_then(|offset| at.checked_add(offset)),
+            Self::Cut(_, cut) => Some(cut.at),
+            Self::Revise(_, _, Some(at)) => Some(*at),
+            // Other edits either preserve existing outer bounds or derive
+            // their output tick from the live clock, not a supplied time.
+            _ => return Ok(()),
+        };
+        output_grain(epoch, last.ok_or("invalid output interval")?)?;
+        Ok(())
+    }
+}
+
 fn camera(id: Option<&str>) -> Result<usize, &'static str> {
     match id {
         Some(SOURCE) => Ok(0),
@@ -270,6 +303,7 @@ fn parse_request(bytes: &[u8], epoch: u64) -> Result<Command, &'static str> {
     if parts.next().is_some() {
         return Err("trailing data");
     }
+    cmd.check_timestamp(epoch)?;
     Ok(cmd)
 }
 
@@ -490,11 +524,7 @@ fn inspect<'a>(
     if tick < status.next {
         return Err("tick already aired");
     }
-    let output_grain = status
-        .epoch
-        .checked_add(tick)
-        .filter(|&n| n != u64::MAX)
-        .ok_or("invalid output timestamp")?;
+    let output_grain = output_grain(status.epoch, tick)?;
     let resolve = |bus| {
         let d = switcher.decision(schedules, bus, tick)?;
         assert!(d.source <= tick);
@@ -820,6 +850,34 @@ mod tests {
     use super::*;
     fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         parse_request(bytes, 42)
+    }
+
+    #[test]
+    fn edits_reject_undefined_absolute_grains_but_accept_exclusive_sentinel() {
+        let last = u64::MAX - 43;
+        let invalid = last + 1;
+        for request in [
+            format!("play {SOURCE} 0 1 {invalid}"),
+            format!("preview {SOURCE} 0 1 {last} --half"),
+            format!("replace programme {SOURCE} {SOURCE_B} 1 2 {last} --quarter"),
+            format!("sequence programme {last} {SOURCE} 0 1 normal {SOURCE_B} 0 1 half"),
+            format!("promote 10 12 {last}"),
+            format!("cut programme {SOURCE} {invalid}"),
+            format!("move-cut preview {SOURCE_B} 2 {}", u64::MAX),
+        ] {
+            assert_eq!(
+                parse(request.as_bytes()),
+                Err("invalid output timestamp"),
+                "{request}"
+            );
+        }
+        for request in [
+            format!("play {SOURCE} 0 1 {last}"),
+            format!("cut preview {SOURCE_B} {last}"),
+            format!("promote 0 2 {}", last - 1),
+        ] {
+            assert!(parse(request.as_bytes()).is_ok(), "{request}");
+        }
     }
 
     #[test]

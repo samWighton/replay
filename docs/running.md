@@ -46,6 +46,9 @@ the CLI uses a private Unix datagram socket. A separate thread drains telemetry.
 After a few seconds, run this in another terminal. The CLI uses **50 Hz ticks
 relative to the session epoch** printed at startup. The epoch is an absolute
 MXL grain index. `next` is the next tick due on the programme output.
+Bookings and scheduled cuts must fit the absolute MXL clock. The last
+presented Grain must be below `2^64 - 1`, the SDK's undefined index;
+the exclusive end may equal that value.
 
 For scripts that reuse a session path, pin the expected epoch once before
 issuing edits. For example, using `jq`:

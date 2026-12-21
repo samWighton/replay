@@ -43,7 +43,7 @@ const USAGE: &str = "usage:
   replay speed /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT normal|half|quarter
   replay freeze /dev/shm/SESSION programme|preview SOURCE_UUID SOURCE_TICK AT DURATION
   replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]
-  replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter]] [--camera-b] [--preview]
+  replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter|--freeze TICKS]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
 
 fn check_range(status: &control::Status, first: u64, limit: u64) -> Result<()> {
@@ -74,6 +74,15 @@ fn verify_args(args: &[String]) -> Result<(Vec<u64>, &'static str, u64, u64)> {
     let (args, repeat) = match args {
         [rest @ .., flag] if flag == "--half" && rest.len() >= 5 => (rest, 2u64),
         [rest @ .., flag] if flag == "--quarter" && rest.len() >= 5 => (rest, 4u64),
+        [rest @ .., flag, duration] if flag == "--freeze" && matches!(rest.len(), 5 | 6) => {
+            let source = rest[2].parse::<u64>()?;
+            ensure!(
+                rest[3].parse::<u64>()?.checked_sub(source) == Some(1),
+                "freeze requires one source grain"
+            );
+            let ticks = duration.parse::<std::num::NonZeroU16>()?;
+            (rest, u64::from(ticks.get()))
+        }
         _ => (args, 1),
     };
     ensure!(matches!(args.len(), 2 | 5 | 6), "{USAGE}");
@@ -82,6 +91,33 @@ fn verify_args(args: &[String]) -> Result<(Vec<u64>, &'static str, u64, u64)> {
         .map(|v| v.parse::<u64>())
         .collect::<Result<Vec<_>, _>>()?;
     Ok((ticks, flow, marker, repeat))
+}
+
+fn check_fixture_clip(epoch: u64, ticks: &[u64], repeat: u64) -> Result<()> {
+    if ticks.len() == 2 {
+        return Ok(());
+    }
+    let [_, _, start, end, at, ..] = *ticks else {
+        unreachable!("validated argument count")
+    };
+    ensure!(start < end, "invalid clip");
+    let last = (end - start)
+        .checked_mul(repeat)
+        .and_then(|duration| at.checked_add(duration - 1))
+        .context("clip duration overflow")?;
+    ensure!(
+        epoch
+            .checked_add(last.max(end - 1))
+            .is_some_and(|n| n <= replay_mxl::MAX_CLOCK_INDEX),
+        "clip timestamp overflow"
+    );
+    if let Some(missing) = ticks.get(5) {
+        ensure!(
+            (start..end).contains(missing),
+            "missing tick outside source range"
+        );
+    }
+    Ok(())
 }
 
 fn verify(session: &Path, args: &[String]) -> Result<()> {
@@ -93,18 +129,7 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
         status.cameras == 2 || (flow == control::PROGRAM && marker == 0),
         "requires --dual"
     );
-    if ticks.len() > 2 {
-        ensure!(
-            ticks[2] < ticks[3] && (ticks[3] - ticks[2]) <= (u64::MAX - ticks[4]) / repeat,
-            "invalid clip"
-        );
-        ensure!(
-            (ticks[3] - 1)
-                .checked_add(status.epoch)
-                .is_some_and(|n| n <= replay_mxl::MAX_CLOCK_INDEX),
-            "source timestamp overflow"
-        );
-    }
+    check_fixture_clip(status.epoch, &ticks, repeat)?;
     let mut reader = Reader::new(&session.join("domain"), flow)?;
     let mut frame = vec![0; BYTES];
     let mut played = 0;
@@ -200,6 +225,31 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn still_verification_checks_source_and_last_output_boundary() {
+        let parse =
+            |s: &str| verify_args(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
+        let (ticks, flow, marker, repeat) =
+            parse("10 90 4 5 20 --freeze 50 --camera-b --preview").unwrap();
+        assert_eq!(
+            (flow, marker, repeat),
+            (control::PREVIEW, control::B_MARK, 50)
+        );
+        let epoch = replay_mxl::MAX_CLOCK_INDEX - 69;
+        assert!(check_fixture_clip(epoch, &ticks, repeat).is_ok());
+        assert!(check_fixture_clip(epoch + 1, &ticks, repeat).is_err());
+        for invalid in [
+            "10 90 4 6 20 --freeze 50",
+            "10 90 4 5 20 --freeze 0",
+            "10 90 4 5 20 --freeze 65536",
+            "10 90 --freeze 1",
+        ] {
+            assert!(parse(invalid).is_err());
+        }
+        assert!(check_fixture_clip(0, &[0, 20, 1, 2, 4, 2], 1).is_err());
+        assert!(check_fixture_clip(0, &[0, 20, 1, u64::MAX, 4], 4).is_err());
+    }
+
     #[test]
     fn verification_is_bounded_even_for_extreme_status_values() {
         let mut status = control::Status {

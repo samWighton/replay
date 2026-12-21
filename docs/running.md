@@ -428,6 +428,12 @@ a single recorded picture for 1–65,535 output ticks. For example:
 "$bin" freeze "$session" preview "$a" 120 300 100
 ```
 
+With built-in cameras and no delay or other inserts, independently check
+the still and ten black ticks on either side using
+`replay verify SESSION 290 410 120 121 300 --freeze 100 --preview`.
+Start the reader before tick 290. The verifier requires a one-Grain source
+range and checks the last output boundary against the MXL clock.
+
 Preview shows source tick 120 for two seconds starting at tick 300 and
 returns to the underlying feed or black at 400. This is a booking: the
 output interval must be free. `timeline` and `inspect` show `speed` as

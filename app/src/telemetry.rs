@@ -63,6 +63,22 @@ fn encode<'a>(row: &Row, scratch: &'a mut [u8; ROW_BYTES]) -> Option<&'a [u8]> {
     Some(&scratch[..n])
 }
 
+// Only the telemetry worker writes this segment. A failed write can leave
+// a prefix of a JSON object; restore the last complete newline if possible.
+fn append_row(
+    file: &mut File,
+    used: usize,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    if let Err(error) = write(file) {
+        if let Err(rollback) = file.set_len(used as u64) {
+            eprintln!("telemetry tail cleanup failed: {rollback}");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl Log {
     /// Reserve two segments in a fresh run directory. Use `seq` to order
     /// retained rows across `events.jsonl` and `events.jsonl.1` after wraparound.
@@ -116,7 +132,7 @@ impl Log {
                             current.set_len(0)?;
                             used = 0;
                         }
-                        current.write_all(line)?;
+                        append_row(&mut current, used, |file| file.write_all(line))?;
                         used += line.len();
                         Ok(())
                     };
@@ -157,14 +173,22 @@ impl Log {
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Relaxed)
     }
+
+    /// Shutdown only. Count worker-side failures before reporting final status.
+    pub fn finish(&mut self) -> anyhow::Result<()> {
+        drop(self.sender.take());
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            anyhow::bail!("telemetry worker panicked");
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Log {
     fn drop(&mut self) {
-        drop(self.sender.take());
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        let _ = self.finish();
     }
 }
 
@@ -254,6 +278,34 @@ mod tests {
         drop(receiver);
         log.record(Event::default());
         assert_eq!(log.dropped(), 2);
+    }
+
+    #[test]
+    fn partial_write_failure_preserves_only_complete_rows() -> io::Result<()> {
+        let mut file = tempfile::tempfile()?;
+        let previous = b"{\"seq\":0}\n";
+        file.write_all(previous)?;
+        let error = append_row(&mut file, previous.len(), |file| {
+            file.write_all(b"{\"seq\":")?;
+            Err(io::ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        file.rewind()?;
+        assert_eq!(io::read_to_string(file)?.as_bytes(), previous);
+        Ok(())
+    }
+
+    #[test]
+    fn final_drop_count_includes_rejected_tail_without_a_following_row() {
+        let run = Run::new();
+        let mut log = Log::start(&File::open(&run.0).unwrap(), 1).unwrap();
+        for _ in 0..32 {
+            log.record(Event::default());
+        }
+        log.finish().unwrap();
+        assert_eq!(log.dropped(), 32);
+        assert_eq!(fs::metadata(run.0.join("events.jsonl")).unwrap().len(), 0);
     }
 
     #[test]

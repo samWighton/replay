@@ -470,8 +470,9 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
         PROGRAM
     );
     let result = d.drive();
+    let telemetry = d.log.finish();
     eprintln!("stopped: {:?}", d.status());
-    result
+    result.and(telemetry)
 }
 
 fn bus_name(bus: Bus) -> &'static str {

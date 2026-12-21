@@ -940,6 +940,10 @@ results were no longer wanted when the completion arrived.
 `detail` contains the epoch on `start`, exclusive end on `accepted`, disk slot
 on `write`, errno on I/O errors and lateness in ticks on output events.
 Check `dropped` before interpreting an absent event.
+On orderly shutdown the `stopped:` summary includes drops detected while
+draining the telemetry queue, even if no later row could report them.
+After a write error the worker tries to truncate a partial row back to
+the last complete newline and counts subsequent events as dropped.
 
 ## Short local regression run
 

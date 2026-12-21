@@ -60,8 +60,9 @@ Virtual camera ── MXL ──► Storage engine ◄──► Local NVMe
 Scheduling CLI ─────────► Playout function ── MXL ──► Independent reader
 ```
 
-The reader checks **which frame appeared and when**. The programme stays
-black outside the scheduled range. If a frame is unavailable, playout reports
+The reader checks **which frame appeared and when**. By default the programme
+stays black outside the scheduled range. With `--dual --delay TICKS`, it
+returns to the selected delayed camera instead. If a frame is unavailable, playout reports
 the miss, outputs black for that frame and keeps the next frame on schedule.
 
 The initial format is uncompressed 1920 × 1080, 50 fps, 10-bit 4:2:2 v210.

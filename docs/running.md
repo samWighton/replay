@@ -146,12 +146,13 @@ two JSONL segments remain for inspection.
 
 ## Two-camera playout
 
-Run the hardware test for a scheduled A → B → A sequence while preview plays A
-at half speed. The test reads both MXL outputs independently, checks all 240
-pictures, rejects a one-tick overlap and checks the number of physical reads.
-It queues the return to A first, cancels an unused clip and checks the ordered
-timeline. While A is on air it moves the first programme cut from tick 92
-to 95. The return to A stays at tick 104. Preview continues at half speed.
+The dual hardware test reads both MXL outputs independently and checks all
+240 pictures. It promotes an A → B preview sequence, cancels the preview
+originals and checks the resulting A → B → A programme timeline. Preview
+plays an instant quarter-speed B replay, then a scheduled half-speed A replay.
+While A is on air the test rolls the first programme cut from tick 92 to
+95. The return to A stays at tick 104. The test also checks a rejected
+overlap, read counts and retention of a held range across eviction.
 
 ```sh
 cargo test --release --locked -p replay-app --test playout -- --ignored --exact dual --nocapture
@@ -478,6 +479,33 @@ results were no longer wanted when the completion arrived.
 `detail` contains the epoch on `start`, exclusive end on `accepted`, disk slot
 on `write`, errno on I/O errors and lateness in ticks on output events.
 Check `dropped` before interpreting an absent event.
+
+## Short local regression run
+
+From the checkout, with the native build and Cargo dependencies cached:
+
+```sh
+cargo fmt --all --check
+cargo clippy --offline --locked --workspace --all-targets -- -D warnings
+cargo test --offline --locked --release --workspace
+cargo test --offline --locked --release -p replay-app --test simulation -- --ignored --exact million_tick_programmes
+cargo test --offline --locked --release -p replay-app --test playout -- --ignored --skip endurance --test-threads=1 --nocapture
+```
+
+The final command runs the three media tests sequentially. The largest
+recording file is 96 frames (530,841,600 bytes). Total bytes written exceed
+the file size because the tests exercise repeated eviction and reuse.
+
+| Test | Output pictures checked | Expected misses |
+|---|---:|---:|
+| `playout` | 680 | 3 deliberately withheld presentations |
+| `dual` | 240 | 0 |
+| `delayed` | 200 | 0 |
+
+The delayed test covers a take, queued angle changes, an early trim and
+return to the underlying feed. It then plays a marked interval after disk
+wrap at half speed on programme and quarter speed on preview. These short
+runs check correctness, not sustained throughput.
 
 ## Endurance experiment
 

@@ -176,19 +176,28 @@ impl Config {
         };
         Ok((dual, delay, rest))
     }
-    fn parse(session: &Path, options: &[String]) -> Result<Self> {
-        let (dual, delay, rest) = Self::layout(options)?;
-        let (lag, rest) = match rest {
+    fn lag(options: &[String], delay: usize, planning: bool) -> Result<(u64, &[String])> {
+        let (lag, rest) = match options {
             [args @ .., flag, value] if flag == "--lag" => {
                 let n = value.parse::<u64>()?;
                 ensure!(
-                    !args.is_empty() && (1..=MAX_FRAMES as u64).contains(&n),
+                    (planning || !args.is_empty()) && (1..=MAX_FRAMES as u64).contains(&n),
                     "expected positive external capture lag"
                 );
                 (n, args)
             }
-            _ => (u64::from(!rest.is_empty()), rest),
+            _ => (u64::from(!options.is_empty()), options),
         };
+        ensure!(
+            delay == 0 || delay as u64 >= lag + 2,
+            "delay must exceed external capture lag by at least two ticks"
+        );
+        Ok((lag, rest))
+    }
+
+    fn parse(session: &Path, options: &[String]) -> Result<Self> {
+        let (dual, delay, rest) = Self::layout(options)?;
+        let (lag, rest) = Self::lag(rest, delay, false)?;
         let mut flows = [FlowId::parse(CAMERA)?, FlowId::parse(control::CAMERA_B)?];
         let external = match rest {
             [] => None,
@@ -210,10 +219,6 @@ impl Config {
                     *slot = FlowId::parse(id)?;
                 }
                 ensure!(!dual || flows[0] != flows[1], "duplicate camera Flow");
-                ensure!(
-                    delay == 0 || delay as u64 >= lag + 2,
-                    "delay must exceed external capture lag by at least two ticks"
-                );
                 Some(domain)
             }
             _ => anyhow::bail!("{}", crate::USAGE),
@@ -375,8 +380,11 @@ impl StoragePlan {
 
 pub fn plan(root: &Path, options: &[String]) -> Result<()> {
     let (dual, delay, rest) = Config::layout(options)?;
+    let (lag, rest) = Config::lag(rest, delay, true)?;
     ensure!(rest.is_empty(), "{}", crate::USAGE);
     let layout = StoragePlan::configured(1 + usize::from(dual), delay)?;
+    let maximum = (layout.frames_per_camera - WRITES) as u64;
+    let delays = (dual && lag + 2 <= maximum).then_some([lag + 2, maximum]);
     let available_bytes = Store::available_bytes(root)
         .context("plan requires an existing directory on a writable filesystem")?;
     let shortfall_bytes = layout.required_bytes.saturating_sub(available_bytes);
@@ -392,6 +400,11 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
         serde_json::json!({
             "layout":layout,"available_bytes":available_bytes,"shortfall_bytes":shortfall_bytes,
             "shared_memory":shared_memory,
+            "timing": {
+                "capture_lag":lag,
+                "minimum_history":(lag > 0).then_some(lag + 1),
+                "delay_range":delays
+            },
             "fixed_buffers": {
                 "slots":slots, "pool_bytes":pool_bytes,
                 "memlock_soft_bytes":limit, "memlock_shortfall_bytes":deficit
@@ -860,6 +873,7 @@ mod session_tests {
         assert!(parse(&["--input", input, "not-a-flow"]).is_err());
         assert!(parse(&["--dual", "--input", input, CAMERA]).is_err());
         assert!(parse(&["--dual", "--input", input, CAMERA, CAMERA]).is_err());
+        assert!(parse(&["--dual", "--delay", "5", "--lag", "3"]).is_err());
         assert!(
             parse(&[
                 "--dual",

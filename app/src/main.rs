@@ -14,7 +14,7 @@ use std::{
 };
 
 const USAGE: &str = "usage:
-  replay plan RECORDING_ROOT [--dual [--delay TICKS]]
+  replay plan RECORDING_ROOT [--dual [--delay TICKS]] [--lag TICKS]
   replay events /dev/shm/SESSION [--summary]
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT

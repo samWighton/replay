@@ -42,6 +42,50 @@ fn preview_budget_without_creating_or_locking_recording_files() -> Result<()> {
 }
 
 #[test]
+fn plans_external_history_and_inclusive_delay_bounds_without_a_producer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let timing = |args: &[&str]| -> Result<serde_json::Value> {
+        let result = plan(dir.path()).args(args).output()?;
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        Ok(report["timing"].clone())
+    };
+    for delay in ["5", "76"] {
+        assert_eq!(
+            timing(&["--dual", "--delay", delay, "--lag", "3"])?,
+            serde_json::json!({"capture_lag":3,"minimum_history":4,"delay_range":[5,76]})
+        );
+    }
+    assert_eq!(
+        timing(&["--dual"])?,
+        serde_json::json!({
+            "capture_lag":0,"minimum_history":null,"delay_range":[2,76]
+        })
+    );
+    assert_eq!(
+        timing(&["--lag", "1"])?,
+        serde_json::json!({
+            "capture_lag":1,"minimum_history":2,"delay_range":null
+        })
+    );
+    assert!(timing(&["--dual", "--lag", "75"])?["delay_range"].is_null());
+    for args in [
+        &["--dual", "--delay", "4", "--lag", "3"][..],
+        &["--lag", "0"],
+        &["--lag", "1801"],
+        &["--lag"],
+        &["--lag", "1", "--lag", "2"],
+    ] {
+        let result = plan(dir.path()).args(args).output()?;
+        ensure!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{args:?}"
+        );
+    }
+    ensure!(fs::read_dir(dir.path())?.next().is_none());
+    Ok(())
+}
+
+#[test]
 fn reports_fixed_pool_independently_of_recording_capacity() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let limit = rustix::process::getrlimit(rustix::process::Resource::Memlock).current;

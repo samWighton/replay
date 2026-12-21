@@ -849,6 +849,15 @@ overflow. Recording repeats this check after allocation and during capture.
 The check is a snapshot: `run` still verifies preallocation, filesystem
 support, actual remaining reserve and input configuration separately.
 
+For an external producer, append `--lag TICKS` to `plan` without opening
+an MXL domain. Use `--lag 1` to model the default external lag. Omitting
+it models the internal cameras. With 160 slots, `--dual --delay 25 --lag 3`
+reports `timing.minimum_history` of four Grains per input and an inclusive
+`timing.delay_range` of `[5,76]` ticks. This range reserves four write
+slots per camera; the maximum leaves no separate protection budget.
+It is null for one camera or when no delay fits. A requested delay outside
+the range fails. `run` checks each actual producer's history at startup.
+
 `plan` also reports `fixed_buffers.slots`, the aligned `pool_bytes` and
 the process's `memlock_soft_bytes` (null for unlimited). A positive
 `memlock_shortfall_bytes` means the pool alone exceeds the soft limit.

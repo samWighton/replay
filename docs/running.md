@@ -470,6 +470,11 @@ allow extra read time when switching cameras.
 the first uncovered tick `at`, `remaining_ticks` from the inspected tick,
 the absolute `output_grain` and the delayed `source` selected at return
 (null for black). This includes cuts queued exactly at the return tick.
+`return_point.feed` shows the first delayed picture after the block, with
+its Flow, source tick, absolute Grain and current delivery state. Check
+`capture_pending` and `capture_gap` there to distinguish a future capture
+from a known hole before returning to the feed. This snapshot does not
+request a read. The field is absent for black or beyond the clock limit.
 For example, shots `[100,120)` and `[120,140)` inspected at 115 have
 25 ticks remaining even though the current shot ends in five. A gap ends
 the block. If the final insert reaches the clock limit, the exclusive

@@ -905,6 +905,8 @@ struct ReturnPoint {
     remaining_ticks: u64,
     output_grain: Option<u64>,
     source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feed: Option<GrainView>,
 }
 
 #[derive(Serialize)]
@@ -944,6 +946,28 @@ fn delivery_name(state: Delivery) -> &'static str {
     }
 }
 
+fn grain_view(schedules: &[Schedule], status: &Status, d: Decision) -> GrainView {
+    let state = schedules[d.camera].storage.delivery(d.source);
+    let capture_pending = (state == Delivery::Missing)
+        .then(|| d.source >= status.next.saturating_sub(status.capture_lag));
+    let capture_gap = if capture_pending == Some(false) {
+        status.input_health[d.camera]
+            .as_ref()
+            .and_then(|h| h.gap_at(d.source))
+    } else {
+        None
+    };
+    GrainView {
+        source: [SOURCE, SOURCE_B][d.camera],
+        flow: status.input_flows[d.camera].expect("configured input"),
+        source_tick: d.source,
+        grain: status.epoch + d.source,
+        delivery: delivery_name(state),
+        capture_pending,
+        capture_gap,
+    }
+}
+
 fn inspect<'a>(
     schedules: &[Schedule],
     switcher: &Switcher,
@@ -958,26 +982,7 @@ fn inspect<'a>(
     let absolute = output_grain(status.epoch, tick)?;
     let view = |d: Decision| {
         assert!(d.source <= tick);
-        let state = schedules[d.camera].storage.delivery(d.source);
-        let delivery = delivery_name(state);
-        let capture_pending = (state == Delivery::Missing)
-            .then(|| d.source >= status.next.saturating_sub(status.capture_lag));
-        let capture_gap = if capture_pending == Some(false) {
-            status.input_health[d.camera]
-                .as_ref()
-                .and_then(|h| h.gap_at(d.source))
-        } else {
-            None
-        };
-        GrainView {
-            source: [SOURCE, SOURCE_B][d.camera],
-            flow: status.input_flows[d.camera].expect("configured input"),
-            source_tick: d.source,
-            grain: status.epoch + d.source,
-            delivery,
-            capture_pending,
-            capture_gap,
-        }
+        grain_view(schedules, status, d)
     };
     let resolve = |bus| {
         let d = switcher.decision(schedules, bus, tick)?;
@@ -992,13 +997,17 @@ fn inspect<'a>(
             underlying: d.insert.map(|_| switcher.underlying(bus, tick).map(view)),
             return_point: d.insert.map(|clip| {
                 let at = Schedule::block_finish(schedules, bus, clip);
+                let output_grain = output_grain(status.epoch, at).ok();
+                let feed = switcher.underlying(bus, at);
                 ReturnPoint {
                     at,
                     remaining_ticks: at - tick,
-                    output_grain: output_grain(status.epoch, at).ok(),
-                    source: switcher
-                        .underlying(bus, at)
-                        .map(|feed| [SOURCE, SOURCE_B][feed.camera]),
+                    output_grain,
+                    source: feed.map(|d| [SOURCE, SOURCE_B][d.camera]),
+                    feed: output_grain.and(feed).map(|d| {
+                        assert!(d.source <= at);
+                        grain_view(schedules, status, d)
+                    }),
                 }
             }),
         })
@@ -2039,7 +2048,7 @@ mod tests {
         pair[0]
             .book_on(Bus::Preview, Clip::freeze(2, 10, 4).unwrap())
             .unwrap();
-        let status = Status {
+        let mut status = Status {
             next: 10,
             epoch: 100,
             capture_lag: 3,
@@ -2057,12 +2066,38 @@ mod tests {
         assert_eq!(gap["programme"]["capture_pending"], false);
         assert_eq!(gap["programme"]["capture_gap"], "disk");
         assert_eq!(gap["preview"]["underlying"]["capture_gap"], "input");
+        let returning = &gap["preview"]["return_point"]["feed"];
+        assert_eq!(returning["source_tick"], 8);
+        assert_eq!(returning["capture_pending"], true);
+        assert!(returning.get("capture_gap").is_none());
         assert!(gap["preview"].get("capture_gap").is_none());
         assert!(query(12)["programme"].get("capture_pending").is_none());
         let future = query(13);
         assert_eq!(future["programme"]["capture_pending"], true);
         assert_eq!(future["preview"]["underlying"]["capture_pending"], true);
         assert!(future["programme"].get("capture_gap").is_none());
+
+        // The delayed feed returns on a known hole on B, not on the
+        // camera supplying the still. Compare with inspecting that tick.
+        let switcher = Switcher::new(6);
+        for (n, cause) in [(7, Gap::Input), (8, Gap::Disk)] {
+            for s in &mut pair {
+                s.advance();
+            }
+            status.input_health[1].as_mut().unwrap().gap(n, cause);
+        }
+        status.next = 12;
+        let query = |tick| {
+            let mut response = [0; RESPONSE];
+            let text = inspect(&pair, &switcher, &status, Some(tick), &mut response).unwrap();
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        };
+        let now = query(12);
+        let feed = &now["preview"]["return_point"]["feed"];
+        assert_eq!(feed["source"], SOURCE_B);
+        assert_eq!(feed["capture_pending"], false);
+        assert_eq!(feed["capture_gap"], "disk");
+        assert_eq!(feed["grain"], query(14)["preview"]["grain"]);
     }
 
     #[test]
@@ -2097,7 +2132,9 @@ mod tests {
                 assert_eq!(
                     programme["return_point"],
                     serde_json::json!({
-                        "at":25, "remaining_ticks":25-tick, "output_grain":125, "source":SOURCE_B
+                        "at":25, "remaining_ticks":25-tick, "output_grain":125, "source":SOURCE_B,
+                        "feed":{"source":SOURCE_B,"flow":CAMERA_B,"source_tick":19,"grain":119,
+                            "delivery":"missing","capture_pending":true}
                     })
                 );
             }

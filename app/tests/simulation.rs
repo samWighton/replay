@@ -478,8 +478,16 @@ fn edit_running_highlight(pair: &mut [Schedule; 2], expected: &mut [Pictures; 2]
             }
         }
         15 if t % 128 == 15 => {
-            assert_eq!(Schedule::clear(pair, Bus::Programme).unwrap().count(), 2);
-            expected[Bus::Programme as usize].clear();
+            let bus = Bus::Programme;
+            let programme = &mut expected[bus as usize];
+            let count = programme.iter().take_while(|p| p.is_some()).count();
+            let end = t + count as u64;
+            assert!(Schedule::clear_inserts(pair, bus, Some(end + 1)).is_err());
+            let removed = Schedule::clear_inserts(pair, bus, Some(end)).unwrap();
+            assert_eq!(removed.count(), 2);
+            for picture in programme.iter_mut().take(count) {
+                *picture = None;
+            }
         }
         _ => {}
     }
@@ -681,7 +689,11 @@ fn delayed_edits_against_expanded_picture_identities() {
             if t >= 64 && t % 64 == 0 {
                 assert!(expected.iter().all(VecDeque::is_empty));
                 expected = prepare_highlight(&mut pair, &mut rng, t, lag);
-                pause = Some(PausePlan::from_pictures(t, &expected[0]));
+                if lag == 0 {
+                    pause = Some(PausePlan::from_pictures(t, &expected[0]));
+                } else {
+                    book_separate_still(&mut pair, &mut expected[0], t, lag);
+                }
             }
             if lag != 0 {
                 edit_running_highlight(&mut pair, &mut expected, t)
@@ -700,6 +712,7 @@ fn delayed_edits_against_expanded_picture_identities() {
                 camera.deliver(s);
             }
             for (i, bus) in Bus::ALL.into_iter().enumerate() {
+                check_return(&pair, &switch, bus, t, &expected[i]);
                 let insert = expected[i].pop_front().flatten();
                 let feed = t.checked_sub(delay as u64).map(|n| (routes[i], n));
                 assert_eq!(
@@ -735,6 +748,30 @@ fn delayed_edits_against_expanded_picture_identities() {
 }
 
 type Pictures = VecDeque<Option<(usize, u64)>>;
+
+fn check_return(pair: &[Schedule; 2], switch: &Switcher, bus: Bus, tick: u64, pictures: &Pictures) {
+    let remaining = pictures.iter().take_while(|p| p.is_some()).count();
+    let current = switch.decision(pair, bus, tick).and_then(|d| d.insert);
+    assert_eq!(current.is_some(), remaining != 0);
+    if let Some(clip) = current {
+        assert_eq!(
+            Schedule::block_finish(pair, bus, clip),
+            tick + remaining as u64
+        );
+    }
+}
+
+fn book_separate_still(pair: &mut [Schedule; 2], programme: &mut Pictures, t: u64, lag: u64) {
+    // The longest moving sequence ends at offset 60. Leave at least
+    // one tick of delayed feed so this booking is a separate block.
+    assert!(programme.len() <= 60);
+    let camera = usize::from((t / 128).is_multiple_of(2));
+    let source = t - lag - 1;
+    let still = Clip::freeze(source, t + 61, 3).unwrap();
+    Schedule::sequence(pair, Bus::Programme, &[(camera, still)]).unwrap();
+    programme.resize(61, None);
+    programme.resize(64, Some((camera, source)));
+}
 
 fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64, lag: u64) -> [Pictures; 2] {
     // Each 64-tick round inserts 12 source frames into two outputs at

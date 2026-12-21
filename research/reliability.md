@@ -101,7 +101,11 @@ reject a stale resume request. In alternating rounds they resume two
 ticks early. Every delivered picture is checked through the return to
 the delayed feed, including when the original mark has expired.
 Lagged runs also omit different pictures on A and B, change the preview
-angle during a shot and interrupt programme in alternating rounds. A miss
+angle during a shot and interrupt programme in alternating rounds. A
+guarded interruption first rejects a stale return time and then removes
+the current sequence, preserving a separate three-tick freeze after a gap.
+On both buses the model counts consecutive inserted pictures to check the
+return tick independently of the scheduler's clip boundaries. A miss
 is required precisely when the selected picture was omitted. Each batch
 of reads completes in reverse order within one tick. At delay 16, the
 mark fills the remaining protection budget.

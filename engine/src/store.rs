@@ -130,7 +130,8 @@ fn open_directory(root: &Path) -> Result<File> {
         .with_context(|| format!("open recording directory {}", root.display()))
 }
 
-fn available_space(file: &File) -> io::Result<u64> {
+/// Ordinary-user bytes on the writable filesystem containing this descriptor.
+pub fn available_space(file: &File) -> io::Result<u64> {
     // SAFETY: zero is valid for these integer fields; fstatvfs fills the struct.
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatvfs(file.as_raw_fd(), &mut stats) } != 0 {

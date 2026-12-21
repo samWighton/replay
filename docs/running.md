@@ -769,6 +769,12 @@ This is advisory and does not affect the disk-space exit status. Privileges
 and existing locked pages can affect registration. The check uses the same
 pool layout as `run` without allocating or registering any buffers.
 
+`shared_memory` reports available, required and shortfall bytes for a new
+Replay session in `/dev/shm`. The 512 MiB threshold is advisory in `plan`:
+restarting a session can reclaim its old domain before `run` enforces the
+minimum. The separate practice producer checks for 768 MiB before opening
+its two writers, allowing 256 MiB for the producer plus the receiver budget.
+
 `play SESSION SOURCE START END AT [--half|--quarter]` books a fully recorded range `[START, END)`.
 It reserves selected frames against eviction and leaves four slots per camera
 for ongoing capture. The engine

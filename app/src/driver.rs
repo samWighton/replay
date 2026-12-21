@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use replay_app::schedule::{Bus, Output, Schedule, Switcher};
+use replay_app::shm::Budget;
 use replay_engine::{
     residency::{MAX_FRAMES, READS, Request, SLOTS, WRITES},
     ring::Ring,
@@ -66,13 +67,7 @@ impl Session {
         Self::prepare(&anchor, new, || {
             // A crashed producer may still occupy hundreds of MiB in the
             // old domain. Check the actual locked filesystem after reclaim.
-            let stats = rustix::fs::fstatvfs(&lock)?;
-            ensure!(
-                stats.f_bavail <= stats.f_blocks
-                    && u128::from(stats.f_bavail) * u128::from(stats.f_frsize) >= 512 * 1024 * 1024,
-                "need 512 MiB free in /dev/shm"
-            );
-            Ok(())
+            Budget::session(&lock)?.check()
         })?;
         Ok(Self { anchor, lock })
     }
@@ -358,10 +353,12 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
     // Registration is authoritative: privileges and other pinned pages can
     // make the soft limit alone a poor predictor of success.
     let deficit = limit.map_or(0, |bytes| pool_bytes.saturating_sub(bytes));
+    let shared_memory = Budget::session(&fs::File::open("/dev/shm")?)?;
     println!(
         "{}",
         serde_json::json!({
             "layout":layout,"available_bytes":available_bytes,"shortfall_bytes":shortfall_bytes,
+            "shared_memory":shared_memory,
             "fixed_buffers": {
                 "slots":slots, "pool_bytes":pool_bytes,
                 "memlock_soft_bytes":limit, "memlock_shortfall_bytes":deficit

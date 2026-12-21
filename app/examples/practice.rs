@@ -108,6 +108,7 @@ fn main() -> Result<()> {
     let domain = tempfile::Builder::new()
         .prefix("practice-")
         .tempdir_in("/dev/shm")?;
+    replay_app::shm::Budget::practice(&std::fs::File::open(domain.path())?)?.check()?;
     let mut cameras = [
         Camera::open(left, domain.path(), A)?,
         Camera::open(right, domain.path(), B)?,

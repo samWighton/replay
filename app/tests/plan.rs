@@ -20,6 +20,13 @@ fn preview_budget_without_creating_or_locking_recording_files() -> Result<()> {
     let result = plan(root).args(["--dual", "--delay", "25"]).output()?;
     let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
     let layout = &report["layout"];
+    let shm = &report["shared_memory"];
+    let required = 512 * 1024 * 1024u64;
+    assert_eq!(shm["required_bytes"], required);
+    assert_eq!(
+        shm["shortfall_bytes"],
+        required.saturating_sub(shm["available_bytes"].as_u64().unwrap())
+    );
     ensure!(
         layout["recording_bytes"] == 884_736_000u64
             && layout["required_bytes"] == 20_884_736_000u64

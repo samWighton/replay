@@ -10,7 +10,9 @@ Keep the attribution visible on each feed.
 
 ## Using the cameras with DMF Replay
 
-From the Replay root, choose two 50 fps angles from the same render:
+Allow 768 MiB free in `/dev/shm` before starting the producer, including
+512 MiB for the Replay receiver. From the Replay root, choose two 50 fps
+angles from the same render:
 
 ```sh
 set_dir=../virtual_basketball_camera/renders/practice-01

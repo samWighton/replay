@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io::{self, Seek, Write};
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -62,21 +61,26 @@ fn encode<'a>(row: &Row, scratch: &'a mut [u8; ROW_BYTES]) -> Option<&'a [u8]> {
 
 impl Log {
     /// Reserve two segments in a fresh run directory. Use `seq` to order
-    /// retained rows across `path` and `path.1` after wraparound.
-    pub fn new(path: &Path) -> anyhow::Result<Self> {
-        Self::start(path, SEGMENT_BYTES)
+    /// retained rows across `events.jsonl` and `events.jsonl.1` after wraparound.
+    pub fn new(directory: &File) -> anyhow::Result<Self> {
+        Self::start(directory, SEGMENT_BYTES)
     }
 
-    fn start(path: &Path, limit: usize) -> anyhow::Result<Self> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            anyhow::ensure!(parent.symlink_metadata()?.is_dir(), "invalid run directory");
-        }
-        let mut second = path.as_os_str().to_owned();
-        second.push(".1");
+    fn start(directory: &File, limit: usize) -> anyhow::Result<Self> {
+        use rustix::fs::{Mode, OFlags, openat};
         // Exclusive creation rejects even dangling symlinks. Rotation only
         // operates on these handles, never on a subsequently replaced path.
-        let mut current = File::create_new(path)?;
-        let mut spare = File::create_new(second)?;
+        let create = |name: &str| {
+            openat(
+                directory,
+                name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map(File::from)
+        };
+        let mut current = create("events.jsonl")?;
+        let mut spare = create("events.jsonl.1")?;
         let (sender, receiver) = sync_channel::<(u64, Event)>(QUEUE_SIZE);
         let dropped = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&dropped);
@@ -249,8 +253,8 @@ mod tests {
     #[test]
     fn drains_and_rotates_whole_rows() {
         let run = Run::new();
-        let path = run.0.join("events");
-        let log = Log::start(&path, 200).unwrap();
+        let path = run.0.join("events.jsonl");
+        let log = Log::start(&File::open(&run.0).unwrap(), 200).unwrap();
         log.record(Event {
             kind: "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ..Event::default()
@@ -263,7 +267,7 @@ mod tests {
             });
         }
         drop(log);
-        for (path, tick) in [(path, 8), (run.0.join("events.1"), 9)] {
+        for (path, tick) in [(path, 8), (run.0.join("events.jsonl.1"), 9)] {
             let data = fs::read_to_string(path).unwrap();
             assert!(data.len() <= 200 && data.ends_with('\n'));
             let row: serde_json::Value = serde_json::from_str(&data).unwrap();
@@ -276,9 +280,9 @@ mod tests {
     #[test]
     fn refuses_existing_files() {
         let run = Run::new();
-        let path = run.0.join("events");
+        let path = run.0.join("events.jsonl");
         fs::write(&path, "existing").unwrap();
-        assert!(Log::new(&path).is_err());
+        assert!(Log::new(&File::open(&run.0).unwrap()).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "existing");
     }
 
@@ -287,8 +291,8 @@ mod tests {
     fn refuses_dangling_rotation_symlink() {
         let run = Run::new();
         let target = run.0.join("target");
-        std::os::unix::fs::symlink(&target, run.0.join("events.1")).unwrap();
-        assert!(Log::new(&run.0.join("events")).is_err());
+        std::os::unix::fs::symlink(&target, run.0.join("events.jsonl.1")).unwrap();
+        assert!(Log::new(&File::open(&run.0).unwrap()).is_err());
         assert!(!target.exists());
     }
 }

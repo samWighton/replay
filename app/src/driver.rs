@@ -24,8 +24,15 @@ use std::{
 static STOP: AtomicBool = AtomicBool::new(false);
 const _: () = assert!(BYTES == 5_529_600 && BYTES.is_multiple_of(4096));
 
-struct Session(PathBuf, fs::File);
+struct Session {
+    anchor: PathBuf,
+    lock: fs::File,
+}
 impl Session {
+    fn domain(&self) -> PathBuf {
+        self.anchor.join("domain")
+    }
+
     fn create(path: &Path) -> Result<Self> {
         let root = Path::new("/dev/shm");
         let name = path.file_name().context("missing session name")?;
@@ -62,7 +69,7 @@ impl Session {
         // is reused while the engine is running.
         let anchor = PathBuf::from(format!("/proc/self/fd/{}", lock.as_raw_fd()));
         Self::prepare(&anchor, new)?;
-        Ok(Self(anchor, lock))
+        Ok(Self { anchor, lock })
     }
 
     fn prepare(path: &Path, new: bool) -> Result<()> {
@@ -96,11 +103,11 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join("control"));
-        if let Err(e) = fs::remove_dir_all(self.0.join("domain")) {
+        let _ = fs::remove_file(self.anchor.join("control"));
+        if let Err(e) = fs::remove_dir_all(self.domain()) {
             eprintln!("MXL domain cleanup: {e}");
         }
-        let _ = self.1.unlock();
+        let _ = self.lock.unlock();
     }
 }
 
@@ -279,8 +286,8 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let count = if dual { 2 } else { 1 };
     let (store, ring, frames) = storage(root, count, delay)?;
-    let _session = Session::create(session)?;
-    let domain = session.join("domain");
+    let owner = Session::create(session)?;
+    let domain = owner.domain();
     let mut inputs = Vec::with_capacity(count);
     let mut schedules = Vec::with_capacity(count);
     let mut outputs = Vec::with_capacity(count);
@@ -320,8 +327,8 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
         black,
         epoch: 0,
         withhold: (fault != u64::MAX).then_some(fault),
-        log: Log::new(&session.join("events.jsonl"))?,
-        control: control::listen(session)?,
+        log: Log::new(&owner.lock)?,
+        control: control::listen(&owner.anchor)?,
     };
     // Allow an independent reader to attach before the first programme frame.
     d.epoch = now().checked_add(50).context("MXL clock unavailable")?;
@@ -744,7 +751,7 @@ mod session_tests {
     }
 
     #[test]
-    fn cleanup_follows_the_locked_directory_after_rename() -> Result<()> {
+    fn startup_and_cleanup_follow_the_locked_directory_after_rename() -> Result<()> {
         let session = tempfile::tempdir_in("/dev/shm")?;
         let moved = tempfile::tempdir_in("/dev/shm")?;
         let path = session.path();
@@ -754,6 +761,28 @@ mod session_tests {
         fs::rename(path, moved.path())?;
         fs::create_dir_all(path.join("domain"))?;
         fs::write(path.join("control"), b"preserve")?;
+        let socket = control::listen(&owner.anchor)?;
+        let client = UnixDatagram::unbound()?;
+        client.send_to(b"test", moved.path().join("control"))?;
+        assert_eq!(socket.recv(&mut [0; 4])?, 4);
+        drop(socket);
+        let log = Log::new(&owner.lock)?;
+        log.record(Event::default());
+        drop(log);
+        assert!(!path.join("events.jsonl").exists());
+        assert!(!fs::read(moved.path().join("events.jsonl"))?.is_empty());
+        {
+            let mut writer = Writer::new(&owner.domain(), PROGRAM)?;
+            let mut reader = Reader::new(&moved.path().join("domain"), PROGRAM)?;
+            let mut image = vec![0; BYTES];
+            let index = now();
+            fixture::generate(&mut image, index);
+            writer.publish(index, &image)?;
+            image.fill(0);
+            assert!(reader.try_read(index, &mut image)?);
+            fixture::verify(&image, Some(index))?;
+            assert!(fs::read_dir(path.join("domain"))?.next().is_none());
+        }
         drop(owner);
         assert!(!moved.path().join("domain").exists());
         assert!(path.join("domain").is_dir());

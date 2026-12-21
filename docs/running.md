@@ -33,8 +33,10 @@ Choose an unused session name directly under `/dev/shm`. The engine owns the
 session directory. Reusing its name after exit replaces that session's logs
 and reclaims its MXL domain after a crash. An unrelated directory is refused.
 Use the literal `/dev/shm/NAME` path without a trailing slash or symlink.
-Cleanup uses `/proc/self/fd` to stay anchored to the locked directory if
-the session name is moved or replaced.
+Startup and cleanup use the locked directory descriptor. The engine opens
+telemetry segments relative to that descriptor and uses `/proc/self/fd` for
+the socket and MXL domain. Replacing the public session name after locking
+does not redirect these writes or cleanup to the replacement directory.
 The camera, recording scheduler and playout function share one media thread;
 the CLI uses a private Unix datagram socket. A separate thread drains telemetry.
 

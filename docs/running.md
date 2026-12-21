@@ -352,6 +352,13 @@ picture may still be `missing` because it has yet to be captured. This is
 a snapshot, not a delivery guarantee. Inspection does not consume cuts,
 protect footage or trigger reads.
 
+For `delivery: "missing"`, `capture_pending` distinguishes an upcoming
+capture attempt (`true`) from a tick whose capture opportunity has passed
+(`false`). This accounts for external input lag. A known gap also includes
+`capture_gap` with the camera's recorded cause. A missing picture with
+no pending capture and no known cause may have been evicted or its gap
+history may have expired. These fields also apply to the underlying feed.
+
 During an insert, `underlying` shows what clearing the bus would reveal
 at the inspected tick. It gives the same Source, Flow, timing and delivery
 fields, including any queued camera changes hidden by the insert. It is

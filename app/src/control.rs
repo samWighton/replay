@@ -673,6 +673,10 @@ struct GrainView {
     source_tick: u64,
     grain: u64,
     delivery: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_gap: Option<crate::metrics::Gap>,
 }
 #[derive(Serialize)]
 struct Picture {
@@ -707,7 +711,8 @@ fn inspect<'a>(
     let output_grain = output_grain(status.epoch, tick)?;
     let view = |d: Decision| {
         assert!(d.source <= tick);
-        let delivery = match schedules[d.camera].storage.delivery(d.source) {
+        let state = schedules[d.camera].storage.delivery(d.source);
+        let delivery = match state {
             Delivery::Missing => "missing",
             Delivery::Writing => "writing",
             Delivery::Recorded => "recorded",
@@ -716,12 +721,23 @@ fn inspect<'a>(
             Delivery::Ready => "ready",
             Delivery::Failed => "failed",
         };
+        let capture_pending = (state == Delivery::Missing)
+            .then(|| d.source >= status.next.saturating_sub(status.capture_lag));
+        let capture_gap = if capture_pending == Some(false) {
+            status.input_health[d.camera]
+                .as_ref()
+                .and_then(|h| h.gap_at(d.source))
+        } else {
+            None
+        };
         GrainView {
             source: [SOURCE, SOURCE_B][d.camera],
             flow: status.input_flows[d.camera].expect("configured input"),
             source_tick: d.source,
             grain: status.epoch + d.source,
             delivery,
+            capture_pending,
+            capture_gap,
         }
     };
     let resolve = |bus| {
@@ -1537,6 +1553,57 @@ mod tests {
             assert_eq!(input["recent_gaps"][7]["start"], 12);
             assert_eq!(input["omitted_gap_runs"], 12);
         }
+    }
+
+    #[test]
+    fn inspection_distinguishes_lagged_capture_from_known_gaps_beneath_replay() {
+        use crate::metrics::{Gap, InputHealth};
+        let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap().with_capture_lag(3));
+        let mut health = [InputHealth::default(); 2];
+        for tick in 0..10u64 {
+            for (camera, s) in pair.iter_mut().enumerate() {
+                s.advance();
+                let Some(n) = tick.checked_sub(3) else {
+                    continue;
+                };
+                let h = &mut health[camera];
+                if n == 4 {
+                    h.gap(n, [Gap::Disk, Gap::Input][camera]);
+                } else {
+                    let w = s.storage.capture(n).unwrap();
+                    h.queue(n);
+                    s.storage.complete(w.buffer, true);
+                    h.record(n);
+                }
+            }
+        }
+        pair[0]
+            .book_on(Bus::Preview, Clip::freeze(2, 10, 4).unwrap())
+            .unwrap();
+        let status = Status {
+            next: 10,
+            epoch: 100,
+            capture_lag: 3,
+            input_health: health.map(Some),
+            input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
+            ..Default::default()
+        };
+        let query = |tick| {
+            let mut response = [0; RESPONSE];
+            let text =
+                inspect(&pair, &Switcher::new(6), &status, Some(tick), &mut response).unwrap();
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        };
+        let gap = query(10);
+        assert_eq!(gap["programme"]["capture_pending"], false);
+        assert_eq!(gap["programme"]["capture_gap"], "disk");
+        assert_eq!(gap["preview"]["underlying"]["capture_gap"], "input");
+        assert!(gap["preview"].get("capture_gap").is_none());
+        assert!(query(12)["programme"].get("capture_pending").is_none());
+        let future = query(13);
+        assert_eq!(future["programme"]["capture_pending"], true);
+        assert_eq!(future["preview"]["underlying"]["capture_pending"], true);
+        assert!(future["programme"].get("capture_gap").is_none());
     }
 
     #[test]

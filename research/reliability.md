@@ -65,7 +65,10 @@ schedulers for 10,240 simulated ticks, with rolling capture, programme cuts,
 shared preview, continuous delay, holds, cancellation and rejected edits.
 At `7701594` the release check also passed with 160 live preview retimes,
 exact range marks and timed freezes, checking source identity through each
-transition. Any allocation or free in
+transition. The 22 December extension passed with zero heap activity,
+adding 159 pauses and early resumes, 159 rejected stale interruptions
+and 159 guarded clears spanning both cameras. Each cycle checks that the
+later, separate freeze still plays. Any allocation or free in
 that interval fails the test. This covers the scheduling and residency code
 on these paths, not the kernel, the driver, logging or native MXL allocations.
 

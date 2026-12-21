@@ -88,6 +88,69 @@ fn finish_preview(pair: &mut [Schedule; 2], at: u64) {
     Schedule::sequence(pair, Bus::Preview, &[(1, still)]).unwrap();
 }
 
+// Use the space after the unguarded clear in alternate cycles.
+fn edit_preview(pair: &mut [Schedule; 2], at: u64, phase: u64) {
+    let bus = Bus::Preview;
+    let start = at - 16;
+    match phase {
+        9 => {
+            assert_eq!(Schedule::clear(pair, bus).unwrap().count(), 1);
+            pair[0]
+                .book_on(
+                    bus,
+                    Clip {
+                        start,
+                        end: start + 6,
+                        at: at + 10,
+                        speed: Speed::Normal,
+                    },
+                )
+                .unwrap();
+        }
+        12 => {
+            let (_, _, suffix) =
+                Schedule::pause(pair, bus, 0, at + 10, at + 12, 6, at + 31).unwrap();
+            assert_eq!(suffix.unwrap().at, at + 18);
+        }
+        15 => {
+            let (_, suffix) = Schedule::resume(pair, bus, 0, at + 12, at + 18, at + 15).unwrap();
+            assert_eq!(suffix.finish(), Some(at + 18));
+            let angle = Clip::freeze(start + 5, at + 18, 4).unwrap();
+            let later = Clip::freeze(start + 6, at + 24, 4).unwrap();
+            pair[1].book_on(bus, angle).unwrap();
+            pair[0].book_on(bus, later).unwrap();
+            // The old return point now falls inside the extended block.
+            assert!(Schedule::clear_inserts(pair, bus, suffix.finish()).is_err());
+        }
+        17 => {
+            let removed = Schedule::clear_inserts(pair, bus, Some(at + 22)).unwrap();
+            assert!(
+                removed
+                    .map(|(camera, clip)| (camera, clip.at))
+                    .eq([(0, at + 15), (1, at + 18)])
+            );
+        }
+        _ => {}
+    }
+}
+
+fn check_preview(pair: &[Schedule; 2], at: u64, phase: u64) {
+    let offset = match phase {
+        10..12 => phase - 10,
+        12..15 => 2,
+        15..17 => phase - 12,
+        17..24 => {
+            assert!(pair.iter().all(|s| s.on(Bus::Preview) == Output::Black));
+            return;
+        }
+        24..28 => 6,
+        _ => return,
+    };
+    assert!(
+        matches!(pair[0].on(Bus::Preview), Output::Frame { source, .. } if source == at - 16 + offset)
+    );
+}
+
 #[test]
 fn steady_state_capture_and_editing_use_no_heap() {
     let mut pair = [
@@ -107,10 +170,12 @@ fn steady_state_capture_and_editing_use_no_heap() {
             assert_eq!(mark.end, tick);
             edit(&mut pair, tick)
         }
-        if tick % 64 == 40 {
+        let phase = tick % 64;
+        let cycle = tick - phase;
+        if phase == 40 {
             finish_preview(&mut pair, tick - 8);
-        } else if tick >= 64 && tick % 64 == 9 {
-            assert_eq!(Schedule::clear(&mut pair, Bus::Preview).unwrap().count(), 1);
+        } else if cycle > 0 && phase < 32 {
+            edit_preview(&mut pair, cycle, phase);
         }
         for s in &mut pair {
             for _ in 0..READS {
@@ -121,13 +186,14 @@ fn steady_state_capture_and_editing_use_no_heap() {
                 assert!(!matches!(s.on(bus), Output::Miss { .. }));
             }
         }
-        if tick % 64 >= 40 {
-            let start = tick / 64 * 64;
-            let elapsed = tick - (start + 40);
+        if cycle > 0 && phase < 32 {
+            check_preview(&pair, cycle, phase);
+        } else if phase >= 40 {
+            let elapsed = phase - 40;
             let (camera, want) = if elapsed < 12 {
-                (0, start + 4 + elapsed)
+                (0, cycle + 4 + elapsed)
             } else {
-                (1, start + 15)
+                (1, cycle + 15)
             };
             assert!(
                 matches!(pair[camera].on(Bus::Preview), Output::Frame { source, .. } if source == want)

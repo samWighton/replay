@@ -1,0 +1,112 @@
+# Scheduled playout on Linux
+
+## Requirements
+
+- A recent stable Rust toolchain (tested with Rust 1.98), CMake 3.24+, Ninja,
+  pkg-config and C/C++20 build tools with libstdc++. Build with network access:
+  [CMake](../mxl/native/CMakeLists.txt) fetches a pinned MXL SDK and dependencies
+  with archive hashes. The binary links the SDK statically.
+- Linux with `io_uring` fixed-buffer registration permitted. Allow at least
+  64 MiB of locked memory for the 12 media buffers (`ulimit -l` reports KiB).
+  Leave at least 512 MiB free in `/dev/shm` for the live test.
+- A local recording filesystem with `O_TMPFILE`, `fallocate` and `O_DIRECT`
+  support. Use a dedicated root on NVMe. The acceptance test uses the filesystem
+  containing the checkout. The engine requests NOCOW on its new Btrfs file.
+  There is no buffered-I/O fallback.
+
+## Manual run
+
+From the repository root:
+
+```sh
+cargo build --release --locked
+target/release/replay run /dev/shm/dmf-test recordings
+```
+
+Choose an unused session name directly under `/dev/shm`. The engine owns the
+session directory. Reusing its name after exit replaces that session's logs
+and reclaims its MXL domain after a crash. An unrelated directory is refused.
+The camera, recording scheduler and playout function share one media thread;
+the CLI uses a private Unix datagram socket. A separate thread drains telemetry.
+
+After a few seconds, run this in another terminal. The CLI uses **50 Hz ticks
+relative to the session epoch** printed at startup. The epoch is an absolute
+MXL grain index. `next` is the next tick due on the programme output.
+
+```sh
+bin=target/release/replay
+session=/dev/shm/dmf-test
+source=ed180445-195c-4205-a442-f69c93ab277e
+n=$("$bin" status "$session" | python3 -c 'import sys,json; print(json.load(sys.stdin)["next"])')
+"$bin" play "$session" "$source" "$((n-60))" "$((n-10))" "$((n+100))"
+"$bin" verify "$session" "$((n+80))" "$((n+170))" "$((n-60))" "$((n-10))" "$((n+100))"
+```
+
+Run the three commands starting at `n=` together. They schedule one second of
+recorded content two seconds ahead, then check 20 black frames, 50 picture
+frames and 20 more black frames. The verifier reads the actual programme
+Flow and decodes a 64-bit index embedded in the picture. It does not consult
+the engine for expected frame identities.
+
+```sh
+target/release/replay status /dev/shm/dmf-test
+target/release/replay stop /dev/shm/dmf-test
+```
+
+Ctrl+C and SIGTERM also stop the engine. The anonymous recording file is
+released when the last handle closes, including after SIGKILL. On graceful
+exit the MXL domain and socket are removed. The session marker and the last
+two JSONL segments remain for inspection.
+
+## Limits and semantics
+
+| Environment variable | Default | Meaning |
+|---|---:|---|
+| `REPLAY_FRAMES` | 100 | Fixed recording slots, 5–1800; each 5,529,600 bytes |
+| `REPLAY_CAP_BYTES` | 1000000000 | Reject a ring larger than this before allocating it |
+| `REPLAY_RESERVE_BYTES` | 20000000000 | Required space beyond the ring; rechecked during recording |
+| `REPLAY_WITHHOLD` | unset | Test fault: suppress retrieval of this one source tick |
+
+The default ring is 552,960,000 bytes. Its time coverage varies as protected
+frames displace newer recordings. The budget applies to one engine's recording
+file; the filesystem reserve is a check, not a quota. The engine holds an
+exclusive lock on its recording directory.
+
+`play SESSION SOURCE START END AT` books one fully recorded range `[START, END)`
+at a time. It reserves the selected frames against eviction and leaves four
+slots for ongoing capture. A second booking while busy is rejected. The engine
+reads up to eight programme frames ahead into registered buffers; playout uses
+the ready buffer directly for publication to MXL. A missed frame expires after
+its presentation tick. In-flight storage stays protected until the actual I/O
+completion. This is a single-clip implementation of the broader
+[subscription model](../CONTEXT.md), not a remote media protocol.
+
+## Observing a run
+
+`status` reports occupancy, eviction count, missed frames, late MXL commits,
+capture gaps and telemetry drops. A late commit means publication finished
+after its 20 ms slot. A miss means the expected picture wasn't ready, even if
+its black replacement went out on time.
+
+Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
+by `seq`. Each is limited to 4 MiB. `elapsed_us` is measured on the producer's
+monotonic clock. Correlate `source` and `due` across `accepted`, `read`,
+`ready` and `present`/`miss`. `tick` is the next programme tick at event time.
+`detail` contains the epoch on `start`, exclusive end on `accepted`, disk slot
+on `write`, errno on I/O errors and lateness in ticks on output events.
+Check `dropped` before interpreting an absent event.
+
+## Endurance experiment
+
+The reader checks every frame while the CLI books another clip each second.
+The test samples engine RSS and status, checks rolling eviction and fails on
+misses, late output, telemetry drops or capture gaps. Duration is explicit.
+
+```sh
+REPLAY_SOAK_SECONDS=10 cargo test --locked --release -p replay-app --test playout -- --ignored --exact endurance --nocapture
+```
+
+Set `REPLAY_SOAK_SECONDS=3600` for one hour. The recording footprint stays
+at 354 MB, but the uncompressed input **writes about 995 GB per hour**.
+Record the hardware and filesystem with results; this is an optional
+hardware experiment, not a routine build gate.

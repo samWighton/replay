@@ -5,9 +5,25 @@ media into a live [Dynamic Media Facility (DMF)](https://tech.ebu.ch/docs/white_
 The footage might be a camera angle recorded five seconds ago or an archive
 clip recorded years ago.
 
-**Status: design and research.** The discovery prototype demonstrated delayed
-two-camera switching. This branch describes the new implementation and its
-first acceptance test. There is no runnable build on `main` yet.
+**Status: first Linux implementation.** One virtual camera records to a
+bounded local store while previously recorded frames play back on a live
+MXL output. The CLI and independent reader exercise the complete path.
+Cloud storage, the GPUI controller and variable-speed playout are future work.
+
+## Run the acceptance test
+
+On a Linux NVMe host with `io_uring` enabled, a recent Rust toolchain, CMake
+3.24+, Ninja and a C++20 toolchain:
+
+```sh
+cargo test --release --locked --workspace
+cargo test --release --locked -p replay-app --test playout -- --ignored --exact playout --nocapture
+```
+
+The second command runs a real camera, recorder, playout and reader. It
+reserves 354 MB on the checkout filesystem, requires 20 GB of free space
+beyond that, and uses a private MXL domain under `/dev/shm`. It opens no
+network ports. See [requirements, manual operation and endurance testing](docs/running.md).
 
 ## What we're building towards
 
@@ -68,9 +84,9 @@ the Flow it needs. See the [project glossary](CONTEXT.md).
 
 ## Engineering approach
 
-The plan is a single-threaded Rust storage engine using Linux `io_uring`.
+The single-threaded Rust storage engine uses Linux `io_uring`.
 Bounded work per turn and preallocated resources make overload behaviour
-testable. The same scheduling code will run against real I/O and a
+testable. The same scheduling code runs against real I/O and a
 deterministic simulator. Internal assertions stay enabled in release builds.
 
 - [Reliability research: contracts, property tests and fault simulation](research/reliability.md)

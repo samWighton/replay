@@ -109,7 +109,7 @@ impl Session {
 
     // Keep the previous diagnostics until all input/output endpoints and
     // the control socket have opened successfully.
-    fn start_log(&self) -> Result<Log> {
+    fn start_log(&self, epoch: u64) -> Result<Log> {
         if self.restarting {
             let paths = ["events.jsonl", "events.jsonl.1"].map(|name| self.anchor.join(name));
             for path in &paths {
@@ -131,7 +131,7 @@ impl Session {
                 }
             }
         }
-        Log::new(&self.lock)
+        Log::new(&self.lock, epoch)
     }
 }
 
@@ -433,6 +433,9 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     let mut black = vec![0; BYTES];
     fixture::black(&mut black);
     let fault = setting("REPLAY_WITHHOLD", u64::MAX)?;
+    let control = control::listen(&owner.anchor)?;
+    // Allow an independent reader to attach before the first programme frame.
+    let epoch = now().checked_add(50).context("MXL clock unavailable")?;
     let mut d = Driver {
         metrics: Metrics::default(),
         switcher: Switcher::new(delay),
@@ -448,13 +451,19 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
             vec![0; BYTES]
         },
         black,
-        epoch: 0,
+        epoch,
         withhold: (fault != u64::MAX).then_some(fault),
-        control: control::listen(&owner.anchor)?,
-        log: owner.start_log()?,
+        control,
+        log: owner.start_log(epoch)?,
     };
-    // Allow an independent reader to attach before the first programme frame.
-    d.epoch = now().checked_add(50).context("MXL clock unavailable")?;
+    announce(session, epoch, dual);
+    let result = d.drive();
+    let telemetry = d.log.finish();
+    eprintln!("stopped: {:?}", d.status());
+    result.and(telemetry)
+}
+
+fn announce(session: &Path, epoch: u64, dual: bool) {
     if dual {
         println!(
             "source_b={} preview={}",
@@ -465,14 +474,10 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     println!(
         "session={} epoch={} source={} programme={}",
         session.display(),
-        d.epoch,
+        epoch,
         control::SOURCE,
         PROGRAM
     );
-    let result = d.drive();
-    let telemetry = d.log.finish();
-    eprintln!("stopped: {:?}", d.status());
-    result.and(telemetry)
 }
 
 fn bus_name(bus: Bus) -> &'static str {
@@ -905,16 +910,17 @@ mod session_tests {
         let spare = path.join("events.jsonl.1");
         fs::write(&current, b"previous run")?;
         symlink(&current, &spare)?;
-        assert!(owner.start_log().is_err());
+        assert!(owner.start_log(123).is_err());
         assert_eq!(fs::read(&current)?, b"previous run");
         assert!(spare.is_symlink());
         fs::remove_file(&spare)?;
         fs::write(&spare, b"old segment")?;
-        let log = owner.start_log()?;
+        let log = owner.start_log(123)?;
         log.record(Event::default());
         drop(log);
         let row: serde_json::Value = serde_json::from_slice(&fs::read(current)?)?;
         assert_eq!(row["seq"], 0);
+        assert_eq!(row["epoch"], 123);
         assert_eq!(fs::metadata(spare)?.len(), 0);
         Ok(())
     }
@@ -953,7 +959,7 @@ mod session_tests {
         client.send_to(b"test", moved.path().join("control"))?;
         assert_eq!(socket.recv(&mut [0; 4])?, 4);
         drop(socket);
-        let log = Log::new(&owner.lock)?;
+        let log = Log::new(&owner.lock, 42)?;
         log.record(Event::default());
         drop(log);
         assert!(!path.join("events.jsonl").exists());

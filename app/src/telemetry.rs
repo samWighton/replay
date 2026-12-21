@@ -10,7 +10,7 @@ use serde::Serialize;
 
 const QUEUE_SIZE: usize = 1024;
 const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
-const ROW_BYTES: usize = 576;
+const ROW_BYTES: usize = 608;
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
@@ -41,6 +41,7 @@ pub struct Event {
 
 #[derive(Serialize)]
 struct Row {
+    epoch: u64,
     seq: u64,
     elapsed_us: u64,
     dropped: u64,
@@ -82,11 +83,11 @@ fn append_row(
 impl Log {
     /// Reserve two segments in a fresh run directory. Use `seq` to order
     /// retained rows across `events.jsonl` and `events.jsonl.1` after wraparound.
-    pub fn new(directory: &File) -> anyhow::Result<Self> {
-        Self::start(directory, SEGMENT_BYTES)
+    pub fn new(directory: &File, epoch: u64) -> anyhow::Result<Self> {
+        Self::start(directory, SEGMENT_BYTES, epoch)
     }
 
-    fn start(directory: &File, limit: usize) -> anyhow::Result<Self> {
+    fn start(directory: &File, limit: usize, epoch: u64) -> anyhow::Result<Self> {
         use rustix::fs::{Mode, OFlags, openat};
         // Exclusive creation rejects even dangling symlinks. Rotation only
         // operates on these handles, never on a subsequently replaced path.
@@ -116,6 +117,7 @@ impl Log {
                         continue;
                     }
                     let row = Row {
+                        epoch,
                         seq: seq as u64,
                         elapsed_us,
                         dropped: counter.load(Relaxed),
@@ -223,6 +225,7 @@ mod tests {
     fn full_width_event_fits_and_an_oversized_row_does_not_corrupt_the_next() {
         let mut scratch = [0; ROW_BYTES];
         let mut row = Row {
+            epoch: u64::MAX,
             seq: u64::MAX,
             elapsed_us: u64::MAX,
             dropped: u64::MAX,
@@ -299,7 +302,7 @@ mod tests {
     #[test]
     fn final_drop_count_includes_rejected_tail_without_a_following_row() {
         let run = Run::new();
-        let mut log = Log::start(&File::open(&run.0).unwrap(), 1).unwrap();
+        let mut log = Log::start(&File::open(&run.0).unwrap(), 1, 42).unwrap();
         for _ in 0..32 {
             log.record(Event::default());
         }
@@ -312,7 +315,8 @@ mod tests {
     fn drains_and_rotates_whole_rows() {
         let run = Run::new();
         let path = run.0.join("events.jsonl");
-        let log = Log::start(&File::open(&run.0).unwrap(), 200).unwrap();
+        let epoch = replay_mxl::MAX_CLOCK_INDEX - 50;
+        let log = Log::start(&File::open(&run.0).unwrap(), 200, epoch).unwrap();
         log.record(Event {
             kind: "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ..Event::default()
@@ -329,6 +333,7 @@ mod tests {
             let data = fs::read_to_string(path).unwrap();
             assert!(data.len() <= 200 && data.ends_with('\n'));
             let row: serde_json::Value = serde_json::from_str(&data).unwrap();
+            assert_eq!(row["epoch"], epoch);
             assert_eq!(row["tick"], tick);
             assert_eq!(row["kind"], "frame\nready");
             assert_eq!(row["dropped"], 1);
@@ -340,7 +345,7 @@ mod tests {
         let run = Run::new();
         let path = run.0.join("events.jsonl");
         fs::write(&path, "existing").unwrap();
-        assert!(Log::new(&File::open(&run.0).unwrap()).is_err());
+        assert!(Log::new(&File::open(&run.0).unwrap(), 42).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "existing");
     }
 
@@ -350,7 +355,7 @@ mod tests {
         let run = Run::new();
         let target = run.0.join("target");
         std::os::unix::fs::symlink(&target, run.0.join("events.jsonl.1")).unwrap();
-        assert!(Log::new(&File::open(&run.0).unwrap()).is_err());
+        assert!(Log::new(&File::open(&run.0).unwrap(), 42).is_err());
         assert!(!target.exists());
     }
 }

@@ -920,7 +920,7 @@ an accepted edit. `full_turns` counts turns consuming all four datagram
 slots. `max_turn_us` measures the longest nonempty control batch completed
 before the query. Commands are limited to 512 bytes; replies to 8 KiB.
 Individual terminal I/O events also carry `io_us` in the JSONL log.
-The telemetry worker serializes into a fixed 576-byte buffer including the
+The telemetry worker serializes into a fixed 608-byte buffer including the
 newline. Oversized rows count as dropped and never enter either segment.
 
 `status` reports occupancy, eviction count, missed frames, late MXL commits,
@@ -929,7 +929,11 @@ after its 20 ms slot. A miss means the expected picture wasn't ready, even if
 its black replacement went out on time.
 
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
-by `seq`. Each is limited to 4 MiB. `elapsed_us` is measured on the producer's
+by `seq` within each session. Every row includes the session `epoch`, even
+after the `start` event rotates out. For a `present` or `miss` event,
+`epoch + due` identifies the absolute output Grain and `epoch + source`
+identifies the requested input Grain. Each segment is limited to 4 MiB.
+`elapsed_us` is measured on the producer's
 monotonic clock. `accepted`, `accepted_half` and `accepted_quarter` mark playback rates.
 `accepted_freeze` records a still. Clip edits include `finish`, the exclusive
 output end, so a freeze's duration is `finish - due` even after a trim.

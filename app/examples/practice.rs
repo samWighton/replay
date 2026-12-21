@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use replay_mxl::{BYTES, Writer, now, until};
 use serde_json::Value;
 use std::{
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::Path,
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -16,7 +16,12 @@ const A: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400001";
 const B: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400002";
 static STOP: AtomicBool = AtomicBool::new(false);
 
-fn frames(stream: &Value) -> Result<u64> {
+struct Timing {
+    count: u64,
+    step: u64,
+}
+
+fn timing(stream: &Value) -> Result<Timing> {
     ensure!(
         stream["start_pts"] == 0
             && stream["r_frame_rate"] == "50/1"
@@ -31,10 +36,70 @@ fn frames(stream: &Value) -> Result<u64> {
     let duration = stream["duration_ts"].as_u64().context("missing duration")?;
     let ticks = duration.checked_mul(50).context("duration overflow")?;
     ensure!(
-        scale > 0 && ticks > 0 && ticks.is_multiple_of(scale),
+        scale > 0 && scale.is_multiple_of(50) && ticks > 0 && ticks.is_multiple_of(scale),
         "invalid frame count"
     );
-    Ok(ticks / scale)
+    let count = ticks / scale;
+    ensure!(count <= 50 * 3600, "practice proxy exceeds one hour");
+    Ok(Timing {
+        count,
+        step: scale / 50,
+    })
+}
+
+// Packets may be in decode order. Require every presentation slot exactly
+// once, without assuming adjacent packets have consecutive timestamps.
+fn check_pts(mut input: impl BufRead, timing: Timing) -> Result<()> {
+    let mut seen = vec![false; usize::try_from(timing.count)?];
+    let mut line = String::with_capacity(32);
+    for _ in 0..timing.count {
+        line.clear();
+        let n = input.by_ref().take(32).read_line(&mut line)?;
+        ensure!(n > 0 && n < 32, "missing or oversized packet timestamp");
+        let pts = line
+            .trim()
+            .parse::<u64>()
+            .context("invalid presentation timestamp")?;
+        ensure!(pts.is_multiple_of(timing.step), "off-grid timestamp {pts}");
+        let index = usize::try_from(pts / timing.step)?;
+        let slot = seen.get_mut(index).context("timestamp outside loop")?;
+        ensure!(!*slot, "duplicate presentation index {index}");
+        *slot = true;
+    }
+    ensure!(
+        input.fill_buf()?.is_empty(),
+        "extra packets after expected frame count"
+    );
+    Ok(())
+}
+
+fn verify_packets(path: &Path, timing: Timing) -> Result<()> {
+    let mut probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts",
+        ])
+        .args(["-of", "csv=p=0", "-protocol_whitelist", "file", "-i"])
+        .arg(path)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let pipe = probe.stdout.take().expect("piped ffprobe output");
+    let result = check_pts(BufReader::new(pipe), timing);
+    if result.is_err() {
+        let _ = probe.kill();
+    }
+    let status = probe.wait()?;
+    result.with_context(|| format!("invalid proxy timing in {}", path.display()))?;
+    ensure!(
+        status.success(),
+        "packet probe failed for {}",
+        path.display()
+    );
+    Ok(())
 }
 
 fn probe(path: &Path) -> Result<u64> {
@@ -47,7 +112,10 @@ fn probe(path: &Path) -> Result<u64> {
         .output()?;
     ensure!(output.status.success(), "cannot probe {}", path.display());
     let metadata: Value = serde_json::from_slice(&output.stdout)?;
-    frames(&metadata["streams"][0])
+    let timing = timing(&metadata["streams"][0])?;
+    let count = timing.count;
+    verify_packets(path, timing)?;
+    Ok(count)
 }
 
 struct Camera {
@@ -98,12 +166,18 @@ fn main() -> Result<()> {
     if args.first().is_some_and(|arg| arg == "cues") {
         return cues::run(&args[1..]);
     }
-    let [left, right] = args.as_slice() else {
-        anyhow::bail!("usage: practice ANGLE_A.mp4 ANGLE_B.mp4");
+    let (left, right, check) = match args.as_slice() {
+        [left, right] => (left, right, false),
+        [op, left, right] if op == "check" => (left, right, true),
+        _ => anyhow::bail!("usage: practice [check] ANGLE_A.mp4 ANGLE_B.mp4"),
     };
     let (left, right) = (Path::new(left), Path::new(right));
     let count = probe(left)?;
     ensure!(count == probe(right)?, "proxy durations differ");
+    if check {
+        println!("verified 50 fps packet timestamps on both angles: loop_frames={count}");
+        return Ok(());
+    }
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let domain = tempfile::Builder::new()
         .prefix("practice-")
@@ -145,7 +219,7 @@ mod tests {
     fn require_aligned_whole_frame_loops() -> Result<()> {
         let mut video = json!({"start_pts":0,"r_frame_rate":"50/1","avg_frame_rate":"50/1",
             "time_base":"1/12800","duration_ts":614400});
-        assert_eq!(frames(&video)?, 2400);
+        assert_eq!(timing(&video)?.count, 2400);
         for (field, invalid) in [
             ("start_pts", json!(256)),
             ("duration_ts", json!(614399)),
@@ -155,9 +229,34 @@ mod tests {
         ] {
             let original = video[field].take();
             video[field] = invalid;
-            assert!(frames(&video).is_err());
+            assert!(timing(&video).is_err());
             video[field] = original;
         }
         Ok(())
+    }
+
+    #[test]
+    fn packet_grid_accepts_reordering_but_rejects_hidden_gaps_and_drift() {
+        let check = |data: &str| {
+            check_pts(
+                data.as_bytes(),
+                Timing {
+                    count: 3,
+                    step: 256,
+                },
+            )
+        };
+        check("0\n512\n256\n").unwrap();
+        for data in [
+            "0\n256\n256\n",
+            "0\n257\n512\n",
+            "0\n512\n",
+            "0\n256\n768\n",
+            "0\n256\n512\n768\n",
+            "0\nN/A\n512\n",
+            "-256\n0\n256\n",
+        ] {
+            assert!(check(data).is_err(), "{data}");
+        }
     }
 }

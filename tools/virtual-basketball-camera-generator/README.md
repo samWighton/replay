@@ -27,8 +27,13 @@ Use an existing recording root with adequate reserve. Check `replay status
 before [marking a highlight](../../docs/operator-walkthrough.md).
 Stop Replay first, then Ctrl-C the producer to remove its temporary domain.
 
-The producer checks zero start, nominal and average rate, and equal whole-frame
-durations. It assumes constant frame pacing and matching action. FFmpeg scales
+The producer checks zero start, nominal and average rate, equal whole-frame
+durations and exactly one video packet per 50 Hz presentation tick. It
+accepts reordered packets and limits a loop to one hour. To run only these
+checks without opening an MXL domain, use
+`target/release/examples/practice check "$set_dir/wide.mp4" "$set_dir/tight.mp4"`.
+The two files must depict matching action; timing alone cannot verify that.
+FFmpeg scales
 each proxy to 1080p50 narrow-range BT.709 v210 in memory. Both angles loop
 under increasing absolute MXL indices. For index `i`, the zero-based proxy
 frame is `(i - first) % loop_frames`, using the values printed at startup.

@@ -907,6 +907,42 @@ struct ReturnPoint {
     source: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     feed: Option<GrainView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alternate: Option<GrainView>,
+}
+
+impl ReturnPoint {
+    fn resolve(
+        schedules: &[Schedule],
+        switcher: &Switcher,
+        status: &Status,
+        bus: Bus,
+        tick: u64,
+        clip: Clip,
+    ) -> Self {
+        let at = Schedule::block_finish(schedules, bus, clip);
+        let output_grain = output_grain(status.epoch, at).ok();
+        let route = switcher.underlying(bus, at);
+        let feed = output_grain.and(route);
+        let alternate = feed.map(|d| {
+            // Both delayed angles share the same source tick, regardless
+            // of which camera the other bus happens to be showing.
+            assert_eq!(schedules.len(), 2);
+            assert!(d.source <= at && d.insert.is_none());
+            Decision {
+                camera: 1 - d.camera,
+                ..d
+            }
+        });
+        Self {
+            at,
+            remaining_ticks: at - tick,
+            output_grain,
+            source: route.map(|d| [SOURCE, SOURCE_B][d.camera]),
+            feed: feed.map(|d| grain_view(schedules, status, d)),
+            alternate: alternate.map(|d| grain_view(schedules, status, d)),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -995,21 +1031,9 @@ fn inspect<'a>(
                 .and_then(|clip| schedules[d.camera].continuation(bus, clip))
                 .map(|shot| entry(d.camera, shot)),
             underlying: d.insert.map(|_| switcher.underlying(bus, tick).map(view)),
-            return_point: d.insert.map(|clip| {
-                let at = Schedule::block_finish(schedules, bus, clip);
-                let output_grain = output_grain(status.epoch, at).ok();
-                let feed = switcher.underlying(bus, at);
-                ReturnPoint {
-                    at,
-                    remaining_ticks: at - tick,
-                    output_grain,
-                    source: feed.map(|d| [SOURCE, SOURCE_B][d.camera]),
-                    feed: output_grain.and(feed).map(|d| {
-                        assert!(d.source <= at);
-                        grain_view(schedules, status, d)
-                    }),
-                }
-            }),
+            return_point: d
+                .insert
+                .map(|clip| ReturnPoint::resolve(schedules, switcher, status, bus, tick, clip)),
         })
     };
     json(
@@ -2023,8 +2047,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn inspection_distinguishes_lagged_capture_from_known_gaps_beneath_replay() {
+    fn lagged_preview_with_gaps() -> ([Schedule; 2], Status) {
         use crate::metrics::{Gap, InputHealth};
         let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap().with_capture_lag(3));
         let mut health = [InputHealth::default(); 2];
@@ -2048,7 +2071,7 @@ mod tests {
         pair[0]
             .book_on(Bus::Preview, Clip::freeze(2, 10, 4).unwrap())
             .unwrap();
-        let mut status = Status {
+        let status = Status {
             next: 10,
             epoch: 100,
             capture_lag: 3,
@@ -2056,6 +2079,12 @@ mod tests {
             input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
             ..Default::default()
         };
+        (pair, status)
+    }
+
+    #[test]
+    fn inspection_distinguishes_lagged_capture_from_known_gaps_beneath_replay() {
+        let (pair, status) = lagged_preview_with_gaps();
         let query = |tick| {
             let mut response = [0; RESPONSE];
             let text =
@@ -2076,15 +2105,25 @@ mod tests {
         assert_eq!(future["programme"]["capture_pending"], true);
         assert_eq!(future["preview"]["underlying"]["capture_pending"], true);
         assert!(future["programme"].get("capture_gap").is_none());
+    }
 
+    #[test]
+    fn preview_return_gap_has_a_recorded_alternate_even_when_buses_match() {
+        use crate::metrics::Gap;
+        let (mut pair, mut status) = lagged_preview_with_gaps();
         // The delayed feed returns on a known hole on B, not on the
         // camera supplying the still. Compare with inspecting that tick.
-        let switcher = Switcher::new(6);
+        let mut switcher = Switcher::new(6);
+        switcher
+            .cut(Bus::Programme, Cut { camera: 1, at: 14 }, 10)
+            .unwrap();
         for (n, cause) in [(7, Gap::Input), (8, Gap::Disk)] {
             for s in &mut pair {
                 s.advance();
             }
             status.input_health[1].as_mut().unwrap().gap(n, cause);
+            let w = pair[0].storage.capture(n).unwrap();
+            pair[0].storage.complete(w.buffer, true);
         }
         status.next = 12;
         let query = |tick| {
@@ -2093,11 +2132,17 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(text).unwrap()
         };
         let now = query(12);
+        assert_eq!(query(14)["programme"]["source"], SOURCE_B);
         let feed = &now["preview"]["return_point"]["feed"];
         assert_eq!(feed["source"], SOURCE_B);
         assert_eq!(feed["capture_pending"], false);
         assert_eq!(feed["capture_gap"], "disk");
         assert_eq!(feed["grain"], query(14)["preview"]["grain"]);
+        let alternate = &now["preview"]["return_point"]["alternate"];
+        assert_eq!(alternate["source"], SOURCE);
+        assert_eq!(alternate["grain"], feed["grain"]);
+        assert_eq!(alternate["delivery"], "recorded");
+        assert!(alternate.get("capture_gap").is_none());
     }
 
     #[test]
@@ -2134,6 +2179,8 @@ mod tests {
                     serde_json::json!({
                         "at":25, "remaining_ticks":25-tick, "output_grain":125, "source":SOURCE_B,
                         "feed":{"source":SOURCE_B,"flow":CAMERA_B,"source_tick":19,"grain":119,
+                            "delivery":"missing","capture_pending":true},
+                        "alternate":{"source":SOURCE,"flow":CAMERA,"source_tick":19,"grain":119,
                             "delivery":"missing","capture_pending":true}
                     })
                 );

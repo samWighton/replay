@@ -475,6 +475,11 @@ its Flow, source tick, absolute Grain and current delivery state. Check
 `capture_pending` and `capture_gap` there to distinguish a future capture
 from a known hole before returning to the feed. This snapshot does not
 request a read. The field is absent for black or beyond the clock limit.
+`return_point.alternate` shows the other camera at that same source tick,
+even if both buses are routed to the same Source. If `feed` has a known
+gap, compare `alternate.delivery` before scheduling a cut at `at`. A
+`recorded` picture still needs a read; only `ready` is in memory for
+delivery. Inspection never switches cameras automatically.
 For example, shots `[100,120)` and `[120,140)` inspected at 115 have
 25 ticks remaining even though the current shot ends in five. A gap ends
 the block. If the final insert reaches the clock limit, the exclusive

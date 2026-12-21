@@ -205,6 +205,21 @@ impl Sim {
         }
     }
 
+    fn reservations(&self, start: u64, end: u64) -> usize {
+        let reads = self
+            .pending
+            .iter()
+            .filter(|r| r.window.is_some())
+            .map(|r| r.source);
+        self.programme
+            .iter()
+            .map(|&(_, s)| s)
+            .chain(reads)
+            .chain(start..end)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    }
+
     fn book(&mut self, start: u64, end: u64, at: u64, speed: Speed) -> bool {
         let length = end.saturating_sub(start);
         let copies = match speed {
@@ -221,14 +236,7 @@ impl Sim {
                 .programme
                 .iter()
                 .any(|(t, _)| (at..at + length * copies).contains(t))
-            && self
-                .programme
-                .iter()
-                .map(|&(_, s)| s)
-                .chain(start..end)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                <= self.disk.len() - WRITES;
+            && self.reservations(start, end) <= self.disk.len() - WRITES;
         let clip = Clip {
             start,
             end,

@@ -2,6 +2,77 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn cancelled_reads_do_not_give_away_the_write_reserve() {
+    use replay_engine::residency::Hold;
+    let mut s = Schedule::new(8);
+    for tick in 0..8 {
+        let w = s.storage.capture(tick).unwrap();
+        s.storage.complete(w.buffer, true);
+    }
+    let clip = Clip {
+        at: 0,
+        start: 0,
+        end: 4,
+        speed: Speed::Normal,
+    };
+    s.book(clip).unwrap();
+    let pending: [_; 4] = std::array::from_fn(|_| s.storage.prefetch().unwrap());
+    s.cancel(Bus::Programme, 0).unwrap();
+    let h = Hold {
+        start: 4,
+        end: 8,
+        until: 50,
+    };
+    assert_eq!(s.additional_frames(), 0);
+    assert!(s.hold(h).is_err());
+    assert!(
+        s.book(Clip {
+            start: 4,
+            end: 8,
+            ..clip
+        })
+        .is_err()
+    );
+    s.book(clip).unwrap();
+    s.cancel(Bus::Programme, 0).unwrap();
+    for r in pending.into_iter().rev() {
+        s.storage.complete(r.buffer, true);
+    }
+    assert_eq!(s.additional_frames(), 4);
+    s.hold(h).unwrap();
+    for n in 8..12 {
+        assert!(s.storage.capture(n).is_some())
+    }
+    s.storage.assert_consistent();
+}
+
+#[test]
+fn expired_delayed_reads_do_not_stop_clock_or_steal_more_headroom() {
+    let mut s = Schedule::delayed(8, 4).unwrap();
+    for tick in 0..4 {
+        s.advance();
+        let w = s.storage.capture(tick).unwrap();
+        s.storage.complete(w.buffer, true);
+    }
+    let r = s.storage.prefetch().unwrap();
+    assert_eq!(r.source, 0);
+    s.advance();
+    assert_eq!(s.storage.occupancy().retired, 1);
+    assert_eq!(s.additional_frames(), 0);
+    let w = s.storage.capture(4).unwrap();
+    s.storage.complete(w.buffer, true);
+    assert_eq!(
+        Schedule::clear(std::slice::from_mut(&mut s), Bus::Programme)
+            .unwrap()
+            .count(),
+        0
+    );
+    s.storage.complete(r.buffer, true);
+    s.storage.assert_consistent();
+    assert_eq!(s.storage.occupancy().protected, 4);
+}
+
+#[test]
 fn renew_full_mark_tables_rejects_collisions_and_stale_releases_atomically() {
     use replay_engine::residency::{Hold, MAX_HOLDS};
     let mut pair = [Schedule::dual(12), Schedule::dual(12)];

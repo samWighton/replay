@@ -211,9 +211,11 @@ impl Schedule {
             return Ok(());
         }
         self.storage.hold(h)?;
-        if let Err(e) = self.check_delay_budget(&self.clips) {
+        if self.delay != 0
+            && self.reservations(&self.clips, true) > self.frames - WRITES - self.delay
+        {
             self.storage.release(h).expect("just inserted hold");
-            return Err(e);
+            return Err("insufficient delayed-playout capacity");
         }
         Ok(())
     }
@@ -296,17 +298,24 @@ impl Schedule {
         if self.delay == 0 {
             return Ok(());
         }
-        self.headroom(proposed)
-            .map(|_| ())
-            .ok_or("insufficient delayed-playout capacity")
+        let limit = self.frames - WRITES - self.delay;
+        let used = self.reservations(proposed, true);
+        // A late feed read can age out of the sliding range. Let the
+        // clock and reductions proceed, but never increase the overage.
+        if used > limit
+            && (self.reservations(proposed, false) > limit
+                || used > self.reservations(&self.clips, true))
+        {
+            return Err("insufficient delayed-playout capacity");
+        }
+        Ok(())
     }
 
     pub fn additional_frames(&self) -> usize {
-        self.headroom(&self.clips)
-            .expect("admitted reservations fit")
+        (self.frames - WRITES - self.delay).saturating_sub(self.reservations(&self.clips, true))
     }
 
-    fn headroom(&self, proposed: &[Timeline; 2]) -> Option<usize> {
+    fn reservations(&self, proposed: &[Timeline; 2], include_reads: bool) -> usize {
         let mut ranges = [(0, 0); 2 * MAX_CLIPS + MAX_HOLDS];
         let mut n = 0;
         for h in self.storage.holds() {
@@ -325,8 +334,17 @@ impl Schedule {
             total += b.saturating_sub(a.max(end));
             end = end.max(b);
         }
-        (self.frames - WRITES - self.delay)
-            .checked_sub(usize::try_from(total).expect("bounded requirements"))
+        if include_reads {
+            let feed = self.next.saturating_sub(self.delay as u64)..self.next;
+            for source in self.storage.pending_reads() {
+                if !feed.contains(&source)
+                    && !ranges[..n].iter().any(|&(a, b)| (a..b).contains(&source))
+                {
+                    total += 1
+                }
+            }
+        }
+        usize::try_from(total).expect("bounded requirements")
     }
 
     /// Interrupt all inserts on this bus at the next unpublished tick, even
@@ -765,8 +783,12 @@ impl Schedule {
             timeline.expire(self.next);
         }
         if self.delay != 0 {
-            self.apply(self.clips)
+            let clips = self.clips;
+            self.prepare(&clips)
                 .expect("delay budget reserved at admission");
+            self.storage
+                .slide(&self.plan)
+                .expect("advance reserved delay");
         }
     }
 }

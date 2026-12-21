@@ -85,7 +85,12 @@ Each page also reports pressure across the entire camera partition:
 `protected` includes slots still being read after cancellation. The read
 pool reports `reading`, `ready`, `retired` and `failed` buffer counts.
 `additional_frames` is the number of distinct extra source frames that
-could be protected after reserving write slots, delay, holds and inserts.
+could be protected after reserving write slots, delay, holds, inserts and
+disk slots pinned by outstanding reads. Cancelling an insert cannot free a
+pending read's slot before terminal completion. Reusing that same source
+tick counts it only once. A late read can outlive the rolling delay window:
+the clock continues, but the reported headroom can reach zero and capture
+can report `disk_gap` if all eligible disk slots remain occupied.
 It measures disk budget only, not timeline space or delivery readiness.
 
 ### Instant replay

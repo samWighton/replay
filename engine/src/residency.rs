@@ -178,7 +178,9 @@ impl Residency {
         }
         let grains = self.active.chunk_by(|a, b| a.source == b.source).count();
         self.holds.push(h);
-        if !self.fits(&self.active, grains) {
+        if self.reserved(&self.active, grains) + self.uncovered_reads(&self.active)
+            > self.disk.len() - WRITES
+        {
             self.holds.pop();
             return Err("no room for ingest");
         }
@@ -229,7 +231,7 @@ impl Residency {
         Ok(())
     }
 
-    fn fits(&self, plan: &[Requirement], grains: usize) -> bool {
+    fn reserved(&self, plan: &[Requirement], grains: usize) -> usize {
         // Held Grains are always recorded; delivery plans may also include
         // missing Grains. Count each source tick only once.
         let extra = if self.holds.is_empty() {
@@ -239,7 +241,22 @@ impl Residency {
                 .filter(|&n| held(&self.holds, n) && lookup(plan, n).is_none())
                 .count()
         };
-        grains + extra <= self.disk.len() - WRITES
+        grains + extra
+    }
+
+    // Busy reads removed by the proposal will retire on commit. Both they
+    // and previously retired reads pin their disk cells until completion.
+    fn uncovered_reads(&self, plan: &[Requirement]) -> usize {
+        self.pending_reads()
+            .filter(|&source| !held(&self.holds, source) && lookup(plan, source).is_none())
+            .count()
+    }
+
+    pub fn pending_reads(&self) -> impl Iterator<Item = u64> + '_ {
+        self.buffers[WRITES..].iter().filter_map(|b| match b {
+            Buffer::Busy(r) | Buffer::Retired(r) => Some(r.source),
+            _ => None,
+        })
     }
     pub fn evicted(&self) -> u64 {
         self.evicted
@@ -298,7 +315,17 @@ impl Residency {
     /// Replace all requirements atomically. An empty snapshot cancels delivery.
     /// Missing Grains become eligible on write completion.
     pub fn replace(&mut self, plan: &[Requirement]) -> Result<(), &'static str> {
-        self.prepare(plan)?;
+        self.prepare(plan, None)?;
+        self.commit();
+        Ok(())
+    }
+
+    /// Advance an already reserved continuous feed. Even if old reads have
+    /// outlived their deadlines, its next source must stay on the clock.
+    /// Only the just-elapsed capture tick may be added under such pressure.
+    pub fn slide(&mut self, plan: &[Requirement]) -> Result<(), &'static str> {
+        let source = self.next.checked_sub(1).ok_or("no elapsed tick")?;
+        self.prepare(plan, Some(source))?;
         self.commit();
         Ok(())
     }
@@ -312,14 +339,14 @@ impl Residency {
         second: &[Requirement],
     ) -> Result<(), &'static str> {
         assert_eq!(a.next, b.next, "flows must share a clock");
-        a.prepare(first)?;
-        b.prepare(second)?;
+        a.prepare(first, None)?;
+        b.prepare(second, None)?;
         a.commit();
         b.commit();
         Ok(())
     }
 
-    fn prepare(&mut self, plan: &[Requirement]) -> Result<(), &'static str> {
+    fn prepare(&mut self, plan: &[Requirement], sliding: Option<u64>) -> Result<(), &'static str> {
         if plan.len() > MAX_FRAMES {
             return Err("too many requirements");
         }
@@ -349,8 +376,23 @@ impl Residency {
                 count += 1;
             }
         }
-        if !self.fits(&self.scratch[..count], grains) {
+        let proposal = &self.scratch[..count];
+        let reserved = self.reserved(proposal, grains);
+        let limit = self.disk.len() - WRITES;
+        if reserved > limit {
             return Err("no room for ingest");
+        }
+        // Expired feed reads may temporarily consume the write reserve.
+        // Always allow cancellations, but never admit fresh reservations
+        // against that space until the terminal completions arrive.
+        if reserved + self.uncovered_reads(proposal) > limit
+            && proposal.iter().any(|r| {
+                Some(r.source) != sliding
+                    && lookup(&self.active, r.source).is_none()
+                    && !held(&self.holds, r.source)
+            })
+        {
+            return Err("reads still occupy recording slots");
         }
         self.scratch.truncate(count);
         Ok(())
@@ -556,7 +598,7 @@ impl Residency {
             assert!(self.recorded(h.start..h.end));
         }
         let grains = self.active.chunk_by(|a, b| a.source == b.source).count();
-        assert!(self.fits(&self.active, grains));
+        assert!(self.reserved(&self.active, grains) <= self.disk.len() - WRITES);
         let mut ticks = [0; MAX_FRAMES];
         let mut n = 0;
         let mut kernel = 0;

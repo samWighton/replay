@@ -145,13 +145,16 @@ impl Sim {
             let Some(req) = result else { break };
             assert!((WRITES..SLOTS).contains(&req.buffer));
             let window = req.presentation.unwrap();
-            assert_eq!(Some((window.first, req.source)), expected);
+            // An outstanding read from a previous booking can delay dispatch
+            // until the second use. The oracle only keeps unplayed ticks.
+            let first_remaining = window.first.max(self.tick);
+            assert_eq!(Some((first_remaining, req.source)), expected);
             let copies = self
                 .programme
                 .iter()
                 .filter(|&&(_, source)| source == req.source)
                 .count();
-            assert_eq!(window.end, window.first + copies as u64);
+            assert_eq!(window.end, first_remaining + copies as u64);
             assert_eq!(self.disk[req.disk], Some(req.source));
             self.submit(req);
         }
@@ -327,6 +330,25 @@ fn rebook_after_miss_while_previous_read_is_still_pending() {
             buffer: fresh.buffer
         }
     );
+}
+
+#[test]
+fn delayed_dispatch_after_rebooking_still_serves_the_second_tick() {
+    let mut sim = Sim::new(WRITES + 1);
+    sim.capture(0).unwrap();
+    sim.complete(0, true);
+    assert!(sim.book(0, 1, 0, Speed::Normal));
+    sim.prefetch();
+    sim.publish(); // The first booking expires while the kernel owns the cell.
+    assert!(sim.book(0, 1, 1, Speed::Half));
+    sim.prefetch();
+    sim.publish(); // No new read possible for the first half-speed tick.
+    sim.complete(0, true);
+    sim.prefetch();
+    sim.complete(0, true);
+    sim.publish();
+    assert!(sim.held.is_empty());
+    assert_eq!(sim.schedule.output(), Output::Black);
 }
 
 #[test]

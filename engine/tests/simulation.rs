@@ -1,4 +1,4 @@
-use replay_engine::schedule::{Clip, Output, READS, Request, SLOTS, Schedule, WRITES};
+use replay_engine::schedule::{Clip, Output, READS, Request, SLOTS, Schedule, Speed, WRITES};
 use std::collections::VecDeque;
 
 // The driver knows actual disk contents, outstanding I/O and the result of
@@ -61,12 +61,16 @@ impl Sim {
             .map(|(_, &content)| content)
             .filter(|content| !self.programme.iter().any(|&(_, s)| Some(s) == *content))
             .min(); // Empty (None) precedes even the oldest eligible recording.
-        let writes = self.pending.iter().filter(|r| r.due.is_none()).count();
+        let writes = self
+            .pending
+            .iter()
+            .filter(|r| r.presentation.is_none())
+            .count();
         let result = self.schedule.capture(source);
         assert_eq!(result.is_some(), writes < WRITES && victim.is_some());
         let req = result?;
         assert!(req.buffer < WRITES);
-        assert_eq!((req.source, req.due), (source, None));
+        assert_eq!((req.source, req.presentation), (source, None));
         self.submit(req);
         let old = self.disk[req.disk].take();
         assert_eq!(Some(old), victim);
@@ -81,9 +85,9 @@ impl Sim {
     fn complete(&mut self, index: usize, ok: bool) {
         let req = self.pending.swap_remove(index);
         assert_eq!(self.schedule.complete(req.buffer, ok), req);
-        if let Some(due) = req.due {
+        if let Some(window) = req.presentation {
             assert_eq!(self.disk[req.disk], Some(req.source));
-            if due >= self.tick {
+            if window.end > self.tick {
                 self.held.push((req, ok));
             }
         } else {
@@ -93,14 +97,20 @@ impl Sim {
         }
     }
 
-    fn book(&mut self, start: u64, end: u64, at: u64) -> bool {
+    fn book(&mut self, start: u64, end: u64, at: u64, speed: Speed) -> bool {
         let length = end.saturating_sub(start);
+        let copies = if speed == Speed::Half { 2 } else { 1 };
         let valid = self.programme.is_empty()
             && (1..=(self.disk.len() - WRITES) as u64).contains(&length)
             && at >= self.tick
-            && length <= u64::MAX - at
+            && length * copies <= u64::MAX - at
             && (start..end).all(|s| self.disk.contains(&Some(s)));
-        let clip = Clip { start, end, at };
+        let clip = Clip {
+            start,
+            end,
+            at,
+            speed,
+        };
         let result = self.schedule.book(clip);
         assert_eq!(
             result.is_ok(),
@@ -109,19 +119,23 @@ impl Sim {
             self.tick
         );
         if valid {
-            self.programme.extend((at..).zip(start..end));
+            let frames = (start..end).flat_map(|s| std::iter::repeat_n(s, copies as usize));
+            self.programme.extend((at..).zip(frames));
         }
         valid
     }
 
     fn prefetch(&mut self) {
         loop {
-            let reads = self.pending.iter().filter(|r| r.due.is_some()).count();
+            let reads = self
+                .pending
+                .iter()
+                .filter(|r| r.presentation.is_some())
+                .count();
             let expected = self.programme.iter().copied().find(|&(due, source)| {
                 due - self.tick < READS as u64
-                    && !self.pending.iter().any(|r| r.due == Some(due))
                     && !self.pending.iter().any(|r| r.source == source)
-                    && !self.held.iter().any(|(r, _)| r.due == Some(due))
+                    && !self.held.iter().any(|(r, _)| r.source == source)
             });
             let result = self.schedule.prefetch();
             assert_eq!(
@@ -130,7 +144,14 @@ impl Sim {
             );
             let Some(req) = result else { break };
             assert!((WRITES..SLOTS).contains(&req.buffer));
-            assert_eq!(Some((req.due.unwrap(), req.source)), expected);
+            let window = req.presentation.unwrap();
+            assert_eq!(Some((window.first, req.source)), expected);
+            let copies = self
+                .programme
+                .iter()
+                .filter(|&&(_, source)| source == req.source)
+                .count();
+            assert_eq!(window.end, window.first + copies as u64);
             assert_eq!(self.disk[req.disk], Some(req.source));
             self.submit(req);
         }
@@ -141,8 +162,13 @@ impl Sim {
         let expected = match self.programme.front().copied() {
             Some((due, source)) if due == self.tick => {
                 self.programme.pop_front();
-                match self.held.iter().position(|(r, _)| r.due == Some(due)) {
-                    Some(i) => match self.held.swap_remove(i) {
+                let remaining = self.programme.front().is_some_and(|&(_, s)| s == source);
+                match self.held.iter().position(|(r, _)| r.source == source) {
+                    Some(i) => match if remaining {
+                        self.held[i]
+                    } else {
+                        self.held.swap_remove(i)
+                    } {
                         (r, true) => Output::Frame {
                             source,
                             buffer: r.buffer,
@@ -170,7 +196,7 @@ fn full_pools_and_late_reads_during_continuous_capture() {
         sim.publish();
     }
     let at = sim.tick + READS as u64;
-    assert!(sim.book(0, READS as u64, at));
+    assert!(sim.book(0, READS as u64, at, Speed::Normal));
     while sim.tick < at {
         sim.prefetch();
         sim.capture(sim.tick).unwrap();
@@ -237,7 +263,12 @@ fn seeded_live_programmes() {
                     1 => source.saturating_sub(1),
                     _ => source + rng.pick(READS + 4) as u64,
                 };
-                accepted += usize::from(sim.book(start, end, at));
+                let speed = if rng.pick(2) == 0 {
+                    Speed::Half
+                } else {
+                    Speed::Normal
+                };
+                accepted += usize::from(sim.book(start, end, at, speed));
             }
             sim.prefetch();
             for _ in 0..rng.pick(4) {
@@ -270,6 +301,7 @@ fn rebook_after_miss_while_previous_read_is_still_pending() {
         start: 0,
         end: 1,
         at: 0,
+        speed: Speed::Normal,
     };
     schedule.book(clip).unwrap();
     let late = schedule.prefetch().unwrap();
@@ -286,7 +318,7 @@ fn rebook_after_miss_while_previous_read_is_still_pending() {
     }
     assert_eq!(schedule.output(), Output::Miss { source: 0 });
     let fresh = early.or_else(|| schedule.prefetch()).unwrap();
-    assert_eq!(fresh.due, Some(1));
+    assert_eq!(fresh.presentation.unwrap().first, 1);
     schedule.complete(fresh.buffer, true);
     assert_eq!(
         schedule.output(),
@@ -295,4 +327,39 @@ fn rebook_after_miss_while_previous_read_is_still_pending() {
             buffer: fresh.buffer
         }
     );
+}
+
+#[test]
+fn second_presentation_can_still_use_a_late_read() {
+    let mut s = Schedule::new(WRITES + 1);
+    let write = s.capture(0).unwrap();
+    s.complete(write.buffer, true);
+    let clip = Clip {
+        start: 0,
+        end: 1,
+        at: 0,
+        speed: Speed::Half,
+    };
+    assert!(
+        s.book(Clip {
+            at: u64::MAX - 1,
+            ..clip
+        })
+        .is_err()
+    );
+    s.book(clip).unwrap();
+    let read = s.prefetch().unwrap();
+    assert!(s.prefetch().is_none());
+    assert_eq!(s.output(), Output::Miss { source: 0 });
+    s.advance();
+    s.complete(read.buffer, true);
+    assert_eq!(
+        s.output(),
+        Output::Frame {
+            source: 0,
+            buffer: read.buffer
+        }
+    );
+    s.advance();
+    assert_eq!(s.output(), Output::Black);
 }

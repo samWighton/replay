@@ -10,22 +10,61 @@ pub const SLOTS: usize = WRITES + READS;
 pub const MAX_FRAMES: usize = 1800;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Speed {
+    Normal,
+    Half,
+}
+
+impl Speed {
+    fn ticks_per_grain(self) -> u64 {
+        match self {
+            Self::Normal => 1,
+            Self::Half => 2,
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Clip {
     pub start: u64,
     pub end: u64,
     pub at: u64,
+    pub speed: Speed,
 }
 
 impl Clip {
     pub fn source(self, tick: u64) -> Option<u64> {
         self.start
-            .checked_add(tick.checked_sub(self.at)?)
+            .checked_add(tick.checked_sub(self.at)? / self.speed.ticks_per_grain())
             .filter(|&s| s < self.end)
     }
 
     fn protects(self, source: u64, next: u64) -> bool {
         (self.start..self.end).contains(&source)
-            && source - self.start >= next.saturating_sub(self.at)
+            && source - self.start >= next.saturating_sub(self.at) / self.speed.ticks_per_grain()
+    }
+
+    // Only called for an admitted clip: book checked the exclusive end for overflow.
+    fn window(self, source: u64) -> Presentation {
+        let span = self.speed.ticks_per_grain();
+        let first = self.at + (source - self.start) * span;
+        Presentation {
+            first,
+            end: first + span,
+        }
+    }
+}
+
+/// One I/O reservation serves all programme ticks in [first, end).
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Presentation {
+    pub first: u64,
+    pub end: u64,
+}
+
+impl Presentation {
+    fn contains(self, tick: u64) -> bool {
+        (self.first..self.end).contains(&tick)
     }
 }
 
@@ -34,8 +73,8 @@ pub struct Request {
     pub buffer: usize,
     pub disk: usize,
     pub source: u64,
-    // None denotes a write. A read expires immediately after presentation.
-    pub due: Option<u64>,
+    // None denotes a write.
+    pub presentation: Option<Presentation>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -121,11 +160,17 @@ impl Schedule {
         if length == 0 || length > (self.disk.len() - WRITES) as u64 {
             return Err("invalid length or no room for ingest");
         }
-        if clip.at < self.next || clip.at.checked_add(length).is_none() {
+        let duration = length * clip.speed.ticks_per_grain();
+        if clip.at < self.next || clip.at.checked_add(duration).is_none() {
             return Err("invalid presentation time");
         }
         // Only publish the new reservation after every check has passed.
-        if !(clip.start..clip.end).all(|s| self.contains(s)) {
+        // Capture indices are strictly increasing; a source tick occurs at most
+        // once. One scan bounds admission cost even for a full-length clip.
+        let covered = self.disk.iter().filter(|cell|
+            matches!(cell, Cell::Recorded(n) | Cell::Reading(n) if (clip.start..clip.end).contains(n))
+        ).count();
+        if covered as u64 != length {
             return Err("range is not fully recorded");
         }
         self.clip = Some(clip);
@@ -165,7 +210,7 @@ impl Schedule {
             buffer,
             disk,
             source,
-            due: None,
+            presentation: None,
         };
         self.buffers[buffer] = Buffer::Busy(req);
         Some(req)
@@ -174,12 +219,13 @@ impl Schedule {
         let clip = self.clip?;
         let buffer = self.free(WRITES..SLOTS)?;
         let first = self.next.max(clip.at);
-        for due in first..self.next.saturating_add(READS as u64) {
-            let source = clip.source(due)?;
+        for tick in first..self.next.saturating_add(READS as u64) {
+            let source = clip.source(tick)?;
+            let window = clip.window(source);
             if self
                 .buffers
                 .iter()
-                .any(|b| b.request().is_some_and(|r| r.due == Some(due)))
+                .any(|b| b.request().is_some_and(|r| r.presentation == Some(window)))
             {
                 continue;
             }
@@ -202,7 +248,7 @@ impl Schedule {
                 buffer,
                 disk,
                 source,
-                due: Some(due),
+                presentation: Some(window),
             };
             self.buffers[buffer] = Buffer::Busy(req);
             return Some(req);
@@ -215,10 +261,10 @@ impl Schedule {
         };
         self.buffers[buffer] = Buffer::Free;
         let cell = &mut self.disk[req.disk];
-        if let Some(due) = req.due {
+        if let Some(window) = req.presentation {
             assert!(matches!(*cell,Cell::Reading(n) if n==req.source));
             *cell = Cell::Recorded(req.source);
-            if due >= self.next {
+            if self.next < window.end {
                 self.buffers[buffer] = if ok {
                     Buffer::Ready(req)
                 } else {
@@ -243,7 +289,7 @@ impl Schedule {
         };
         for b in self.buffers {
             if let Buffer::Ready(req) = b
-                && req.due == Some(self.next)
+                && req.presentation.is_some_and(|w| w.contains(self.next))
             {
                 assert_eq!(req.source, source);
                 return Output::Frame {
@@ -258,7 +304,7 @@ impl Schedule {
     pub fn advance(&mut self) {
         for b in &mut self.buffers {
             if let Buffer::Ready(r) | Buffer::Failed(r) = b
-                && r.due == Some(self.next)
+                && r.presentation.unwrap().end == self.next + 1
             {
                 *b = Buffer::Free
             }

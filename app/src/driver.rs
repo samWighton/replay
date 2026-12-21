@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use replay_engine::{
     ring::Ring,
-    schedule::{MAX_FRAMES, Output, READS, SLOTS, Schedule, WRITES},
+    schedule::{MAX_FRAMES, Output, READS, SLOTS, Schedule, Speed, WRITES},
     store::Store,
 };
 use replay_mxl::{BYTES, Reader, Writer, now};
@@ -201,7 +201,10 @@ impl Driver {
             let inflight = self.schedule.inflight();
             if control::service(&self.control, &mut self.schedule, &status, |c| {
                 self.log.record(Event {
-                    kind: "accepted",
+                    kind: match c.speed {
+                        Speed::Normal => "accepted",
+                        Speed::Half => "accepted_half",
+                    },
                     tick,
                     source: c.start,
                     due: c.at,
@@ -234,7 +237,7 @@ impl Driver {
                 .err()
                 .map(|e| e.raw_os_error().unwrap_or(-1) as i64)
                 .unwrap_or(0);
-            let kind = match (r.due, result) {
+            let kind = match (r.presentation, result) {
                 (None, Ok(())) => "recorded",
                 (None, Err(e)) => {
                     fatal = Some(e);
@@ -247,7 +250,7 @@ impl Driver {
                 &self.schedule,
                 kind,
                 r.source,
-                r.due.unwrap_or_default(),
+                r.presentation.map_or(0, |w| w.first),
                 detail,
             ));
         })?;
@@ -261,7 +264,7 @@ impl Driver {
             let Some(req) = self.schedule.prefetch() else {
                 break;
             };
-            let due = req.due.unwrap();
+            let due = req.presentation.unwrap().first;
             if self.withhold == Some(req.source) {
                 self.schedule.complete(req.buffer, false);
                 self.log

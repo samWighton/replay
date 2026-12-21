@@ -7,8 +7,8 @@ clip recorded years ago.
 
 **Status: first Linux implementation.** One virtual camera records to a
 bounded local store while previously recorded frames play back on a live
-MXL output. The CLI and independent reader exercise the complete path.
-Cloud storage, the GPUI controller and variable-speed playout are future work.
+MXL output at normal or half speed. The CLI and independent reader exercise
+the complete path. Cloud storage and the GPUI controller are future work.
 
 ## Run the acceptance test
 
@@ -43,7 +43,8 @@ the studio output continues at 50 frames per second.
 
 On one Linux host, a virtual camera publishes uniquely identifiable
 1080p50 frames. While recording continues, an operator uses a command-line
-client to schedule a previously recorded range for normal-speed playback.
+client to schedule a previously recorded range. At half speed the engine
+reads each source frame once and presents it on two successive 50 Hz ticks.
 
 ```text
 Virtual camera ── MXL ──► Storage engine ◄──► Local NVMe

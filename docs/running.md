@@ -48,6 +48,15 @@ frames and 20 more black frames. The verifier reads the actual programme
 Flow and decodes a 64-bit index embedded in the picture. It does not consult
 the engine for expected frame identities.
 
+For a half-speed replay, add `--half` to both commands. The same 50 source
+frames now occupy 100 programme ticks, so extend the verification interval:
+
+```sh
+n=$("$bin" status "$session" | python3 -c 'import sys,json; print(json.load(sys.stdin)["next"])')
+"$bin" play "$session" "$source" "$((n-60))" "$((n-10))" "$((n+100))" --half
+"$bin" verify "$session" "$((n+80))" "$((n+220))" "$((n-60))" "$((n-10))" "$((n+100))" --half
+```
+
 ```sh
 target/release/replay status /dev/shm/dmf-test
 target/release/replay stop /dev/shm/dmf-test
@@ -72,12 +81,14 @@ frames displace newer recordings. The budget applies to one engine's recording
 file; the filesystem reserve is a check, not a quota. The engine holds an
 exclusive lock on its recording directory.
 
-`play SESSION SOURCE START END AT` books one fully recorded range `[START, END)`
+`play SESSION SOURCE START END AT [--half]` books one fully recorded range `[START, END)`
 at a time. It reserves the selected frames against eviction and leaves four
 slots for ongoing capture. A second booking while busy is rejected. The engine
 reads up to eight programme frames ahead into registered buffers; playout uses
-the ready buffer directly for publication to MXL. A missed frame expires after
-its presentation tick. In-flight storage stays protected until the actual I/O
+the ready buffer directly for publication to MXL. Half speed repeats each frame
+twice, without interpolation. The read buffer expires after the **last** use:
+if a read completes between the two ticks, only the first tick is black.
+In-flight storage stays protected until the actual I/O
 completion. This is a single-clip implementation of the broader
 [subscription model](../CONTEXT.md), not a remote media protocol.
 
@@ -90,8 +101,10 @@ its black replacement went out on time.
 
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
 by `seq`. Each is limited to 4 MiB. `elapsed_us` is measured on the producer's
-monotonic clock. Correlate `source` and `due` across `accepted`, `read`,
-`ready` and `present`/`miss`. `tick` is the next programme tick at event time.
+monotonic clock. `accepted` and `accepted_half` mark the two playback rates.
+For `read` and `ready`, `due` is the first planned use of that source frame.
+For `present` and `miss`, it is the individual output tick. `tick` is the
+next programme tick at event time.
 `detail` contains the epoch on `start`, exclusive end on `accepted`, disk slot
 on `write`, errno on I/O errors and lateness in ticks on output events.
 Check `dropped` before interpreting an absent event.

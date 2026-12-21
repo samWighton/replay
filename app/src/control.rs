@@ -1,6 +1,6 @@
 //! Bounded, local command interface for the single-input experiment.
 use anyhow::{Result, ensure};
-use replay_engine::schedule::{Clip, Schedule};
+use replay_engine::schedule::{Clip, Schedule, Speed};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Cursor},
@@ -59,6 +59,11 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
                 start: number()?,
                 end: number()?,
                 at: number()?,
+                speed: match parts.next() {
+                    None => Speed::Normal,
+                    Some("--half") => Speed::Half,
+                    Some(_) => return Err("unsupported playback speed"),
+                },
             })
         }
         _ => return Err("unknown command"),
@@ -144,9 +149,17 @@ mod tests {
             Ok(Command::Play(Clip {
                 start: 12,
                 end: 40,
-                at: 300
+                at: 300,
+                speed: Speed::Normal,
             }))
         );
+        assert!(matches!(
+            parse(format!("{valid} --half").as_bytes()),
+            Ok(Command::Play(Clip {
+                speed: Speed::Half,
+                ..
+            }))
+        ));
         for suffix in [" extra", "\0", "\nstop", "0000000000000000000000000"] {
             assert!(parse(format!("{valid}{suffix}").as_bytes()).is_err());
         }

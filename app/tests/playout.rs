@@ -90,21 +90,22 @@ fn playout() -> Result<()> {
     crashed.0.kill()?;
     crashed.0.wait()?;
     ensure!(fs::read_dir(root.path())?.count() == 1);
-    for missing in [false, true] {
+    for (missing, half) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut engine = start(path, root.path(), missing)?;
         let mut cmd = command("verify", path);
-        cmd.args(["0", "155", "0", "30", "110"]);
+        cmd.args(["0", if half { "185" } else { "155" }, "0", "30", "110"]);
         if missing {
             cmd.arg("11");
         }
+        let mut play = command("play", path);
+        play.args([SOURCE, "0", "30", "110"]);
+        if half {
+            cmd.arg("--half");
+            play.arg("--half");
+        }
         let mut verifier = Process(cmd.spawn()?);
         wait_until(path, 40)?;
-        ensure!(
-            command("play", path)
-                .args([SOURCE, "0", "30", "110"])
-                .status()?
-                .success()
-        );
+        ensure!(play.status()?.success());
         // These frames would have been evicted long before tick 110 without protection.
         ensure!(
             !command("play", path)
@@ -119,8 +120,10 @@ fn playout() -> Result<()> {
             s["evicted"].as_u64().unwrap() > 64 && s["stored"].as_u64().unwrap() <= 64,
             "{s}"
         );
+        let copies = if half { 2usize } else { 1 };
+        let expected_misses = copies * usize::from(missing);
         ensure!(
-            s["capture_gaps"] == 0 && s["dropped"] == 0 && s["misses"] == u64::from(missing),
+            s["capture_gaps"] == 0 && s["dropped"] == 0 && s["misses"] == expected_misses,
             "{s}"
         );
         ensure!(command("stop", path).status()?.success());
@@ -131,10 +134,15 @@ fn playout() -> Result<()> {
             .map(serde_json::from_str::<Value>)
             .collect::<Result<Vec<_>, _>>()?;
         let misses: Vec<_> = rows.iter().filter(|r| r["kind"] == "miss").collect();
-        ensure!(misses.len() == usize::from(missing));
-        if missing {
-            ensure!(misses[0]["source"] == 11 && misses[0]["tick"] == 121);
+        ensure!(misses.len() == expected_misses);
+        for (i, miss) in misses.iter().enumerate() {
+            ensure!(miss["source"] == 11 && miss["tick"] == 110 + 11 * copies + i);
         }
+        let reads = rows.iter().filter(|r| r["kind"] == "read").count();
+        ensure!(
+            reads == 30 - usize::from(missing),
+            "expected one read per available grain, saw {reads}"
+        );
         let max_late = rows
             .iter()
             .filter(|r| matches!(r["kind"].as_str(), Some("present" | "black" | "miss")))

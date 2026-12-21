@@ -35,6 +35,9 @@ target/release/replay run /dev/shm/dmf-test recordings
 Choose an unused session name directly under `/dev/shm`. The engine owns the
 session directory. Reusing its name after exit replaces that session's logs
 and reclaims its MXL domain after a crash. An unrelated directory is refused.
+Replay checks the 512 MiB shared-memory minimum after reclaiming the old
+domain under the session lock. If space is still short, it keeps the old
+logs and session marker so you can retry after freeing space.
 Use the literal `/dev/shm/NAME` path without a trailing slash or symlink.
 Startup and cleanup use the locked directory descriptor. The engine opens
 telemetry segments relative to that descriptor and uses `/proc/self/fd` for

@@ -40,11 +40,6 @@ impl Session {
             path.as_os_str() == root.join(name).as_os_str(),
             "use a fresh /dev/shm/NAME directory"
         );
-        let stats = rustix::fs::statvfs("/dev/shm")?;
-        ensure!(
-            stats.f_bavail as u128 * stats.f_frsize as u128 >= 512 * 1024 * 1024,
-            "need 512 MiB free in /dev/shm"
-        );
         use std::os::unix::fs::MetadataExt;
         let new = match fs::DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => true,
@@ -68,11 +63,21 @@ impl Session {
         // Anchor cleanup to the locked directory, even if its public name
         // is reused while the engine is running.
         let anchor = PathBuf::from(format!("/proc/self/fd/{}", lock.as_raw_fd()));
-        Self::prepare(&anchor, new)?;
+        Self::prepare(&anchor, new, || {
+            // A crashed producer may still occupy hundreds of MiB in the
+            // old domain. Check the actual locked filesystem after reclaim.
+            let stats = rustix::fs::fstatvfs(&lock)?;
+            ensure!(
+                stats.f_bavail <= stats.f_blocks
+                    && u128::from(stats.f_bavail) * u128::from(stats.f_frsize) >= 512 * 1024 * 1024,
+                "need 512 MiB free in /dev/shm"
+            );
+            Ok(())
+        })?;
         Ok(Self { anchor, lock })
     }
 
-    fn prepare(path: &Path, new: bool) -> Result<()> {
+    fn prepare(path: &Path, new: bool, check_space: impl FnOnce() -> Result<()>) -> Result<()> {
         let marker = path.join(".replay-session-v1");
         if new {
             fs::File::create_new(marker)?;
@@ -83,11 +88,16 @@ impl Session {
                     .is_ok_and(|m| m.is_file() && m.len() == 0),
                 "not a replay session"
             );
-            // The anonymous NVMe file vanished at process exit. Reclaim only
-            // the test domain, socket and two log segments owned by this session.
-            if path.join("domain").try_exists()? {
-                fs::remove_dir_all(path.join("domain"))?
+            // remove_dir_all does not follow symlinks, including a dangling
+            // domain link. Never reclaim until the session marker is valid.
+            if let Err(e) = fs::remove_dir_all(path.join("domain"))
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e.into());
             }
+        }
+        check_space()?;
+        if !new {
             for name in ["control", "events.jsonl", "events.jsonl.1"] {
                 if let Err(e) = fs::remove_file(path.join(name))
                     && e.kind() != io::ErrorKind::NotFound
@@ -810,6 +820,32 @@ mod session_tests {
         assert_eq!(config.external.as_deref(), Some(domain.path()));
         Ok(())
     }
+    #[test]
+    fn restart_reclaims_only_owned_domain_before_space_check_and_preserves_logs_on_refusal()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let domain = path.join("domain");
+        let log = path.join("events.jsonl");
+        fs::create_dir(&domain)?;
+        fs::write(domain.join("old-grain"), b"old")?;
+        fs::write(&log, b"previous run")?;
+        assert!(Session::prepare(path, false, || panic!("unmarked session")).is_err());
+        assert!(domain.join("old-grain").exists());
+        fs::File::create_new(path.join(".replay-session-v1"))?;
+        let error = Session::prepare(path, false, || {
+            assert!(!domain.exists());
+            anyhow::bail!("simulated space shortage")
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "simulated space shortage");
+        assert_eq!(fs::read(&log)?, b"previous run");
+        Session::prepare(path, false, || Ok(()))?;
+        assert!(domain.is_dir());
+        assert!(!log.exists());
+        Ok(())
+    }
+
     #[test]
     fn refuses_session_aliases_before_reclaiming_files() -> Result<()> {
         let target = tempfile::tempdir_in("/dev/shm")?;

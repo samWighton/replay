@@ -10,6 +10,73 @@ fn recorded(frames: usize) -> Schedule {
     s
 }
 
+#[test]
+fn full_timeline_can_be_edited_and_recycles_slots() {
+    use replay_app::schedule::MAX_CLIPS;
+    let mut s = recorded(32);
+    let clip = |at| Clip {
+        start: 0,
+        end: 1,
+        at,
+        speed: Speed::Normal,
+    };
+    for at in (0..MAX_CLIPS as u64).rev() {
+        s.book(clip(at)).unwrap()
+    }
+    assert_eq!(s.book(clip(20)), Err("timeline full"));
+    assert_eq!(s.cancel(Bus::Programme, 4), Ok(clip(4)));
+    assert!(s.cancel(Bus::Programme, 4).is_err());
+    s.book(clip(20)).unwrap();
+    assert_eq!(play(&mut s, Bus::Programme), Some(0));
+    s.book(clip(21)).unwrap();
+    assert!(s.cancel(Bus::Programme, 0).is_err());
+    for tick in 1..23 {
+        let picture = matches!(tick,1..=3|5..=15|20..=21);
+        assert_eq!(play(&mut s, Bus::Programme), picture.then_some(0));
+    }
+    assert_eq!(s.timeline(Bus::Programme).count(), 0);
+}
+
+#[test]
+fn rolling_to_next_unpublished_tick_does_not_leave_an_expired_head() {
+    let mut one = [recorded(24)];
+    for (start, at) in [(0, 0), (12, 6)] {
+        one[0]
+            .book(Clip {
+                start,
+                end: start + 6,
+                at,
+                speed: Speed::Normal,
+            })
+            .unwrap();
+    }
+    for source in 0..4 {
+        assert_eq!(play(&mut one[0], Bus::Programme), Some(source))
+    }
+    Schedule::roll(&mut one, Bus::Programme, 6, 4).unwrap();
+    assert_eq!(one[0].timeline(Bus::Programme).count(), 1);
+    assert_eq!(play(&mut one[0], Bus::Programme), Some(10));
+}
+
+#[test]
+fn roll_same_camera_between_unrelated_source_ranges() {
+    let mut one = [recorded(32)];
+    for (start, at) in [(20, 5), (0, 0), (10, 10)] {
+        one[0]
+            .book(Clip {
+                start,
+                end: start + 5,
+                at,
+                speed: Speed::Normal,
+            })
+            .unwrap();
+    }
+    Schedule::roll(&mut one, Bus::Programme, 5, 7).unwrap();
+    for source in (0..7).chain(22..25).chain(10..15) {
+        assert_eq!(play(&mut one[0], Bus::Programme), Some(source));
+    }
+}
+
 fn play(s: &mut Schedule, bus: Bus) -> Option<u64> {
     for _ in 0..READS {
         let Some(r) = s.storage.prefetch() else { break };

@@ -205,6 +205,7 @@ fn dual() -> Result<()> {
         let expected = match tick {
             80..95 => Some(epoch + tick - 80),
             95..104 => Some((epoch + tick - 80) ^ (1 << 63)),
+            104..110 => Some(epoch + tick - 80),
             _ => None,
         };
         programme.read(epoch + tick, &mut frame, 250)?;
@@ -241,7 +242,7 @@ fn check_cut_log(path: &Path) -> Result<()> {
             .filter(|r| r["kind"] == "read" && r["camera"] == camera)
             .count()
     };
-    ensure!(reads(0usize) == 25 && reads(1usize) == 9);
+    ensure!(reads(0usize) == 31 && reads(1usize) == 9);
     ensure!(rows.iter().any(|r| r["kind"] == "roll"
         && r["bus"] == "programme"
         && r["previous_due"] == 92
@@ -251,6 +252,25 @@ fn check_cut_log(path: &Path) -> Result<()> {
 
 fn book_cut(path: &Path) -> Result<()> {
     const SECOND: &str = "508e5b21-824c-4eda-9601-84be40958302";
+    ensure!(
+        command("play", path)
+            .args([SECOND, "0", "3", "110"])
+            .status()?
+            .success()
+    );
+    ensure!(
+        command("cancel", path)
+            .args(["programme", SECOND, "110"])
+            .status()?
+            .success()
+    );
+    // Book the return to A first, out of programme order.
+    ensure!(
+        command("play", path)
+            .args([SOURCE, "24", "30", "104"])
+            .status()?
+            .success()
+    );
     ensure!(
         command("play", path)
             .args([SOURCE, "0", "12", "80"])
@@ -276,6 +296,12 @@ fn book_cut(path: &Path) -> Result<()> {
             .args([SOURCE, "0", "15", "80", "--half"])
             .status()?
             .success()
+    );
+    let result = command("timeline", path).arg("programme").output()?;
+    ensure!(result.status.success());
+    let clips: Vec<Value> = serde_json::from_slice(&result.stdout)?;
+    ensure!(
+        clips.len() == 3 && clips[0]["at"] == 80 && clips[1]["at"] == 92 && clips[2]["at"] == 104
     );
     Ok(())
 }

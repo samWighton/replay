@@ -77,10 +77,41 @@ pub enum Output {
     Miss { source: u64 },
 }
 
+pub const MAX_CLIPS: usize = 16;
+
+/// Packed, chronologically sorted prefix. Copying a proposal has fixed cost.
+#[derive(Clone, Copy)]
+struct Timeline([Option<Clip>; MAX_CLIPS]);
+
+impl Timeline {
+    fn iter(&self) -> impl Iterator<Item = Clip> + '_ {
+        self.0.iter().flatten().copied()
+    }
+
+    fn insert(&mut self, clip: Clip) -> Result<(), &'static str> {
+        if self.0[MAX_CLIPS - 1].is_some() {
+            return Err("timeline full");
+        }
+        let i = self
+            .0
+            .partition_point(|item| item.is_some_and(|c| c.at < clip.at));
+        self.0[i..].rotate_right(1);
+        self.0[i] = Some(clip);
+        Ok(())
+    }
+
+    fn expire(&mut self, next: u64) {
+        if self.0[0].is_some_and(|c| exclusive_end(c) <= next) {
+            self.0[0] = None;
+            self.0.rotate_left(1);
+        }
+    }
+}
+
 pub struct Schedule {
     next: u64,
     pub storage: Residency,
-    clips: [Option<Clip>; 2],
+    clips: [Timeline; 2],
     lookahead: u64,
     plan: Vec<Requirement>,
 }
@@ -90,7 +121,7 @@ impl Schedule {
         Self {
             next: 0,
             storage: Residency::new(frames),
-            clips: [None; 2],
+            clips: [Timeline([None; MAX_CLIPS]); 2],
             lookahead: READS as u64,
             plan: Vec::with_capacity(MAX_FRAMES),
         }
@@ -110,17 +141,33 @@ impl Schedule {
         self.book_on(Bus::Programme, clip)
     }
 
+    pub fn timeline(&self, bus: Bus) -> impl Iterator<Item = Clip> + '_ {
+        self.clips[bus as usize].iter()
+    }
+
+    pub fn cancel(&mut self, bus: Bus, at: u64) -> Result<Clip, &'static str> {
+        if at < self.next {
+            return Err("clip already started");
+        }
+        let mut proposed = self.clips;
+        let entries = &mut proposed[bus as usize].0;
+        let slot = entries
+            .iter()
+            .position(|c| c.is_some_and(|c| c.at == at))
+            .ok_or("no clip at that tick")?;
+        let clip = entries[slot].take().expect("matched clip");
+        entries[slot..].rotate_left(1);
+        self.apply(proposed)?;
+        Ok(clip)
+    }
+
     pub fn conflicts(&self, bus: Bus, clip: Clip) -> bool {
-        let Some(current) = self.clips[bus as usize] else {
-            return false;
-        };
-        current.at < clip.finish().unwrap_or(u64::MAX) && clip.at < exclusive_end(current)
+        self.clips[bus as usize].iter().any(|current| {
+            current.at < clip.finish().unwrap_or(u64::MAX) && clip.at < exclusive_end(current)
+        })
     }
 
     pub fn book_on(&mut self, bus: Bus, clip: Clip) -> Result<(), &'static str> {
-        if self.clips[bus as usize].is_some() {
-            return Err("camera busy on this output");
-        }
         let length = clip.end.checked_sub(clip.start).ok_or("reversed range")?;
         if length == 0 || length > self.plan.capacity() as u64 {
             return Err("invalid length");
@@ -128,49 +175,67 @@ impl Schedule {
         if clip.at < self.next() || clip.finish().is_none() {
             return Err("invalid presentation time");
         }
+        if self.conflicts(bus, clip) {
+            return Err("output overlap");
+        }
         // This CLI only books recorded footage. Storage also supports gaps.
         if !self.storage.recorded(clip.start..clip.end) {
             return Err("range is not fully recorded");
         }
-        let proposed = self.propose(bus, clip)?;
+        let mut proposed = self.clips;
+        proposed[bus as usize].insert(clip)?;
+        self.apply(proposed)
+    }
+
+    fn apply(&mut self, proposed: [Timeline; 2]) -> Result<(), &'static str> {
+        self.prepare(&proposed)?;
         self.storage.replace(&self.plan)?;
         self.clips = proposed;
         Ok(())
     }
 
-    fn propose(&mut self, bus: Bus, clip: Clip) -> Result<[Option<Clip>; 2], &'static str> {
-        let mut proposed = self.clips;
-        proposed[bus as usize] = Some(clip);
+    fn prepare(&mut self, proposed: &[Timeline; 2]) -> Result<(), &'static str> {
         self.plan.clear();
-        for c in proposed.into_iter().flatten() {
-            self.append(c)?;
+        for timeline in proposed {
+            let mut end = 0;
+            for c in timeline.iter() {
+                assert!(c.at >= end && c.start < c.end);
+                end = exclusive_end(c);
+                self.append(c)?;
+            }
         }
-        Ok(proposed)
+        Ok(())
     }
 
     /// Move a contiguous cut, preserving the outer edit points. `old` is
     /// also a precondition: a stale edit must not move a different cut.
     pub fn roll(schedules: &mut [Self], bus: Bus, old: u64, new: u64) -> Result<(), &'static str> {
-        let [a, b] = schedules else {
-            return Err("requires --dual");
-        };
-        assert_eq!(a.next, b.next);
-        if old.min(new) < a.next {
+        assert!((1..=2).contains(&schedules.len()));
+        if old.min(new) < schedules[0].next {
             return Err("cut already aired");
         }
         let index = bus as usize;
-        let (outgoing, incoming) = if a.clips[index].is_some_and(|c| c.at == old) {
-            (b, a)
-        } else {
-            (a, b)
+        let locate = |outgoing: bool| {
+            schedules
+                .iter()
+                .enumerate()
+                .find_map(|(camera, s)| {
+                    s.clips[index]
+                        .iter()
+                        .enumerate()
+                        .find(|(_, c)| {
+                            if outgoing {
+                                exclusive_end(*c) == old
+                            } else {
+                                c.at == old
+                            }
+                        })
+                        .map(|(slot, c)| (camera, slot, c))
+                })
+                .ok_or("no adjacent cut at that tick")
         };
-        let (Some(mut left), Some(mut right)) = (outgoing.clips[index], incoming.clips[index])
-        else {
-            return Err("no adjacent cut");
-        };
-        if right.at != old || exclusive_end(left) != old {
-            return Err("no adjacent cut at that tick");
-        }
+        let (from, i, mut left) = locate(true)?;
+        let (to, j, mut right) = locate(false)?;
         let finish = exclusive_end(right);
         if new <= left.at || new >= finish {
             return Err("cut must leave both clips nonempty");
@@ -180,9 +245,9 @@ impl Schedule {
         // Already aired footage may have been evicted. Only require the new
         // extension, since both original tails are protected by subscriptions.
         let available = if new > old {
-            outgoing.storage.recorded(left.end..left_end)
+            schedules[from].storage.recorded(left.end..left_end)
         } else {
-            incoming.storage.recorded(right_start..right.start)
+            schedules[to].storage.recorded(right_start..right.start)
         };
         if !available {
             return Err("extension is not fully recorded");
@@ -192,8 +257,22 @@ impl Schedule {
         right.at = new;
         assert_eq!(left.finish(), Some(new));
         assert_eq!(right.finish(), Some(finish));
-        let first = outgoing.propose(bus, left)?;
-        let second = incoming.propose(bus, right)?;
+        let mut first = schedules[from].clips;
+        first[index].0[i] = Some(left);
+        if from == to {
+            first[index].0[j] = Some(right);
+            // A roll to the next unpublished tick retires the outgoing clip
+            // immediately. The incoming clip must be visible before advance().
+            first[index].expire(schedules[from].next);
+            return schedules[from].apply(first);
+        }
+        first[index].expire(schedules[from].next);
+        let mut second = schedules[to].clips;
+        second[index].0[j] = Some(right);
+        let [a, b] = schedules else { unreachable!() };
+        let (outgoing, incoming) = if from == 0 { (a, b) } else { (b, a) };
+        outgoing.prepare(&first)?;
+        incoming.prepare(&second)?;
         Residency::replace_pair(
             &mut outgoing.storage,
             &outgoing.plan,
@@ -229,7 +308,7 @@ impl Schedule {
         self.on(Bus::Programme)
     }
     pub fn on(&self, bus: Bus) -> Output {
-        let Some(source) = self.clips[bus as usize].and_then(|c| c.source(self.next())) else {
+        let Some(source) = self.clips[bus as usize].0[0].and_then(|c| c.source(self.next())) else {
             return Output::Black;
         };
         match self.storage.ready(source) {
@@ -242,10 +321,8 @@ impl Schedule {
     pub fn advance(&mut self) {
         self.next += 1;
         self.storage.advance_to(self.next);
-        for clip in &mut self.clips {
-            if clip.is_some_and(|c| self.next >= c.at && c.source(self.next).is_none()) {
-                *clip = None;
-            }
+        for timeline in &mut self.clips {
+            timeline.expire(self.next);
         }
     }
 }

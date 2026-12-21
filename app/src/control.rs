@@ -1,6 +1,6 @@
 //! Bounded local control of the programme and preview buses.
 use anyhow::{Result, ensure};
-use replay_app::schedule::{Bus, Clip, Schedule, Speed};
+use replay_app::schedule::{Bus, Clip, MAX_CLIPS, Schedule, Speed};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Cursor},
@@ -20,6 +20,7 @@ pub const CAMERA_B: &str = "3cb163ce-1bf7-4de4-9f72-43ab915da620";
 pub const PREVIEW: &str = "11bfdf58-df14-41b3-b5ae-568e187186b9";
 pub const B_MARK: u64 = 1 << 63;
 const MAX: usize = 256;
+const RESPONSE: usize = 8192;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Status {
@@ -38,7 +39,21 @@ enum Command {
     Status,
     Play(Bus, usize, Clip),
     Roll(Bus, u64, u64),
+    Timeline(Bus),
+    Cancel(Bus, usize, u64),
     Stop,
+}
+
+fn camera(id: Option<&str>) -> Result<usize, &'static str> {
+    match id {
+        Some(SOURCE) => Ok(0),
+        Some(SOURCE_B) => Ok(1),
+        _ => Err("unknown source"),
+    }
+}
+
+fn tick(value: Option<&str>) -> Result<u64, &'static str> {
+    value.and_then(|s| s.parse().ok()).ok_or("expected tick")
 }
 
 fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
@@ -51,19 +66,17 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     let cmd = match parts.next() {
         Some("status") => Command::Status,
         Some("stop") => Command::Stop,
-        Some("roll") => {
+        Some(op @ ("roll" | "timeline" | "cancel")) => {
             let bus = match parts.next() {
                 Some("programme") => Bus::Programme,
                 Some("preview") => Bus::Preview,
                 _ => return Err("unknown output"),
             };
-            let mut tick = || {
-                parts
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .ok_or("expected tick")
-            };
-            Command::Roll(bus, tick()?, tick()?)
+            match op {
+                "timeline" => Command::Timeline(bus),
+                "cancel" => Command::Cancel(bus, camera(parts.next())?, tick(parts.next())?),
+                _ => Command::Roll(bus, tick(parts.next())?, tick(parts.next())?),
+            }
         }
         Some(op @ ("play" | "preview")) => {
             let bus = if op == "play" {
@@ -71,24 +84,14 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
             } else {
                 Bus::Preview
             };
-            let camera = match parts.next() {
-                Some(SOURCE) => 0,
-                Some(SOURCE_B) => 1,
-                _ => return Err("unknown source"),
-            };
-            let mut number = || {
-                parts
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .ok_or("expected tick")
-            };
+            let camera = camera(parts.next())?;
             Command::Play(
                 bus,
                 camera,
                 Clip {
-                    start: number()?,
-                    end: number()?,
-                    at: number()?,
+                    start: tick(parts.next())?,
+                    end: tick(parts.next())?,
+                    at: tick(parts.next())?,
                     speed: match parts.next() {
                         None => Speed::Normal,
                         Some("--half") => Speed::Half,
@@ -104,6 +107,54 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     }
     Ok(cmd)
 }
+
+#[derive(Clone, Copy, Default, Serialize)]
+struct Entry {
+    source: &'static str,
+    start: u64,
+    end: u64,
+    at: u64,
+    speed: &'static str,
+}
+
+fn json<'a>(
+    response: &'a mut [u8],
+    data: &(impl Serialize + ?Sized),
+) -> Result<&'a str, &'static str> {
+    let mut out = Cursor::new(&mut *response);
+    serde_json::to_writer(&mut out, data).map_err(|_| "response too large")?;
+    let len = usize::try_from(out.position()).expect("bounded response");
+    Ok(std::str::from_utf8(&response[..len]).expect("JSON is UTF-8"))
+}
+
+fn timeline<'a>(
+    schedules: &[Schedule],
+    bus: Bus,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    if bus as usize >= schedules.len() {
+        return Err("requires --dual");
+    }
+    let mut entries = [Entry::default(); 2 * MAX_CLIPS];
+    let mut n = 0;
+    for (camera, schedule) in schedules.iter().enumerate() {
+        for clip in schedule.timeline(bus) {
+            entries[n] = Entry {
+                source: [SOURCE, SOURCE_B][camera],
+                start: clip.start,
+                end: clip.end,
+                at: clip.at,
+                speed: match clip.speed {
+                    Speed::Normal => "normal",
+                    Speed::Half => "half",
+                },
+            };
+            n += 1;
+        }
+    }
+    entries[..n].sort_unstable_by_key(|e| e.at);
+    json(response, &entries[..n])
+}
 pub fn listen(session: &Path) -> Result<UnixDatagram> {
     let socket = UnixDatagram::bind(session.join("control"))?;
     socket.set_nonblocking(true)?;
@@ -114,7 +165,7 @@ pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
     status: &Status,
-    mut booked: impl FnMut(Bus, usize, Clip),
+    mut edited: impl FnMut(Bus, usize, Clip, &'static str),
     mut rolled: impl FnMut(Bus, u64, u64),
 ) -> Result<bool> {
     let mut packet = [0; MAX + 1];
@@ -129,9 +180,18 @@ pub fn service(
         {
             continue;
         }
-        let mut response = [0; 512];
+        let mut response = [0; RESPONSE];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Timeline(bus) => timeline(schedules, bus, &mut response),
+            Command::Cancel(bus, camera, at) => {
+                if schedules.len() <= camera || bus as usize >= schedules.len() {
+                    return Err("requires --dual");
+                }
+                let clip = schedules[camera].cancel(bus, at)?;
+                edited(bus, camera, clip, "cancelled");
+                Ok("accepted")
+            }
             Command::Roll(bus, old, new) => {
                 Schedule::roll(schedules, bus, old, new)?;
                 rolled(bus, old, new);
@@ -145,15 +205,18 @@ pub fn service(
                     return Err("output overlap");
                 }
                 schedules[camera].book_on(bus, clip)?;
-                booked(bus, camera, clip);
+                edited(
+                    bus,
+                    camera,
+                    clip,
+                    match clip.speed {
+                        Speed::Normal => "accepted",
+                        Speed::Half => "accepted_half",
+                    },
+                );
                 Ok("accepted")
             }
-            Command::Status => {
-                let mut out = Cursor::new(&mut response[..]);
-                serde_json::to_writer(&mut out, status).expect("fixed size status");
-                let len = usize::try_from(out.position()).expect("bounded response");
-                Ok(std::str::from_utf8(&response[..len]).expect("JSON is UTF-8"))
-            }
+            Command::Status => json(&mut response, status),
             Command::Stop => {
                 stop = true;
                 Ok("stopping")
@@ -176,7 +239,7 @@ pub fn send(session: &Path, command: &str) -> Result<String> {
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     socket.connect(session.join("control"))?;
     socket.send(command.as_bytes())?;
-    let mut response = [0; 512];
+    let mut response = [0; RESPONSE];
     let n = socket.recv(&mut response)?;
     Ok(std::str::from_utf8(&response[..n])?.to_owned())
 }
@@ -184,6 +247,32 @@ pub fn send(session: &Path, command: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn largest_timeline_fits_one_response() {
+        let mut pair = [Schedule::dual(8), Schedule::dual(8)];
+        for (camera, s) in pair.iter_mut().enumerate() {
+            let write = s.storage.capture(u64::MAX - 1).unwrap();
+            s.storage.complete(write.buffer, true);
+            for i in 0..MAX_CLIPS {
+                s.book(Clip {
+                    start: u64::MAX - 1,
+                    end: u64::MAX,
+                    at: u64::MAX - (i * 2 + camera + 1) as u64,
+                    speed: Speed::Normal,
+                })
+                .unwrap();
+            }
+        }
+        let mut response = [0; RESPONSE];
+        let text = timeline(&pair, Bus::Programme, &mut response).unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
+        assert_eq!(rows.len(), MAX_CLIPS * 2);
+        assert!(
+            rows.windows(2)
+                .all(|r| r[0]["at"].as_u64() < r[1]["at"].as_u64())
+        );
+        assert_eq!(rows[0]["source"], SOURCE_B);
+    }
     #[test]
     fn hostile_commands() {
         let valid = format!("play {SOURCE} 12 40 300");

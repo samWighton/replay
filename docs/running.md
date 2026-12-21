@@ -69,11 +69,12 @@ two JSONL segments remain for inspection.
 
 ## Two-camera playout
 
-Run the hardware test for a scheduled cut from A to B while preview plays A
+Run the hardware test for a scheduled A → B → A sequence while preview plays A
 at half speed. The test reads both MXL outputs independently, checks all 240
 pictures, rejects a one-tick overlap and checks the number of physical reads.
-While A is on air it moves the programme cut from tick 92 to 95. Preview
-continues playing A at half speed across both edit points.
+It queues the return to A first, cancels an unused clip and checks the ordered
+timeline. While A is on air it moves the first programme cut from tick 92
+to 95. The return to A stays at tick 104. Preview continues at half speed.
 
 ```sh
 cargo test --release --locked -p replay-app --test playout -- --ignored --exact dual --nocapture
@@ -98,21 +99,38 @@ a=ed180445-195c-4205-a442-f69c93ab277e
 b=508e5b21-824c-4eda-9601-84be40958302
 n=$("$bin" status "$session" | python3 -c 'import sys,json; print(json.load(sys.stdin)["next"])')
 "$bin" play "$session" "$a" "$((n-60))" "$((n-35))" "$((n+100))"
-"$bin" play "$session" "$b" "$((n-35))" "$((n-10))" "$((n+125))"
+"$bin" play "$session" "$b" "$((n-35))" "$((n-20))" "$((n+125))"
+"$bin" play "$session" "$a" "$((n-20))" "$((n-10))" "$((n+140))"
 "$bin" preview "$session" "$a" "$((n-60))" "$((n-35))" "$((n+100))" --half
 "$bin" roll "$session" programme "$((n+125))" "$((n+130))"
+"$bin" timeline "$session" programme
 "$bin" verify "$session" "$((n+90))" "$((n+160))" "$((n-60))" "$((n-35))" "$((n+100))" --half --preview
 "$bin" stop "$session"
 ```
 
 `play` schedules programme; `preview` schedules preview. Each camera can have
-one clip per output. Clips on the same output must not overlap. Each command
+16 active or upcoming clips per output. They can be booked out of order.
+Clips on the same output must not overlap. Each command
 is admitted separately. Both outputs publish every 20 ms, with black outside
 their clips. Dual mode uses a four-tick lookahead per output. Camera B toggles
 the high bit of the fixture identity, leaving its MXL timestamp unchanged.
 For a single B clip, append `--camera-b` to `verify` before any `--preview`.
 Status counters aggregate both cameras and outputs. Telemetry uses `camera`
 0 or 1 and `bus` `programme` or `preview` where applicable.
+
+### Inspecting and cancelling clips
+
+`replay timeline SESSION programme|preview` prints a JSON array ordered by
+presentation time. Each entry gives the Source UUID, source `start` and `end`,
+presentation tick `at` and `speed`. Completed clips leave the timeline
+automatically. The list is a snapshot; the clock keeps running.
+
+`replay cancel SESSION programme|preview SOURCE_UUID AT` removes a clip
+that has not started. Use the UUID and `at` from the current timeline.
+Later clips keep their positions, leaving a black gap which can be filled
+with a new booking. Cancellation and rebooking are separate commands.
+Shared footage remains protected for the other clips that still need it.
+Programme timeline operations also work in single-camera mode.
 
 ### Rolling an upcoming cut
 

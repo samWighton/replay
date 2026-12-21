@@ -72,6 +72,7 @@ struct Sim {
     pending: Vec<Request>,
     held: Vec<(Request, bool)>,
     programme: VecDeque<(u64, u64)>,
+    ends: Vec<u64>,
     tick: u64,
     evicted: u64,
 }
@@ -84,6 +85,7 @@ impl Sim {
             pending: vec![],
             held: vec![],
             programme: VecDeque::new(),
+            ends: vec![],
             tick: 0,
             evicted: 0,
         }
@@ -145,7 +147,15 @@ impl Sim {
 
     fn complete(&mut self, index: usize, ok: bool) {
         let req = self.pending.swap_remove(index);
-        assert_eq!(self.schedule.storage.complete(req.buffer, ok), req);
+        let completed = self.schedule.storage.complete(req.buffer, ok);
+        assert_eq!(
+            (completed.buffer, completed.disk, completed.source),
+            (req.buffer, req.disk, req.source)
+        );
+        assert_eq!(
+            completed.window.map(|w| w.expiry),
+            req.window.map(|w| w.expiry)
+        );
         if let Some(window) = req.window {
             assert_eq!(self.disk[req.disk], Some(req.source));
             if window.expiry > self.tick {
@@ -161,11 +171,23 @@ impl Sim {
     fn book(&mut self, start: u64, end: u64, at: u64, speed: Speed) -> bool {
         let length = end.saturating_sub(start);
         let copies = if speed == Speed::Half { 2 } else { 1 };
-        let valid = self.programme.is_empty()
+        let valid = self.ends.len() < replay_app::schedule::MAX_CLIPS
             && (1..=(self.disk.len() - WRITES) as u64).contains(&length)
             && at >= self.tick
             && length * copies <= u64::MAX - at
-            && (start..end).all(|s| self.disk.contains(&Some(s)));
+            && (start..end).all(|s| self.disk.contains(&Some(s)))
+            && !self
+                .programme
+                .iter()
+                .any(|(t, _)| (at..at + length * copies).contains(t))
+            && self
+                .programme
+                .iter()
+                .map(|&(_, s)| s)
+                .chain(start..end)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                <= self.disk.len() - WRITES;
         let clip = Clip {
             start,
             end,
@@ -183,6 +205,19 @@ impl Sim {
             let frames =
                 (start..end).flat_map(|s| std::iter::repeat_n(s, copies.try_into().unwrap()));
             self.programme.extend((at..).zip(frames));
+            self.programme.make_contiguous().sort_unstable();
+            self.ends.push(at + length * copies);
+            for r in self
+                .pending
+                .iter_mut()
+                .chain(self.held.iter_mut().map(|(r, _)| r))
+            {
+                if let Some(w) = &mut r.window
+                    && w.expiry > self.tick
+                {
+                    w.expiry = last_use(&self.programme, r.source) + 1;
+                }
+            }
         }
         valid
     }
@@ -207,12 +242,7 @@ impl Sim {
             // until the second use. The oracle only keeps unplayed ticks.
             let first_remaining = window.deadline.unwrap().max(self.tick);
             assert_eq!(Some((first_remaining, req.source)), expected);
-            let copies = self
-                .programme
-                .iter()
-                .filter(|&&(_, source)| source == req.source)
-                .count();
-            assert_eq!(window.expiry, first_remaining + copies as u64);
+            assert_eq!(window.expiry, last_use(&self.programme, req.source) + 1);
             assert_eq!(self.disk[req.disk], Some(req.source));
             self.submit(req);
         }
@@ -223,7 +253,10 @@ impl Sim {
         let expected = match self.programme.front().copied() {
             Some((due, source)) if due == self.tick => {
                 self.programme.pop_front();
-                let remaining = self.programme.front().is_some_and(|&(_, s)| s == source);
+                let remaining = self
+                    .programme
+                    .iter()
+                    .any(|&(t, s)| s == source && t - due <= READS as u64);
                 match self.held.iter().position(|(r, _)| r.source == source) {
                     Some(i) => match if remaining {
                         self.held[i]
@@ -244,7 +277,24 @@ impl Sim {
         assert_eq!(self.schedule.output(), expected, "tick {}", self.tick);
         self.schedule.advance();
         self.tick += 1;
+        self.ends.retain(|&end| end > self.tick);
     }
+}
+
+// A copy remains useful while subsequent uses fit within the lookahead
+// of their predecessor. Larger gaps require a new transfer.
+fn last_use(programme: &VecDeque<(u64, u64)>, source: u64) -> u64 {
+    let mut uses = programme
+        .iter()
+        .filter_map(|&(t, s)| (s == source).then_some(t));
+    let mut last = uses.next().unwrap();
+    for t in uses {
+        if t - last > READS as u64 {
+            break;
+        }
+        last = t;
+    }
+    last
 }
 
 #[test]

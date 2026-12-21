@@ -4,7 +4,7 @@ use crate::{
     telemetry::{Event, Log},
 };
 use anyhow::{Context, Result, ensure};
-use replay_app::schedule::{Bus, Output, Schedule, Speed};
+use replay_app::schedule::{Bus, Output, Schedule};
 use replay_engine::{
     residency::{MAX_FRAMES, READS, Request, SLOTS, WRITES},
     ring::Ring,
@@ -280,15 +280,12 @@ impl Driver {
                 &self.control,
                 &mut self.schedules,
                 &status,
-                |bus, camera, c| {
+                |bus, camera, c, kind| {
                     self.log.record(Event {
                         previous_due: None,
                         camera: Some(camera),
                         bus: Some(bus_name(bus)),
-                        kind: match c.speed {
-                            Speed::Normal => "accepted",
-                            Speed::Half => "accepted_half",
-                        },
+                        kind,
                         tick,
                         source: c.start,
                         due: c.at,

@@ -485,6 +485,15 @@ the MXL TAI clock, rounded down to microseconds. Each `present`, `black`
 and `miss` event includes this value as `offset_us`. At 50 Hz an offset
 of 20,000 µs or more counts as late.
 
+`metrics.programme` and `metrics.preview` count what went to each bus.
+`pictures` gives successful presentations from A and B, including repeats
+and inserts. `black` counts intentional black only. `misses` counts black
+substitutions, broken down by `reasons` below. `late` counts late commits
+independently of content. `last_miss` reports the output tick, camera
+(0 for A, 1 for B), source tick and reason. `consecutive_misses` and
+`longest_miss` are measured in output ticks. These counters survive event
+log rotation. An unused preview has zero counts.
+
 `miss` events also record the observed storage state in `reason`:
 
 | Reason | At the presentation tick |

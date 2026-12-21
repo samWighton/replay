@@ -672,6 +672,23 @@ fn external() -> Result<()> {
     ensure!(state["input_health"][0]["input_gaps"] == 0 && b["input_gaps"] == 3);
     ensure!(b["longest_gap"] == 3 && b["last_gap"] == 16 && b["consecutive_gaps"] == 0);
     ensure!(b["disk_gaps"] == 0 && b["write_buffer_gaps"] == 0);
+    let output = command("metrics", path).output()?;
+    let m: Value = serde_json::from_slice(&output.stdout)?;
+    let p = &m["programme"];
+    let v = &m["preview"];
+    ensure!(
+        p["black"] == 8 && p["pictures"][1] == 12 && p["misses"] == 0,
+        "{p}"
+    );
+    ensure!(
+        v["black"] == 8 && v["misses"] == 3 && v["reasons"]["not_recorded"] == 3,
+        "{v}"
+    );
+    ensure!(v["longest_miss"] == 3 && v["consecutive_misses"] == 0);
+    ensure!(
+        v["last_miss"]
+            == serde_json::json!({"tick":24,"camera":1,"source":16,"reason":"not_recorded"})
+    );
     ensure!(
         state["capture_gaps"] == 3
             && state["misses"] == 3

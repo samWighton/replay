@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use replay_app::schedule::{Bus, Output, Schedule, Switcher};
 use replay_engine::{
-    residency::{Delivery, MAX_FRAMES, READS, Request, SLOTS, WRITES},
+    residency::{MAX_FRAMES, READS, Request, SLOTS, WRITES},
     ring::Ring,
     store::Store,
 };
@@ -239,8 +239,6 @@ struct Driver {
     image: Vec<u8>,
     black: Vec<u8>,
     epoch: u64,
-    misses: u64,
-    late_outputs: u64,
     withhold: Option<u64>,
     log: Log,
     control: UnixDatagram,
@@ -321,8 +319,6 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
         },
         black,
         epoch: 0,
-        misses: 0,
-        late_outputs: 0,
         withhold: (fault != u64::MAX).then_some(fault),
         log: Log::new(&session.join("events.jsonl"))?,
         control: control::listen(session)?,
@@ -355,18 +351,6 @@ fn bus_name(bus: Bus) -> &'static str {
     }
 }
 
-fn miss_reason(state: Delivery, withheld: bool) -> &'static str {
-    match state {
-        Delivery::Missing => "not_recorded",
-        Delivery::Writing => "write_pending",
-        Delivery::Recorded => "not_dispatched",
-        Delivery::Reading => "read_pending",
-        Delivery::Retiring => "retiring",
-        Delivery::Failed if withheld => "withheld",
-        Delivery::Failed => "read_failed",
-        Delivery::Ready => unreachable!("ready frame reported as missed"),
-    }
-}
 fn event(
     s: &Schedule,
     camera: usize,
@@ -404,9 +388,9 @@ impl Driver {
             next: self.schedules[0].next(),
             stored: self.schedules.iter().map(|s| s.storage.stored()).sum(),
             evicted: self.schedules.iter().map(|s| s.storage.evicted()).sum(),
-            misses: self.misses,
+            misses: self.metrics.outputs.iter().map(|o| o.misses).sum(),
             capture_gaps: self.inputs.iter().map(|i| i.health.gaps()).sum(),
-            late_outputs: self.late_outputs,
+            late_outputs: self.metrics.outputs.iter().map(|o| o.late).sum(),
             dropped: self.log.dropped(),
         }
     }
@@ -610,10 +594,7 @@ impl Driver {
             };
             let (kind, source, frame) = match out {
                 Output::Black => ("black", 0, self.black.as_slice()),
-                Output::Miss { source } => {
-                    self.misses += 1;
-                    ("miss", source, self.black.as_slice())
-                }
+                Output::Miss { source } => ("miss", source, self.black.as_slice()),
                 Output::Frame { buffer, source } => {
                     ("present", source, self.ring.buffer(partition.slot(buffer)))
                 }
@@ -622,7 +603,6 @@ impl Driver {
             let offset = replay_mxl::publication_offset_us(target)?;
             self.metrics.offset[bus as usize].observe(offset);
             let lag = offset / 20_000;
-            self.late_outputs += u64::from(lag > 0);
             let schedule = &self.schedules[camera];
             let mut row = event(
                 schedule,
@@ -634,12 +614,13 @@ impl Driver {
             );
             row.bus = Some(bus_name(bus));
             row.offset_us = Some(offset);
-            if let Output::Miss { source } = out {
-                row.reason = Some(miss_reason(
-                    schedule.storage.delivery(source),
-                    self.withhold == Some(source),
-                ));
-            }
+            row.reason = self.metrics.outputs[bus as usize].publish(
+                schedule.next(),
+                camera,
+                out,
+                lag > 0,
+                |n| (schedule.storage.delivery(n), self.withhold == Some(n)),
+            );
             if out == Output::Black {
                 row.camera = None
             }

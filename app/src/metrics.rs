@@ -1,7 +1,9 @@
 //! Session-local measurements. No sample history, heap allocation or I/O.
 #![forbid(unsafe_code)]
-use replay_engine::residency::{SLOTS, WRITES};
+use replay_app::schedule::Output;
+use replay_engine::residency::{Delivery, SLOTS, WRITES};
 use serde::Serialize;
+use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub enum Gap {
@@ -63,7 +65,84 @@ impl InputHealth {
         self.newest_recorded = Some(self.newest_recorded.map_or(source, |n| n.max(source)));
     }
 }
-use std::time::Instant;
+
+#[derive(Default, Clone, Copy, Serialize)]
+struct MissCounts {
+    not_recorded: u64,
+    write_pending: u64,
+    not_dispatched: u64,
+    read_pending: u64,
+    retiring: u64,
+    withheld: u64,
+    read_failed: u64,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Miss {
+    tick: u64,
+    camera: usize,
+    source: u64,
+    reason: &'static str,
+}
+
+#[derive(Default, Clone, Copy, Serialize)]
+pub struct OutputHealth {
+    pictures: [u64; 2],
+    black: u64,
+    pub misses: u64,
+    pub late: u64,
+    reasons: MissCounts,
+    last_miss: Option<Miss>,
+    consecutive_misses: u64,
+    longest_miss: u64,
+}
+
+impl OutputHealth {
+    pub fn publish(
+        &mut self,
+        tick: u64,
+        camera: usize,
+        output: Output,
+        late: bool,
+        delivery: impl FnOnce(u64) -> (Delivery, bool),
+    ) -> Option<&'static str> {
+        assert_eq!(
+            self.pictures[0] + self.pictures[1] + self.black + self.misses,
+            tick
+        );
+        self.late += u64::from(late);
+        match output {
+            Output::Black => self.black += 1,
+            Output::Frame { .. } => self.pictures[camera] += 1,
+            Output::Miss { source } => {
+                self.misses += 1;
+                self.consecutive_misses += 1;
+                self.longest_miss = self.longest_miss.max(self.consecutive_misses);
+                let r = &mut self.reasons;
+                let (counter, reason) = match delivery(source) {
+                    (Delivery::Missing, _) => (&mut r.not_recorded, "not_recorded"),
+                    (Delivery::Writing, _) => (&mut r.write_pending, "write_pending"),
+                    (Delivery::Recorded, _) => (&mut r.not_dispatched, "not_dispatched"),
+                    (Delivery::Reading, _) => (&mut r.read_pending, "read_pending"),
+                    (Delivery::Retiring, _) => (&mut r.retiring, "retiring"),
+                    (Delivery::Failed, true) => (&mut r.withheld, "withheld"),
+                    (Delivery::Failed, false) => (&mut r.read_failed, "read_failed"),
+                    (Delivery::Ready, _) => unreachable!("ready frame reported as missed"),
+                };
+                *counter += 1;
+                self.last_miss = Some(Miss {
+                    tick,
+                    camera,
+                    source,
+                    reason,
+                });
+                return Some(reason);
+            }
+        }
+        self.consecutive_misses = 0;
+        None
+    }
+}
 
 // Bucket upper bounds in microseconds, with finer steps near a 20 ms period.
 const LIMITS: [u64; 24] = [
@@ -150,6 +229,7 @@ impl Timing {
 
 #[derive(Default)]
 pub struct Metrics {
+    pub outputs: [OutputHealth; 2],
     pub control: ControlStats,
     started: [Option<Instant>; 2 * SLOTS],
     reads: Timing,
@@ -175,6 +255,8 @@ pub struct ControlStats {
 
 #[derive(Serialize)]
 pub struct Summary {
+    programme: OutputHealth,
+    preview: OutputHealth,
     control: ControlStats,
     reads: Distribution,
     writes: Distribution,
@@ -219,6 +301,8 @@ impl Metrics {
     }
     pub fn summary(&self) -> Summary {
         Summary {
+            programme: self.outputs[0],
+            preview: self.outputs[1],
             control: self.control,
             reads: self.reads.summary(),
             writes: self.writes.summary(),
@@ -243,6 +327,23 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_missing_grain_counts_presentations_and_keeps_failure_cause() {
+        let mut h = OutputHealth::default();
+        for tick in 0..2 {
+            let reason = h.publish(tick, 0, Output::Miss { source: 12 }, tick == 1, |_| {
+                (Delivery::Failed, false)
+            });
+            assert_eq!(reason, Some("read_failed"));
+        }
+        h.publish(2, 0, Output::Black, false, |_| unreachable!());
+        h.publish(3, 1, Output::Miss { source: 14 }, false, |_| {
+            (Delivery::Failed, true)
+        });
+        assert_eq!((h.misses, h.black, h.late), (3, 1, 1));
+        assert_eq!((h.longest_miss, h.consecutive_misses), (2, 1));
+        assert_eq!((h.reasons.read_failed, h.reasons.withheld), (2, 1));
+    }
     #[test]
     fn input_gaps_and_reordered_writes_keep_the_latest_source_time() {
         let mut h = InputHealth::default();

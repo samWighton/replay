@@ -2,6 +2,62 @@
 #![forbid(unsafe_code)]
 use replay_engine::residency::{SLOTS, WRITES};
 use serde::Serialize;
+
+#[derive(Clone, Copy)]
+pub enum Gap {
+    Input,
+    WriteBuffer,
+    Disk,
+}
+
+#[derive(Default, Clone, Copy, Debug, Serialize)]
+pub struct InputHealth {
+    attempted: u64,
+    queued: u64,
+    recorded: u64,
+    newest_recorded: Option<u64>,
+    input_gaps: u64,
+    write_buffer_gaps: u64,
+    disk_gaps: u64,
+    last_gap: Option<u64>,
+    consecutive_gaps: u64,
+    longest_gap: u64,
+}
+
+impl InputHealth {
+    pub fn gaps(&self) -> u64 {
+        self.input_gaps + self.write_buffer_gaps + self.disk_gaps
+    }
+
+    pub fn gap(&mut self, source: u64, cause: Gap) -> &'static str {
+        assert_eq!(source, self.attempted);
+        self.attempted += 1;
+        self.last_gap = Some(source);
+        self.consecutive_gaps += 1;
+        self.longest_gap = self.longest_gap.max(self.consecutive_gaps);
+        let (counter, kind) = match cause {
+            Gap::Input => (&mut self.input_gaps, "input_gap"),
+            Gap::WriteBuffer => (&mut self.write_buffer_gaps, "capture_gap"),
+            Gap::Disk => (&mut self.disk_gaps, "disk_gap"),
+        };
+        *counter += 1;
+        kind
+    }
+
+    pub fn queue(&mut self, source: u64) {
+        assert_eq!(source, self.attempted);
+        self.attempted += 1;
+        self.queued += 1;
+        self.consecutive_gaps = 0;
+        assert_eq!(self.attempted, self.queued + self.gaps());
+    }
+
+    pub fn record(&mut self, source: u64) {
+        assert!(source < self.attempted && self.recorded < self.queued);
+        self.recorded += 1;
+        self.newest_recorded = Some(self.newest_recorded.map_or(source, |n| n.max(source)));
+    }
+}
 use std::time::Instant;
 
 // Bucket upper bounds in microseconds, with finer steps near a 20 ms period.
@@ -179,6 +235,23 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn input_gaps_and_reordered_writes_keep_the_latest_source_time() {
+        let mut h = InputHealth::default();
+        h.queue(0);
+        h.queue(1);
+        h.record(1);
+        h.gap(2, Gap::Input);
+        h.gap(3, Gap::WriteBuffer);
+        h.record(0);
+        assert_eq!(h.newest_recorded, Some(1));
+        assert_eq!(h.consecutive_gaps, 2);
+        h.queue(4);
+        assert_eq!(h.consecutive_gaps, 0);
+        h.gap(5, Gap::Disk);
+        assert_eq!((h.attempted, h.queued, h.recorded, h.gaps()), (6, 3, 2, 3));
+        assert_eq!((h.longest_gap, h.last_gap), (2, Some(5)));
+    }
     #[test]
     fn percentiles_cover_boundaries_and_outliers() {
         let mut t = Timing::default();

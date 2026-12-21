@@ -1,7 +1,7 @@
 use crate::{
     control::{self, CAMERA, FlowId, PROGRAM, Status},
     fixture,
-    metrics::Metrics,
+    metrics::{Gap, InputHealth, Metrics},
     telemetry::{Event, Log},
 };
 use anyhow::{Context, Result, ensure};
@@ -105,6 +105,7 @@ impl Drop for Session {
 }
 
 struct Input {
+    health: InputHealth,
     reader: Reader,
     camera: Option<Writer>,
     flow: FlowId,
@@ -178,6 +179,7 @@ impl Config {
         };
         let reader = Reader::new(source, flow.text())?;
         Ok(Input {
+            health: InputHealth::default(),
             flow,
             reader,
             camera,
@@ -219,7 +221,6 @@ struct Driver {
     black: Vec<u8>,
     epoch: u64,
     misses: u64,
-    gaps: u64,
     late_outputs: u64,
     withhold: Option<u64>,
     log: Log,
@@ -301,7 +302,6 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
         black,
         epoch: 0,
         misses: 0,
-        gaps: 0,
         late_outputs: 0,
         withhold: (fault != u64::MAX).then_some(fault),
         log: Log::new(&session.join("events.jsonl"))?,
@@ -375,6 +375,7 @@ fn event(
 impl Driver {
     fn status(&self) -> Status {
         Status {
+            input_health: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.health)),
             input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),
             capture_lag: u64::from(self.inputs[0].camera.is_none()),
             delay: self.switcher.delay(),
@@ -384,7 +385,7 @@ impl Driver {
             stored: self.schedules.iter().map(|s| s.storage.stored()).sum(),
             evicted: self.schedules.iter().map(|s| s.storage.evicted()).sum(),
             misses: self.misses,
-            capture_gaps: self.gaps,
+            capture_gaps: self.inputs.iter().map(|i| i.health.gaps()).sum(),
             late_outputs: self.late_outputs,
             dropped: self.log.dropped(),
         }
@@ -481,7 +482,10 @@ impl Driver {
                 .map(|e| e.raw_os_error().unwrap_or(-1) as i64)
                 .unwrap_or(0);
             let kind = match (r.window, result) {
-                (None, Ok(())) => "recorded",
+                (None, Ok(())) => {
+                    self.inputs[camera].health.record(r.source);
+                    "recorded"
+                }
                 (None, Err(e)) => {
                     fatal = Some(e);
                     "write_error"
@@ -618,20 +622,20 @@ impl Driver {
                 };
                 previous
             };
-            let mut kind = "capture_gap";
+            let mut cause = Gap::WriteBuffer;
             if let Some(buffer) = schedule.storage.write_buffer() {
                 let bytes = self.ring.buffer_mut(partition.slot(buffer));
                 if input.camera.is_some() {
                     input.reader.read(target, bytes, 5)?;
                 } else if !input.reader.try_read(self.epoch + source, bytes)? {
-                    self.gaps += 1;
-                    self.log
-                        .record(event(schedule, camera, "input_gap", source, 0, 0));
+                    let kind = input.health.gap(source, Gap::Input);
+                    self.log.record(event(schedule, camera, kind, source, 0, 0));
                     continue;
                 }
                 if let Some(req) = schedule.storage.capture(source) {
                     assert_eq!(req.buffer, buffer);
                     partition.start(&mut self.ring, &mut self.metrics, req)?;
+                    input.health.queue(source);
                     self.log.record(event(
                         schedule,
                         camera,
@@ -642,9 +646,9 @@ impl Driver {
                     ));
                     continue;
                 }
-                kind = "disk_gap";
+                cause = Gap::Disk;
             }
-            self.gaps += 1;
+            let kind = input.health.gap(source, cause);
             self.log.record(event(schedule, camera, kind, source, 0, 0));
         }
         Ok(())

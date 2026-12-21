@@ -176,6 +176,15 @@ An absent, incomplete or overwritten picture increments `capture_gaps`
 and logs `input_gap`. No disk slot is evicted for that missing picture.
 If needed on a delayed output it presents as black at its original time.
 External delayed switching requires at least three ticks of delay.
+`status.input_health` gives separate A and B counters. `attempted` counts
+source ticks sampled, `queued` counts accepted writes, and `recorded`
+counts successful completions, including footage since evicted.
+`newest_recorded` is the highest completed source tick even when writes
+finish out of order. `input_gaps`, `write_buffer_gaps` and `disk_gaps`
+separate unavailable pictures from write pool and disk pressure. `last_gap`
+is a source tick; `consecutive_gaps` resets at the next accepted write and
+`longest_gap` reports the largest run across all causes.
+
 The `verify` command checks fixture-specific picture markers and is not
 a validator for arbitrary camera content.
 

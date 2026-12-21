@@ -63,6 +63,8 @@ impl Serialize for FlowId {
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Status {
     #[serde(skip_deserializing)]
+    pub input_health: [Option<crate::metrics::InputHealth>; 2],
+    #[serde(skip_deserializing)]
     pub input_flows: [Option<FlowId>; 2],
     pub capture_lag: u64,
     pub delay: usize,

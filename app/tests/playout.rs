@@ -667,6 +667,10 @@ fn external() -> Result<()> {
     external_pictures(epoch, path, &mut cameras)?;
     let state = status(path)?;
     println!("verified 160 external output frames {state}");
+    let b = &state["input_health"][1];
+    ensure!(state["input_health"][0]["input_gaps"] == 0 && b["input_gaps"] == 3);
+    ensure!(b["longest_gap"] == 3 && b["last_gap"] == 16 && b["consecutive_gaps"] == 0);
+    ensure!(b["disk_gaps"] == 0 && b["write_buffer_gaps"] == 0);
     ensure!(
         state["capture_gaps"] == 3
             && state["misses"] == 3

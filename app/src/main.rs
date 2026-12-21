@@ -54,6 +54,7 @@ const USAGE: &str = "usage:
   replay speed /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT|next normal|half|quarter
   replay pause /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT|next DURATION
   replay resume /dev/shm/SESSION programme|preview SOURCE_UUID FREEZE_AT OLD_RESUME NEW_RESUME|next
+  replay extend-pause /dev/shm/SESSION programme|preview SOURCE_UUID FREEZE_AT OLD_RESUME NEW_RESUME
   replay freeze /dev/shm/SESSION programme|preview SOURCE_UUID SOURCE_TICK AT DURATION
   replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter|--freeze TICKS]] [--camera-b] [--preview]
@@ -212,7 +213,7 @@ fn main() -> Result<()> {
         | ("clear-current", [_, _])
         | ("mark" | "mark-feed", [_, _])
         | ("mark-range", [_, _, _])
-        | ("speed" | "pause" | "resume" | "trim-mark", [_, _, _, _, _])
+        | ("speed" | "pause" | "resume" | "extend-pause" | "trim-mark", [_, _, _, _, _])
         | ("instant" | "instant-feed", [_, _, _] | [_, _, _, _]) => {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result.starts_with('{'), "{result}");

@@ -150,6 +150,51 @@ fn pause_at_next_resumes_original_cadence_and_keeps_later_bookings_fixed() {
 }
 
 #[test]
+fn extend_live_pause_moves_only_continuation_and_checks_both_cameras() {
+    let mut pair = [recorded(24), recorded(24)];
+    let bus = Bus::Programme;
+    let still = Clip::freeze(3, 0, 5).unwrap();
+    let suffix = Clip {
+        start: 4,
+        end: 6,
+        at: 5,
+        speed: Speed::Half,
+    };
+    let later = Clip::freeze(8, 12, 2).unwrap();
+    Schedule::sequence(&mut pair, bus, &[(0, still), (0, suffix)]).unwrap();
+    pair[1].book(later).unwrap();
+    for _ in 0..3 {
+        assert_eq!(play(&mut pair[0], bus), Some(3));
+        assert_eq!(play(&mut pair[1], bus), None);
+    }
+    for (old, new, last) in [
+        (4, 8, 11),
+        (5, 4, 11),
+        (5, 8, 10),
+        (5, 9, 20),
+        (5, 65536, u64::MAX),
+    ] {
+        assert!(Schedule::extend_pause(&mut pair, bus, 0, 0, old, new, last).is_err());
+        assert!(pair[0].timeline(bus).eq([still, suffix]));
+        assert!(pair[1].timeline(bus).eq([later]));
+    }
+    let (left, right) = Schedule::extend_pause(&mut pair, bus, 0, 0, 5, 8, 11).unwrap();
+    assert_eq!(left, Clip::freeze(3, 0, 8).unwrap());
+    assert_eq!(right, Clip { at: 8, ..suffix });
+    assert!(Schedule::resume(&mut pair, bus, 0, 0, 5, 4).is_err());
+    for tick in 3..14 {
+        let source = match tick {
+            3..8 => Some(3),
+            8..10 => Some(4),
+            10..12 => Some(5),
+            _ => None,
+        };
+        assert_eq!(play(&mut pair[0], bus), source);
+        assert_eq!(play(&mut pair[1], bus), (tick >= 12).then_some(8));
+    }
+}
+
+#[test]
 fn early_resume_moves_only_the_continuation_and_rejects_stale_edits() {
     let mut pair = [recorded(24), recorded(24)];
     let bus = Bus::Programme;

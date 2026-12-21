@@ -644,6 +644,14 @@ resumes at the first unpublished tick inside the current freeze, keeping
 at least one still picture. A future or expired freeze, a stale resume
 point or a missing continuation rejects the command.
 
+To hold the picture longer, use `extend-pause SESSION BUS SOURCE_UUID
+FREEZE_AT OLD_RESUME NEW_RESUME`. For example, `extend-pause SESSION
+programme "$a" 310 360 385` adds 25 ticks to the still and moves its
+continuation to 385 at the original speed. The reply describes the moved
+shot. Later bookings stay fixed. A conflict on either camera, an expired
+freeze, an incorrect old resume point or a total still duration above
+65,535 ticks rejects the edit.
+
 ### Changing speed inside a replay
 
 `replay speed SESSION BUS SOURCE_UUID AT CUT normal|half|quarter` changes

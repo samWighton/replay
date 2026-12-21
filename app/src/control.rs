@@ -181,6 +181,7 @@ enum TimingEdit {
     Speed(Speed),
     Pause(u64),
     Resume(SplitAt),
+    ExtendPause(u64),
 }
 
 impl TimingEdit {
@@ -207,6 +208,11 @@ impl TimingEdit {
             Self::Resume(new) => {
                 let new = new.resolve(schedules, bus, camera, at)?;
                 let (left, right) = Schedule::resume(schedules, bus, camera, at, cut, new)?;
+                Ok((left, right, None))
+            }
+            Self::ExtendPause(new) => {
+                let (left, right) =
+                    Schedule::extend_pause(schedules, bus, camera, at, cut, new, last)?;
                 Ok((left, right, None))
             }
         }
@@ -554,7 +560,7 @@ fn bus_command(
         "timeline" => Command::Timeline(bus),
         "clear" => Command::Clear(bus, None),
         "clear-current" => Command::Clear(bus, Some(tick(parts.next())?)),
-        "trim" | "angle" | "speed" | "pause" | "resume" => {
+        "trim" | "angle" | "speed" | "pause" | "resume" | "extend-pause" => {
             let from = camera(parts.next())?;
             let at = tick(parts.next())?;
             let value = parts.next();
@@ -562,13 +568,14 @@ fn bus_command(
                 return Ok(Command::Trim(bus, from, at, tick(value)?));
             }
             let end = match op {
-                "resume" => SplitAt::Exact(tick(value)?),
+                "resume" | "extend-pause" => SplitAt::Exact(tick(value)?),
                 _ => SplitAt::parse(value)?,
             };
             let edit = match op {
                 "angle" => return Ok(Command::Angle(bus, from, at, end)),
                 "pause" => TimingEdit::Pause(tick(parts.next())?),
                 "resume" => TimingEdit::Resume(SplitAt::parse(parts.next())?),
+                "extend-pause" => TimingEdit::ExtendPause(tick(parts.next())?),
                 _ => TimingEdit::Speed(named_speed(parts.next())?),
             };
             Command::Timing(bus, from, at, end, edit)
@@ -1239,12 +1246,21 @@ fn report_timing(
     (left, right, resume): (Clip, Clip, Option<Clip>),
     edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
 ) -> Entry {
-    // An early resume replaces a previously booked continuation at `cut`.
+    // Moving the resume point replaces a previously booked continuation at `cut`.
     if right.at != cut {
-        assert!(right.at < cut && resume.is_none());
+        assert!(matches!(left.speed, Speed::Freeze(_)) && resume.is_none());
         edited(bus, camera, Clip { at: cut, ..right }, "cancelled");
     }
-    edited(bus, camera, left, "trimmed");
+    edited(
+        bus,
+        camera,
+        left,
+        if right.at > cut {
+            "extended"
+        } else {
+            "trimmed"
+        },
+    );
     edited(bus, camera, right, accepted(right.speed));
     if let Some(shot) = resume {
         edited(bus, camera, shot, accepted(shot.speed));
@@ -2324,6 +2340,7 @@ mod tests {
             "speed programme B 1 4 quarter",
             "pause programme B 1 4 50",
             "resume programme B 4 54 30",
+            "extend-pause programme B 4 54 64",
             "freeze preview B 4 80 50",
             "cancel preview A 5",
         ] {

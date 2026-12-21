@@ -927,12 +927,43 @@ impl Schedule {
         old: u64,
         new: u64,
     ) -> Result<(Clip, Clip), &'static str> {
+        if new >= old {
+            return Err("expected an earlier resume tick");
+        }
+        Self::move_resume(schedules, bus, camera, at, old, new, u64::MAX)
+    }
+
+    /// Lengthen a pause without moving any booking beyond its continuation.
+    pub fn extend_pause(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        at: u64,
+        old: u64,
+        new: u64,
+        last_tick: u64,
+    ) -> Result<(Clip, Clip), &'static str> {
+        if new <= old {
+            return Err("expected a later resume tick");
+        }
+        Self::move_resume(schedules, bus, camera, at, old, new, last_tick)
+    }
+
+    fn move_resume(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        at: u64,
+        old: u64,
+        new: u64,
+        last_tick: u64,
+    ) -> Result<(Clip, Clip), &'static str> {
         if camera >= schedules.len() || bus as usize >= schedules.len() {
             return Err("requires --dual");
         }
-        let schedule = &mut schedules[camera];
-        if new < schedule.next || new <= at || new >= old {
-            return Err("expected an unpublished tick inside the freeze");
+        let schedule = &schedules[camera];
+        if new < schedule.next || new <= at || old <= schedule.next {
+            return Err("expected an unpublished resume tick and unexpired freeze");
         }
         let mut proposal = schedule.clips;
         let timeline = &mut proposal[bus as usize];
@@ -947,10 +978,11 @@ impl Schedule {
         assert_eq!(suffix, expected);
         let left = Clip::freeze(still.start, at, new - at)?;
         let right = Clip { at: new, ..suffix };
-        assert_eq!(exclusive_end(right), exclusive_end(suffix) - (old - new));
+        Self::check_extension(schedules, bus, suffix, right, last_tick)?;
+        assert_eq!(exclusive_end(right) - new, exclusive_end(suffix) - old);
         timeline.retain_outgoing(left, schedule.next)?;
         timeline.insert(right)?;
-        schedule.apply(proposal)?;
+        schedules[camera].apply(proposal)?;
         Ok((left, right))
     }
 

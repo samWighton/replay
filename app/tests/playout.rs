@@ -252,6 +252,14 @@ fn check_cut_log(path: &Path) -> Result<()> {
 
 fn book_cut(path: &Path) -> Result<()> {
     const SECOND: &str = "508e5b21-824c-4eda-9601-84be40958302";
+    let snapshot = command("available", path).args([SECOND, "12"]).output()?;
+    ensure!(snapshot.status.success());
+    let view: Value = serde_json::from_slice(&snapshot.stdout)?;
+    ensure!(
+        view["source"] == SECOND
+            && view["ranges"][0][0] == 12
+            && view["ranges"][0][1].as_u64().unwrap() >= 27
+    );
     ensure!(
         command("play", path)
             .args([SECOND, "0", "3", "110"])

@@ -17,6 +17,35 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn availability_observes_only_committed_grains_across_wrap_and_gaps() {
+    let mut store = Residency::new(6);
+    let mut scratch = [0; MAX_FRAMES];
+    let pending = store.capture(0).unwrap();
+    record(&mut store, 1);
+    let failed = store.capture(2).unwrap();
+    record(&mut store, 3);
+    store.complete(failed.buffer, false);
+    record(&mut store, 4);
+    store.replace(&[need(1, 0, None, 20)]).unwrap();
+    let reading = store.prefetch().unwrap();
+    assert!(store.available(0..9, &mut scratch).eq([1..2, 3..5]));
+    store.complete(pending.buffer, true);
+    assert!(store.available(0..4, &mut scratch).eq([0..2, 3..4]));
+    for tick in 5..10 {
+        record(&mut store, tick)
+    }
+    assert!(store.available(0..10, &mut scratch).eq([1..2, 5..10]));
+    store.complete(reading.buffer, true);
+    record(&mut store, u64::MAX - 1);
+    assert!(
+        store
+            .available(7..u64::MAX, &mut scratch)
+            .eq([7..10, u64::MAX - 1..u64::MAX])
+    );
+    assert!(store.available(2..6, &mut scratch).next().is_none());
+}
+
+#[test]
 fn sparse_backfill_and_deadlines_are_independent_of_source_order() {
     let mut store = Residency::new(WRITES + 4);
     store

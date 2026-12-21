@@ -14,6 +14,7 @@ use std::{
 const USAGE: &str = "usage:
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual]
   replay status|stop /dev/shm/SESSION
+  replay available /dev/shm/SESSION SOURCE_UUID [FROM]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half]
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview
@@ -111,6 +112,12 @@ fn main() -> Result<()> {
         ("timeline", [bus]) => {
             let result = control::send(session, &format!("timeline {bus}"))?;
             ensure!(result.starts_with('['), "{result}");
+            println!("{result}");
+            Ok(())
+        }
+        ("available", [_] | [_, _]) => {
+            let result = control::send(session, &format!("available {}", rest.join(" ")))?;
+            ensure!(result.starts_with('{'), "{result}");
             println!("{result}");
             Ok(())
         }

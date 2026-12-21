@@ -102,20 +102,39 @@ impl Residency {
             .filter(|b| matches!(b, Buffer::Busy(_) | Buffer::Retired(_)))
             .count()
     }
+    fn resident_ticks(&self) -> impl Iterator<Item = u64> + '_ {
+        self.disk.iter().filter_map(|cell| match *cell {
+            Cell::Recorded(n) | Cell::Reading(n) => Some(n),
+            Cell::Empty | Cell::Writing => None,
+        })
+    }
     pub fn contains(&self, source: u64) -> bool {
-        self.disk
-            .iter()
-            .any(|c| matches!(c, Cell::Recorded(n)|Cell::Reading(n) if *n==source))
+        self.resident_ticks().any(|n| n == source)
     }
     pub fn recorded(&self, range: Range<u64>) -> bool {
-        let covered = self
-            .disk
-            .iter()
-            .filter(
-                |cell| matches!(cell, Cell::Recorded(n) | Cell::Reading(n) if range.contains(n)),
-            )
-            .count();
+        let covered = self.resident_ticks().filter(|n| range.contains(n)).count();
         range.end.checked_sub(range.start) == Some(covered as u64)
+    }
+
+    /// Snapshot maximal half-open recorded ranges in source-time order.
+    /// Reading cells are still resident. Pending writes are never advertised.
+    pub fn available<'a>(
+        &self,
+        range: Range<u64>,
+        scratch: &'a mut [u64; MAX_FRAMES],
+    ) -> impl Iterator<Item = Range<u64>> + 'a + use<'a> {
+        let mut count = 0;
+        for n in self.resident_ticks().filter(|n| range.contains(n)) {
+            scratch[count] = n;
+            count += 1;
+        }
+        assert!(count <= self.stored);
+        let ticks = &mut scratch[..count];
+        ticks.sort_unstable();
+        // Each tick is strictly below range.end, even at u64::MAX.
+        ticks
+            .chunk_by(|a, b| *a + 1 == *b)
+            .map(|run| run[0]..run[run.len() - 1] + 1)
     }
 
     /// Replace all requirements atomically. An empty snapshot cancels delivery.

@@ -33,6 +33,21 @@ After a few seconds, run this in another terminal. The CLI uses **50 Hz ticks
 relative to the session epoch** printed at startup. The epoch is an absolute
 MXL grain index. `next` is the next tick due on the programme output.
 
+To inspect actual recorded coverage, use `replay available SESSION SOURCE_UUID [FROM]`:
+
+```sh
+target/release/replay available /dev/shm/dmf-test ed180445-195c-4205-a442-f69c93ab277e
+```
+
+The JSON snapshot includes `source`, `flow`, `epoch`, `next` and sorted
+`ranges`. For example, `[[10,15],[40,90]]` means ticks 10–14 and 40–89 are
+recorded. Pending writes and failed captures are excluded. `FROM` is an
+inclusive lower bound. If `resume` is non-null, use it as `FROM` for the next
+page (up to 128 ranges per reply). Each page reflects its own instant.
+Inspecting coverage does not pin footage; the engine rechecks at booking.
+
+To schedule and verify a clip:
+
 ```sh
 bin=target/release/replay
 session=/dev/shm/dmf-test

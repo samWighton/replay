@@ -1,6 +1,7 @@
 //! Bounded local control of the programme and preview buses.
 use anyhow::{Result, ensure};
 use replay_app::schedule::{Bus, Clip, MAX_CLIPS, Schedule, Speed};
+use replay_engine::residency::MAX_FRAMES;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Cursor},
@@ -41,6 +42,7 @@ enum Command {
     Replace(Bus, usize, usize, Clip),
     Roll(Bus, u64, u64),
     Timeline(Bus),
+    Available(usize, u64),
     Cancel(Bus, usize, u64),
     Stop,
 }
@@ -80,6 +82,14 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     let cmd = match parts.next() {
         Some("status") => Command::Status,
         Some("stop") => Command::Stop,
+        Some("available") => Command::Available(
+            camera(parts.next())?,
+            parts
+                .next()
+                .map(|v| tick(Some(v)))
+                .transpose()?
+                .unwrap_or(0),
+        ),
         Some(op @ ("roll" | "timeline" | "cancel" | "replace")) => {
             let bus = match parts.next() {
                 Some("programme") => Bus::Programme,
@@ -113,6 +123,48 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         return Err("trailing data");
     }
     Ok(cmd)
+}
+
+const PAGE: usize = 128;
+const _: () = assert!(PAGE * 44 + 256 <= RESPONSE);
+#[derive(Serialize)]
+struct Availability<'a> {
+    source: &'static str,
+    flow: &'static str,
+    epoch: u64,
+    next: u64,
+    ranges: &'a [[u64; 2]],
+    resume: Option<u64>,
+}
+
+fn available<'a>(
+    schedules: &[Schedule],
+    camera: usize,
+    start: u64,
+    status: &Status,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    let schedule = schedules.get(camera).ok_or("requires --dual")?;
+    let mut scratch = [0; MAX_FRAMES];
+    let mut iter = schedule.storage.available(start..u64::MAX, &mut scratch);
+    let mut ranges = [[0; 2]; PAGE];
+    let mut count = 0;
+    for range in iter.by_ref().take(PAGE) {
+        ranges[count] = [range.start, range.end];
+        count += 1;
+    }
+    let resume = iter.next().map(|r| r.start);
+    json(
+        response,
+        &Availability {
+            source: [SOURCE, SOURCE_B][camera],
+            flow: [CAMERA, CAMERA_B][camera],
+            epoch: status.epoch,
+            next: status.next,
+            ranges: &ranges[..count],
+            resume,
+        },
+    )
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -190,6 +242,9 @@ pub fn service(
         let mut response = [0; RESPONSE];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Available(camera, start) => {
+                available(schedules, camera, start, status, &mut response)
+            }
             Command::Timeline(bus) => timeline(schedules, bus, &mut response),
             Command::Status => json(&mut response, status),
             Command::Stop => {
@@ -255,7 +310,9 @@ fn apply_edit(
                 },
             );
         }
-        Command::Status | Command::Stop | Command::Timeline(_) => unreachable!("not an edit"),
+        Command::Status | Command::Stop | Command::Timeline(_) | Command::Available(_, _) => {
+            unreachable!("not an edit")
+        }
     }
     Ok("accepted")
 }
@@ -276,6 +333,32 @@ pub fn send(session: &Path, command: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn availability_pages_cover_all_sparse_ranges_without_truncation() {
+        let mut s = Schedule::new(MAX_FRAMES);
+        for i in (0..=PAGE).rev() {
+            let write = s.storage.capture(u64::MAX - 1 - 2 * i as u64).unwrap();
+            s.storage.complete(write.buffer, true);
+        }
+        let schedules = [s];
+        let mut response = [0; RESPONSE];
+        let status = Status {
+            epoch: u64::MAX,
+            next: u64::MAX,
+            ..Status::default()
+        };
+        let page = available(&schedules, 0, 0, &status, &mut response).unwrap();
+        let data: serde_json::Value = serde_json::from_str(page).unwrap();
+        assert_eq!(data["ranges"].as_array().unwrap().len(), PAGE);
+        assert_eq!(data["resume"], u64::MAX - 1);
+        let page = available(&schedules, 0, u64::MAX - 1, &status, &mut response).unwrap();
+        let data: serde_json::Value = serde_json::from_str(page).unwrap();
+        assert_eq!(
+            data["ranges"],
+            serde_json::json!([[u64::MAX - 1, u64::MAX]])
+        );
+        assert!(data["resume"].is_null());
+    }
     #[test]
     fn largest_timeline_fits_one_response() {
         let mut pair = [Schedule::dual(8), Schedule::dual(8)];

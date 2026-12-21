@@ -1064,6 +1064,8 @@ target/release/replay events /dev/shm/dmf-test | jq -c 'select(.kind == "miss")'
 
 The command validates both segments before printing, honours
 `REPLAY_EXPECT_EPOCH` and refuses an active session or mixed epochs.
+With the guard set, both export and summary require at least one complete
+row to verify the epoch. Without it, an empty snapshot is valid.
 It warns on stderr and skips an unterminated final row after a crash.
 Logs from before per-row epoch tagging must be read directly.
 
@@ -1077,6 +1079,10 @@ but stop at an unreported tick. A missing report does not
 establish a missed picture. `sequence_gaps` counts absent sequence numbers
 inside the retained span, `partial_tails` counts skipped fragments, and
 `last_reported_drops` is the cumulative counter in the last complete row.
+`first_reported_drops` gives the baseline at the start of the retained
+rows. `reported_drop_increase` is the difference between those samples,
+not a count of missing pictures. All three are null without complete rows.
+The summary rejects a decreasing counter, including across segment rotation.
 Queue drops can occur before sequence assignment, so these counts are
 not additive. A rotated log covers only the retained portion of a session.
 

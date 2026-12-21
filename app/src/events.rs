@@ -57,13 +57,18 @@ fn read_segment(dir: &File, name: &str, epoch: &mut Option<u64>) -> Result<Segme
     })
 }
 
-fn snapshot(path: &Path, mut epoch: Option<u64>) -> Result<[Segment; 2]> {
+fn snapshot(path: &Path, expected: Option<u64>) -> Result<[Segment; 2]> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let dir = File::from(rustix::fs::open(path, flags, Mode::empty())?);
     dir.try_lock_shared()
         .context("stop Replay before reading events")?;
+    let mut epoch = None;
     let mut read = |name| read_segment(&dir, name, &mut epoch).context(name);
     let mut segments = [read(SEGMENTS[0])?, read(SEGMENTS[1])?];
+    if let Some(expected) = expected {
+        let actual = epoch.context("no complete telemetry row to verify session epoch")?;
+        ensure!(actual == expected, "session epoch mismatch");
+    }
     segments.sort_unstable_by_key(|s| s.first);
     if let (Some(last), Some(first)) = (segments[0].last, segments[1].first) {
         ensure!(last < first, "overlapping telemetry segments");
@@ -305,7 +310,9 @@ struct Summary {
     first_seq: Option<u64>,
     last_seq: Option<u64>,
     sequence_gaps: u64,
+    first_reported_drops: Option<u64>,
     last_reported_drops: Option<u64>,
+    reported_drop_increase: Option<u64>,
     partial_tails: usize,
     inputs: [Capture; 2],
     reads: [Reads; 2],
@@ -326,7 +333,16 @@ fn summarize(segments: &[Segment; 2]) -> Result<Summary> {
                 // The snapshot already checked ordering within and between segments.
                 report.sequence_gaps += row.seq - last - 1;
             }
+            let first = *report.first_reported_drops.get_or_insert(row.dropped);
+            ensure!(
+                report
+                    .last_reported_drops
+                    .is_none_or(|last| last <= row.dropped),
+                "telemetry drop counter decreased at sequence {}",
+                row.seq
+            );
             report.last_reported_drops = Some(row.dropped);
+            report.reported_drop_increase = Some(row.dropped - first);
             Capture::observe(&mut report.inputs, &row)?;
             Reads::observe(&mut report.reads, &row)?;
             if matches!(row.kind, "present" | "black" | "miss") {
@@ -588,6 +604,37 @@ mod tests {
         assert!(snapshot(path, None).is_err());
         std::fs::write(&current, b"broken\n")?;
         assert!(snapshot(path, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn guarded_snapshot_needs_a_complete_row_and_drops_follow_sequence_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let [current, spare] = SEGMENTS.map(|name| path.join(name));
+        std::fs::write(&current, b"{\"epoch\":42")?;
+        std::fs::write(&spare, [])?;
+        assert!(snapshot(path, Some(42)).is_err());
+        let empty = summarize(&snapshot(path, None)?)?;
+        assert_eq!(empty.partial_tails, 1);
+        assert_eq!(empty.reported_drop_increase, None);
+        let row = |seq, dropped| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "epoch":42, "seq":seq, "dropped":dropped, "kind":"cut", "due":10
+                })
+            )
+        };
+        std::fs::write(&spare, row(90, 7) + &row(91, 9))?;
+        std::fs::write(&current, row(95, 12))?;
+        let report = summarize(&snapshot(path, Some(42))?)?;
+        assert_eq!(report.first_reported_drops, Some(7));
+        assert_eq!(report.last_reported_drops, Some(12));
+        assert_eq!(report.reported_drop_increase, Some(5));
+        assert_eq!(report.sequence_gaps, 3);
+        std::fs::write(current, row(95, 8))?;
+        assert!(summarize(&snapshot(path, Some(42))?).is_err());
         Ok(())
     }
 

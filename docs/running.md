@@ -233,6 +233,11 @@ Both angles are continuously retrieved, even while off air. Budget roughly
 least two ticks. Each camera reserves the delay in frames plus four write
 slots; remaining slots bound the total outstanding replay requirements on
 that camera, even if some currently overlap. No additional disk is allocated.
+In delayed mode the eight read buffers per camera cover two ticks of the
+continuous feed and three ticks per replay bus, including the current tick.
+This leaves room for a preview insert even if programme and the delayed
+feed have already prefetched all their eligible pictures. Cancelled reads
+still own their slots until completion.
 Run the local, 354 MB delayed-mode acceptance test with:
 
 ```sh

@@ -14,6 +14,11 @@ impl Bus {
 }
 
 const _: () = assert!(READS.is_multiple_of(Bus::ALL.len()));
+// A delayed camera has three concurrent consumers: its continuous feed
+// and up to two independent inserts. Include the due tick in each budget.
+const FEED_TICKS: usize = 2;
+const INSERT_TICKS: usize = (READS - FEED_TICKS) / Bus::ALL.len();
+const _: () = assert!(INSERT_TICKS >= 2);
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Speed {
@@ -155,6 +160,7 @@ impl Schedule {
         }
         let mut s = Self::dual(frames);
         s.delay = delay;
+        s.lookahead = INSERT_TICKS as u64;
         Ok(s)
     }
 
@@ -255,7 +261,7 @@ impl Schedule {
             for c in timeline.iter() {
                 assert!(c.at >= end && c.start < c.end);
                 end = exclusive_end(c);
-                self.append(c)?;
+                self.append(c, self.lookahead)?;
             }
         }
         if self.delay != 0 {
@@ -266,12 +272,15 @@ impl Schedule {
             }
             let delay = self.delay as u64;
             let start = self.next.saturating_sub(delay);
-            self.append(Clip {
-                start,
-                end: self.next,
-                at: start + delay,
-                speed: Speed::Normal,
-            })?;
+            self.append(
+                Clip {
+                    start,
+                    end: self.next,
+                    at: start + delay,
+                    speed: Speed::Normal,
+                },
+                FEED_TICKS as u64,
+            )?;
         }
         Ok(())
     }
@@ -362,7 +371,7 @@ impl Schedule {
         Ok(())
     }
 
-    fn append(&mut self, clip: Clip) -> Result<(), &'static str> {
+    fn append(&mut self, clip: Clip, lookahead: u64) -> Result<(), &'static str> {
         let span = clip.speed.ticks_per_grain();
         let start = clip.start + self.next.saturating_sub(clip.at) / span;
         if clip.end - start > (MAX_FRAMES - self.plan.len()) as u64 {
@@ -373,7 +382,7 @@ impl Schedule {
             self.plan.push(Requirement {
                 source,
                 window: Window {
-                    earliest: first.saturating_sub(self.lookahead - 1),
+                    earliest: first.saturating_sub(lookahead - 1),
                     deadline: Some(first),
                     expiry: first + span,
                 },

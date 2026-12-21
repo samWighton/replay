@@ -2,6 +2,56 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn delayed_and_two_distinct_inserts_fit_the_delivery_pool() {
+    let mut s = Schedule::delayed(64, 12).unwrap();
+    for tick in 0..40 {
+        s.advance();
+        let write = s.storage.capture(tick).unwrap();
+        s.storage.complete(write.buffer, true);
+    }
+    let clip = Clip {
+        start: 0,
+        end: 10,
+        at: 40,
+        speed: Speed::Normal,
+    };
+    s.book(clip).unwrap();
+    // Fill every eligible slot before adding a next-tick preview insert.
+    for _ in 0..READS {
+        let Some(read) = s.storage.prefetch() else {
+            break;
+        };
+        s.storage.complete(read.buffer, true);
+    }
+    s.book_on(
+        Bus::Preview,
+        Clip {
+            start: 10,
+            end: 20,
+            ..clip
+        },
+    )
+    .unwrap();
+    for tick in 40..50 {
+        for _ in 0..READS {
+            let Some(read) = s.storage.prefetch() else {
+                break;
+            };
+            s.storage.complete(read.buffer, true);
+        }
+        for source in [tick - 40, tick - 30, tick - 12] {
+            assert!(s.storage.ready(source).is_some());
+            if tick < 49 {
+                assert!(s.storage.ready(source + 1).is_some());
+            }
+        }
+        s.advance();
+        let write = s.storage.capture(tick).unwrap();
+        s.storage.complete(write.buffer, true);
+    }
+}
+
+#[test]
 fn take_and_retime_preserve_queues_when_rejected() {
     let mut switch = Switcher::new(5);
     for i in 1..=MAX_CLIPS {

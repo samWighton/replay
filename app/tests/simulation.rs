@@ -72,6 +72,10 @@ struct Sim {
     pending: Vec<Request>,
     held: Vec<(Request, bool)>,
     programme: VecDeque<(u64, u64)>,
+    // The earliest use of a continuous residency interval can be in the
+    // past. Keep it for dispatch ordering until a new snapshot or a gap.
+    deadlines: std::collections::BTreeMap<u64, u64>,
+    repeats: std::collections::BTreeSet<u64>,
     ends: Vec<u64>,
     tick: u64,
     evicted: u64,
@@ -85,6 +89,8 @@ impl Sim {
             pending: vec![],
             held: vec![],
             programme: VecDeque::new(),
+            deadlines: Default::default(),
+            repeats: Default::default(),
             ends: vec![],
             tick: 0,
             evicted: 0,
@@ -206,6 +212,16 @@ impl Sim {
                 (start..end).flat_map(|s| std::iter::repeat_n(s, copies.try_into().unwrap()));
             self.programme.extend((at..).zip(frames));
             self.programme.make_contiguous().sort_unstable();
+            self.deadlines.clear();
+            if speed == Speed::Half {
+                self.repeats
+                    .extend((at..at + length * 2).skip(1).step_by(2));
+            }
+            if self.repeats.contains(&self.tick) {
+                let &(due, source) = self.programme.front().unwrap();
+                assert_eq!(due, self.tick);
+                self.deadlines.insert(source, due - 1);
+            }
             self.ends.push(at + length * copies);
             for r in self
                 .pending
@@ -225,11 +241,17 @@ impl Sim {
     fn prefetch(&mut self) {
         loop {
             let reads = self.pending.iter().filter(|r| r.window.is_some()).count();
-            let expected = self.programme.iter().copied().find(|&(due, source)| {
-                due - self.tick < READS as u64
-                    && !self.pending.iter().any(|r| r.source == source)
-                    && !self.held.iter().any(|(r, _)| r.source == source)
-            });
+            let expected = self
+                .programme
+                .iter()
+                .copied()
+                .filter(|&(due, source)| {
+                    due - self.tick < READS as u64
+                        && !self.pending.iter().any(|r| r.source == source)
+                        && !self.held.iter().any(|(r, _)| r.source == source)
+                })
+                .map(|(due, s)| (self.deadlines.get(&s).copied().unwrap_or(due), s))
+                .min();
             let result = self.schedule.storage.prefetch();
             assert_eq!(
                 result.is_some(),
@@ -238,10 +260,12 @@ impl Sim {
             let Some(req) = result else { break };
             assert!((WRITES..SLOTS).contains(&req.buffer));
             let window = req.window.unwrap();
-            // An outstanding read from a previous booking can delay dispatch
-            // until the second use. The oracle only keeps unplayed ticks.
-            let first_remaining = window.deadline.unwrap().max(self.tick);
-            assert_eq!(Some((first_remaining, req.source)), expected);
+            assert_eq!(
+                Some((window.deadline.unwrap(), req.source)),
+                expected,
+                "tick {}",
+                self.tick
+            );
             assert_eq!(window.expiry, last_use(&self.programme, req.source) + 1);
             assert_eq!(self.disk[req.disk], Some(req.source));
             self.submit(req);
@@ -257,6 +281,11 @@ impl Sim {
                     .programme
                     .iter()
                     .any(|&(t, s)| s == source && t - due <= READS as u64);
+                if remaining {
+                    self.deadlines.entry(source).or_insert(due);
+                } else {
+                    self.deadlines.remove(&source);
+                }
                 match self.held.iter().position(|(r, _)| r.source == source) {
                     Some(i) => match if remaining {
                         self.held[i]
@@ -276,6 +305,7 @@ impl Sim {
         };
         assert_eq!(self.schedule.output(), expected, "tick {}", self.tick);
         self.schedule.advance();
+        self.repeats.remove(&self.tick);
         self.tick += 1;
         self.ends.retain(|&end| end > self.tick);
     }
@@ -352,55 +382,90 @@ impl Seed {
 }
 
 #[test]
+fn overdue_dispatch_keeps_original_deadline_across_a_gap_between_uses() {
+    // Regression from seed 0x2700004245, 13 slots, tick 8042.
+    let mut sim = Sim::new(13);
+    sim.capture(0).unwrap();
+    sim.complete(0, true);
+    assert!(sim.book(0, 1, 0, Speed::Normal));
+    sim.prefetch();
+    sim.publish(); // The previous reservation still owns the cell.
+    assert!(sim.book(0, 1, 1, Speed::Normal));
+    assert!(sim.book(0, 1, 7, Speed::Normal));
+    sim.publish(); // First use missed; the two windows overlap.
+    sim.complete(0, true);
+    sim.prefetch();
+    assert_eq!(sim.pending[0].window.unwrap().deadline, Some(1));
+    sim.complete(0, true);
+    for _ in 2..=7 {
+        sim.publish()
+    }
+    assert!(sim.held.is_empty());
+}
+
+#[test]
 fn seeded_live_programmes() {
     for (seed, size) in [(17, WRITES + 1), (0xcafe, 13), (0x51de, 31)] {
-        eprintln!("seed={seed:#x}, disk={size}");
-        let mut rng = Seed(seed);
-        let mut sim = Sim::new(size);
-        let mut accepted = 0;
-        for source in 0..3000 {
-            sim.capture(source);
-            if rng.pick(3) == 0 {
-                let start = sim.disk[rng.pick(size)].unwrap_or(source);
-                let end = match rng.pick(12) {
-                    0 => start.saturating_sub(1),
-                    1 => start,
-                    2 => start + size as u64,
-                    3..=6 => start + 1,
-                    _ => start + 1 + rng.pick(size - WRITES) as u64,
-                };
-                let at = match rng.pick(16) {
-                    0 => u64::MAX,
-                    1 => source.saturating_sub(1),
-                    _ => source + rng.pick(READS + 4) as u64,
-                };
-                let speed = if rng.pick(2) == 0 {
-                    Speed::Half
-                } else {
-                    Speed::Normal
-                };
-                accepted += usize::from(sim.book(start, end, at, speed));
-            }
-            sim.prefetch();
-            for _ in 0..rng.pick(4) {
-                if sim.pending.is_empty() {
-                    break;
-                }
-                sim.complete(rng.pick(sim.pending.len()), rng.pick(9) != 0);
-            }
-            sim.prefetch();
-            sim.publish();
-        }
-        assert!(accepted > 30);
-        while !sim.pending.is_empty() {
-            sim.complete(0, true);
-        }
-        while !sim.programme.is_empty() {
-            sim.publish();
-        }
-        sim.publish();
-        assert!(sim.held.is_empty());
+        simulate(seed, size, 3000);
     }
+}
+
+#[test]
+#[ignore = "extended deterministic CPU-only simulation"]
+fn million_tick_programmes() {
+    for seed in 1..=64 {
+        let size = WRITES + 1 + usize::try_from(seed % 31).unwrap();
+        simulate(seed * 0x1_0000_01b3, size, 16_384);
+    }
+}
+
+fn simulate(seed: u64, size: usize, ticks: u64) {
+    eprintln!("seed={seed:#x}, disk={size}");
+    let mut rng = Seed(seed);
+    let mut sim = Sim::new(size);
+    let mut accepted = 0;
+    for source in 0..ticks {
+        sim.capture(source);
+        if rng.pick(3) == 0 {
+            let start = sim.disk[rng.pick(size)].unwrap_or(source);
+            let end = match rng.pick(12) {
+                0 => start.saturating_sub(1),
+                1 => start,
+                2 => start + size as u64,
+                3..=6 => start + 1,
+                _ => start + 1 + rng.pick(size - WRITES) as u64,
+            };
+            let at = match rng.pick(16) {
+                0 => u64::MAX,
+                1 => source.saturating_sub(1),
+                _ => source + rng.pick(READS + 4) as u64,
+            };
+            let speed = if rng.pick(2) == 0 {
+                Speed::Half
+            } else {
+                Speed::Normal
+            };
+            accepted += usize::from(sim.book(start, end, at, speed));
+        }
+        sim.prefetch();
+        for _ in 0..rng.pick(4) {
+            if sim.pending.is_empty() {
+                break;
+            }
+            sim.complete(rng.pick(sim.pending.len()), rng.pick(9) != 0);
+        }
+        sim.prefetch();
+        sim.publish();
+    }
+    assert!(accepted > 30);
+    while !sim.pending.is_empty() {
+        sim.complete(0, true);
+    }
+    while !sim.programme.is_empty() {
+        sim.publish();
+    }
+    sim.publish();
+    assert!(sim.held.is_empty());
 }
 
 #[test]

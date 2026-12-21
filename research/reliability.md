@@ -15,6 +15,19 @@ shared preview, cancellation and rejected edits. Any allocation or free in
 that interval fails the test. This covers the scheduling and residency code
 on these paths, not the kernel, the driver, logging or native MXL allocations.
 
+For a longer CPU-only run, use:
+
+```sh
+cargo test --offline --release --locked -p replay-app --test simulation -- --include-ignored
+```
+
+The extended case drives 64 reproducible sequences of 16,384 live ticks each,
+varying ring size, queued clips, completion order, delays and errors. The
+reference model expands clips into individual output ticks. It remembers
+the first deadline across overlapping uses, even when a delayed read cannot
+start until after its first use. Seed `0x2700004245` exposed that distinction
+in the checker; the reduced scenario runs in the default test suite.
+
 ## From JPL to TigerBeetle
 
 Gerard Holzmann's [Power of Ten](https://spinroot.com/gerard/pdf/P10.pdf)

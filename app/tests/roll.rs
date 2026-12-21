@@ -514,6 +514,75 @@ fn rolling_to_next_unpublished_tick_does_not_leave_an_expired_head() {
 }
 
 #[test]
+fn live_angle_can_be_corrected_before_the_first_incoming_picture() {
+    let mut pair = [recorded(32), recorded(32)];
+    let bus = Bus::Programme;
+    pair[0]
+        .book(Clip {
+            start: 10,
+            end: 16,
+            at: 0,
+            speed: Speed::Half,
+        })
+        .unwrap();
+    for tick in 0..4 {
+        assert_eq!(play(&mut pair[0], bus), Some(10 + tick / 2));
+        assert_eq!(play(&mut pair[1], bus), None);
+    }
+    Schedule::angle(&mut pair, bus, 0, 0, 4).unwrap();
+    assert!(pair[0].timeline(bus).next().is_none());
+    assert!(Schedule::roll(&mut pair, bus, 4, 5).is_err());
+    Schedule::roll(&mut pair, bus, 4, 6).unwrap();
+    for tick in 4..12 {
+        let active = usize::from(tick >= 6);
+        assert_eq!(play(&mut pair[active], bus), Some(10 + tick / 2));
+        assert_eq!(play(&mut pair[1 - active], bus), None);
+    }
+}
+
+#[test]
+fn live_trim_and_speed_boundaries_remain_rollable_for_one_tick() {
+    let bus = Bus::Programme;
+    for retime in [false, true] {
+        let mut one = [recorded(32)];
+        one[0]
+            .book(Clip {
+                start: 0,
+                end: 8,
+                at: 0,
+                speed: Speed::Normal,
+            })
+            .unwrap();
+        for source in 0..4 {
+            assert_eq!(play(&mut one[0], bus), Some(source));
+        }
+        if retime {
+            Schedule::retime(&mut one, bus, 0, 0, 4, Speed::Half, 11).unwrap();
+        } else {
+            one[0].trim(bus, 0, 4).unwrap();
+            one[0]
+                .book(Clip {
+                    start: 16,
+                    end: 20,
+                    at: 4,
+                    speed: Speed::Half,
+                })
+                .unwrap();
+        }
+        assert_eq!(one[0].timeline(bus).count(), 1);
+        Schedule::roll(&mut one, bus, 4, 6).unwrap();
+        assert_eq!(play(&mut one[0], bus), Some(4));
+        assert!(Schedule::roll(&mut one, bus, 4, 8).is_err());
+        assert_eq!(play(&mut one[0], bus), Some(5));
+        let incoming = if retime { 5 } else { 17 };
+        for tick in 0..6 {
+            assert_eq!(play(&mut one[0], bus), Some(incoming + tick / 2));
+        }
+        assert_eq!(play(&mut one[0], bus), None);
+    }
+}
+
+#[test]
 fn roll_at_first_unpublished_tick_restores_only_the_recorded_extension() {
     let bus = Bus::Programme;
     for incoming in [0, 1] {

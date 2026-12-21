@@ -519,7 +519,10 @@ sequence and each camera's source-time mapping stay fixed.
 The named cut must still exist. You can delay a cut up to and including
 its first unpublished tick. At that boundary Replay retains the outgoing
 mapping without pinning aired pictures; extending it needs a free clip
-slot. Neither tick can have aired, both clips
+slot. This also applies when `angle`, `speed` or `trim` creates the
+boundary at `next` and an incoming shot starts there. The correction
+must arrive before publication; after that the cut has aired.
+Neither tick can have aired, both clips
 must remain nonempty, and the extension must still be recorded. At half
 speed, move the cut by whole pairs of ticks. If either shot is at quarter
 speed, move it by a multiple of four ticks. Both storage plans are checked

@@ -184,7 +184,15 @@ impl Timeline {
         } else {
             self.remove(clip.at)?;
         }
-        if exclusive_end(clip) == next {
+        self.retain_outgoing(clip, next)
+    }
+
+    // A live split at `next` has the same editable boundary as a shot
+    // that just finished naturally. Never subscribe to its aired prefix.
+    fn retain_outgoing(&mut self, clip: Clip, next: u64) -> Result<(), &'static str> {
+        let end = exclusive_end(clip);
+        assert!(end >= next);
+        if end == next {
             self.1 = Some(clip);
             Ok(())
         } else {
@@ -505,9 +513,7 @@ impl Schedule {
             clip.end = clip.boundary(until)?;
         }
         assert_eq!(clip.finish(), Some(until));
-        if until > self.next {
-            timeline.insert(clip)?;
-        }
+        timeline.retain_outgoing(clip, self.next)?;
         self.apply(proposed)?;
         Ok(clip)
     }
@@ -666,9 +672,7 @@ impl Schedule {
         if schedules[to].conflicts(bus, right) {
             return Err("output overlap");
         }
-        if cut > next {
-            first[index].insert(left)?
-        }
+        first[index].retain_outgoing(left, next)?;
         let mut second = schedules[to].clips;
         second[index].insert(right)?;
         Self::apply_pair(schedules, from, first, second)?;
@@ -715,9 +719,7 @@ impl Schedule {
         {
             return Err("output overlap");
         }
-        if cut > next {
-            timeline.insert(left)?
-        }
+        timeline.retain_outgoing(left, next)?;
         timeline.insert(right)?;
         schedules[camera].apply(proposal)?;
         Ok((left, right))

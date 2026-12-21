@@ -50,6 +50,7 @@ enum Command {
     Routes(Bus),
     Available(usize, u64),
     Holds(usize),
+    Mark(u64, u64),
     Hold(usize, Hold),
     Release(usize, Hold),
     Cancel(Bus, usize, u64),
@@ -131,6 +132,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         Some("metrics") => Command::Metrics,
         Some("stop") => Command::Stop,
         Some("take") => Command::Take,
+        Some("mark") => Command::Mark(tick(parts.next())?, tick(parts.next())?),
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
         Some(
             op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes" | "uncut"
@@ -336,6 +338,32 @@ fn holds<'a>(
     json(response, &rows[..holds.len()])
 }
 
+#[derive(Serialize)]
+struct Mark {
+    cameras: usize,
+    start: u64,
+    end: u64,
+    until: u64,
+}
+
+fn mark<'a>(
+    schedules: &mut [Schedule],
+    frames: u64,
+    ttl: u64,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    let Hold { start, end, until } = Schedule::mark(schedules, frames, ttl)?;
+    json(
+        response,
+        &Mark {
+            cameras: schedules.len(),
+            start,
+            end,
+            until,
+        },
+    )
+}
+
 pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
@@ -360,6 +388,7 @@ pub fn service(
         let mut response = [0; RESPONSE];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Mark(frames, ttl) => mark(schedules, frames, ttl, &mut response),
             Command::Holds(camera) => holds(schedules, camera, &mut response),
             Command::Revise(bus, old, new) => {
                 switcher.revise(bus, old, new, status.next)?;
@@ -453,6 +482,7 @@ fn apply_edit(
             );
         }
         Command::Metrics
+        | Command::Mark(_, _)
         | Command::Holds(_)
         | Command::Revise(_, _, _)
         | Command::Take

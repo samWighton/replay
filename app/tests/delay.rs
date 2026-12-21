@@ -2,6 +2,37 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn mark_uses_common_completed_edge_and_rolls_back_only_new_holds() {
+    let mut pair = [Schedule::dual(12), Schedule::dual(12)];
+    for tick in 0..10 {
+        for (i, s) in pair.iter_mut().enumerate() {
+            s.advance();
+            if i == 1 && tick == 9 {
+                continue;
+            }
+            let write = s.storage.capture(tick).unwrap();
+            s.storage.complete(write.buffer, !(i == 1 && tick == 4));
+        }
+    }
+    assert!(Schedule::mark(&mut pair, 5, 50).is_err());
+    assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
+    let h = Schedule::mark(&mut pair, 4, 50).unwrap();
+    assert_eq!((h.start, h.end, h.until), (5, 9, 60));
+    assert!(pair.iter().all(|s| s.storage.holds() == [h]));
+    let old = replay_engine::residency::Hold { start: 4, ..h };
+    pair[0].hold(old).unwrap();
+    assert!(Schedule::mark(&mut pair, 5, 50).is_err());
+    assert_eq!(pair[0].storage.holds(), [h, old]);
+    assert!(Schedule::mark(&mut pair, 1, u64::MAX).is_err());
+    for s in &mut pair {
+        for _ in 0..4 {
+            s.advance()
+        }
+    }
+    assert!(Schedule::mark(&mut pair, 1, 10).is_err());
+}
+
+#[test]
 fn delayed_hold_reserves_future_space_but_shares_with_both_inserts() {
     use replay_engine::residency::Hold;
     let mut s = Schedule::delayed(12, 4).unwrap();

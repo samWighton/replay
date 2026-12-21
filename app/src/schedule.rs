@@ -189,6 +189,43 @@ impl Schedule {
         Ok(())
     }
 
+    /// Protect a single source interval across all angles in this turn.
+    /// Never search past a gap for an older, unrelated highlight.
+    pub fn mark(schedules: &mut [Self], frames: u64, ttl: u64) -> Result<Hold, &'static str> {
+        assert!((1..=2).contains(&schedules.len()));
+        let next = schedules[0].next;
+        let mut end = next;
+        for s in schedules.iter() {
+            assert_eq!(s.next, next);
+            let newest = s.storage.newest().ok_or("no complete frames")?;
+            end = end.min(newest.saturating_add(1));
+        }
+        if next - end > WRITES as u64 {
+            return Err("recording is too far behind");
+        }
+        let h = Hold {
+            start: end
+                .checked_sub(frames)
+                .ok_or("insufficient recorded history")?,
+            end,
+            until: next.checked_add(ttl).ok_or("expiry overflow")?,
+        };
+        let [first, rest @ ..] = schedules else {
+            unreachable!()
+        };
+        let existing = first.storage.holds().contains(&h);
+        first.hold(h)?;
+        if let Some(second) = rest.first_mut()
+            && let Err(e) = second.hold(h)
+        {
+            if !existing {
+                first.storage.release(h).expect("just inserted hold")
+            }
+            return Err(e);
+        }
+        Ok(h)
+    }
+
     // Reserve the full sliding delay even if it currently overlaps a hold
     // or an insert. Union the fixed ranges so held clips can still be aired.
     fn check_delay_budget(&self, proposed: &[Timeline; 2]) -> Result<(), &'static str> {

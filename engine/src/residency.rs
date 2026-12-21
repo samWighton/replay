@@ -174,6 +174,9 @@ impl Residency {
     pub fn contains(&self, source: u64) -> bool {
         self.resident_ticks().any(|n| n == source)
     }
+    pub fn newest(&self) -> Option<u64> {
+        self.resident_ticks().max()
+    }
     pub fn recorded(&self, range: Range<u64>) -> bool {
         let covered = self.resident_ticks().filter(|n| range.contains(n)).count();
         range.end.checked_sub(range.start) == Some(covered as u64)

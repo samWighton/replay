@@ -394,6 +394,33 @@ fn route_cameras(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn insert_highlight(path: &Path, start: u64) -> Result<()> {
+    for (op, source) in [("play", SOURCE), ("preview", SECOND)] {
+        ensure!(
+            command(op, path)
+                .args([
+                    source,
+                    &start.to_string(),
+                    &(start + 6).to_string(),
+                    "80",
+                    "--half"
+                ])
+                .status()?
+                .success()
+        );
+    }
+    Ok(())
+}
+
+fn mark_highlight(path: &Path) -> Result<u64> {
+    let result = command("mark", path).args(["6", "100"]).output()?;
+    ensure!(result.status.success());
+    let h: Value = serde_json::from_slice(&result.stdout)?;
+    let start = h["start"].as_u64().context("missing highlight start")?;
+    ensure!(h["cameras"] == 2 && h["end"] == start + 6);
+    Ok(start)
+}
+
 #[test]
 #[ignore = "continuous delayed switching, two inputs and outputs, 354 MB recording file"]
 fn delayed() -> Result<()> {
@@ -417,6 +444,7 @@ fn delayed() -> Result<()> {
     let mut programme = Reader::new(&domain, "d9589b79-25b9-4182-8f15-48c090c687b4")?;
     let mut preview = Reader::new(&domain, "11bfdf58-df14-41b3-b5ae-568e187186b9")?;
     route_cameras(path)?;
+    let mut highlight = 0;
     let mut frame = vec![0; BYTES];
     let deadline = Instant::now() + Duration::from_secs(5);
     for tick in 0..100u64 {
@@ -425,6 +453,7 @@ fn delayed() -> Result<()> {
             thread::sleep(Duration::from_millis(1));
         }
         if tick == 20 {
+            highlight = mark_highlight(path)?;
             ensure!(
                 command("play", path)
                     .args([SOURCE, "4", "10", "50", "--half"])
@@ -432,8 +461,15 @@ fn delayed() -> Result<()> {
                     .success()
             );
         }
+        if tick == 65 {
+            insert_highlight(path, highlight)?;
+        }
         let live = tick.checked_sub(12).map(|t| epoch + t);
+        let replay = (80..92)
+            .contains(&tick)
+            .then(|| epoch + highlight + (tick - 80) / 2);
         let expected = match tick {
+            80..92 => replay,
             12..30 | 62.. => live.map(|t| t ^ (1 << 63)),
             50..62 => Some(epoch + 4 + (tick - 50) / 2),
             _ => live,
@@ -444,11 +480,20 @@ fn delayed() -> Result<()> {
         preview.read(epoch + tick, &mut frame, 250)?;
         replay_app::fixture::verify(
             &frame,
-            live.map(|t| if tick >= 35 { t ^ (1 << 63) } else { t }),
+            replay
+                .or(live)
+                .map(|t| if tick >= 35 { t ^ (1 << 63) } else { t }),
         )
         .with_context(|| format!("preview {tick}"))?;
     }
     drop((programme, preview));
+    check_delayed_session(path)?;
+    ensure!(command("stop", path).status()?.success());
+    engine.finish(3)?;
+    Ok(())
+}
+
+fn check_delayed_session(path: &Path) -> Result<()> {
     let metrics = status(path)?;
     println!("verified 200 delayed output ticks {metrics}");
     check_metrics(path)?;
@@ -458,8 +503,6 @@ fn delayed() -> Result<()> {
             && metrics["capture_gaps"] == 0
             && metrics["dropped"] == 0
     );
-    ensure!(command("stop", path).status()?.success());
-    engine.finish(3)?;
     Ok(())
 }
 

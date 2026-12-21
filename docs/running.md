@@ -48,6 +48,15 @@ Inspecting coverage does not pin footage; the engine rechecks at booking.
 
 ### Protecting a highlight before booking
 
+For a live event, `replay mark SESSION FRAMES TTL` protects the same recent
+interval on **every camera** in one operation. For example, `replay mark
+/dev/shm/dmf-test 10 3000` saves ten frames for 60 seconds (3,000 ticks).
+The JSON reply gives `cameras`, `start`, `end` and `until`. Use the returned
+range with `play` or `preview` on any angle. The interval ends just after
+the earlier of the cameras' newest committed frames. A gap in that range,
+an edge more than four ticks behind capture, or insufficient space on either
+camera rejects the whole mark. The TTL starts at the next unpublished tick.
+
 `replay hold SESSION SOURCE_UUID START END UNTIL` protects the recorded
 range `[START, END)` from eviction until session tick `UNTIL` (exclusive).
 It does not read pictures or reserve an output. For example, to save 10

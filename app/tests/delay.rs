@@ -2,6 +2,31 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn instant_uses_latest_complete_picture_and_rejects_gaps_or_conflicts() {
+    let mut pair = [Schedule::dual(16), Schedule::dual(16)];
+    for tick in 0..10 {
+        for s in &mut pair {
+            s.advance();
+            let w = s.storage.capture(tick).unwrap();
+            if tick < 9 {
+                s.storage.complete(w.buffer, tick != 4);
+            }
+        }
+    }
+    for frames in [0, 5, 11, u64::MAX] {
+        assert!(Schedule::instant(&mut pair, Bus::Programme, 0, frames, Speed::Normal).is_err());
+    }
+    let clip = Schedule::instant(&mut pair, Bus::Programme, 1, 4, Speed::Quarter).unwrap();
+    assert_eq!(
+        (clip.start, clip.end, clip.at, clip.finish()),
+        (5, 9, 13, Some(29))
+    );
+    assert!(Schedule::instant(&mut pair, Bus::Programme, 0, 3, Speed::Half).is_err());
+    assert!(pair[0].timeline(Bus::Programme).next().is_none());
+    assert!(Schedule::instant(&mut pair, Bus::Preview, 0, 3, Speed::Half).is_ok());
+}
+
+#[test]
 fn mark_uses_common_completed_edge_and_rolls_back_only_new_holds() {
     let mut pair = [Schedule::dual(12), Schedule::dual(12)];
     for tick in 0..10 {

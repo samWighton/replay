@@ -24,6 +24,7 @@ const USAGE: &str = "usage:
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
   replay mark /dev/shm/SESSION FRAMES TTL
   replay holds /dev/shm/SESSION SOURCE_UUID
+  replay instant /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
   replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half|quarter [...]
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
@@ -131,7 +132,10 @@ fn main() -> Result<()> {
             println!("{result}");
             Ok(())
         }
-        ("available", [_] | [_, _]) | ("routes", [_]) | ("mark", [_, _]) => {
+        ("available", [_] | [_, _])
+        | ("routes", [_])
+        | ("mark", [_, _])
+        | ("instant", [_, _, _] | [_, _, _, _]) => {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result.starts_with('{'), "{result}");
             println!("{result}");

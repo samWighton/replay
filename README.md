@@ -6,8 +6,10 @@ The footage might be a camera angle recorded five seconds ago or an archive
 clip recorded years ago.
 
 **Status: working Linux implementation.** Record one or two virtual cameras
-to a bounded local store while playing previously captured frames at normal
-or half speed. [Dual mode](docs/running.md#two-camera-playout) supports
+to a bounded local store while playing previously captured frames at normal,
+half or quarter speed. Trigger an [instant replay](docs/running.md#instant-replay)
+or [mark a highlight](docs/running.md#protecting-a-highlight-before-booking)
+across all angles. [Dual mode](docs/running.md#two-camera-playout) supports
 multi-cut timelines, [continuous delayed switching](docs/running.md#continuous-delayed-switching),
 [live roll edits](docs/running.md#rolling-an-upcoming-cut)
 and an independent preview output. Cloud storage and

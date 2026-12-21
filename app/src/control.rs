@@ -42,6 +42,7 @@ enum Command {
     Status,
     Metrics,
     Play(Bus, usize, Clip),
+    Instant(Bus, usize, u64, Speed),
     Sequence(Bus, [(usize, Clip); SHOTS], usize),
     Replace(Bus, usize, usize, Clip),
     Roll(Bus, u64, u64),
@@ -71,17 +72,21 @@ fn tick(value: Option<&str>) -> Result<u64, &'static str> {
     value.and_then(|s| s.parse().ok()).ok_or("expected tick")
 }
 
+fn speed(flag: Option<&str>) -> Result<Speed, &'static str> {
+    match flag {
+        None => Ok(Speed::Normal),
+        Some("--half") => Ok(Speed::Half),
+        Some("--quarter") => Ok(Speed::Quarter),
+        _ => Err("unsupported playback speed"),
+    }
+}
+
 fn clip(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Clip, &'static str> {
     Ok(Clip {
         start: tick(parts.next())?,
         end: tick(parts.next())?,
         at: tick(parts.next())?,
-        speed: match parts.next() {
-            None => Speed::Normal,
-            Some("--half") => Speed::Half,
-            Some("--quarter") => Speed::Quarter,
-            Some(_) => return Err("unsupported playback speed"),
-        },
+        speed: speed(parts.next())?,
     })
 }
 
@@ -175,7 +180,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
         Some(
             op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes" | "uncut"
-            | "move-cut" | "sequence"),
+            | "move-cut" | "sequence" | "instant"),
         ) => {
             let bus = match parts.next() {
                 Some("programme") => Bus::Programme,
@@ -184,6 +189,12 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
             };
             match op {
                 "sequence" => sequence(bus, &mut parts)?,
+                "instant" => Command::Instant(
+                    bus,
+                    camera(parts.next())?,
+                    tick(parts.next())?,
+                    speed(parts.next())?,
+                ),
                 "uncut" | "move-cut" => {
                     let old = cut(&mut parts)?;
                     let new = if op == "move-cut" {
@@ -327,6 +338,20 @@ fn json<'a>(
     Ok(std::str::from_utf8(&response[..len]).expect("JSON is UTF-8"))
 }
 
+fn entry(camera: usize, clip: Clip) -> Entry {
+    Entry {
+        source: [SOURCE, SOURCE_B][camera],
+        start: clip.start,
+        end: clip.end,
+        at: clip.at,
+        speed: match clip.speed {
+            Speed::Normal => "normal",
+            Speed::Half => "half",
+            Speed::Quarter => "quarter",
+        },
+    }
+}
+
 fn timeline<'a>(
     schedules: &[Schedule],
     bus: Bus,
@@ -339,17 +364,7 @@ fn timeline<'a>(
     let mut n = 0;
     for (camera, schedule) in schedules.iter().enumerate() {
         for clip in schedule.timeline(bus) {
-            entries[n] = Entry {
-                source: [SOURCE, SOURCE_B][camera],
-                start: clip.start,
-                end: clip.end,
-                at: clip.at,
-                speed: match clip.speed {
-                    Speed::Normal => "normal",
-                    Speed::Half => "half",
-                    Speed::Quarter => "quarter",
-                },
-            };
+            entries[n] = entry(camera, clip);
             n += 1;
         }
     }
@@ -429,6 +444,11 @@ pub fn service(
         let mut response = [0; RESPONSE];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Instant(bus, camera, frames, speed) => {
+                let clip = Schedule::instant(schedules, bus, camera, frames, speed)?;
+                edited(bus, camera, clip, accepted(speed));
+                json(&mut response, &entry(camera, clip))
+            }
             Command::Mark(frames, ttl) => mark(schedules, frames, ttl, &mut response),
             Command::Holds(camera) => holds(schedules, camera, &mut response),
             Command::Revise(bus, old, new) => {
@@ -530,6 +550,7 @@ fn apply_edit(
             edited(bus, camera, clip, accepted(clip.speed));
         }
         Command::Metrics
+        | Command::Instant(_, _, _, _)
         | Command::Mark(_, _)
         | Command::Holds(_)
         | Command::Revise(_, _, _)

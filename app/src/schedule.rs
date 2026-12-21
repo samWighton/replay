@@ -191,6 +191,40 @@ impl Schedule {
         Ok(())
     }
 
+    /// Anchor to the most recent capture, not the current delayed selection.
+    /// Leave three ticks for retrieval before the first presentation.
+    pub fn instant(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        frames: u64,
+        speed: Speed,
+    ) -> Result<Clip, &'static str> {
+        let schedule = schedules.get(camera).ok_or("requires --dual")?;
+        let end = schedule
+            .storage
+            .newest()
+            .ok_or("no complete frames")?
+            .checked_add(1)
+            .ok_or("source overflow")?;
+        if end > schedule.next || schedule.next - end > WRITES as u64 {
+            return Err("recording is too far behind");
+        }
+        let clip = Clip {
+            start: end
+                .checked_sub(frames)
+                .ok_or("insufficient recorded history")?,
+            end,
+            at: schedule
+                .next
+                .checked_add(3)
+                .ok_or("presentation overflow")?,
+            speed,
+        };
+        Self::sequence(schedules, bus, &[(camera, clip)])?;
+        Ok(clip)
+    }
+
     /// Protect a single source interval across all angles in this turn.
     /// Never search past a gap for an older, unrelated highlight.
     pub fn mark(schedules: &mut [Self], frames: u64, ttl: u64) -> Result<Hold, &'static str> {

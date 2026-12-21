@@ -46,6 +46,23 @@ inclusive lower bound. If `resume` is non-null, use it as `FROM` for the next
 page (up to 128 ranges per reply). Each page reflects its own instant.
 Inspecting coverage does not pin footage; the engine rechecks at booking.
 
+### Instant replay
+
+`replay instant SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]`
+books the most recent complete pictures from one camera in a single
+command. To show the last half-second at quarter speed over two seconds:
+
+```sh
+target/release/replay instant /dev/shm/dmf-test programme ed180445-195c-4205-a442-f69c93ab277e 25 --quarter
+```
+
+The reply gives `source`, `start`, `end`, `at` and `speed`. The first
+presentation is scheduled at `next + 3` to allow time for reads. The
+source range ends at the camera's latest committed picture, even when the
+output is following a delayed feed. Missing history, a capture edge more
+than four ticks behind, a conflicting shot or insufficient capacity rejects
+the command. It never falls back to an older highlight.
+
 ### Protecting a highlight before booking
 
 For a live event, `replay mark SESSION FRAMES TTL` protects the same recent

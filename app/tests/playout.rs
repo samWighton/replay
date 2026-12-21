@@ -198,6 +198,19 @@ fn check_log(path: &Path, copies: usize, missing: bool) -> Result<()> {
     Ok(())
 }
 
+fn instant_preview(path: &Path) -> Result<(u64, u64)> {
+    let result = command("instant", path)
+        .args(["preview", SECOND, "4", "--quarter"])
+        .output()?;
+    ensure!(result.status.success());
+    let clip: Value = serde_json::from_slice(&result.stdout)?;
+    let start = clip["start"].as_u64().context("instant start")?;
+    let at = clip["at"].as_u64().context("instant at")?;
+    ensure!(clip["source"] == SECOND && clip["speed"] == "quarter" && clip["end"] == start + 4);
+    ensure!((52..=57).contains(&at) && (at - 11..=at - 7).contains(&start));
+    Ok((start, at))
+}
+
 #[test]
 #[ignore = "two cameras, two MXL outputs, 531 MB on the recording filesystem"]
 fn dual() -> Result<()> {
@@ -222,6 +235,7 @@ fn dual() -> Result<()> {
     let mut preview = Reader::new(&domain, "11bfdf58-df14-41b3-b5ae-568e187186b9")?;
     let mut frame = vec![0; BYTES];
     let deadline = Instant::now() + Duration::from_secs(6);
+    let mut instant = None;
     for tick in 0..120 {
         while now() < epoch + tick {
             ensure!(Instant::now() < deadline, "clock stalled");
@@ -229,6 +243,9 @@ fn dual() -> Result<()> {
         }
         if tick == 32 {
             book_cut(path)?;
+        }
+        if tick == 49 {
+            instant = Some(instant_preview(path)?);
         }
         if tick == 84 {
             ensure!(
@@ -248,9 +265,20 @@ fn dual() -> Result<()> {
         replay_app::fixture::verify(&frame, expected)
             .with_context(|| format!("programme {tick}"))?;
         preview.read(epoch + tick, &mut frame, 250)?;
-        let slow = (80..110).contains(&tick).then(|| epoch + (tick - 80) / 2);
+        let slow = instant
+            .and_then(|(start, at)| {
+                (at..at + 16)
+                    .contains(&tick)
+                    .then(|| (epoch + start + (tick - at) / 4) ^ (1 << 63))
+            })
+            .or_else(|| (80..110).contains(&tick).then(|| epoch + (tick - 80) / 2));
         replay_app::fixture::verify(&frame, slow).with_context(|| format!("preview {tick}"))?;
     }
+    drop((programme, preview));
+    finish_dual(path, root.path(), &mut engine)
+}
+
+fn finish_dual(path: &Path, root: &Path, engine: &mut Process) -> Result<()> {
     let s = status(path)?;
     println!("verified 120 programme and 120 preview frames: {s}");
     ensure!(
@@ -258,12 +286,11 @@ fn dual() -> Result<()> {
         "{s}"
     );
     ensure!(s["stored"].as_u64().unwrap() <= 96 && s["evicted"].as_u64().unwrap() >= 140);
-    drop((programme, preview));
     verify_held_footage(path)?;
     ensure!(command("stop", path).status()?.success());
     engine.finish(3)?;
     check_cut_log(path)?;
-    ensure!(!path.join("domain").exists() && fs::read_dir(root.path())?.count() == 0);
+    ensure!(!path.join("domain").exists() && fs::read_dir(root)?.count() == 0);
     Ok(())
 }
 
@@ -279,7 +306,7 @@ fn check_cut_log(path: &Path) -> Result<()> {
             .filter(|r| r["kind"] == "read" && r["camera"] == camera)
             .count()
     };
-    ensure!(reads(0usize) == 31 && reads(1usize) == 9);
+    ensure!(reads(0usize) == 31 && reads(1usize) == 13);
     ensure!(rows.iter().any(|r| r["kind"] == "roll"
         && r["bus"] == "programme"
         && r["previous_due"] == 92

@@ -653,6 +653,8 @@ so the output returns to the current delayed picture when the replay ends.
 | Command | Delayed camera selection |
 |---|---|
 | `take SESSION [AT]` | Exchange underlying selections at `AT` or the next unpublished tick. |
+| `move-take SESSION PROGRAMME_SOURCE PREVIEW_SOURCE OLD_AT NEW_AT` | Move both queued selections together. |
+| `untake SESSION PROGRAMME_SOURCE PREVIEW_SOURCE AT` | Cancel both matching pending selections. |
 | `move-cut SESSION BUS SOURCE_UUID OLD_AT NEW_AT` | Retime a pending cut to a free tick. |
 | `uncut SESSION BUS SOURCE_UUID AT` | Remove a matching pending cut. |
 
@@ -665,6 +667,14 @@ scheduled replay clips stay on their original buses.
 pending cuts. It queues two explicit selections. Changing an earlier cut
 afterwards does not recompute them. Use `routes` to inspect each queue;
 later cuts still run at their original ticks.
+
+Use the **pending** programme and preview Source UUIDs at the take tick,
+in that order. For example, if `routes` shows programme B and preview A
+queued for 250, `move-take SESSION "$b" "$a" 250 275` keeps that B/A
+selection at 275. It does not recalculate a swap. `untake SESSION "$b"
+"$a" 275` removes the pair. Both commands match explicit cuts, including
+independently queued pairs. A stale selection, aired tick or conflicting
+destination leaves both queues unchanged.
 
 Both angles are continuously retrieved, even while off air. Budget roughly
 553 MB/s each for reads and writes, plus replay reads. Delay must be at

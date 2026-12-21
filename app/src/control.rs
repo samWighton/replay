@@ -121,6 +121,7 @@ enum Command {
     Timeline(Bus),
     Cut(Bus, Cut),
     Revise(Bus, Cut, Option<u64>),
+    ReviseTake([usize; 2], u64, Option<u64>),
     Take(u64),
     Promote(u64, u64, u64, Promotion),
     Routes(Bus),
@@ -225,7 +226,9 @@ impl Command {
                 .and_then(|span| span.checked_sub(1))
                 .and_then(|offset| at.checked_add(offset)),
             Self::Cut(_, cut) => Some(cut.at),
-            Self::Revise(_, _, Some(at)) | Self::Take(at) => Some(*at),
+            Self::Revise(_, _, Some(at)) | Self::ReviseTake(_, _, Some(at)) | Self::Take(at) => {
+                Some(*at)
+            }
             Self::Instant(_, _, source, speed) => {
                 let frames = match source {
                     InstantSource::Recent(n) => *n,
@@ -419,6 +422,13 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
         ),
         Some("stop") => Command::Stop,
         Some("take") => Command::Take(parts.next().map_or(Ok(next), |n| tick(Some(n)))?),
+        Some(op @ ("untake" | "move-take")) => Command::ReviseTake(
+            [camera(parts.next())?, camera(parts.next())?],
+            tick(parts.next())?,
+            (op == "move-take")
+                .then(|| tick(parts.next()))
+                .transpose()?,
+        ),
         Some("clear") => Command::Clear(bus_name(parts.next())?),
         Some(op @ ("promote" | "promote-range")) => Command::Promote(
             tick(parts.next())?,
@@ -974,6 +984,7 @@ fn clear<'a>(
 fn route(cmd: Command, switcher: &mut Switcher, next: u64) -> Result<&'static str, &'static str> {
     match cmd {
         Command::Revise(bus, old, new) => switcher.revise(bus, old, new, next)?,
+        Command::ReviseTake(cameras, old, new) => switcher.revise_take(cameras, old, new, next)?,
         Command::Take(at) => switcher.take_at(at, next)?,
         Command::Cut(bus, cut) => switcher.cut(bus, cut, next)?,
         _ => unreachable!("not a route change"),
@@ -1018,9 +1029,10 @@ pub fn service(
                 Command::Mark(request) => mark(schedules, request, &mut response),
                 Command::Holds(camera) => holds(schedules, camera, &mut response),
                 Command::Marks => marks(schedules, status, &mut response),
-                Command::Revise(..) | Command::Take(_) | Command::Cut(..) => {
-                    route(cmd, switcher, status.next)
-                }
+                Command::Revise(..)
+                | Command::ReviseTake(..)
+                | Command::Take(_)
+                | Command::Cut(..) => route(cmd, switcher, status.next),
                 Command::Timing(bus, camera, at, cut, edit) => {
                     let changes = edit.apply(schedules, bus, camera, at, cut, status.epoch)?;
                     let reply = report_timing(bus, camera, cut, changes, &mut edited);
@@ -1162,6 +1174,7 @@ fn apply_edit(
         | Command::Holds(_)
         | Command::Marks
         | Command::Revise(_, _, _)
+        | Command::ReviseTake(..)
         | Command::Take(_)
         | Command::Status
         | Command::Stop
@@ -1239,6 +1252,7 @@ mod tests {
             format!("cut programme {SOURCE} {invalid}"),
             format!("take {invalid}"),
             format!("move-cut preview {SOURCE_B} 2 {}", u64::MAX),
+            format!("move-take {SOURCE} {SOURCE_B} 2 {invalid}"),
         ] {
             assert_eq!(
                 parse(request.as_bytes()),
@@ -1855,6 +1869,8 @@ mod tests {
             "cut programme B 1",
             "uncut preview A 4",
             "move-cut programme A 4 6",
+            "untake B A 4",
+            "move-take B A 4 6",
             "trim programme B 1 4",
             "angle programme B 1 4",
             "speed programme B 1 4 quarter",

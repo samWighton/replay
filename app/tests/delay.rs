@@ -405,6 +405,29 @@ fn scheduled_take_snapshots_pending_routes_and_rejects_partial_edits() {
 }
 
 #[test]
+fn paired_take_revisions_require_both_selections_and_preserve_snapshot() {
+    let mut switch = Switcher::new(5);
+    let p = Bus::Programme;
+    let v = Bus::Preview;
+    switch.take_at(20, 10).unwrap();
+    let later = Cut { at: 25, camera: 0 };
+    switch.cut(v, later, 10).unwrap();
+    let original = [1, 0];
+    for (expected, new) in [([1, 1], None), (original, Some(25)), (original, Some(9))] {
+        assert!(switch.revise_take(expected, 20, new, 10).is_err());
+        assert!(switch.cuts(p).eq([Cut { at: 20, camera: 1 }]));
+        assert!(switch.cuts(v).eq([Cut { at: 20, camera: 0 }, later]));
+    }
+    switch.revise_take(original, 20, Some(30), 10).unwrap();
+    assert!(switch.cuts(p).eq([Cut { at: 30, camera: 1 }]));
+    assert!(switch.cuts(v).eq([later, Cut { at: 30, camera: 0 }]));
+    assert!(switch.revise_take(original, 20, None, 10).is_err());
+    switch.revise_take(original, 30, None, 10).unwrap();
+    assert!(switch.cuts(p).next().is_none());
+    assert!(switch.cuts(v).eq([later]));
+}
+
+#[test]
 fn take_and_retime_preserve_queues_when_rejected() {
     let mut switch = Switcher::new(5);
     for i in 1..=MAX_CLIPS {

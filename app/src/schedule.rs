@@ -1193,6 +1193,23 @@ impl Switcher {
         Ok(())
     }
 
+    /// Both explicit selections are preconditions. Retiming preserves the
+    /// accepted snapshot even if other cuts now precede the new tick.
+    pub fn revise_take(
+        &mut self,
+        cameras: [usize; 2],
+        old: u64,
+        new: Option<u64>,
+        next: u64,
+    ) -> Result<(), &'static str> {
+        let mut proposal = self.clone();
+        for (bus, camera) in Bus::ALL.into_iter().zip(cameras) {
+            proposal.revise(bus, Cut { camera, at: old }, new, next)?;
+        }
+        *self = proposal;
+        Ok(())
+    }
+
     /// Resolve inserts and pending cuts without consuming either queue.
     /// Callers supply an unpublished tick on an enabled bus.
     pub fn decision(&self, schedules: &[Schedule], bus: Bus, tick: u64) -> Option<Decision> {

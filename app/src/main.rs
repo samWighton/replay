@@ -19,6 +19,8 @@ const USAGE: &str = "usage:
   replay uncut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay move-cut /dev/shm/SESSION programme|preview SOURCE_UUID OLD_AT NEW_AT
   replay take /dev/shm/SESSION [AT]
+  replay untake /dev/shm/SESSION PROGRAMME_SOURCE PREVIEW_SOURCE AT
+  replay move-take /dev/shm/SESSION PROGRAMME_SOURCE PREVIEW_SOURCE OLD_AT NEW_AT
   replay routes /dev/shm/SESSION programme|preview
   replay status|metrics|stop /dev/shm/SESSION
   replay inspect /dev/shm/SESSION [AT]
@@ -210,7 +212,11 @@ fn main() -> Result<()> {
         ("take", [] | [_])
         | ("freeze", [_, _, _, _, _])
         | ("sequence", [_, _, _, _, _, _, ..])
-        | ("move-cut" | "hold" | "release" | "trim" | "angle" | "renew", [_, _, _, _])
+        | (
+            "move-cut" | "move-take" | "hold" | "release" | "trim" | "angle" | "renew",
+            [_, _, _, _],
+        )
+        | ("untake", [_, _, _])
         | (
             "roll" | "cancel" | "cut" | "uncut" | "promote" | "promote-range" | "unmark",
             [_, _, _],

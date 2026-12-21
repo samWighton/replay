@@ -342,6 +342,13 @@ picture may still be `missing` because it has yet to be captured. This is
 a snapshot, not a delivery guarantee. Inspection does not consume cuts,
 protect footage or trigger reads.
 
+During an insert, `underlying` shows what clearing the bus would reveal
+at the inspected tick. It gives the same Source, Flow, timing and delivery
+fields, including any queued camera changes hidden by the insert. It is
+null for underlying black and omitted when no insert is active. To check
+the actual scheduled return, inspect the clip's `finish` tick separately:
+another insert or cut may start there.
+
 `replay timeline SESSION programme|preview` prints a JSON array ordered by
 presentation time. Each entry gives the Source UUID, source `start` and `end`,
 output `at` and `finish`, and `speed`. Source and output intervals are

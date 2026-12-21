@@ -1,6 +1,6 @@
 //! Bounded local control of the programme and preview buses.
 use anyhow::{Result, ensure};
-use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Schedule, Speed, Switcher};
+use replay_app::schedule::{Bus, Clip, Cut, Decision, MAX_CLIPS, Schedule, Speed, Switcher};
 use replay_engine::residency::{Delivery, Hold, MAX_FRAMES, MAX_HOLDS};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -635,13 +635,20 @@ fn entry(camera: usize, clip: Clip) -> Entry {
 }
 
 #[derive(Serialize)]
-struct Picture {
+struct GrainView {
     source: &'static str,
     flow: FlowId,
     source_tick: u64,
     grain: u64,
     delivery: &'static str,
+}
+#[derive(Serialize)]
+struct Picture {
+    #[serde(flatten)]
+    grain: GrainView,
     insert: Option<Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    underlying: Option<Option<GrainView>>,
 }
 #[derive(Serialize)]
 struct Inspection {
@@ -666,8 +673,7 @@ fn inspect<'a>(
         return Err("tick already aired");
     }
     let output_grain = output_grain(status.epoch, tick)?;
-    let resolve = |bus| {
-        let d = switcher.decision(schedules, bus, tick)?;
+    let view = |d: Decision| {
         assert!(d.source <= tick);
         let delivery = match schedules[d.camera].storage.delivery(d.source) {
             Delivery::Missing => "missing",
@@ -678,13 +684,20 @@ fn inspect<'a>(
             Delivery::Ready => "ready",
             Delivery::Failed => "failed",
         };
-        Some(Picture {
+        GrainView {
             source: [SOURCE, SOURCE_B][d.camera],
             flow: status.input_flows[d.camera].expect("configured input"),
             source_tick: d.source,
             grain: status.epoch + d.source,
             delivery,
+        }
+    };
+    let resolve = |bus| {
+        let d = switcher.decision(schedules, bus, tick)?;
+        Some(Picture {
+            grain: view(d),
             insert: d.insert.map(|c| entry(d.camera, c)),
+            underlying: d.insert.map(|_| switcher.underlying(bus, tick).map(view)),
         })
     };
     json(
@@ -1463,6 +1476,34 @@ mod tests {
     }
 
     #[test]
+    fn inspection_distinguishes_hidden_black_from_no_insert() {
+        let mut schedules = [Schedule::new(16)];
+        let w = schedules[0].storage.capture(0).unwrap();
+        schedules[0].storage.complete(w.buffer, true);
+        schedules[0].advance();
+        schedules[0].book(Clip::freeze(0, 1, 3).unwrap()).unwrap();
+        let status = Status {
+            epoch: 100,
+            next: 1,
+            input_flows: [Some(FlowId::parse(CAMERA).unwrap()), None],
+            ..Default::default()
+        };
+        let mut response = [0; RESPONSE];
+        let switcher = Switcher::new(0);
+        let text = inspect(&schedules, &switcher, &status, None, &mut response).unwrap();
+        let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(view["programme"]["grain"], 100);
+        assert_eq!(
+            view["programme"].get("underlying"),
+            Some(&serde_json::Value::Null)
+        );
+        assert!(view.get("preview").is_none());
+        let text = inspect(&schedules, &switcher, &status, Some(4), &mut response).unwrap();
+        let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert!(view["programme"].is_null());
+    }
+
+    #[test]
     fn inspection_observes_inserts_over_pending_cuts_without_consuming_them() {
         let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap());
         for tick in 0..10 {
@@ -1501,12 +1542,23 @@ mod tests {
         assert_eq!(after["programme"]["source"], SOURCE_B);
         assert_eq!(after["programme"]["grain"], 110);
         assert!(after["programme"]["insert"].is_null());
+        assert!(after["programme"].get("underlying").is_none());
+        let before = query(Some(12)).unwrap();
+        assert_eq!(before["programme"]["underlying"]["source"], SOURCE);
+        assert_eq!(before["programme"]["underlying"]["grain"], 106);
         let during = query(Some(15)).unwrap();
         assert_eq!(during["epoch"], 100);
         assert_eq!(during["programme"]["insert"]["finish"], 16);
         assert_eq!(during["programme"]["source"], SOURCE);
         assert_eq!(during["programme"]["grain"], 103);
         assert_eq!(during["programme"]["insert"]["speed"], "half");
+        let hidden = &during["programme"]["underlying"];
+        assert_eq!(hidden["source"], SOURCE_B);
+        assert_eq!(hidden["flow"], CAMERA_B);
+        assert_eq!(hidden["source_tick"], 9);
+        assert_eq!(hidden["grain"], 109);
+        assert_eq!(hidden["delivery"], during["preview"]["delivery"]);
+        assert!(during["preview"].get("underlying").is_none());
         assert_eq!(during["preview"]["grain"], 109);
         assert_eq!(query(None).unwrap()["programme"]["grain"], 104);
         assert_eq!(switcher.cuts(Bus::Programme).collect::<Vec<_>>(), [cut]);

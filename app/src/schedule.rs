@@ -1081,6 +1081,12 @@ impl Switcher {
             assert!(inserts.next().is_none(), "overlapping output decisions");
             return Some(clip);
         }
+        self.underlying(bus, tick)
+    }
+
+    /// Route visible if inserts were cleared, including cuts hidden by replay.
+    /// For unpublished ticks only; the switcher retains no routing history.
+    pub fn underlying(&self, bus: Bus, tick: u64) -> Option<Decision> {
         if self.delay == 0 {
             return None;
         }

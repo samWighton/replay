@@ -14,6 +14,7 @@ use replay_engine::{
 use replay_mxl::{BYTES, Reader, Writer, now};
 use std::{
     fs, io,
+    os::fd::AsRawFd,
     os::unix::{fs::DirBuilderExt, net::UnixDatagram},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -26,8 +27,10 @@ const _: () = assert!(BYTES == 5_529_600 && BYTES.is_multiple_of(4096));
 struct Session(PathBuf, fs::File);
 impl Session {
     fn create(path: &Path) -> Result<Self> {
+        let root = Path::new("/dev/shm");
+        let name = path.file_name().context("missing session name")?;
         ensure!(
-            path.parent() == Some(Path::new("/dev/shm")) && path.file_name().is_some(),
+            path.as_os_str() == root.join(name).as_os_str(),
             "use a fresh /dev/shm/NAME directory"
         );
         let stats = rustix::fs::statvfs("/dev/shm")?;
@@ -41,15 +44,28 @@ impl Session {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e.into()),
         };
-        let meta = path.symlink_metadata()?;
+        use rustix::fs::{Mode, OFlags, open};
+        let lock = fs::File::from(open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let meta = lock.metadata()?;
         ensure!(
             meta.is_dir()
                 && meta.mode() & 0o077 == 0
                 && meta.uid() == rustix::process::geteuid().as_raw(),
             "not a private session"
         );
-        let lock = fs::File::open(path)?;
         lock.try_lock().context("session in use")?;
+        // Anchor cleanup to the locked directory, even if its public name
+        // is reused while the engine is running.
+        let anchor = PathBuf::from(format!("/proc/self/fd/{}", lock.as_raw_fd()));
+        Self::prepare(&anchor, new)?;
+        Ok(Self(anchor, lock))
+    }
+
+    fn prepare(path: &Path, new: bool) -> Result<()> {
         let marker = path.join(".replay-session-v1");
         if new {
             fs::File::create_new(marker)?;
@@ -74,9 +90,10 @@ impl Session {
             }
         }
         fs::create_dir(path.join("domain"))?;
-        Ok(Self(path.to_owned(), lock))
+        Ok(())
     }
 }
+
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.0.join("control"));
@@ -531,6 +548,47 @@ impl Driver {
                     .record(event(schedule, camera, "capture_gap", tick, 0, 0));
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    #[test]
+    fn refuses_session_aliases_before_reclaiming_files() -> Result<()> {
+        let target = tempfile::tempdir_in("/dev/shm")?;
+        let alias = tempfile::tempdir_in("/dev/shm")?;
+        fs::remove_dir(alias.path())?;
+        symlink(target.path(), alias.path())?;
+        fs::write(target.path().join(".replay-session-v1"), [])?;
+        let log = target.path().join("events.jsonl");
+        fs::write(&log, b"preserve")?;
+        for suffix in ["", "/", "/."] {
+            let name = format!("{}{suffix}", alias.path().display());
+            assert!(Session::create(Path::new(&name)).is_err());
+        }
+        assert_eq!(fs::read(log)?, b"preserve");
+        fs::remove_file(alias.path())?;
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_follows_the_locked_directory_after_rename() -> Result<()> {
+        let session = tempfile::tempdir_in("/dev/shm")?;
+        let moved = tempfile::tempdir_in("/dev/shm")?;
+        let path = session.path();
+        fs::remove_dir(path)?;
+        let owner = Session::create(path)?;
+        assert!(Session::create(path).is_err());
+        fs::rename(path, moved.path())?;
+        fs::create_dir_all(path.join("domain"))?;
+        fs::write(path.join("control"), b"preserve")?;
+        drop(owner);
+        assert!(!moved.path().join("domain").exists());
+        assert!(path.join("domain").is_dir());
+        assert_eq!(fs::read(path.join("control"))?, b"preserve");
         Ok(())
     }
 }

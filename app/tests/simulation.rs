@@ -1,4 +1,4 @@
-use replay_app::schedule::{Bus, Clip, Cut, Output, Schedule, Speed, Switcher};
+use replay_app::schedule::{Bus, Clip, Cut, Output, Promotion, Schedule, Speed, Switcher};
 use replay_engine::residency::{READS, Request, SLOTS, WRITES};
 use std::collections::VecDeque;
 
@@ -541,6 +541,62 @@ impl CameraMedia {
     }
 }
 
+// Plan the first half of each block in advance. The oracle stores the
+// camera pair at each tick, not an ordered cut queue like the switcher.
+fn route_block(
+    switch: &mut Switcher,
+    rng: &mut Seed,
+    t: u64,
+    initial: [usize; 2],
+) -> [[usize; 2]; 8] {
+    let mut expected = [initial; 8];
+    let bus = rng.pick(2);
+    let camera = 1 - initial[bus];
+    let cut = Cut { at: t + 2, camera };
+    switch.cut(Bus::ALL[bus], cut, t).unwrap();
+    for pair in &mut expected[2..] {
+        pair[bus] = camera;
+    }
+    for offset in [4, 7] {
+        switch.take_at(t + offset, t).unwrap();
+        for pair in &mut expected[usize::try_from(offset).unwrap()..] {
+            pair.swap(0, 1);
+        }
+    }
+    // Retiming the earlier cut must not change either accepted take.
+    switch.revise(Bus::ALL[bus], cut, Some(t + 5), t).unwrap();
+    expected[2..4].fill(initial);
+    for pair in &mut expected[5..7] {
+        pair[bus] = camera;
+    }
+    assert!(switch.take_at(t + 5, t).is_err());
+    expected
+}
+
+fn immediate_route(switch: &mut Switcher, rng: &mut Seed, t: u64, routes: &mut [usize; 2]) {
+    match rng.pick(5) {
+        0 => {
+            switch.take(t).unwrap();
+            routes.swap(0, 1);
+        }
+        1 | 2 => {
+            let i = rng.pick(2);
+            routes[i] = rng.pick(2);
+            switch
+                .cut(
+                    Bus::ALL[i],
+                    Cut {
+                        camera: routes[i],
+                        at: t,
+                    },
+                    t,
+                )
+                .unwrap();
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn delayed_edits_against_expanded_picture_identities() {
     for (delay, lag) in [(2, 0), (7, 0), (16, 0), (3, 1), (7, 5), (16, 9)] {
@@ -549,6 +605,7 @@ fn delayed_edits_against_expanded_picture_identities() {
         let mut switch = Switcher::new(delay);
         let mut rng = Seed(0xdeadbeef + delay as u64);
         let mut routes = [0, 1];
+        let mut planned = [routes; 8];
         let mut media = [CameraMedia::default(), CameraMedia::default()];
         let mut expected = [VecDeque::new(), VecDeque::new()];
         for t in 0..8192u64 {
@@ -559,33 +616,25 @@ fn delayed_edits_against_expanded_picture_identities() {
             if lag != 0 {
                 edit_running_highlight(&mut pair, &mut expected, t)
             }
-            match rng.pick(5) {
-                0 => {
-                    switch.take(t).unwrap();
-                    routes.swap(0, 1);
-                }
-                1 | 2 => {
-                    let i = rng.pick(2);
-                    routes[i] = rng.pick(2);
-                    switch
-                        .cut(
-                            Bus::ALL[i],
-                            Cut {
-                                camera: routes[i],
-                                at: t,
-                            },
-                            t,
-                        )
-                        .unwrap();
-                }
-                _ => {}
+            if t % 16 == 0 {
+                planned = route_block(&mut switch, &mut rng, t, routes);
+            }
+            if let Some(&selection) = planned.get(usize::try_from(t % 16).unwrap()) {
+                routes = selection;
+            } else {
+                immediate_route(&mut switch, &mut rng, t, &mut routes);
             }
             for (s, camera) in pair.iter_mut().zip(&mut media) {
                 camera.deliver(s);
             }
             for (i, bus) in Bus::ALL.into_iter().enumerate() {
                 let insert = expected[i].pop_front().flatten();
-                let want = insert.or_else(|| t.checked_sub(delay as u64).map(|n| (routes[i], n)));
+                let feed = t.checked_sub(delay as u64).map(|n| (routes[i], n));
+                assert_eq!(
+                    switch.underlying(bus, t).map(|d| (d.camera, d.source)),
+                    feed
+                );
+                let want = insert.or(feed);
                 misses += usize::from(check_delayed_output(
                     &pair,
                     &mut switch,
@@ -648,10 +697,18 @@ fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64, lag: u64)
         ),
     ];
     Schedule::sequence(pair, Bus::Preview, &shots).unwrap();
-    assert_eq!(
-        Schedule::promote(pair, start, end, t + 12).unwrap().count(),
-        2
-    );
+    let (mode, head, tail) = if rng.pick(2) == 0 {
+        (Promotion::WholeShots, 0, 0)
+    } else {
+        (
+            Promotion::Range,
+            1 + rng.pick(2) as u64,
+            1 + rng.pick(2) as u64,
+        )
+    };
+    let promoted =
+        Schedule::copy_preview(pair, start + head * a, end - tail * b, t + 12, mode).unwrap();
+    assert_eq!(promoted.count(), 2);
     assert!(Schedule::promote(pair, start, end, t + 13).is_err());
     let mut preview = Pictures::from([None; 4]);
     let mut programme = Pictures::from([None; 12]);
@@ -662,7 +719,9 @@ fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64, lag: u64)
             (1 - camera, b)
         };
         for _ in 0..copies {
-            programme.push_back(Some((angle, source)));
+            if (edge - 12 + head..edge - tail).contains(&source) {
+                programme.push_back(Some((angle, source)));
+            }
             preview.push_back(Some((angle, source)));
         }
     }

@@ -89,8 +89,12 @@ both buses against independent lists. Each camera has a simulated disk:
 reads copy the identity last written to the requested physical slot into
 the registered buffer, rather than trusting the read request's source ID.
 Each round marks footage, books two preview angles at independently chosen
-rates, promotes the sequence, rejects an overlap and sometimes cancels the
-second preview angle. Random camera cuts and takes continue underneath.
+rates, promotes either the whole sequence or an excerpt cropped by one
+or two source frames at each end, rejects an overlap and sometimes cancels
+the second preview angle. Every 16 ticks the test queues two future takes,
+moves a preceding cut between them and attempts a conflicting take. An
+independent table checks both underlying camera selections even during
+inserts. Random immediate cuts and takes fill the second half of each block.
 Lagged runs also omit different pictures on A and B, change the preview
 angle during a shot and interrupt programme in alternating rounds. A miss
 is required precisely when the selected picture was omitted. Each batch

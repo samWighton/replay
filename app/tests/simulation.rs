@@ -881,6 +881,57 @@ fn replay_elapsed_feed(pair: &mut [Schedule; 2], history: &VecDeque<u64>) -> [Pi
     pictures
 }
 
+struct FeedRoute {
+    camera: usize,
+    switched: usize,
+    rejected: usize,
+    avoided: usize,
+}
+
+impl FeedRoute {
+    fn new(camera: usize) -> Self {
+        Self {
+            camera,
+            switched: 0,
+            rejected: 0,
+            avoided: 0,
+        }
+    }
+
+    // Called on the final expanded insert picture. The chosen angle becomes
+    // visible on the next tick, even when both buses then use one buffer.
+    fn change(&mut self, pair: &[Schedule; 2], switch: &mut Switcher, bus: Bus, t: u64) {
+        let at = t + 1;
+        let lag = pair[0].capture_lag();
+        let source = at - switch.delay() as u64;
+        let camera = 1 - self.camera;
+        let cut = Cut { at, camera };
+        assert!(
+            switch
+                .return_cut(pair, bus, Cut { at: at + 1, camera })
+                .is_err()
+        );
+        let result = switch.return_cut(pair, bus, cut);
+        if missing(camera, source, lag) {
+            assert_eq!(result, Err("alternate return grain not available"));
+            self.rejected += 1;
+            assert!(switch.cuts(bus).next().is_none());
+        } else {
+            result.unwrap();
+            self.switched += 1;
+            self.avoided += usize::from(missing(self.camera, source, lag));
+            self.camera = camera;
+            assert!(switch.return_cut(pair, bus, cut).is_err());
+            assert!(switch.cuts(bus).eq([cut]));
+        }
+        let planned = switch.underlying(bus, at).unwrap();
+        assert_eq!((planned.camera, planned.source), (self.camera, source));
+        // The two gap patterns never overlap, so either accepting the cut
+        // or retaining the original route must yield a complete return.
+        assert!(!missing(self.camera, source, lag));
+    }
+}
+
 #[test]
 fn elapsed_feed_replays_survive_mark_expiry_and_recording_wrap() {
     // The 37-tick booking interval visits every phase of the 64-tick gap pattern.
@@ -896,6 +947,7 @@ fn elapsed_feed_replays_survive_mark_expiry_and_recording_wrap() {
         let mut history = VecDeque::with_capacity(8);
         let mut expected = [Pictures::new(), Pictures::new()];
         let mut accepted = [0; 2];
+        let mut routes = [0, 1].map(FeedRoute::new);
         for t in 0..37 * 65u64 {
             if t > 0 && t % 37 == 0 {
                 assert!(expected.iter().all(Pictures::is_empty));
@@ -908,11 +960,16 @@ fn elapsed_feed_replays_survive_mark_expiry_and_recording_wrap() {
                 assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
             }
             let feed = t.checked_sub(delay as u64);
-            for (i, bus) in Bus::ALL.into_iter().enumerate() {
+            for i in 0..2 {
                 media[i].deliver(&mut pair[i]);
+            }
+            for (i, bus) in Bus::ALL.into_iter().enumerate() {
                 check_return(&pair, &switch, bus, t, &expected[i]);
                 let insert = expected[i].pop_front().flatten();
-                let want = insert.or_else(|| feed.map(|source| (i, source)));
+                if insert.is_some() && expected[i].is_empty() {
+                    routes[i].change(&pair, &mut switch, bus, t);
+                }
+                let want = insert.or_else(|| feed.map(|source| (routes[i].camera, source)));
                 check_delayed_output(&pair, &mut switch, bus, t, want, &media);
             }
             if let Some(source) = feed {
@@ -927,6 +984,12 @@ fn elapsed_feed_replays_survive_mark_expiry_and_recording_wrap() {
         }
         // Eight-frame windows intersect a run of N gaps in N + 7 phases.
         assert_eq!(accepted, if lag == 0 { [64, 64] } else { [54, 52] });
+        for (route, total) in routes.iter().zip(accepted) {
+            assert_eq!(route.switched + route.rejected, total);
+            assert!(route.switched > 0);
+            assert_eq!(route.rejected > 0, lag != 0);
+            assert_eq!(route.avoided > 0, lag != 0);
+        }
         assert!(expected.iter().all(Pictures::is_empty));
     }
 }

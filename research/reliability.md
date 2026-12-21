@@ -130,7 +130,14 @@ The mark expires before either insert airs. A gap rejects the joint mark
 but still permits instant replay from a complete angle. The booking
 interval visits all 64 phases of the gap pattern: 54 programme and 52
 preview bookings succeed in each lagged run, versus 64 each without gaps.
-The checker verifies every delivered picture against simulated disk contents.
+On the last picture of each of those 340 inserts the model rejects a
+stale return tick, then requests the opposite camera at the actual return.
+The independent gap pattern predicts whether the switch should succeed.
+Each lagged bus exercises both refusal of a missing alternate and switching
+away from a missing original. The gap runs never overlap, so the first
+return picture must always be present. The checker verifies every delivered
+picture against simulated disk contents, including when both buses select
+the same camera.
 
 The full hold-table test uses the smallest legal recording partition.
 Sixteen overlapping holds protect one Grain. Duplicate requests still

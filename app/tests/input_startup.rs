@@ -1,7 +1,7 @@
 //! Rejected external inputs must release the replay session without taking ownership of the source.
 use anyhow::{Result, ensure};
 use replay_mxl::{BYTES, Reader, Writer};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 const A: &str = "bcb14d25-01ed-4522-bb9a-e3b3f4367501";
 const B: &str = "53b880cf-0380-4772-8fb7-ba3e8b1c09a4";
@@ -47,13 +47,17 @@ fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires MXL, io_uring, 512 MiB free in /dev/shm and 56 MB plus 20 GB reserve on the checkout filesystem"]
 fn refuses_external_inputs_before_capture() -> Result<()> {
     let mut private = tempfile::Builder::new();
     private.permissions(fs::Permissions::from_mode(0o700));
     let producer = private.tempdir_in("/dev/shm")?;
     let session = private.tempdir_in("/dev/shm")?;
-    let root = private.tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    let parent = private.tempdir()?;
+    let root = parent.path().join("must-not-be-created");
+    let previous = session.path().join("domain");
+    fs::create_dir(&previous)?;
+    let sentinel = previous.join("previous-grain");
+    fs::write(&sentinel, b"untouched")?;
     let marker = session.path().join(".replay-session-v1");
     fs::File::create_new(&marker)?;
     let logs = ["events.jsonl", "events.jsonl.1"].map(|name| session.path().join(name));
@@ -69,8 +73,8 @@ fn refuses_external_inputs_before_capture() -> Result<()> {
     let original = fs::read(&definition)?;
     assert_eq!(Reader::new(domain, A)?.history(), 2);
 
-    // The default one-tick lag fits A, so startup reaches the missing B after
-    // creating the programme output. At the history boundary it must stop at A.
+    // The default one-tick lag fits A, so startup reaches the missing B.
+    // At the history boundary it must stop at A.
     for (lag, expected) in [
         (
             &[][..],
@@ -84,7 +88,7 @@ fn refuses_external_inputs_before_capture() -> Result<()> {
         let output = Command::new("timeout")
             .args(["--signal=KILL", "10s", env!("CARGO_BIN_EXE_replay"), "run"])
             .arg(session.path())
-            .arg(root.path())
+            .arg(&root)
             .args(["--dual", "--input"])
             .arg(domain)
             .args([A, B])
@@ -111,10 +115,10 @@ fn refuses_external_inputs_before_capture() -> Result<()> {
         for (i, path) in logs.iter().enumerate() {
             assert_eq!(fs::read_to_string(path)?, format!("prior segment {i}"));
         }
-        assert_eq!(fs::read_dir(session.path())?.count(), 3);
-        assert!(fs::read_dir(root.path())?.next().is_none());
+        assert_eq!(fs::read_dir(session.path())?.count(), 4);
+        assert_eq!(fs::read(&sentinel)?, b"untouched");
+        assert!(!root.try_exists()?);
         fs::File::open(session.path())?.try_lock()?;
-        fs::File::open(root.path())?.try_lock()?;
     }
     Ok(())
 }

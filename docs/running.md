@@ -323,6 +323,10 @@ capped at Replay's 1,800-tick limit;
 `minimum_delay` is the timing minimum for the requested lag on two inputs
 (null for one). Check storage capacity separately with `plan`. An idle
 producer can pass this check; use `status.input_health` during capture.
+`run` opens and validates all external readers before creating the recording
+directory, allocating storage or reclaiming the old Replay domain. It keeps
+those same readers for capture. A missing second Flow therefore leaves the
+previous session intact.
 
 The producer and replay engine must share the MXL TAI clock. Replay samples
 the preceding tick without waiting by default (`capture_lag: 1`). Append
@@ -1054,14 +1058,12 @@ cargo fmt --all --check
 cargo clippy --offline --locked --workspace --all-targets -- -D warnings
 cargo test --offline --locked --release --workspace
 cargo test --offline --locked --release -p replay-app --test simulation -- --ignored --exact million_tick_programmes
-cargo test --offline --locked --release -p replay-app --test input_startup -- --ignored
 cargo test --offline --locked --release -p replay-app --test playout -- --ignored --skip endurance --test-threads=1 --nocapture
 ```
 
-`input_startup` checks rejected external inputs with an idle producer,
-ten recording slots and a `timeout` watchdog. It verifies that a missing
-second Flow or a lag equal to the producer history releases session
-resources and leaves producer files intact.
+The default `input_startup` tests use idle producers. They verify that a
+missing second Flow or a lag equal to the producer history leaves producer
+files, the old session domain and logs intact without creating a recording.
 
 The final command runs the four media tests sequentially. The largest
 recording file is 96 frames (530,841,600 bytes). Total bytes written exceed

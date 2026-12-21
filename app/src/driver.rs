@@ -233,21 +233,23 @@ impl Config {
         })
     }
 
-    fn input(&self, domain: &Path, camera: usize) -> Result<Input> {
-        let flow = self.flows[camera];
-        let source = self.external.as_deref().unwrap_or(domain);
-        let camera = if self.external.is_some() {
-            None
-        } else {
-            Some(Writer::new(source, flow.text())?)
-        };
-        let reader = open_input(source, flow, self.lag)?;
-        Ok(Input {
-            health: InputHealth::default(),
-            flow,
-            reader,
-            camera,
-        })
+    fn open_inputs(&self, domain: &Path) -> Result<Vec<Input>> {
+        let count = 1 + usize::from(self.dual);
+        let mut inputs = Vec::with_capacity(count);
+        for &flow in &self.flows[..count] {
+            let camera = if self.external.is_some() {
+                None
+            } else {
+                Some(Writer::new(domain, flow.text())?)
+            };
+            inputs.push(Input {
+                health: InputHealth::default(),
+                flow,
+                reader: open_input(domain, flow, self.lag)?,
+                camera,
+            });
+        }
+        Ok(inputs)
     }
 }
 
@@ -460,18 +462,24 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     let count = if dual { 2 } else { 1 };
     let plan = StoragePlan::configured(count, delay)?;
     let frames = plan.frames_per_camera;
+    // Keep the validated readers. An invalid producer must not trigger
+    // recording allocation or reclaim a previous session's domain.
+    let external = config
+        .external
+        .as_deref()
+        .map(|path| config.open_inputs(path))
+        .transpose()?;
+    let fault = setting("REPLAY_WITHHOLD", u64::MAX)?;
     let (store, ring) = plan.open(root)?;
     let owner = Session::create(session)?;
     let domain = owner.domain();
-    let mut inputs = Vec::with_capacity(count);
+    let inputs = match external {
+        Some(inputs) => inputs,
+        None => config.open_inputs(&domain)?,
+    };
     let mut schedules = Vec::with_capacity(count);
     let mut outputs = Vec::with_capacity(count);
-    for (i, output) in [PROGRAM, control::PREVIEW]
-        .into_iter()
-        .enumerate()
-        .take(count)
-    {
-        inputs.push(config.input(&domain, i)?);
+    for output in [PROGRAM, control::PREVIEW].into_iter().take(count) {
         outputs.push(Writer::new(&domain, output)?);
         let schedule = if delay > 0 {
             Schedule::delayed(frames, delay).map_err(anyhow::Error::msg)?
@@ -484,7 +492,6 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     }
     let mut black = vec![0; BYTES];
     fixture::black(&mut black);
-    let fault = setting("REPLAY_WITHHOLD", u64::MAX)?;
     let control = control::listen(&owner.anchor)?;
     // Allow an independent reader to attach before the first programme frame.
     let epoch = now().checked_add(50).context("MXL clock unavailable")?;

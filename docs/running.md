@@ -52,7 +52,9 @@ Previous telemetry also survives a failed input or output open, a rejected
 capture lag or a failed control socket bind. On restart Replay opens both
 new segments in the fresh domain and starts the logger before replacing
 the previous files. An open or worker startup failure preserves both old
-segments. Each rename is atomic individually, not as a pair. An unexpected
+segments. If installing the second segment fails, Replay rolls back the
+first rename, including when there was no previous file. A process crash
+between the two renames can still interrupt replacement. An unexpected
 symlink or directory at either segment path stops startup before replacement.
 Use the literal `/dev/shm/NAME` path without a trailing slash or symlink.
 `NAME` must fit in 90 bytes so clients can address the full Linux socket

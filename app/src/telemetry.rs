@@ -9,6 +9,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 const QUEUE_SIZE: usize = 1024;
+pub const SEGMENTS: [&str; 2] = ["events.jsonl", "events.jsonl.1"];
 pub const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
 pub const ROW_BYTES: usize = 608;
 
@@ -100,8 +101,8 @@ impl Log {
             )
             .map(File::from)
         };
-        let mut current = create("events.jsonl")?;
-        let mut spare = create("events.jsonl.1")?;
+        let mut current = create(SEGMENTS[0])?;
+        let mut spare = create(SEGMENTS[1])?;
         let (sender, receiver) = sync_channel::<(u64, Event)>(QUEUE_SIZE);
         let dropped = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&dropped);

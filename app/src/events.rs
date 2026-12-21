@@ -1,6 +1,6 @@
 //! Read the two retained segments after playout has stopped.
 use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason};
-use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES};
+use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES, SEGMENTS};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};
 use std::fs::File;
@@ -63,7 +63,7 @@ fn snapshot(path: &Path, mut epoch: Option<u64>) -> Result<[Segment; 2]> {
     dir.try_lock_shared()
         .context("stop Replay before reading events")?;
     let mut read = |name| read_segment(&dir, name, &mut epoch).context(name);
-    let mut segments = [read("events.jsonl")?, read("events.jsonl.1")?];
+    let mut segments = [read(SEGMENTS[0])?, read(SEGMENTS[1])?];
     segments.sort_unstable_by_key(|s| s.first);
     if let (Some(last), Some(first)) = (segments[0].last, segments[1].first) {
         ensure!(last < first, "overlapping telemetry segments");

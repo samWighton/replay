@@ -2,7 +2,7 @@ use crate::{
     control::{self, CAMERA, FlowId, PROGRAM, Status},
     fixture,
     metrics::{Gap, InputHealth, Metrics},
-    telemetry::{Event, Log},
+    telemetry::{Event, Log, SEGMENTS},
 };
 use anyhow::{Context, Result, ensure};
 use replay_app::schedule::{Bus, Output, Schedule, Switcher};
@@ -117,7 +117,7 @@ impl Session {
             "not a replay session"
         );
         Self::has_socket(path)?;
-        Self::log_paths(path)?;
+        Self::validate_logs(path)?;
         Ok(())
     }
 
@@ -140,9 +140,9 @@ impl Session {
         Ok(())
     }
 
-    fn log_paths(anchor: &Path) -> Result<[PathBuf; 2]> {
-        let paths = ["events.jsonl", "events.jsonl.1"].map(|name| anchor.join(name));
-        for path in &paths {
+    fn validate_logs(anchor: &Path) -> Result<()> {
+        for name in SEGMENTS {
+            let path = anchor.join(name);
             match path.symlink_metadata() {
                 Ok(meta) => ensure!(
                     meta.is_file(),
@@ -153,18 +153,50 @@ impl Session {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(paths)
+        Ok(())
+    }
+
+    fn install_logs(&self, staged: &fs::File) -> Result<()> {
+        use rustix::fs::{AtFlags, RenameFlags, renameat, renameat_with, unlinkat};
+        let [current, spare] = SEGMENTS;
+        // Keep the previous first inode in staging until the second rename
+        // commits. A marker-only session has no previous inode to exchange.
+        let swap = || renameat_with(staged, current, &self.lock, current, RenameFlags::EXCHANGE);
+        let exchanged = match swap() {
+            Ok(()) => true,
+            Err(rustix::io::Errno::NOENT) => {
+                renameat_with(staged, current, &self.lock, current, RenameFlags::NOREPLACE)?;
+                false
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if let Err(error) = renameat(staged, spare, &self.lock, spare) {
+            if exchanged {
+                swap()
+            } else {
+                renameat_with(&self.lock, current, staged, current, RenameFlags::NOREPLACE)
+            }
+            .with_context(|| {
+                format!("restore telemetry after spare installation failed: {error}")
+            })?;
+            return Err(error).context("install spare telemetry segment");
+        }
+        if exchanged && let Err(e) = unlinkat(staged, current, AtFlags::empty()) {
+            // Both new names are live. Domain cleanup can retry disposal.
+            eprintln!("old telemetry segment cleanup: {e}");
+        }
+        Ok(())
     }
 
     // Stage both fresh files under the disposable domain. A failed open or
     // worker spawn leaves both previous segments in place. The worker has
     // no events until we return, and rotation uses the same open handles.
     fn start_log(&self, epoch: u64) -> Result<Log> {
-        use rustix::fs::{Mode, OFlags, openat, renameat};
+        use rustix::fs::{Mode, OFlags, openat};
         if !self.restarting {
             return Log::new(&self.lock, epoch);
         }
-        let paths = Self::log_paths(&self.anchor)?;
+        Self::validate_logs(&self.anchor)?;
         let directory = fs::File::from(openat(
             &self.lock,
             "domain",
@@ -172,10 +204,7 @@ impl Session {
             Mode::empty(),
         )?);
         let log = Log::new(&directory, epoch)?;
-        for path in paths {
-            let name = path.file_name().expect("fixed telemetry segment name");
-            renameat(&directory, name, &self.lock, name)?;
-        }
+        self.install_logs(&directory)?;
         Ok(log)
     }
 }
@@ -1123,6 +1152,37 @@ mod session_tests {
         assert!(Session::has_socket(path)?);
         assert_eq!(fs::read(spare)?, b"log");
         assert_eq!(fs::read(domain.join("grain"))?, b"old");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_spare_rename_restores_previous_files_or_absence() -> Result<()> {
+        for existing in [false, true] {
+            let dir = tempfile::tempdir_in("/dev/shm")?;
+            let owner = Session {
+                anchor: dir.path().to_owned(),
+                lock: fs::File::open(dir.path())?,
+                restarting: true,
+            };
+            fs::create_dir(owner.domain())?;
+            let staged = fs::File::open(owner.domain())?;
+            let [current, spare] = SEGMENTS.map(|name| dir.path().join(name));
+            if existing {
+                fs::write(&current, b"previous")?;
+            }
+            fs::write(&spare, b"retained")?;
+            // Leave the staged spare missing to fail after the first rename.
+            let first = owner.domain().join(SEGMENTS[0]);
+            fs::write(&first, b"new")?;
+            let error = owner.install_logs(&staged).unwrap_err();
+            assert_eq!(error.to_string(), "install spare telemetry segment");
+            assert_eq!(fs::read(&first)?, b"new");
+            assert_eq!(fs::read(&spare)?, b"retained");
+            assert_eq!(current.try_exists()?, existing);
+            if existing {
+                assert_eq!(fs::read(&current)?, b"previous");
+            }
+        }
         Ok(())
     }
 

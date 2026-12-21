@@ -303,6 +303,16 @@ fn open_input(domain: &Path, flow: FlowId, lag: u64) -> Result<Reader> {
     Ok(reader)
 }
 
+fn maximum_lag(history: impl Iterator<Item = u64>, delay: usize) -> u64 {
+    let shortest = history.min().expect("at least one Flow");
+    let limit = (shortest - 1).min(MAX_FRAMES as u64);
+    if delay == 0 {
+        limit
+    } else {
+        limit.min(delay as u64 - 2)
+    }
+}
+
 /// Validate producer contracts without opening a recording or waiting for media.
 pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     let (lag, ids) = Config::lag(options, 0, false)?;
@@ -320,8 +330,7 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     for &flow in &flows {
         history.push(open_input(&domain, flow, lag)?.history());
     }
-    let shortest = history.iter().min().expect("at least one Flow");
-    let maximum = (shortest - 1).min(MAX_FRAMES as u64);
+    let maximum = maximum_lag(history.iter().copied(), 0);
     println!(
         "{}",
         serde_json::json!({
@@ -614,13 +623,23 @@ fn event(
 
 impl Driver {
     fn status(&self) -> Status {
+        let input_history = std::array::from_fn(|i| self.inputs.get(i).map(|v| v.reader.history()));
+        let capture_lag = self.schedules[0].capture_lag();
+        let delay = self.switcher.delay();
+        let maximum_lag = (capture_lag != 0).then(|| {
+            let limit = maximum_lag(input_history.into_iter().flatten(), delay);
+            assert!(capture_lag <= limit);
+            limit
+        });
         Status {
             direct_io: self.ring.alignment().into(),
             recording_space: self.store.space().into(),
             input_health: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.health)),
             input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),
-            capture_lag: self.schedules[0].capture_lag(),
-            delay: self.switcher.delay(),
+            input_history,
+            maximum_lag,
+            capture_lag,
+            delay,
             cameras: self.schedules.len(),
             epoch: self.epoch,
             next: self.schedules[0].next(),
@@ -937,6 +956,16 @@ impl Driver {
 mod session_tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn external_lag_is_limited_by_both_readers_and_the_delayed_feed() {
+        for histories in [[10, 6], [6, 10]] {
+            assert_eq!(maximum_lag(histories.into_iter(), 0), 5);
+            assert_eq!(maximum_lag(histories.into_iter(), 3), 1);
+            assert_eq!(maximum_lag(histories.into_iter(), 8), 5);
+        }
+        assert_eq!(maximum_lag([u64::MAX].into_iter(), 0), MAX_FRAMES as u64);
+    }
+
     #[test]
     fn refuse_ambiguous_inputs_and_session_owned_domains() -> Result<()> {
         let session = tempfile::tempdir_in("/dev/shm")?;

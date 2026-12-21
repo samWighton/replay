@@ -121,6 +121,9 @@ pub struct Status {
     pub input_health: [Option<crate::metrics::InputHealth>; 2],
     #[serde(skip_deserializing)]
     pub input_flows: [Option<FlowId>; 2],
+    #[serde(default)]
+    pub input_history: [Option<u64>; 2],
+    pub maximum_lag: Option<u64>,
     pub capture_lag: u64,
     pub delay: usize,
     pub cameras: usize,
@@ -1984,6 +1987,10 @@ mod tests {
             }
             .into(),
             input_health: [Some(health); 2],
+            input_history: [Some(10), Some(6)],
+            maximum_lag: Some(4),
+            capture_lag: 3,
+            delay: 6,
             input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
             cameras: 2,
             next: 20,
@@ -1992,6 +1999,8 @@ mod tests {
         let mut response = [0; RESPONSE];
         let text = json(&mut response, &status).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(view["input_history"], serde_json::json!([10, 6]));
+        assert_eq!(view["maximum_lag"], 4);
         assert_eq!(
             view["direct_io"],
             serde_json::json!({

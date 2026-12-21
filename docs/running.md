@@ -321,6 +321,12 @@ and preview are published in the replay session's own `domain`. Stopping
 replay leaves the producer's domain intact. The printed Source UUIDs
 are local editorial aliases for inputs A and B, in argument order.
 `status.input_flows` and `available.flow` identify the actual input Flows.
+`status.input_history` shows each reader's startup history in Grains, in
+the same order as `input_flows` (null for an unused slot). For external
+inputs, `status.maximum_lag` is the largest `--lag` you can use on restart
+with those histories and the current delay. For example, histories of 10
+and 6 permit five ticks of lag, but a six-tick delay limits lag to four.
+Internal cameras report null for `maximum_lag`.
 
 Before starting a recording, run `replay inputs DOMAIN FLOW_A [FLOW_B]
 [--lag TICKS]` against the producer. It opens each reader with the same

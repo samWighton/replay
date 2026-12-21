@@ -58,17 +58,14 @@ pub struct Ring {
 }
 
 impl Ring {
-    pub fn new(file: File, slots: usize, bytes: usize) -> anyhow::Result<Self> {
+    /// Validate the fixed pool without opening a ring or allocating buffers.
+    pub fn pool_bytes(slots: usize, bytes: usize) -> anyhow::Result<usize> {
+        Ok(Self::pool_layout(slots, bytes)?.1.size())
+    }
+
+    fn pool_layout(slots: usize, bytes: usize) -> anyhow::Result<(usize, Layout)> {
         ensure!((1..=32768).contains(&slots), "invalid io_uring depth");
         ensure!((1..=1 << 30).contains(&bytes), "invalid fixed buffer size");
-        let metadata = file.metadata()?;
-        ensure!(metadata.is_file(), "recording ring requires a regular file");
-        // Linux can ignore positional write offsets on an append descriptor.
-        ensure!(
-            !rustix::fs::fcntl_getfl(&file)?.contains(rustix::fs::OFlags::APPEND),
-            "append mode cannot enforce recording bounds"
-        );
-        let write_limit = metadata.len();
         let stride = bytes.next_multiple_of(4096);
         let layout = Layout::from_size_align(
             stride.checked_mul(slots).context("buffer pool overflow")?,
@@ -78,6 +75,19 @@ impl Ring {
             layout.size() <= MAX_POOL_BYTES,
             "registered buffer pool exceeds 256 MiB"
         );
+        Ok((stride, layout))
+    }
+
+    pub fn new(file: File, slots: usize, bytes: usize) -> anyhow::Result<Self> {
+        let (stride, layout) = Self::pool_layout(slots, bytes)?;
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), "recording ring requires a regular file");
+        // Linux can ignore positional write offsets on an append descriptor.
+        ensure!(
+            !rustix::fs::fcntl_getfl(&file)?.contains(rustix::fs::OFlags::APPEND),
+            "append mode cannot enforce recording bounds"
+        );
+        let write_limit = metadata.len();
         let ring = IoUring::new(slots.try_into()?).context("create io_uring")?;
         let active = vec![Slot::default(); slots];
         let mut buffers = Vec::with_capacity(slots);
@@ -368,6 +378,15 @@ mod tests {
         drain(&mut ring)?.pop().unwrap().1?;
         assert_eq!(file.metadata()?.len(), 8192);
         Ok(())
+    }
+
+    #[test]
+    fn pool_budget_counts_padding_for_every_registered_slot() {
+        assert_eq!(Ring::pool_bytes(3, 4097).unwrap(), 3 * 8192);
+        assert_eq!(Ring::pool_bytes(32768, 8192).unwrap(), MAX_POOL_BYTES);
+        assert!(Ring::pool_bytes(32768, 8193).is_err());
+        assert!(Ring::pool_bytes(0, 4096).is_err());
+        assert!(Ring::pool_bytes(1, usize::MAX).is_err());
     }
 
     #[test]

@@ -35,6 +35,27 @@ fn preview_budget_without_creating_or_locking_recording_files() -> Result<()> {
 }
 
 #[test]
+fn reports_fixed_pool_independently_of_recording_capacity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Memlock).current;
+    for (args, slots) in [(&[][..], 12u64), (&["--dual"][..], 24)] {
+        let result = plan(dir.path()).args(args).output()?;
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        let buffers = &report["fixed_buffers"];
+        let bytes = slots * 5_529_600;
+        assert_eq!(buffers["slots"], slots);
+        assert_eq!(buffers["pool_bytes"], bytes);
+        assert_eq!(buffers["memlock_soft_bytes"], serde_json::json!(limit));
+        assert_eq!(
+            buffers["memlock_shortfall_bytes"],
+            bytes.saturating_sub(limit.unwrap_or(u64::MAX))
+        );
+        assert_eq!(result.status.success(), report["shortfall_bytes"] == 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn refuses_invalid_layouts_and_insufficient_reserve_without_allocating() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

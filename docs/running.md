@@ -7,7 +7,8 @@
   [CMake](../mxl/native/CMakeLists.txt) fetches a pinned MXL SDK and dependencies
   with archive hashes. The binary links the SDK statically.
 - Linux with `io_uring` fixed-buffer registration permitted. Allow at least
-  64 MiB of locked memory for the 12 media buffers (`ulimit -l` reports KiB).
+  64 MiB of locked memory for 12 media buffers or 128 MiB for 24 in dual
+  mode (`ulimit -l` reports KiB).
   Leave at least 512 MiB free in `/dev/shm` for the live test.
 - A local recording filesystem with `O_TMPFILE`, `fallocate` and `O_DIRECT`
   support. Use a dedicated root on NVMe. The acceptance test uses the filesystem
@@ -760,6 +761,13 @@ users. Both reject read-only mounts, impossible block counts and byte-count
 overflow. Recording repeats this check after allocation and during capture.
 The check is a snapshot: `run` still verifies preallocation, filesystem
 support, actual remaining reserve and input configuration separately.
+
+`plan` also reports `fixed_buffers.slots`, the aligned `pool_bytes` and
+the process's `memlock_soft_bytes` (null for unlimited). A positive
+`memlock_shortfall_bytes` means the pool alone exceeds the soft limit.
+This is advisory and does not affect the disk-space exit status. Privileges
+and existing locked pages can affect registration. The check uses the same
+pool layout as `run` without allocating or registering any buffers.
 
 `play SESSION SOURCE START END AT [--half|--quarter]` books a fully recorded range `[START, END)`.
 It reserves selected frames against eviction and leaves four slots per camera

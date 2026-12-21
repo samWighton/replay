@@ -352,9 +352,21 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
     let available_bytes = Store::available_bytes(root)
         .context("plan requires an existing directory on a writable filesystem")?;
     let shortfall_bytes = layout.required_bytes.saturating_sub(available_bytes);
+    let slots = SLOTS * layout.cameras;
+    let pool_bytes = u64::try_from(Ring::pool_bytes(slots, BYTES)?)?;
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Memlock).current;
+    // Registration is authoritative: privileges and other pinned pages can
+    // make the soft limit alone a poor predictor of success.
+    let deficit = limit.map_or(0, |bytes| pool_bytes.saturating_sub(bytes));
     println!(
         "{}",
-        serde_json::json!({"layout":layout,"available_bytes":available_bytes,"shortfall_bytes":shortfall_bytes})
+        serde_json::json!({
+            "layout":layout,"available_bytes":available_bytes,"shortfall_bytes":shortfall_bytes,
+            "fixed_buffers": {
+                "slots":slots, "pool_bytes":pool_bytes,
+                "memlock_soft_bytes":limit, "memlock_shortfall_bytes":deficit
+            }
+        })
     );
     ensure!(
         shortfall_bytes == 0,

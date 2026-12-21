@@ -72,6 +72,8 @@ two JSONL segments remain for inspection.
 Run the hardware test for a scheduled cut from A to B while preview plays A
 at half speed. The test reads both MXL outputs independently, checks all 240
 pictures, rejects a one-tick overlap and checks the number of physical reads.
+While A is on air it moves the programme cut from tick 92 to 95. Preview
+continues playing A at half speed across both edit points.
 
 ```sh
 cargo test --release --locked -p replay-app --test playout -- --ignored --exact dual --nocapture
@@ -98,6 +100,7 @@ n=$("$bin" status "$session" | python3 -c 'import sys,json; print(json.load(sys.
 "$bin" play "$session" "$a" "$((n-60))" "$((n-35))" "$((n+100))"
 "$bin" play "$session" "$b" "$((n-35))" "$((n-10))" "$((n+125))"
 "$bin" preview "$session" "$a" "$((n-60))" "$((n-35))" "$((n+100))" --half
+"$bin" roll "$session" programme "$((n+125))" "$((n+130))"
 "$bin" verify "$session" "$((n+90))" "$((n+160))" "$((n-60))" "$((n-35))" "$((n+100))" --half --preview
 "$bin" stop "$session"
 ```
@@ -110,6 +113,26 @@ the high bit of the fixture identity, leaving its MXL timestamp unchanged.
 For a single B clip, append `--camera-b` to `verify` before any `--preview`.
 Status counters aggregate both cameras and outputs. Telemetry uses `camera`
 0 or 1 and `bus` `programme` or `preview` where applicable.
+
+### Rolling an upcoming cut
+
+`replay roll SESSION programme|preview OLD_CUT NEW_CUT` moves the boundary
+between two adjacent camera clips. Both values are session ticks. The new
+tick is the **first frame of the incoming camera**. Moving the cut five
+ticks later keeps the outgoing camera on air for five more ticks and skips
+the first five ticks of the incoming clip. The start and finish of the
+sequence and each camera's source-time mapping stay fixed.
+
+The named cut must still exist. Neither tick can have aired, both clips
+must remain nonempty, and the extension must still be recorded. At half
+speed, move the cut by whole pairs of ticks. Both storage plans are checked
+before either is committed. A rejection leaves the original cut and its
+buffer reservations intact. A successful `roll` event records `bus`,
+`previous_due` and `due` in the session log.
+
+An accepted edit still uses exact presentation times. Allow time for reads:
+a missing picture at the new cut produces black and a miss. See the
+[future suggested-cut policy](first-milestone.md#future-option-suggested-cuts).
 
 ## Limits and semantics
 

@@ -194,16 +194,24 @@ fn dual() -> Result<()> {
         if tick == 32 {
             book_cut(path)?;
         }
+        if tick == 84 {
+            ensure!(
+                command("roll", path)
+                    .args(["programme", "92", "95"])
+                    .status()?
+                    .success()
+            );
+        }
         let expected = match tick {
-            80..92 => Some(epoch + tick - 80),
-            92..104 => Some((epoch + tick - 80) ^ (1 << 63)),
+            80..95 => Some(epoch + tick - 80),
+            95..104 => Some((epoch + tick - 80) ^ (1 << 63)),
             _ => None,
         };
         programme.read(epoch + tick, &mut frame, 250)?;
         replay_app::fixture::verify(&frame, expected)
             .with_context(|| format!("programme {tick}"))?;
         preview.read(epoch + tick, &mut frame, 250)?;
-        let slow = (80..104).contains(&tick).then(|| epoch + (tick - 80) / 2);
+        let slow = (80..110).contains(&tick).then(|| epoch + (tick - 80) / 2);
         replay_app::fixture::verify(&frame, slow).with_context(|| format!("preview {tick}"))?;
     }
     let s = status(path)?;
@@ -216,6 +224,12 @@ fn dual() -> Result<()> {
     drop((programme, preview));
     ensure!(command("stop", path).status()?.success());
     engine.finish(3)?;
+    check_cut_log(path)?;
+    ensure!(!path.join("domain").exists() && fs::read_dir(root.path())?.count() == 0);
+    Ok(())
+}
+
+fn check_cut_log(path: &Path) -> Result<()> {
     let log = fs::read_to_string(path.join("events.jsonl"))?;
     let rows = log
         .lines()
@@ -227,8 +241,11 @@ fn dual() -> Result<()> {
             .filter(|r| r["kind"] == "read" && r["camera"] == camera)
             .count()
     };
-    ensure!(reads(0usize) == 19 && reads(1usize) == 12);
-    ensure!(!path.join("domain").exists() && fs::read_dir(root.path())?.count() == 0);
+    ensure!(reads(0usize) == 25 && reads(1usize) == 9);
+    ensure!(rows.iter().any(|r| r["kind"] == "roll"
+        && r["bus"] == "programme"
+        && r["previous_due"] == 92
+        && r["due"] == 95));
     Ok(())
 }
 
@@ -256,7 +273,7 @@ fn book_cut(path: &Path) -> Result<()> {
     );
     ensure!(
         command("preview", path)
-            .args([SOURCE, "0", "12", "80", "--half"])
+            .args([SOURCE, "0", "15", "80", "--half"])
             .status()?
             .success()
     );

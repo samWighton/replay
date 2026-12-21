@@ -39,6 +39,30 @@ pub struct Clip {
 }
 
 impl Clip {
+    fn finish(self) -> Option<u64> {
+        let duration = self
+            .end
+            .checked_sub(self.start)?
+            .checked_mul(self.speed.ticks_per_grain())?;
+        self.at.checked_add(duration)
+    }
+
+    // Roll edits keep the mapping on either side fixed, including the
+    // phase of repeated frames. A boundary cannot bisect a repeated Grain.
+    fn boundary(self, tick: u64) -> Result<u64, &'static str> {
+        let span = self.speed.ticks_per_grain();
+        let delta = tick.abs_diff(self.at);
+        if !delta.is_multiple_of(span) {
+            return Err("cut would split a repeated grain");
+        }
+        if tick < self.at {
+            self.start.checked_sub(delta / span)
+        } else {
+            self.start.checked_add(delta / span)
+        }
+        .ok_or("source boundary out of range")
+    }
+
     fn source(self, tick: u64) -> Option<u64> {
         self.start
             .checked_add(tick.checked_sub(self.at)? / self.speed.ticks_per_grain())
@@ -90,14 +114,7 @@ impl Schedule {
         let Some(current) = self.clips[bus as usize] else {
             return false;
         };
-        let last = |c: Clip| {
-            c.at.saturating_add(
-                c.end
-                    .saturating_sub(c.start)
-                    .saturating_mul(c.speed.ticks_per_grain()),
-            )
-        };
-        current.at < last(clip) && clip.at < last(current)
+        current.at < clip.finish().unwrap_or(u64::MAX) && clip.at < exclusive_end(current)
     }
 
     pub fn book_on(&mut self, bus: Bus, clip: Clip) -> Result<(), &'static str> {
@@ -108,22 +125,83 @@ impl Schedule {
         if length == 0 || length > self.plan.capacity() as u64 {
             return Err("invalid length");
         }
-        let span = clip.speed.ticks_per_grain();
-        if clip.at < self.next() || clip.at.checked_add(length * span).is_none() {
+        if clip.at < self.next() || clip.finish().is_none() {
             return Err("invalid presentation time");
         }
         // This CLI only books recorded footage. Storage also supports gaps.
         if !self.storage.recorded(clip.start..clip.end) {
             return Err("range is not fully recorded");
         }
+        let proposed = self.propose(bus, clip)?;
+        self.storage.replace(&self.plan)?;
+        self.clips = proposed;
+        Ok(())
+    }
+
+    fn propose(&mut self, bus: Bus, clip: Clip) -> Result<[Option<Clip>; 2], &'static str> {
         let mut proposed = self.clips;
         proposed[bus as usize] = Some(clip);
         self.plan.clear();
         for c in proposed.into_iter().flatten() {
             self.append(c)?;
         }
-        self.storage.replace(&self.plan)?;
-        self.clips = proposed;
+        Ok(proposed)
+    }
+
+    /// Move a contiguous cut, preserving the outer edit points. `old` is
+    /// also a precondition: a stale edit must not move a different cut.
+    pub fn roll(schedules: &mut [Self], bus: Bus, old: u64, new: u64) -> Result<(), &'static str> {
+        let [a, b] = schedules else {
+            return Err("requires --dual");
+        };
+        assert_eq!(a.next, b.next);
+        if old.min(new) < a.next {
+            return Err("cut already aired");
+        }
+        let index = bus as usize;
+        let (outgoing, incoming) = if a.clips[index].is_some_and(|c| c.at == old) {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let (Some(mut left), Some(mut right)) = (outgoing.clips[index], incoming.clips[index])
+        else {
+            return Err("no adjacent cut");
+        };
+        if right.at != old || exclusive_end(left) != old {
+            return Err("no adjacent cut at that tick");
+        }
+        let finish = exclusive_end(right);
+        if new <= left.at || new >= finish {
+            return Err("cut must leave both clips nonempty");
+        }
+        let left_end = left.boundary(new)?;
+        let right_start = right.boundary(new)?;
+        // Already aired footage may have been evicted. Only require the new
+        // extension, since both original tails are protected by subscriptions.
+        let available = if new > old {
+            outgoing.storage.recorded(left.end..left_end)
+        } else {
+            incoming.storage.recorded(right_start..right.start)
+        };
+        if !available {
+            return Err("extension is not fully recorded");
+        }
+        left.end = left_end;
+        right.start = right_start;
+        right.at = new;
+        assert_eq!(left.finish(), Some(new));
+        assert_eq!(right.finish(), Some(finish));
+        let first = outgoing.propose(bus, left)?;
+        let second = incoming.propose(bus, right)?;
+        Residency::replace_pair(
+            &mut outgoing.storage,
+            &outgoing.plan,
+            &mut incoming.storage,
+            &incoming.plan,
+        )?;
+        outgoing.clips = first;
+        incoming.clips = second;
         Ok(())
     }
 
@@ -170,4 +248,8 @@ impl Schedule {
             }
         }
     }
+}
+
+fn exclusive_end(admitted: Clip) -> u64 {
+    admitted.finish().expect("validated exclusive end")
 }

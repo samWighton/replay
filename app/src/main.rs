@@ -15,6 +15,7 @@ const USAGE: &str = "usage:
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual]
   replay status|stop /dev/shm/SESSION
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half]
+  replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
 
@@ -104,8 +105,8 @@ fn main() -> Result<()> {
             println!("{}", control::send(session, op)?);
             Ok(())
         }
-        ("play" | "preview", [_, _, _, _, options @ ..])
-            if options.is_empty() || options == ["--half"] =>
+        ("roll", [_, _, _]) | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
+            if rest.len() != 5 || rest[4] == "--half" =>
         {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result == "accepted", "schedule rejected: {result}");

@@ -37,6 +37,7 @@ pub struct Status {
 enum Command {
     Status,
     Play(Bus, usize, Clip),
+    Roll(Bus, u64, u64),
     Stop,
 }
 
@@ -50,6 +51,20 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     let cmd = match parts.next() {
         Some("status") => Command::Status,
         Some("stop") => Command::Stop,
+        Some("roll") => {
+            let bus = match parts.next() {
+                Some("programme") => Bus::Programme,
+                Some("preview") => Bus::Preview,
+                _ => return Err("unknown output"),
+            };
+            let mut tick = || {
+                parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("expected tick")
+            };
+            Command::Roll(bus, tick()?, tick()?)
+        }
         Some(op @ ("play" | "preview")) => {
             let bus = if op == "play" {
                 Bus::Programme
@@ -100,6 +115,7 @@ pub fn service(
     schedules: &mut [Schedule],
     status: &Status,
     mut booked: impl FnMut(Bus, usize, Clip),
+    mut rolled: impl FnMut(Bus, u64, u64),
 ) -> Result<bool> {
     let mut packet = [0; MAX + 1];
     for _ in 0..4 {
@@ -116,6 +132,11 @@ pub fn service(
         let mut response = [0; 512];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Roll(bus, old, new) => {
+                Schedule::roll(schedules, bus, old, new)?;
+                rolled(bus, old, new);
+                Ok("accepted")
+            }
             Command::Play(bus, camera, clip) => {
                 if schedules.len() <= camera || bus as usize >= schedules.len() {
                     return Err("requires --dual");

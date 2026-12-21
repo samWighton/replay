@@ -121,6 +121,28 @@ impl Residency {
     /// Replace all requirements atomically. An empty snapshot cancels delivery.
     /// Missing Grains become eligible on write completion.
     pub fn replace(&mut self, plan: &[Requirement]) -> Result<(), &'static str> {
+        self.prepare(plan)?;
+        self.commit();
+        Ok(())
+    }
+
+    /// A cut changes two Flows together. Validate both in private scratch
+    /// space before releasing any delivery or changing either eviction policy.
+    pub fn replace_pair(
+        a: &mut Self,
+        first: &[Requirement],
+        b: &mut Self,
+        second: &[Requirement],
+    ) -> Result<(), &'static str> {
+        assert_eq!(a.next, b.next, "flows must share a clock");
+        a.prepare(first)?;
+        b.prepare(second)?;
+        a.commit();
+        b.commit();
+        Ok(())
+    }
+
+    fn prepare(&mut self, plan: &[Requirement]) -> Result<(), &'static str> {
         if plan.len() > MAX_FRAMES {
             return Err("too many requirements");
         }
@@ -154,6 +176,10 @@ impl Residency {
             return Err("no room for ingest");
         }
         self.scratch.truncate(count);
+        Ok(())
+    }
+
+    fn commit(&mut self) {
         std::mem::swap(&mut self.active, &mut self.scratch);
         self.idle = false;
         for b in &mut self.buffers[WRITES..] {
@@ -169,7 +195,6 @@ impl Residency {
                 };
             }
         }
-        Ok(())
     }
     fn free(&self, mut range: Range<usize>) -> Option<usize> {
         range.find(|&i| self.buffers[i] == Buffer::Free)

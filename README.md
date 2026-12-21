@@ -8,7 +8,8 @@ clip recorded years ago.
 **Status: working Linux implementation.** Record one or two virtual cameras
 to a bounded local store while playing previously captured frames at normal
 or half speed. [Dual mode](docs/running.md#two-camera-playout) supports
-scheduled camera cuts and an independent preview output. Cloud storage and
+scheduled camera cuts, [live roll edits](docs/running.md#rolling-an-upcoming-cut)
+and an independent preview output. Cloud storage and
 the GPUI controller are future work.
 
 ## Run the acceptance test

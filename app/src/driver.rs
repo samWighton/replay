@@ -238,6 +238,7 @@ fn event(
     detail: i64,
 ) -> Event {
     Event {
+        previous_due: None,
         camera: Some(camera),
         bus: None,
         kind,
@@ -281,6 +282,7 @@ impl Driver {
                 &status,
                 |bus, camera, c| {
                     self.log.record(Event {
+                        previous_due: None,
                         camera: Some(camera),
                         bus: Some(bus_name(bus)),
                         kind: match c.speed {
@@ -293,6 +295,18 @@ impl Driver {
                         detail: c.end.try_into().expect("recorded session tick"),
                         stored: status.stored,
                         inflight,
+                    });
+                },
+                |bus, old, new| {
+                    self.log.record(Event {
+                        kind: "roll",
+                        bus: Some(bus_name(bus)),
+                        tick,
+                        due: new,
+                        previous_due: Some(old),
+                        stored: status.stored,
+                        inflight,
+                        ..Event::default()
                     });
                 },
             )? {

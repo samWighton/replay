@@ -53,3 +53,17 @@ are preserved on `discovery/original-main` and `feature/live-replay`.
   playout, rolling eviction, bounded RAM and disk usage, and no unexpected
   misses. Record hardware and workload. This is separate from routine local
   acceptance. As support grows, vary the number of active cameras during a run.
+
+## Future option: suggested cuts
+
+Consider letting selected processing functions treat a near-deadline edit
+as a **suggestion**. If the incoming picture isn't ready at the requested
+cut, continue the outgoing camera and switch on the first tick for which
+the incoming picture is ready, avoiding a cut to black. Keep the outgoing
+footage protected until the switch. Record the requested and actual cut
+times separately.
+
+Decide how long a suggestion remains valid, whether to preserve source-time
+alignment or play the original in-point late, and what happens if a newer
+edit supersedes it or the outgoing footage runs out. This is a future
+playout policy; scheduled cuts currently remain exact.

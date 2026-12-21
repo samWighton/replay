@@ -425,7 +425,8 @@ impl Schedule {
         Self::mark_ending(schedules, end, frames, ttl)
     }
 
-    fn feed_end(schedules: &[Self]) -> Result<u64, &'static str> {
+    /// Exclusive source boundary of the elapsed underlying delayed feed.
+    pub fn feed_end(schedules: &[Self]) -> Result<u64, &'static str> {
         let [a, b] = schedules else {
             return Err("requires delayed mode");
         };

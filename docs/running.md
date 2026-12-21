@@ -101,6 +101,14 @@ preferring the newest on ties. Both are `[start,end)` pairs or null if
 empty. A later page recomputes these fields from its own `FROM`; do not
 add page totals. Use `mark-range` to recheck and protect a chosen interval.
 
+In delayed mode `feed_range` is the contiguous recorded interval ending
+at `next - delay`, clipped to `FROM`. Use `common` for both angles or
+`available` for one. For example, `[80,100)` means the last 20 elapsed
+feed pictures are recorded even if newer footage is already on disk.
+The field is null outside delayed mode or when the last elapsed picture
+is absent from the query. It never skips a gap. `mark-feed` and
+`instant-feed` recheck coverage at command time and enforce capacity limits.
+
 Each page also reports pressure across the entire camera partition:
 `empty`, `writing`, `evictable` and `protected` sum to the disk slot count.
 `protected` includes slots still being read after cancellation. The read

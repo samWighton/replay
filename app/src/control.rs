@@ -624,10 +624,12 @@ struct CoveragePage<'a> {
     recorded_frames: u64,
     latest_range: Option<[u64; 2]>,
     longest_range: Option<[u64; 2]>,
+    feed_range: Option<[u64; 2]>,
 }
 
 fn page(
     iter: impl Iterator<Item = std::ops::Range<u64>>,
+    feed_end: Option<u64>,
     ranges: &mut [[u64; 2]; PAGE],
 ) -> CoveragePage<'_> {
     let mut range_count = 0;
@@ -635,11 +637,19 @@ fn page(
     let mut resume = None;
     let mut latest_range = None;
     let mut longest_range = None;
+    let mut feed_range = None;
     let mut longest = 0;
     // Scan the bounded snapshot, never the timestamp span. Even a sparse
     // first page can identify the latest complete interval in this turn.
     for range in iter {
         let row = [range.start, range.end];
+        if let Some(end) = feed_end
+            && range.start < end
+            && end <= range.end
+        {
+            assert!(feed_range.is_none());
+            feed_range = Some([range.start, end]);
+        }
         let length = range.end - range.start;
         assert!(length > 0 && length <= MAX_FRAMES as u64);
         recorded_frames += length;
@@ -663,6 +673,7 @@ fn page(
         recorded_frames,
         latest_range,
         longest_range,
+        feed_range,
     }
 }
 
@@ -687,7 +698,7 @@ fn common<'a>(
     let mut scratch = [[0; MAX_FRAMES]; 2];
     let iter = a.storage.common(&b.storage, start..u64::MAX, &mut scratch);
     let mut entries = [[0; 2]; PAGE];
-    let coverage = page(iter, &mut entries);
+    let coverage = page(iter, Schedule::feed_end(schedules).ok(), &mut entries);
     json(
         response,
         &Common {
@@ -729,7 +740,7 @@ fn available<'a>(
     let mut scratch = [0; MAX_FRAMES];
     let iter = schedule.storage.available(start..u64::MAX, &mut scratch);
     let mut entries = [[0; 2]; PAGE];
-    let coverage = page(iter, &mut entries);
+    let coverage = page(iter, Schedule::feed_end(schedules).ok(), &mut entries);
     let used = schedule.storage.occupancy();
     json(
         response,
@@ -1621,10 +1632,62 @@ mod tests {
     }
 
     #[test]
+    fn feed_coverage_stops_at_elapsed_edge_and_never_skips_a_gap() {
+        let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap().with_capture_lag(2));
+        for tick in 0..16u64 {
+            for (camera, s) in pair.iter_mut().enumerate() {
+                s.advance();
+                let Some(source) = tick.checked_sub(2) else {
+                    continue;
+                };
+                let w = s.storage.capture(source).unwrap();
+                s.storage.complete(
+                    w.buffer,
+                    (camera, source) != (1, 6) && (camera, source) != (0, 10),
+                );
+            }
+        }
+        let query = |pair: &[Schedule], camera: Option<usize>, start| {
+            let status = Status {
+                next: pair[0].next(),
+                delay: 6,
+                capture_lag: 2,
+                input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
+                ..Default::default()
+            };
+            let mut buf = [0; RESPONSE];
+            let reply = match camera {
+                Some(i) => available(pair, i, start, &status, &mut buf),
+                None => common(pair, start, &status, &mut buf),
+            }
+            .unwrap();
+            serde_json::from_str::<serde_json::Value>(reply).unwrap()["feed_range"].clone()
+        };
+        assert_eq!(query(&pair, Some(0), 0), serde_json::json!([0, 10]));
+        assert_eq!(query(&pair, Some(1), 0), serde_json::json!([7, 10]));
+        assert_eq!(query(&pair, None, 0), serde_json::json!([7, 10]));
+        assert_eq!(query(&pair, None, 8), serde_json::json!([8, 10]));
+        assert!(query(&pair, None, 10).is_null());
+        let h = Schedule::mark_feed(&mut pair, 3, 30).unwrap();
+        assert_eq!((h.start, h.end), (7, 10));
+        for s in &mut pair {
+            s.advance();
+        }
+        assert!(query(&pair, None, 0).is_null());
+        assert_eq!(query(&pair, Some(1), 0), serde_json::json!([7, 11]));
+        assert!(Schedule::mark_feed(&mut pair, 1, 30).is_err());
+    }
+
+    #[test]
     fn coverage_summary_finds_longest_run_beyond_the_first_page() {
         let mut rows = [[0; 2]; PAGE];
         let sparse = (0..PAGE as u64).map(|n| 2 * n..2 * n + 1);
-        let result = page(sparse.chain([300..310, 400..410, 500..502]), &mut rows);
+        let result = page(
+            sparse.chain([300..310, 400..410, 500..502]),
+            Some(405),
+            &mut rows,
+        );
+        assert_eq!(result.feed_range, Some([400, 405]));
         assert_eq!(result.resume, Some(300));
         assert_eq!(result.longest_range, Some([400, 410]));
         assert_eq!(result.latest_range, Some([500, 502]));

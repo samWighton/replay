@@ -5,7 +5,8 @@ media into a live [Dynamic Media Facility (DMF)](https://tech.ebu.ch/docs/white_
 The footage might be a camera angle recorded five seconds ago or an archive
 clip recorded years ago.
 
-**Status: working Linux implementation.** Record one or two virtual cameras
+**Status: working Linux implementation.** Record one or two
+[external MXL camera Flows](docs/running.md#external-mxl-inputs) or virtual cameras
 to a bounded local store while playing previously captured frames at normal,
 half or quarter speed. Trigger an [instant replay](docs/running.md#instant-replay)
 or [mark a highlight](docs/running.md#protecting-a-highlight-before-booking)

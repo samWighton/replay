@@ -150,6 +150,35 @@ released when the last handle closes, including after SIGKILL. On graceful
 exit the MXL domain and socket are removed. The session marker and the last
 two JSONL segments remain for inspection.
 
+## External MXL inputs
+
+Append `--input DOMAIN FLOW_A [FLOW_B]` to `run` to attach to existing
+producer-owned 1080p50 v210 Flows instead of creating virtual cameras.
+Start the producer first. For example, with the producer's actual lowercase
+Flow UUIDs in `flow_a` and `flow_b`:
+
+```sh
+target/release/replay run /dev/shm/dmf-receiver recordings --dual --delay 12 \
+  --input /dev/shm/camera-domain "$flow_a" "$flow_b"
+```
+
+For a single input omit `--dual --delay 12` and the second UUID. The
+input domain must be a separate directory under `/dev/shm`. Programme
+and preview are published in the replay session's own `domain`. Stopping
+replay leaves the producer's domain intact. The printed Source UUIDs
+are local editorial aliases for inputs A and B, in argument order.
+`status.input_flows` and `available.flow` identify the actual input Flows.
+
+The producer and replay engine must share the MXL TAI clock. Replay samples
+the preceding tick without waiting (`capture_lag: 1`). For session tick `t`
+the stored picture is still the producer's absolute Grain `epoch + t`.
+An absent, incomplete or overwritten picture increments `capture_gaps`
+and logs `input_gap`. No disk slot is evicted for that missing picture.
+If needed on a delayed output it presents as black at its original time.
+External delayed switching requires at least three ticks of delay.
+The `verify` command checks fixture-specific picture markers and is not
+a validator for arbitrary camera content.
+
 ## Two-camera playout
 
 The dual hardware test reads both MXL outputs independently and checks all
@@ -498,7 +527,7 @@ cargo test --offline --locked --release -p replay-app --test simulation -- --ign
 cargo test --offline --locked --release -p replay-app --test playout -- --ignored --skip endurance --test-threads=1 --nocapture
 ```
 
-The final command runs the three media tests sequentially. The largest
+The final command runs the four media tests sequentially. The largest
 recording file is 96 frames (530,841,600 bytes). Total bytes written exceed
 the file size because the tests exercise repeated eviction and reuse.
 
@@ -507,6 +536,11 @@ the file size because the tests exercise repeated eviction and reuse.
 | `playout` | 680 | 3 deliberately withheld presentations |
 | `dual` | 240 | 0 |
 | `delayed` | 200 | 0 |
+| `external` | 160 | 3 deliberately absent camera B pictures |
+
+The external case runs two producers in another local MXL domain, checks
+recovery following a gap, plays a recorded B insert on programme and confirms
+that the producer's last Grain remains readable after replay exits.
 
 The delayed test covers a take, queued angle changes, an early trim and
 return to the underlying feed. It then plays a marked interval after disk

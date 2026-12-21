@@ -25,8 +25,46 @@ const COMMANDS_PER_TURN: usize = 4;
 const SHOTS: usize = 4;
 const RESPONSE: usize = 8192;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FlowId([u8; 36]);
+
+impl std::fmt::Debug for FlowId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+impl FlowId {
+    pub fn parse(value: &str) -> Result<Self> {
+        let bytes: [u8; 36] = value
+            .as_bytes()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("expected Flow UUID"))?;
+        for (i, b) in bytes.iter().enumerate() {
+            let valid = if matches!(i, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+            };
+            ensure!(valid, "expected lowercase Flow UUID");
+        }
+        Ok(Self(bytes))
+    }
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("ASCII Flow UUID")
+    }
+}
+impl Serialize for FlowId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.text())
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Status {
+    #[serde(skip_deserializing)]
+    pub input_flows: [Option<FlowId>; 2],
+    pub capture_lag: u64,
     pub delay: usize,
     pub cameras: usize,
     pub epoch: u64,
@@ -293,7 +331,7 @@ const _: () = assert!(PAGE * 44 + 1024 <= RESPONSE);
 #[derive(Serialize)]
 struct Availability<'a> {
     source: &'static str,
-    flow: &'static str,
+    flow: &'a str,
     epoch: u64,
     next: u64,
     ranges: &'a [[u64; 2]],
@@ -331,7 +369,10 @@ fn available<'a>(
         response,
         &Availability {
             source: [SOURCE, SOURCE_B][camera],
-            flow: [CAMERA, CAMERA_B][camera],
+            flow: status.input_flows[camera]
+                .as_ref()
+                .expect("configured input")
+                .text(),
             epoch: status.epoch,
             next: status.next,
             ranges: &ranges[..count],
@@ -710,6 +751,7 @@ mod tests {
         let schedules = [s];
         let mut response = [0; RESPONSE];
         let status = Status {
+            input_flows: [Some(FlowId::parse(CAMERA).unwrap()), None],
             epoch: u64::MAX,
             next: u64::MAX,
             ..Status::default()

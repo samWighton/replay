@@ -335,10 +335,16 @@ impl Residency {
     fn free(&self, mut range: Range<usize>) -> Option<usize> {
         range.find(|&i| self.buffers[i] == Buffer::Free)
     }
+    /// Stage an input copy without evicting anything. The caller must not
+    /// change storage state between inspecting the slot and calling capture.
+    pub fn write_buffer(&self) -> Option<usize> {
+        self.free(0..WRITES)
+    }
+
     pub fn capture(&mut self, source: u64) -> Option<Request> {
         assert!(self.last_capture.is_none_or(|last| source > last));
         self.last_capture = Some(source);
-        let buffer = self.free(0..WRITES)?;
+        let buffer = self.write_buffer()?;
         let mut candidate = None;
         let mut oldest = u64::MAX;
         for (i, cell) in self.disk.iter().enumerate() {

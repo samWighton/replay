@@ -1,5 +1,5 @@
 use crate::{
-    control::{self, CAMERA, PROGRAM, Status},
+    control::{self, CAMERA, FlowId, PROGRAM, Status},
     fixture,
     metrics::Metrics,
     telemetry::{Event, Log},
@@ -106,7 +106,83 @@ impl Drop for Session {
 
 struct Input {
     reader: Reader,
-    camera: Writer,
+    camera: Option<Writer>,
+    flow: FlowId,
+}
+
+struct Config {
+    dual: bool,
+    delay: usize,
+    external: Option<PathBuf>,
+    flows: [FlowId; 2],
+}
+
+impl Config {
+    fn parse(session: &Path, options: &[String]) -> Result<Self> {
+        let (dual, rest) = match options {
+            [flag, rest @ ..] if flag == "--dual" => (true, rest),
+            _ => (false, options),
+        };
+        let (delay, rest) = match rest {
+            [flag, value, rest @ ..] if dual && flag == "--delay" => {
+                let n = value.parse()?;
+                ensure!(n >= 2, "delay must be at least two ticks");
+                (n, rest)
+            }
+            _ => (0, rest),
+        };
+        let mut flows = [FlowId::parse(CAMERA)?, FlowId::parse(control::CAMERA_B)?];
+        let external = match rest {
+            [] => None,
+            [flag, domain, ids @ ..] if flag == "--input" && ids.len() == 1 + usize::from(dual) => {
+                let domain = Path::new(domain)
+                    .canonicalize()
+                    .context("open external MXL domain")?;
+                ensure!(
+                    domain.is_dir()
+                        && domain.starts_with("/dev/shm")
+                        && domain != Path::new("/dev/shm"),
+                    "use an existing MXL domain under /dev/shm"
+                );
+                ensure!(
+                    !domain.starts_with(session) && !session.starts_with(&domain),
+                    "input and replay session must be separate"
+                );
+                for (slot, id) in flows.iter_mut().zip(ids) {
+                    *slot = FlowId::parse(id)?;
+                }
+                ensure!(!dual || flows[0] != flows[1], "duplicate camera Flow");
+                ensure!(
+                    delay == 0 || delay >= 3,
+                    "external delayed mode requires at least three ticks"
+                );
+                Some(domain)
+            }
+            _ => anyhow::bail!("{}", crate::USAGE),
+        };
+        Ok(Self {
+            dual,
+            delay,
+            external,
+            flows,
+        })
+    }
+
+    fn input(&self, domain: &Path, camera: usize) -> Result<Input> {
+        let flow = self.flows[camera];
+        let source = self.external.as_deref().unwrap_or(domain);
+        let camera = if self.external.is_some() {
+            None
+        } else {
+            Some(Writer::new(source, flow.text())?)
+        };
+        let reader = Reader::new(source, flow.text())?;
+        Ok(Input {
+            flow,
+            reader,
+            camera,
+        })
+    }
 }
 
 // Partition one file and one registered buffer pool. The partitions never grow.
@@ -179,7 +255,9 @@ fn storage(root: &Path, count: usize, delay: usize) -> Result<(Store, Ring, usiz
     Ok((store, ring, frames / count))
 }
 
-pub fn run(session: &Path, root: &Path, dual: bool, delay: usize) -> Result<()> {
+pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
+    let config = Config::parse(session, options)?;
+    let (dual, delay) = (config.dual, config.delay);
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let count = if dual { 2 } else { 1 };
     let (store, ring, frames) = storage(root, count, delay)?;
@@ -188,15 +266,12 @@ pub fn run(session: &Path, root: &Path, dual: bool, delay: usize) -> Result<()> 
     let mut inputs = Vec::with_capacity(count);
     let mut schedules = Vec::with_capacity(count);
     let mut outputs = Vec::with_capacity(count);
-    for (input, output) in [(CAMERA, PROGRAM), (control::CAMERA_B, control::PREVIEW)]
+    for (i, output) in [PROGRAM, control::PREVIEW]
         .into_iter()
+        .enumerate()
         .take(count)
     {
-        let camera = Writer::new(&domain, input)?;
-        inputs.push(Input {
-            camera,
-            reader: Reader::new(&domain, input)?,
-        });
+        inputs.push(config.input(&domain, i)?);
         outputs.push(Writer::new(&domain, output)?);
         schedules.push(if delay > 0 {
             Schedule::delayed(frames, delay).map_err(anyhow::Error::msg)?
@@ -218,7 +293,11 @@ pub fn run(session: &Path, root: &Path, dual: bool, delay: usize) -> Result<()> 
         store,
         inputs,
         outputs,
-        image: vec![0; BYTES],
+        image: if config.external.is_some() {
+            Vec::new()
+        } else {
+            vec![0; BYTES]
+        },
         black,
         epoch: 0,
         misses: 0,
@@ -296,6 +375,8 @@ fn event(
 impl Driver {
     fn status(&self) -> Status {
         Status {
+            input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),
+            capture_lag: u64::from(self.inputs[0].camera.is_none()),
             delay: self.switcher.delay(),
             cameras: self.schedules.len(),
             epoch: self.epoch,
@@ -520,33 +601,51 @@ impl Driver {
                 camera,
                 frames: self.frames,
             };
-            fixture::generate(
-                &mut self.image,
-                if camera == 0 {
-                    target
-                } else {
-                    target ^ control::B_MARK
-                },
-            );
-            input.camera.publish(target, &self.image)?;
-            if let Some(req) = schedule.storage.capture(tick) {
-                input
-                    .reader
-                    .read(target, self.ring.buffer_mut(partition.slot(req.buffer)), 5)?;
-                partition.start(&mut self.ring, &mut self.metrics, req)?;
-                self.log.record(event(
-                    schedule,
-                    camera,
-                    "write",
-                    tick,
-                    0,
-                    req.disk.try_into()?,
-                ));
+            let source = if let Some(writer) = &mut input.camera {
+                fixture::generate(
+                    &mut self.image,
+                    if camera == 0 {
+                        target
+                    } else {
+                        target ^ control::B_MARK
+                    },
+                );
+                writer.publish(target, &self.image)?;
+                tick
             } else {
-                self.gaps += 1;
-                self.log
-                    .record(event(schedule, camera, "capture_gap", tick, 0, 0));
+                let Some(previous) = tick.checked_sub(1) else {
+                    continue;
+                };
+                previous
+            };
+            let mut kind = "capture_gap";
+            if let Some(buffer) = schedule.storage.write_buffer() {
+                let bytes = self.ring.buffer_mut(partition.slot(buffer));
+                if input.camera.is_some() {
+                    input.reader.read(target, bytes, 5)?;
+                } else if !input.reader.try_read(self.epoch + source, bytes)? {
+                    self.gaps += 1;
+                    self.log
+                        .record(event(schedule, camera, "input_gap", source, 0, 0));
+                    continue;
+                }
+                if let Some(req) = schedule.storage.capture(source) {
+                    assert_eq!(req.buffer, buffer);
+                    partition.start(&mut self.ring, &mut self.metrics, req)?;
+                    self.log.record(event(
+                        schedule,
+                        camera,
+                        "write",
+                        source,
+                        0,
+                        req.disk.try_into()?,
+                    ));
+                    continue;
+                }
+                kind = "disk_gap";
             }
+            self.gaps += 1;
+            self.log.record(event(schedule, camera, kind, source, 0, 0));
         }
         Ok(())
     }
@@ -556,6 +655,39 @@ impl Driver {
 mod session_tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn refuse_ambiguous_inputs_and_session_owned_domains() -> Result<()> {
+        let session = tempfile::tempdir_in("/dev/shm")?;
+        let domain = tempfile::tempdir_in("/dev/shm")?;
+        let parse = |args: &[&str]| {
+            Config::parse(
+                session.path(),
+                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        let input = domain.path().to_str().unwrap();
+        let alias = session.path().join("domain");
+        fs::create_dir(&alias)?;
+        assert!(parse(&["--input", alias.to_str().unwrap(), CAMERA]).is_err());
+        assert!(parse(&["--input", input, "not-a-flow"]).is_err());
+        assert!(parse(&["--dual", "--input", input, CAMERA]).is_err());
+        assert!(parse(&["--dual", "--input", input, CAMERA, CAMERA]).is_err());
+        assert!(
+            parse(&[
+                "--dual",
+                "--delay",
+                "2",
+                "--input",
+                input,
+                CAMERA,
+                control::CAMERA_B
+            ])
+            .is_err()
+        );
+        let config = parse(&["--input", input, CAMERA])?;
+        assert_eq!(config.external.as_deref(), Some(domain.path()));
+        Ok(())
+    }
     #[test]
     fn refuses_session_aliases_before_reclaiming_files() -> Result<()> {
         let target = tempfile::tempdir_in("/dev/shm")?;

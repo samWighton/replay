@@ -579,6 +579,109 @@ fn check_delayed_session(path: &Path) -> Result<()> {
     Ok(())
 }
 
+const EXTERNAL: [&str; 2] = [
+    "4e500996-0aef-4420-8644-32ae249685f0",
+    "2c3d250b-d2d6-4942-98de-91c901763bc1",
+];
+
+fn external_pictures(epoch: u64, path: &Path, cameras: &mut [replay_mxl::Writer; 2]) -> Result<()> {
+    use replay_mxl::{BYTES, Reader, now};
+    let domain = path.join("domain");
+    let mut outputs = [
+        Reader::new(&domain, "d9589b79-25b9-4182-8f15-48c090c687b4")?,
+        Reader::new(&domain, "11bfdf58-df14-41b3-b5ae-568e187186b9")?,
+    ];
+    let mut bytes = vec![0; BYTES];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // Deliberately use different markers from the built-in camera fixtures.
+    let markers = [1 << 61, 1 << 62];
+    for tick in 0..80 {
+        while now() < epoch + tick {
+            ensure!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        for (i, camera) in cameras.iter_mut().enumerate() {
+            if i == 1 && (14..17).contains(&tick) {
+                continue;
+            }
+            replay_app::fixture::generate(&mut bytes, (epoch + tick) ^ markers[i]);
+            camera.publish(epoch + tick, &bytes)?;
+        }
+        if tick == 24 {
+            let view = command("available", path).arg(SECOND).output()?;
+            let view: Value = serde_json::from_slice(&view.stdout)?;
+            ensure!(
+                view["flow"] == EXTERNAL[1]
+                    && view["ranges"][0] == serde_json::json!([0, 14])
+                    && view["ranges"][1][0] == 17,
+                "{view}"
+            );
+            ensure!(
+                command("play", path)
+                    .args([SECOND, "4", "10", "50", "--half"])
+                    .status()?
+                    .success()
+            );
+        }
+        for (i, reader) in outputs.iter_mut().enumerate() {
+            reader.read(epoch + tick, &mut bytes, 250)?;
+            let expected = match (i, tick) {
+                (_, 0..8) | (1, 22..25) => None,
+                (0, 50..62) => Some((epoch + 4 + (tick - 50) / 2) ^ markers[1]),
+                _ => Some((epoch + tick - 8) ^ markers[i]),
+            };
+            replay_app::fixture::verify(&bytes, expected)
+                .with_context(|| format!("external output {i} tick {tick}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "external MXL domain with two independent writers and a 354 MB recording file"]
+fn external() -> Result<()> {
+    let source = tempfile::tempdir_in("/dev/shm")?;
+    let mut cameras = [
+        replay_mxl::Writer::new(source.path(), EXTERNAL[0])?,
+        replay_mxl::Writer::new(source.path(), EXTERNAL[1])?,
+    ];
+    let sentinel = source.path().join("unrelated");
+    fs::write(&sentinel, b"producer")?;
+    let session = tempfile::tempdir_in("/dev/shm")?;
+    let path = session.path();
+    fs::remove_dir(path)?;
+    let root = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    let mut engine = Process(
+        command("run", path)
+            .arg(root.path())
+            .args(["--dual", "--delay", "8", "--input"])
+            .arg(source.path())
+            .args(EXTERNAL)
+            .env("REPLAY_FRAMES", "64")
+            .env_remove("REPLAY_WITHHOLD")
+            .spawn()?,
+    );
+    let initial = wait_until(path, 0)?;
+    ensure!(initial["capture_lag"] == 1 && initial["input_flows"] == serde_json::json!(EXTERNAL));
+    let epoch = initial["epoch"].as_u64().unwrap();
+    external_pictures(epoch, path, &mut cameras)?;
+    let state = status(path)?;
+    println!("verified 160 external output frames {state}");
+    ensure!(
+        state["capture_gaps"] == 3
+            && state["misses"] == 3
+            && state["late_outputs"] == 0
+            && state["dropped"] == 0
+    );
+    ensure!(command("stop", path).status()?.success());
+    engine.finish(3)?;
+    ensure!(fs::read(&sentinel)? == b"producer" && !path.join("domain").exists());
+    let mut bytes = vec![0; replay_mxl::BYTES];
+    replay_mxl::Reader::new(source.path(), EXTERNAL[0])?.read(epoch + 79, &mut bytes, 0)?;
+    replay_app::fixture::verify(&bytes, Some((epoch + 79) ^ (1 << 61)))?;
+    Ok(())
+}
+
 #[test]
 #[ignore = "opt-in endurance experiment; writes ~276 MB/s, even with bounded retention"]
 fn endurance() -> Result<()> {

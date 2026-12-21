@@ -13,7 +13,7 @@ use std::{
 };
 
 const USAGE: &str = "usage:
-  replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]]
+  replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay uncut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay move-cut /dev/shm/SESSION programme|preview SOURCE_UUID OLD_AT NEW_AT
@@ -135,13 +135,7 @@ fn main() -> Result<()> {
     };
     let session = Path::new(path);
     match (op.as_str(), rest) {
-        ("run", [root]) => driver::run(session, Path::new(root), false, 0),
-        ("run", [root, flag]) if flag == "--dual" => driver::run(session, Path::new(root), true, 0),
-        ("run", [root, dual, delay, ticks]) if dual == "--dual" && delay == "--delay" => {
-            let ticks = ticks.parse()?;
-            ensure!(ticks >= 2, "delay must be at least two ticks");
-            driver::run(session, Path::new(root), true, ticks)
-        }
+        ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),
         ("verify", args) => verify(session, args),
         ("status" | "metrics" | "stop", []) => {
             println!("{}", control::send(session, op)?);

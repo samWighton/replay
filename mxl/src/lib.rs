@@ -19,6 +19,12 @@ struct Endpoint {
 }
 
 unsafe extern "C" {
+    fn mxlGetFlowDef(
+        instance: *mut c_void,
+        id: *const c_char,
+        buffer: *mut c_char,
+        size: *mut usize,
+    ) -> i32;
     fn mxlGetTime() -> u64;
     fn replay_now() -> u64;
     fn replay_open(
@@ -136,6 +142,37 @@ impl Drop for Endpoint {
 pub struct Writer(Endpoint);
 pub struct Reader(Endpoint);
 
+fn validate_video(flow: &str, definition: &[u8]) -> Result<()> {
+    let data: serde_json::Value = serde_json::from_slice(definition)?;
+    ensure!(
+        data["id"] == flow
+            && data["format"] == "urn:x-nmos:format:video"
+            && data["media_type"] == "video/v210",
+        "expected a v210 video Flow with the requested ID"
+    );
+    ensure!(
+        data["frame_width"] == 1920
+            && data["frame_height"] == 1080
+            && data["interlace_mode"] == "progressive"
+            && data["colorspace"] == "BT709",
+        "expected progressive 1920x1080 BT.709"
+    );
+    let components = data["components"]
+        .as_array()
+        .context("missing video components")?;
+    ensure!(components.len() == 3, "expected three components");
+    for (name, width) in [("Y", 1920), ("Cb", 960), ("Cr", 960)] {
+        ensure!(
+            components.iter().any(|c| c["name"] == name
+                && c["width"] == width
+                && c["height"] == 1080
+                && c["bit_depth"] == 10),
+            "expected 10-bit 4:2:2 component {name}"
+        );
+    }
+    Ok(())
+}
+
 impl Writer {
     /// Create or open a video flow by UUID.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
@@ -155,7 +192,44 @@ impl Writer {
 impl Reader {
     /// Open an existing video flow by UUID.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
-        Endpoint::open(domain, flow, false).map(Self)
+        let ep = Endpoint::open(domain, flow, false)?;
+        let id = CString::new(flow)?;
+        let mut definition = [0u8; 16 * 1024];
+        let mut size = definition.len();
+        // SAFETY: the instance and NUL-terminated ID outlive the call;
+        // the SDK receives the precise writable bound including the NUL.
+        check(unsafe {
+            mxlGetFlowDef(
+                ep.instance,
+                id.as_ptr(),
+                definition.as_mut_ptr().cast(),
+                &mut size,
+            )
+        })
+        .context("read MXL Flow definition (16 KiB maximum)")?;
+        ensure!(
+            (1..=definition.len()).contains(&size) && definition[size - 1] == 0,
+            "invalid MXL definition size"
+        );
+        validate_video(flow, &definition[..size - 1])?;
+        Ok(Self(ep))
+    }
+
+    /// Try one exact nonblocking copy. A false result leaves the bytes
+    /// unspecified; an empty, incomplete or overwritten Grain is a gap.
+    pub fn try_read(&mut self, index: u64, frame: &mut [u8]) -> Result<bool> {
+        ensure!(
+            index != u64::MAX && frame.len() == BYTES,
+            "invalid MXL read"
+        );
+        // SAFETY: the bridge checks payload size and never retains the slice.
+        let rc = unsafe { replay_read(&mut self.0, index, frame.as_mut_ptr(), frame.len(), 0) };
+        match rc {
+            -5..=-3 => Ok(false),
+            _ => check(rc)
+                .map(|()| true)
+                .with_context(|| format!("sample MXL grain {index}")),
+        }
     }
 
     /// Wait up to `timeout_ms` for the exact grain. Discard the buffer on error.
@@ -204,8 +278,12 @@ mod tests {
         let mut output = vec![0; BYTES];
         let mut input = vec![123; BYTES];
         assert!(reader.read(index, &mut output, 0).is_err());
+        assert!(!reader.try_read(index, &mut output)?);
         assert!(writer.publish(index, &input[..BYTES - 1]).is_err());
         writer.publish(index, &input)?;
+        assert!(reader.try_read(index, &mut output)?);
+        assert_eq!(input, output);
+        assert!(!reader.try_read(index + 1, &mut output)?);
         assert!(writer.publish(index, &input).is_err());
         reader.read(index, &mut output, 0)?;
         assert_eq!(output, input);
@@ -215,8 +293,10 @@ mod tests {
         input.fill(42);
         writer.publish(index + 2, &input)?;
         assert!(reader.read(index + 1, &mut output, 0).is_err());
+        assert!(!reader.try_read(index + 1, &mut output)?);
         writer.publish(index + 10, &input)?;
         assert!(reader.read(index, &mut output, 0).is_err());
+        assert!(!reader.try_read(index, &mut output)?);
         reader.read(index + 10, &mut output, 0)?;
         assert_eq!(output, input);
 

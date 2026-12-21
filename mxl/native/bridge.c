@@ -70,7 +70,8 @@ int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64
 
     mxlGrainInfo g = {.size = sizeof(g)};
     uint8_t *payload = NULL;
-    rc = mxlFlowReaderGetGrain(ep->reader, index, timeout_ns, &g, &payload);
+    rc = timeout_ns ? mxlFlowReaderGetGrain(ep->reader, index, timeout_ns, &g, &payload)
+                    : mxlFlowReaderGetGrainNonBlocking(ep->reader, index, &g, &payload);
     if (rc == MXL_ERR_OUT_OF_RANGE_TOO_EARLY || rc == MXL_ERR_TIMEOUT) return -5;
     if (rc == MXL_ERR_OUT_OF_RANGE_TOO_LATE) return -3;
     if (rc) return rc;
@@ -78,6 +79,7 @@ int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64
     memcpy(bytes, payload, len);
     // A producer can recycle the slot while the copy is in progress.
     rc = mxlFlowReaderGetGrainNonBlocking(ep->reader, index, &g, &payload);
+    if (rc == MXL_ERR_OUT_OF_RANGE_TOO_LATE || rc == MXL_ERR_OUT_OF_RANGE_TOO_EARLY) return -3;
     if (rc) return rc;
     return complete(&g, index, len) ? 0 : -3;
 }

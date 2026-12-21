@@ -482,6 +482,12 @@ fn mark_highlight(path: &Path) -> Result<u64> {
     let h: Value = serde_json::from_slice(&result.stdout)?;
     let start = h["start"].as_u64().context("missing highlight start")?;
     ensure!(h["cameras"] == 2 && h["end"] == start + 6);
+    ensure!(
+        command("play", path)
+            .args([SOURCE, "4", "10", "50", "--half"])
+            .status()?
+            .success()
+    );
     Ok(start)
 }
 
@@ -518,9 +524,11 @@ fn delayed() -> Result<()> {
         }
         if tick == 20 {
             highlight = mark_highlight(path)?;
+        }
+        if tick == 52 {
             ensure!(
-                command("play", path)
-                    .args([SOURCE, "4", "10", "50", "--half"])
+                command("trim", path)
+                    .args(["programme", SOURCE, "50", "60"])
                     .status()?
                     .success()
             );
@@ -534,8 +542,8 @@ fn delayed() -> Result<()> {
             .then(|| epoch + highlight + (tick - 80) / 2);
         let expected = match tick {
             80..92 => replay,
-            12..30 | 62.. => live.map(|t| t ^ (1 << 63)),
-            50..62 => Some(epoch + 4 + (tick - 50) / 2),
+            12..30 | 60.. => live.map(|t| t ^ (1 << 63)),
+            50..60 => Some(epoch + 4 + (tick - 50) / 2),
             _ => live,
         };
         programme.read(epoch + tick, &mut frame, 250)?;

@@ -31,6 +31,7 @@ const USAGE: &str = "usage:
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview
   replay cancel /dev/shm/SESSION programme|preview SOURCE_UUID AT
+  replay trim /dev/shm/SESSION programme|preview SOURCE_UUID AT UNTIL
   replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
@@ -144,7 +145,7 @@ fn main() -> Result<()> {
         }
         ("take", [])
         | ("sequence", [_, _, _, _, _, _, ..])
-        | ("move-cut" | "hold" | "release", [_, _, _, _])
+        | ("move-cut" | "hold" | "release" | "trim", [_, _, _, _])
         | ("roll" | "cancel" | "cut" | "uncut" | "promote", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
         | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])

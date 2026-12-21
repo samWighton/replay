@@ -239,6 +239,23 @@ A gap, partial shot, already started preview, occupied programme interval or
 capacity failure rejects the entire copy. `promote` copies replay inserts;
 `take` exchanges the underlying delayed camera selections.
 
+### Ending a replay early
+
+`replay trim SESSION BUS SOURCE_UUID AT UNTIL` shortens an upcoming or
+on-air clip. Identify the shot by its original output start `AT`. The
+exclusive output tick `UNTIL` must be inside the shot, no earlier than
+`next`, and on a whole source-frame boundary. For example, to finish a
+half-speed shot starting at 300 after 20 source frames:
+
+```sh
+"$bin" trim "$session" programme "$a" 300 340
+```
+
+From tick 340 the underlying delayed feed resumes, or black in ordinary
+mode. Later shots retain their original positions. A `trimmed` event
+records the shortened source range. Use `cancel` to remove an entire
+upcoming shot or `roll` to move a shared boundary.
+
 ### Replacing a clip in place
 
 `replay replace SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]`

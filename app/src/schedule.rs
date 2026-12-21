@@ -311,6 +311,27 @@ impl Schedule {
         Ok(clip)
     }
 
+    /// Trim a shot's tail without shifting later decisions. The previously
+    /// published prefix may already have rolled off disk.
+    pub fn trim(&mut self, bus: Bus, at: u64, until: u64) -> Result<Clip, &'static str> {
+        if until < self.next {
+            return Err("out point already aired");
+        }
+        let mut proposed = self.clips;
+        let timeline = &mut proposed[bus as usize];
+        let mut clip = timeline.remove(at)?;
+        if until <= at || until >= exclusive_end(clip) {
+            return Err("out point must be inside the shot");
+        }
+        clip.end = clip.boundary(until)?;
+        assert_eq!(clip.finish(), Some(until));
+        if until > self.next {
+            timeline.insert(clip)?;
+        }
+        self.apply(proposed)?;
+        Ok(clip)
+    }
+
     pub fn conflicts(&self, bus: Bus, clip: Clip) -> bool {
         self.clips[bus as usize].iter().any(|current| {
             current.at < clip.finish().unwrap_or(u64::MAX) && clip.at < exclusive_end(current)

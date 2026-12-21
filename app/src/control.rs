@@ -59,6 +59,7 @@ enum Command {
     Hold(usize, Hold),
     Release(usize, Hold),
     Cancel(Bus, usize, u64),
+    Trim(Bus, usize, u64, u64),
     Stop,
 }
 
@@ -195,7 +196,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
         Some(
             op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes" | "uncut"
-            | "move-cut" | "sequence" | "instant"),
+            | "move-cut" | "sequence" | "instant" | "trim"),
         ) => {
             let bus = bus_name(parts.next())?;
             match op {
@@ -224,19 +225,18 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
                     clip(&mut parts)?,
                 ),
                 "timeline" => Command::Timeline(bus),
+                "trim" => Command::Trim(
+                    bus,
+                    camera(parts.next())?,
+                    tick(parts.next())?,
+                    tick(parts.next())?,
+                ),
                 "cancel" => Command::Cancel(bus, camera(parts.next())?, tick(parts.next())?),
                 _ => Command::Roll(bus, tick(parts.next())?, tick(parts.next())?),
             }
         }
-        Some(op @ ("play" | "preview")) => {
-            let bus = if op == "play" {
-                Bus::Programme
-            } else {
-                Bus::Preview
-            };
-            let camera = camera(parts.next())?;
-            Command::Play(bus, camera, clip(&mut parts)?)
-        }
+        Some("play") => Command::Play(Bus::Programme, camera(parts.next())?, clip(&mut parts)?),
+        Some("preview") => Command::Play(Bus::Preview, camera(parts.next())?, clip(&mut parts)?),
         _ => return Err("unknown command"),
     };
     if parts.next().is_some() {
@@ -575,12 +575,17 @@ fn apply_edit(
                 },
             );
         }
-        Command::Cancel(bus, camera, at) => {
+        Command::Cancel(bus, camera, at) | Command::Trim(bus, camera, at, _) => {
             if schedules.len() <= camera || bus as usize >= schedules.len() {
                 return Err("requires --dual");
             }
-            let clip = schedules[camera].cancel(bus, at)?;
-            edited(bus, camera, clip, "cancelled");
+            if let Command::Trim(_, _, _, until) = cmd {
+                let clip = schedules[camera].trim(bus, at, until)?;
+                edited(bus, camera, clip, "trimmed");
+            } else {
+                let clip = schedules[camera].cancel(bus, at)?;
+                edited(bus, camera, clip, "cancelled");
+            }
         }
         Command::Roll(bus, old, new) => {
             Schedule::roll(schedules, bus, old, new)?;

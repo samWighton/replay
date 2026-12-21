@@ -11,6 +11,44 @@ fn recorded(frames: usize) -> Schedule {
 }
 
 #[test]
+fn trimming_a_running_shot_respects_repeat_phase_and_does_not_shift_following_clips() {
+    let mut s = recorded(16);
+    let clip = Clip {
+        at: 0,
+        start: 0,
+        end: 4,
+        speed: Speed::Quarter,
+    };
+    let later = Clip {
+        at: 16,
+        start: 6,
+        end: 7,
+        speed: Speed::Normal,
+    };
+    s.book(clip).unwrap();
+    s.book(later).unwrap();
+    for _ in 0..8 {
+        s.advance()
+    }
+    for t in 16..30 {
+        let write = s.storage.capture(t).unwrap();
+        s.storage.complete(write.buffer, true);
+    }
+    assert!(!s.storage.contains(0));
+    for invalid in [4, 9, 16, 20] {
+        assert!(s.trim(Bus::Programme, 0, invalid).is_err());
+        assert!(s.timeline(Bus::Programme).eq([clip, later]));
+    }
+    assert_eq!(s.trim(Bus::Programme, 0, 12).unwrap().end, 3);
+    assert_eq!(s.trim(Bus::Programme, 0, 8).unwrap().end, 2);
+    assert!(s.timeline(Bus::Programme).eq([later]));
+    for _ in 8..16 {
+        assert_eq!(play(&mut s, Bus::Programme), None);
+    }
+    assert_eq!(play(&mut s, Bus::Programme), Some(6));
+}
+
+#[test]
 fn promotion_copies_only_complete_unbroken_shots_and_preserves_preview() {
     let mut pair = [recorded(24), recorded(24)];
     let a = Clip {

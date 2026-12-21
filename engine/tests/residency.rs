@@ -17,6 +17,40 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn full_hold_table_keeps_duplicate_admission_and_recycles_on_exact_expiry() {
+    use replay_engine::residency::MAX_HOLDS;
+    let mut s = Residency::new(WRITES + 1);
+    record(&mut s, 0);
+    let h = |until| Hold {
+        start: 0,
+        end: 1,
+        until,
+    };
+    for until in 1..=MAX_HOLDS as u64 {
+        s.hold(h(until)).unwrap();
+    }
+    let extra = h(MAX_HOLDS as u64 + 1);
+    assert_eq!(s.hold(extra), Err("hold list full"));
+    s.hold(h(1)).unwrap();
+    assert_eq!(s.holds().len(), MAX_HOLDS);
+    assert_eq!(s.occupancy().protected, 1);
+    s.advance_to(1);
+    assert!(s.hold(h(1)).is_err());
+    s.hold(extra).unwrap();
+    assert_eq!(s.holds().len(), MAX_HOLDS);
+    for n in 1..=12 {
+        record(&mut s, n)
+    }
+    assert!(s.contains(0));
+    s.advance_to(extra.until);
+    assert!(s.holds().is_empty());
+    assert_eq!(s.occupancy().protected, 0);
+    record(&mut s, 13);
+    assert!(!s.contains(0));
+    s.assert_consistent();
+}
+
+#[test]
 fn overlapping_holds_protect_without_reads_and_release_independently() {
     let mut s = Residency::new(8);
     for i in 0..8 {

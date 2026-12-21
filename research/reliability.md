@@ -37,6 +37,11 @@ second preview angle. Random camera cuts and takes continue underneath.
 Reads complete immediately in this test, isolating scheduling errors from
 I/O failures. At delay 16, the mark fills the remaining protection budget.
 
+The full hold-table test uses the smallest legal recording partition.
+Sixteen overlapping holds protect one Grain. Duplicate requests still
+succeed at capacity, the first expiry frees one hold slot, and the last
+expiry makes that Grain eligible for the next eviction.
+
 `Residency::assert_consistent` audits both sides of disk and buffer ownership
 at each simulated presentation and at clean driver shutdown. It independently
 counts pending transfers and recorded Grains, checks source uniqueness,

@@ -164,8 +164,42 @@ struct Miss {
 }
 
 #[derive(Default, Clone, Copy, Serialize)]
-pub struct OutputHealth {
+pub struct CameraOutput {
+    pub present: u64,
+    pub miss: u64,
+    pub input_gap: u64,
+    pub write_buffer_gap: u64,
+    pub disk_gap: u64,
+    pub unknown_gap: u64,
+}
+
+impl CameraOutput {
+    pub fn observe(&mut self, reason: MissReason, gap: Option<Gap>) {
+        self.miss += 1;
+        if reason != MissReason::NotRecorded {
+            assert!(gap.is_none());
+            return;
+        }
+        match gap {
+            Some(Gap::Input) => self.input_gap += 1,
+            Some(Gap::WriteBuffer) => self.write_buffer_gap += 1,
+            Some(Gap::Disk) => self.disk_gap += 1,
+            None => self.unknown_gap += 1,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct OutputSummary {
+    // Preserve the original public array without maintaining duplicate counters.
     pictures: [u64; 2],
+    #[serde(flatten)]
+    health: OutputHealth,
+}
+
+#[derive(Default, Clone, Copy, Serialize)]
+pub struct OutputHealth {
+    cameras: [CameraOutput; 2],
     black: u64,
     pub misses: u64,
     pub late: u64,
@@ -176,6 +210,13 @@ pub struct OutputHealth {
 }
 
 impl OutputHealth {
+    fn summary(self) -> OutputSummary {
+        OutputSummary {
+            pictures: self.cameras.map(|camera| camera.present),
+            health: self,
+        }
+    }
+
     pub fn publish(
         &mut self,
         tick: u64,
@@ -185,13 +226,14 @@ impl OutputHealth {
         delivery: impl FnOnce(u64) -> (Delivery, bool, Option<Gap>),
     ) -> Option<MissReason> {
         assert_eq!(
-            self.pictures[0] + self.pictures[1] + self.black + self.misses,
+            self.cameras[0].present + self.cameras[1].present + self.black + self.misses,
             tick
         );
+        assert_eq!(self.cameras[0].miss + self.cameras[1].miss, self.misses);
         self.late += u64::from(late);
         match output {
             Output::Black => self.black += 1,
-            Output::Frame { .. } => self.pictures[camera] += 1,
+            Output::Frame { .. } => self.cameras[camera].present += 1,
             Output::Miss { source } => {
                 self.misses += 1;
                 self.consecutive_misses += 1;
@@ -209,6 +251,7 @@ impl OutputHealth {
                     (Delivery::Ready, _) => unreachable!("ready frame reported as missed"),
                 };
                 self.reasons.record(reason);
+                self.cameras[camera].observe(reason, capture_gap);
                 self.last_miss = Some(Miss {
                     tick,
                     camera,
@@ -335,8 +378,8 @@ pub struct ControlStats {
 
 #[derive(Serialize)]
 pub struct Summary {
-    programme: OutputHealth,
-    preview: OutputHealth,
+    programme: OutputSummary,
+    preview: OutputSummary,
     control: ControlStats,
     reads: Distribution,
     writes: Distribution,
@@ -381,8 +424,8 @@ impl Metrics {
     }
     pub fn summary(&self) -> Summary {
         Summary {
-            programme: self.outputs[0],
-            preview: self.outputs[1],
+            programme: self.outputs[0].summary(),
+            preview: self.outputs[1].summary(),
             control: self.control,
             reads: self.reads.summary(),
             writes: self.writes.summary(),
@@ -423,6 +466,8 @@ mod tests {
         assert_eq!((h.misses, h.black, h.late), (3, 1, 1));
         assert_eq!((h.longest_miss, h.consecutive_misses), (2, 1));
         assert_eq!((h.reasons.read_failed, h.reasons.withheld), (2, 1));
+        assert_eq!((h.cameras[0].miss, h.cameras[1].miss), (2, 1));
+        assert_eq!(h.cameras[0].unknown_gap, 0);
     }
     #[test]
     fn miss_retains_exact_gap_cause_after_input_history_rolls_over() {
@@ -449,6 +494,22 @@ mod tests {
         output.publish(1, 1, Output::Miss { source: 2 }, false, |n| {
             (Delivery::Missing, false, input.gap_at(n))
         });
+        output.publish(
+            2,
+            0,
+            Output::Frame {
+                buffer: 4,
+                source: 0,
+            },
+            false,
+            |_| unreachable!(),
+        );
+        let report = serde_json::to_value(output.summary()).unwrap();
+        assert_eq!(report["pictures"], serde_json::json!([1, 0]));
+        assert_eq!(report["cameras"][0]["present"], 1);
+        assert_eq!(report["cameras"][1]["input_gap"], 1);
+        assert_eq!(report["cameras"][1]["unknown_gap"], 1);
+        assert_eq!(report["misses"], 2);
         assert!(
             serde_json::to_value(output.last_miss)
                 .unwrap()

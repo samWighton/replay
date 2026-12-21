@@ -970,6 +970,12 @@ independently of content. `last_miss` reports the output tick, camera
 `longest_miss` are measured in output ticks. These counters survive event
 log rotation. An unused preview has zero counts.
 
+`metrics.programme.cameras` and `metrics.preview.cameras` give session
+totals for each camera in A, B order. They use the same `present`, `miss`
+and capture-cause counters as `events --summary` below. Unlike the retained
+event counts, live totals include presentations whose log rows were dropped
+or rotated out.
+
 When a `not_recorded` miss matches an exact source tick in that camera's
 recent gap history, `last_miss` and the `miss` event include `capture_gap`
 (`input`, `write_buffer` or `disk`). The cause is saved at presentation.

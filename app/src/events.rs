@@ -1,5 +1,5 @@
 //! Read the two retained segments after playout has stopped.
-use crate::metrics::{Gap, MissCounts, MissReason};
+use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason};
 use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};
@@ -213,33 +213,6 @@ impl Capture {
 }
 
 #[derive(Default, serde::Serialize)]
-struct CameraOutput {
-    present: u64,
-    miss: u64,
-    input_gap: u64,
-    write_buffer_gap: u64,
-    disk_gap: u64,
-    unknown_gap: u64,
-}
-
-impl CameraOutput {
-    fn observe(&mut self, reason: MissReason, gap: Option<Gap>) -> Result<()> {
-        self.miss += 1;
-        if reason != MissReason::NotRecorded {
-            ensure!(gap.is_none(), "capture gap on a recorded picture");
-            return Ok(());
-        }
-        match gap {
-            Some(Gap::Input) => self.input_gap += 1,
-            Some(Gap::WriteBuffer) => self.write_buffer_gap += 1,
-            Some(Gap::Disk) => self.disk_gap += 1,
-            None => self.unknown_gap += 1,
-        }
-        Ok(())
-    }
-}
-
-#[derive(Default, serde::Serialize)]
 struct Output {
     cameras: [CameraOutput; 2],
     first_tick: Option<u64>,
@@ -283,7 +256,11 @@ impl Output {
             "black" => self.black += 1,
             "miss" => {
                 let reason = row.reason.context("missing output miss reason")?;
-                self.cameras[camera()?].observe(reason, row.capture_gap)?;
+                ensure!(
+                    reason == MissReason::NotRecorded || row.capture_gap.is_none(),
+                    "capture gap on a recorded picture"
+                );
+                self.cameras[camera()?].observe(reason, row.capture_gap);
                 self.reasons.record(reason);
                 self.miss += 1;
                 self.first_miss.get_or_insert(row.due);

@@ -184,6 +184,14 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
     );
     Ok(())
 }
+// Validate only on the CLI side, after the bounded datagram receive.
+fn print_json(reply: &str, opening: char) -> Result<()> {
+    ensure!(reply.starts_with(opening), "{reply}");
+    serde_json::from_str::<serde_json::Value>(reply).context("invalid control JSON")?;
+    println!("{reply}");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [op, path, rest @ ..] = args.as_slice() else {
@@ -197,15 +205,16 @@ fn main() -> Result<()> {
         ("events", [flag]) if flag == "--summary" => events::summary(session),
         ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),
         ("verify", args) => verify(session, args),
-        ("status" | "metrics" | "stop", []) => {
-            println!("{}", control::send(session, op)?);
+        ("status" | "metrics", []) => print_json(&control::send(session, op)?, '{'),
+        ("stop", []) => {
+            let reply = control::send(session, op)?;
+            ensure!(reply == "stopping", "stop rejected: {reply}");
+            println!("{reply}");
             Ok(())
         }
         ("timeline" | "holds", [key]) => {
             let result = control::send(session, &format!("{op} {key}"))?;
-            ensure!(result.starts_with('['), "{result}");
-            println!("{result}");
-            Ok(())
+            print_json(&result, '[')
         }
         ("available", [_] | [_, _])
         | ("marks", [])
@@ -219,9 +228,7 @@ fn main() -> Result<()> {
         | ("speed" | "pause" | "resume" | "extend-pause" | "trim-mark", [_, _, _, _, _])
         | ("instant" | "instant-feed", [_, _, _] | [_, _, _, _]) => {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
-            ensure!(result.starts_with('{'), "{result}");
-            println!("{result}");
-            Ok(())
+            print_json(&result, '{')
         }
         ("take", [] | [_])
         | ("freeze", [_, _, _, _, _])

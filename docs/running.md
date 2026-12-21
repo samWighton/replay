@@ -93,6 +93,11 @@ rejects the request and the CLI exits unsuccessfully. Unset the variable
 to discover a new session. This checks session time, not intervening edits
 within the same session.
 
+For scripts, check the CLI exit status before consuming stdout. JSON control
+commands reject error text, malformed JSON and the wrong top-level shape.
+`stop` requires the exact `stopping` acknowledgement. A failed reply does
+not establish whether an edit ran; inspect the session before retrying.
+
 To inspect actual recorded coverage, use `replay available SESSION SOURCE_UUID [FROM]`:
 
 ```sh

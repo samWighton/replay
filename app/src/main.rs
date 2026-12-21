@@ -26,6 +26,7 @@ const USAGE: &str = "usage:
   replay common /dev/shm/SESSION [FROM]
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
   replay mark /dev/shm/SESSION FRAMES TTL
+  replay mark-range /dev/shm/SESSION START END UNTIL
   replay renew /dev/shm/SESSION START END UNTIL NEW_UNTIL
   replay unmark /dev/shm/SESSION START END UNTIL
   replay holds /dev/shm/SESSION SOURCE_UUID
@@ -166,6 +167,7 @@ fn main() -> Result<()> {
         | ("inspect" | "common", [] | [_])
         | ("routes" | "clear", [_])
         | ("mark", [_, _])
+        | ("mark-range", [_, _, _])
         | ("speed", [_, _, _, _, _])
         | ("instant", [_, _, _] | [_, _, _, _]) => {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;

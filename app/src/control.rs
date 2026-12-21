@@ -100,7 +100,7 @@ enum Command {
     Available(usize, u64),
     Common(u64),
     Holds(usize),
-    Mark(u64, u64),
+    Mark(MarkRequest),
     ReviseMark(Hold, Option<u64>),
     Hold(usize, Hold),
     Release(usize, Hold),
@@ -109,6 +109,12 @@ enum Command {
     Angle(Bus, usize, u64, u64),
     Speed(Bus, usize, u64, u64, Speed),
     Stop,
+}
+
+#[derive(Debug, PartialEq)]
+enum MarkRequest {
+    Recent(u64, u64),
+    Exact(Hold),
 }
 
 fn output_grain(epoch: u64, tick: u64) -> Result<u64, &'static str> {
@@ -320,7 +326,11 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
             tick(parts.next())?,
             tick(parts.next())?,
         ),
-        Some("mark") => Command::Mark(tick(parts.next())?, tick(parts.next())?),
+        Some("mark") => Command::Mark(MarkRequest::Recent(
+            tick(parts.next())?,
+            tick(parts.next())?,
+        )),
+        Some("mark-range") => Command::Mark(MarkRequest::Exact(hold_args(&mut parts)?)),
         Some("renew") => Command::ReviseMark(hold_args(&mut parts)?, Some(tick(parts.next())?)),
         Some("unmark") => Command::ReviseMark(hold_args(&mut parts)?, None),
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
@@ -696,11 +706,13 @@ struct Mark {
 
 fn mark<'a>(
     schedules: &mut [Schedule],
-    frames: u64,
-    ttl: u64,
+    request: MarkRequest,
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
-    let Hold { start, end, until } = Schedule::mark(schedules, frames, ttl)?;
+    let Hold { start, end, until } = match request {
+        MarkRequest::Recent(frames, ttl) => Schedule::mark(schedules, frames, ttl)?,
+        MarkRequest::Exact(h) => Schedule::mark_range(schedules, h)?,
+    };
     json(
         response,
         &Mark {
@@ -780,7 +792,7 @@ pub fn service(
                     edited(bus, camera, clip, accepted(speed));
                     json(&mut response, &entry(camera, clip))
                 }
-                Command::Mark(frames, ttl) => mark(schedules, frames, ttl, &mut response),
+                Command::Mark(request) => mark(schedules, request, &mut response),
                 Command::Holds(camera) => holds(schedules, camera, &mut response),
                 Command::Revise(..) | Command::Take | Command::Cut(..) => {
                     route(cmd, switcher, status.next)
@@ -904,7 +916,7 @@ fn apply_edit(
         | Command::Clear(_)
         | Command::Inspect(_)
         | Command::Instant(_, _, _, _)
-        | Command::Mark(_, _)
+        | Command::Mark(_)
         | Command::Holds(_)
         | Command::Revise(_, _, _)
         | Command::Take
@@ -1321,6 +1333,7 @@ mod tests {
             "clear preview",
             "take",
             "mark 3 20",
+            "mark-range 1 4 40",
             "renew 1 4 20 40",
             "unmark 1 4 40",
             "promote 1 20 60",

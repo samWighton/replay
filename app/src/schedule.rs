@@ -308,6 +308,13 @@ impl Schedule {
             end,
             until: next.checked_add(ttl).ok_or("expiry overflow")?,
         };
+        Self::mark_range(schedules, h)
+    }
+
+    /// Recheck an operator-selected interval on every camera, even if
+    /// coverage has changed since the last common snapshot.
+    pub fn mark_range(schedules: &mut [Self], h: Hold) -> Result<Hold, &'static str> {
+        assert!((1..=2).contains(&schedules.len()));
         let [first, rest @ ..] = schedules else {
             unreachable!()
         };

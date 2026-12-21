@@ -2,6 +2,47 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn exact_mark_rechecks_stale_common_ranges_without_losing_existing_protection() {
+    use replay_engine::residency::Hold;
+    let mut pair = [Schedule::dual(8), Schedule::dual(8)];
+    for s in &mut pair {
+        for source in 0..8 {
+            let w = s.storage.capture(source).unwrap();
+            s.storage.complete(w.buffer, true);
+            s.advance();
+        }
+    }
+    let stale = Hold {
+        start: 0,
+        end: 2,
+        until: 12,
+    };
+    let w = pair[1].storage.capture(8).unwrap();
+    pair[1].storage.complete(w.buffer, true);
+    assert!(Schedule::mark_range(&mut pair, stale).is_err());
+    assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
+    pair[0].hold(stale).unwrap();
+    assert!(Schedule::mark_range(&mut pair, stale).is_err());
+    assert_eq!(pair[0].storage.holds(), &[stale]);
+    let older = Hold {
+        start: 1,
+        end: 4,
+        until: 10,
+    };
+    for _ in 0..2 {
+        assert_eq!(Schedule::mark_range(&mut pair, older), Ok(older));
+    }
+    for s in &mut pair {
+        assert_eq!(s.storage.holds().last(), Some(&older));
+        s.advance();
+        s.advance();
+        assert!(!s.storage.holds().contains(&older));
+    }
+    assert!(Schedule::mark_range(&mut pair, older).is_err());
+    assert_eq!(pair[0].storage.holds(), &[stale]);
+}
+
+#[test]
 fn cancelled_reads_do_not_give_away_the_write_reserve() {
     use replay_engine::residency::Hold;
     let mut s = Schedule::new(8);

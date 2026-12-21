@@ -130,6 +130,13 @@ the earlier of the cameras' newest committed frames. A gap in that range,
 an edge more than four ticks behind capture, or insufficient space on either
 camera rejects the whole mark. The TTL starts at the next unpublished tick.
 
+For an older interval found with `common`, use
+`replay mark-range SESSION START END UNTIL`. For example, `mark-range
+/dev/shm/dmf-test 100 110 3100` protects `[100,110)` on every camera
+until **absolute** session tick 3100. It returns the same JSON as `mark`.
+If either angle has lost any of those pictures since the query, the entire
+request fails. Repeating an identical live triple is safe.
+
 Use the exact `start`, `end` and `until` from that reply to extend or
 release the highlight on **all** cameras together:
 

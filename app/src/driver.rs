@@ -4,9 +4,9 @@ use crate::{
     telemetry::{Event, Log},
 };
 use anyhow::{Context, Result, ensure};
-use replay_app::schedule::{Output, Schedule, Speed};
+use replay_app::schedule::{Bus, Output, Schedule, Speed};
 use replay_engine::{
-    residency::{MAX_FRAMES, READS, SLOTS, WRITES},
+    residency::{MAX_FRAMES, READS, Request, SLOTS, WRITES},
     ring::Ring,
     store::Store,
 };
@@ -87,13 +87,40 @@ impl Drop for Session {
     }
 }
 
-struct Driver {
-    schedule: Schedule,
-    ring: Ring,
-    store: Store,
+struct Input {
     reader: Reader,
     camera: Writer,
-    output: Writer,
+}
+
+// Partition one file and one registered buffer pool. The partitions never grow.
+struct Partition {
+    camera: usize,
+    frames: usize,
+}
+impl Partition {
+    fn slot(&self, local: usize) -> usize {
+        assert!(local < SLOTS);
+        self.camera * SLOTS + local
+    }
+    fn start(&self, ring: &mut Ring, r: Request) -> io::Result<()> {
+        assert!(r.disk < self.frames);
+        assert_eq!(r.window.is_none(), r.buffer < WRITES);
+        let disk = self.camera * self.frames + r.disk;
+        ring.start(
+            self.slot(r.buffer),
+            disk as u64 * BYTES as u64,
+            r.window.is_none(),
+        )
+    }
+}
+
+struct Driver {
+    schedules: Vec<Schedule>,
+    frames: usize,
+    ring: Ring,
+    store: Store,
+    inputs: Vec<Input>,
+    outputs: Vec<Writer>,
     image: Vec<u8>,
     black: Vec<u8>,
     epoch: u64,
@@ -113,12 +140,11 @@ fn setting(name: &str, default: u64) -> Result<u64> {
     }
 }
 
-pub fn run(session: &Path, root: &Path) -> Result<()> {
-    ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
+fn storage(root: &Path, count: usize) -> Result<(Store, Ring, usize)> {
     let frames = usize::try_from(setting("REPLAY_FRAMES", 100)?)?;
     ensure!(
-        (WRITES + 1..=MAX_FRAMES).contains(&frames),
-        "invalid REPLAY_FRAMES"
+        (count * (WRITES + 1)..=MAX_FRAMES).contains(&frames) && frames.is_multiple_of(count),
+        "REPLAY_FRAMES must divide evenly with at least five frames per input"
     );
     let store = Store::open(
         root,
@@ -127,22 +153,45 @@ pub fn run(session: &Path, root: &Path) -> Result<()> {
         setting("REPLAY_CAP_BYTES", 1_000_000_000)?,
         setting("REPLAY_RESERVE_BYTES", 20_000_000_000)?,
     )?;
-    let ring = Ring::new(store.file()?, SLOTS, BYTES)?;
+    let ring = Ring::new(store.file()?, SLOTS * count, BYTES)?;
+    Ok((store, ring, frames / count))
+}
+
+pub fn run(session: &Path, root: &Path, dual: bool) -> Result<()> {
+    ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
+    let count = if dual { 2 } else { 1 };
+    let (store, ring, frames) = storage(root, count)?;
     let _session = Session::create(session)?;
     let domain = session.join("domain");
-    let camera = Writer::new(&domain, CAMERA)?;
-    let reader = Reader::new(&domain, CAMERA)?;
-    let output = Writer::new(&domain, PROGRAM)?;
+    let mut inputs = Vec::with_capacity(count);
+    let mut schedules = Vec::with_capacity(count);
+    let mut outputs = Vec::with_capacity(count);
+    for (input, output) in [(CAMERA, PROGRAM), (control::CAMERA_B, control::PREVIEW)]
+        .into_iter()
+        .take(count)
+    {
+        let camera = Writer::new(&domain, input)?;
+        inputs.push(Input {
+            camera,
+            reader: Reader::new(&domain, input)?,
+        });
+        outputs.push(Writer::new(&domain, output)?);
+        schedules.push(if dual {
+            Schedule::dual(frames)
+        } else {
+            Schedule::new(frames)
+        });
+    }
     let mut black = vec![0; BYTES];
     fixture::black(&mut black);
     let fault = setting("REPLAY_WITHHOLD", u64::MAX)?;
     let mut d = Driver {
-        schedule: Schedule::new(frames),
+        schedules,
+        frames,
         ring,
         store,
-        reader,
-        camera,
-        output,
+        inputs,
+        outputs,
         image: vec![0; BYTES],
         black,
         epoch: 0,
@@ -155,6 +204,13 @@ pub fn run(session: &Path, root: &Path) -> Result<()> {
     };
     // Allow an independent reader to attach before the first programme frame.
     d.epoch = now() + 50;
+    if dual {
+        println!(
+            "source_b={} preview={}",
+            control::SOURCE_B,
+            control::PREVIEW
+        )
+    }
     println!(
         "session={} epoch={} source={} programme={}",
         session.display(),
@@ -167,8 +223,23 @@ pub fn run(session: &Path, root: &Path) -> Result<()> {
     result
 }
 
-fn event(s: &Schedule, kind: &'static str, source: u64, due: u64, detail: i64) -> Event {
+fn bus_name(bus: Bus) -> &'static str {
+    match bus {
+        Bus::Programme => "programme",
+        Bus::Preview => "preview",
+    }
+}
+fn event(
+    s: &Schedule,
+    camera: usize,
+    kind: &'static str,
+    source: u64,
+    due: u64,
+    detail: i64,
+) -> Event {
     Event {
+        camera: Some(camera),
+        bus: None,
         kind,
         tick: s.next(),
         source,
@@ -182,10 +253,11 @@ fn event(s: &Schedule, kind: &'static str, source: u64, due: u64, detail: i64) -
 impl Driver {
     fn status(&self) -> Status {
         Status {
+            cameras: self.schedules.len(),
             epoch: self.epoch,
-            next: self.schedule.next(),
-            stored: self.schedule.storage.stored(),
-            evicted: self.schedule.storage.evicted(),
+            next: self.schedules[0].next(),
+            stored: self.schedules.iter().map(|s| s.storage.stored()).sum(),
+            evicted: self.schedules.iter().map(|s| s.storage.evicted()).sum(),
             misses: self.misses,
             capture_gaps: self.gaps,
             late_outputs: self.late_outputs,
@@ -193,27 +265,37 @@ impl Driver {
         }
     }
     fn drive(&mut self) -> Result<()> {
-        self.log
-            .record(event(&self.schedule, "start", 0, 0, self.epoch as i64));
+        self.log.record(Event {
+            kind: "start",
+            detail: self.epoch.try_into()?,
+            ..Event::default()
+        });
         while !STOP.load(Ordering::Relaxed) {
             self.poll()?;
-            let tick = self.schedule.next();
             let status = self.status();
-            let inflight = self.schedule.storage.inflight();
-            if control::service(&self.control, &mut self.schedule, &status, |c| {
-                self.log.record(Event {
-                    kind: match c.speed {
-                        Speed::Normal => "accepted",
-                        Speed::Half => "accepted_half",
-                    },
-                    tick,
-                    source: c.start,
-                    due: c.at,
-                    detail: c.end as i64,
-                    stored: status.stored,
-                    inflight,
-                });
-            })? {
+            let tick = status.next;
+            let inflight = self.schedules.iter().map(|s| s.storage.inflight()).sum();
+            if control::service(
+                &self.control,
+                &mut self.schedules,
+                &status,
+                |bus, camera, c| {
+                    self.log.record(Event {
+                        camera: Some(camera),
+                        bus: Some(bus_name(bus)),
+                        kind: match c.speed {
+                            Speed::Normal => "accepted",
+                            Speed::Half => "accepted_half",
+                        },
+                        tick,
+                        source: c.start,
+                        due: c.at,
+                        detail: c.end.try_into().expect("recorded session tick"),
+                        stored: status.stored,
+                        inflight,
+                    });
+                },
+            )? {
                 break;
             }
             self.prefetch()?;
@@ -224,7 +306,10 @@ impl Driver {
                 continue;
             }
             self.publish(target)?;
-            self.schedule.advance();
+            for schedule in &mut self.schedules {
+                assert_eq!(schedule.next(), tick);
+                schedule.advance();
+            }
             self.capture(tick, target)?;
         }
         Ok(())
@@ -232,7 +317,10 @@ impl Driver {
     fn poll(&mut self) -> Result<()> {
         let mut fatal = None;
         self.ring.poll(&mut |slot, result| {
-            let r = self.schedule.storage.complete(slot, result.is_ok());
+            let camera = slot / SLOTS;
+            let slot = slot % SLOTS;
+            let schedule = &mut self.schedules[camera];
+            let r = schedule.storage.complete(slot, result.is_ok());
             let detail = result
                 .as_ref()
                 .err()
@@ -244,12 +332,13 @@ impl Driver {
                     fatal = Some(e);
                     "write_error"
                 }
-                (Some(_), Ok(())) if self.schedule.storage.ready(r.source) == Some(slot) => "ready",
+                (Some(_), Ok(())) if schedule.storage.ready(r.source) == Some(slot) => "ready",
                 (Some(_), Ok(())) => "discarded",
                 (Some(_), Err(_)) => "read_error",
             };
             self.log.record(event(
-                &self.schedule,
+                schedule,
+                camera,
                 kind,
                 r.source,
                 r.window.and_then(|w| w.deadline).unwrap_or_default(),
@@ -262,62 +351,110 @@ impl Driver {
         Ok(())
     }
     fn prefetch(&mut self) -> io::Result<()> {
-        for _ in 0..READS {
-            let Some(req) = self.schedule.storage.prefetch() else {
-                break;
+        for (camera, schedule) in self.schedules.iter_mut().enumerate() {
+            let partition = Partition {
+                camera,
+                frames: self.frames,
             };
-            let due = req.window.unwrap().deadline.unwrap_or_default();
-            if self.withhold == Some(req.source) {
-                self.schedule.storage.complete(req.buffer, false);
-                self.log
-                    .record(event(&self.schedule, "withheld", req.source, due, 0));
-            } else {
-                self.ring
-                    .start(req.buffer, (req.disk * BYTES) as u64, false)?;
-                self.log
-                    .record(event(&self.schedule, "read", req.source, due, 0));
+            for _ in 0..READS {
+                let Some(req) = schedule.storage.prefetch() else {
+                    break;
+                };
+                let due = req.window.unwrap().deadline.unwrap_or_default();
+                if self.withhold == Some(req.source) {
+                    schedule.storage.complete(req.buffer, false);
+                    self.log
+                        .record(event(schedule, camera, "withheld", req.source, due, 0));
+                } else {
+                    partition.start(&mut self.ring, req)?;
+                    self.log
+                        .record(event(schedule, camera, "read", req.source, due, 0));
+                }
             }
         }
         Ok(())
     }
     fn publish(&mut self, target: u64) -> Result<()> {
-        let (kind, source, frame) = match self.schedule.output() {
-            Output::Black => ("black", 0, self.black.as_slice()),
-            Output::Miss { source } => {
-                self.misses += 1;
-                ("miss", source, self.black.as_slice())
+        for (bus, writer) in Bus::ALL.into_iter().zip(&mut self.outputs) {
+            let mut selected = self
+                .schedules
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i, s.on(bus)))
+                .filter(|(_, out)| *out != Output::Black);
+            let (camera, out) = selected.next().unwrap_or((0, Output::Black));
+            assert!(selected.next().is_none(), "overlapping output decisions");
+            let partition = Partition {
+                camera,
+                frames: self.frames,
+            };
+            let (kind, source, frame) = match out {
+                Output::Black => ("black", 0, self.black.as_slice()),
+                Output::Miss { source } => {
+                    self.misses += 1;
+                    ("miss", source, self.black.as_slice())
+                }
+                Output::Frame { buffer, source } => {
+                    ("present", source, self.ring.buffer(partition.slot(buffer)))
+                }
+            };
+            writer.publish(target, frame)?;
+            let lag = now().saturating_sub(target);
+            self.late_outputs += u64::from(lag > 0);
+            let schedule = &self.schedules[camera];
+            let mut row = event(
+                schedule,
+                camera,
+                kind,
+                source,
+                schedule.next(),
+                lag.try_into()?,
+            );
+            row.bus = Some(bus_name(bus));
+            if out == Output::Black {
+                row.camera = None
             }
-            Output::Frame { buffer, source } => ("present", source, self.ring.buffer(buffer)),
-        };
-        self.output.publish(target, frame)?;
-        let lag = now().saturating_sub(target);
-        self.late_outputs += u64::from(lag > 0);
-        self.log.record(event(
-            &self.schedule,
-            kind,
-            source,
-            self.schedule.next(),
-            lag as i64,
-        ));
+            self.log.record(row);
+        }
         Ok(())
     }
     fn capture(&mut self, tick: u64, target: u64) -> Result<()> {
-        fixture::generate(&mut self.image, target);
-        self.camera.publish(target, &self.image)?;
         self.store
             .check_reserve()
             .context("recording free-space reserve breached")?;
-        if let Some(req) = self.schedule.storage.capture(tick) {
-            self.reader
-                .read(target, self.ring.buffer_mut(req.buffer), 5)?;
-            self.ring
-                .start(req.buffer, (req.disk * BYTES) as u64, true)?;
-            self.log
-                .record(event(&self.schedule, "write", tick, 0, req.disk as i64));
-        } else {
-            self.gaps += 1;
-            self.log
-                .record(event(&self.schedule, "capture_gap", tick, 0, 0));
+        for (camera, input) in self.inputs.iter_mut().enumerate() {
+            let schedule = &mut self.schedules[camera];
+            let partition = Partition {
+                camera,
+                frames: self.frames,
+            };
+            fixture::generate(
+                &mut self.image,
+                if camera == 0 {
+                    target
+                } else {
+                    target ^ control::B_MARK
+                },
+            );
+            input.camera.publish(target, &self.image)?;
+            if let Some(req) = schedule.storage.capture(tick) {
+                input
+                    .reader
+                    .read(target, self.ring.buffer_mut(partition.slot(req.buffer)), 5)?;
+                partition.start(&mut self.ring, req)?;
+                self.log.record(event(
+                    schedule,
+                    camera,
+                    "write",
+                    tick,
+                    0,
+                    req.disk.try_into()?,
+                ));
+            } else {
+                self.gaps += 1;
+                self.log
+                    .record(event(schedule, camera, "capture_gap", tick, 0, 0));
+            }
         }
         Ok(())
     }

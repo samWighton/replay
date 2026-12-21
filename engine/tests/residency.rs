@@ -69,7 +69,7 @@ fn overlapping_revisions_share_one_delivery_and_rejection_is_atomic() {
     store.advance_to(2);
     store.replace(&[b]).unwrap();
     assert!(store.replace(&[a, need(1, 0, None, 5)]).is_err());
-    assert!(store.replace(&[a, need(0, 7, None, 8)]).is_err());
+    assert!(store.replace(&[a, need(0, 8, None, 7)]).is_err());
     assert!(store.replace(&[need(0, 0, Some(3), 3)]).is_err());
     assert!(store.replace(&vec![a; MAX_FRAMES + 1]).is_err());
     store.advance_to(6);
@@ -83,6 +83,25 @@ fn overlapping_revisions_share_one_delivery_and_rejection_is_atomic() {
     assert_eq!(store.ready(0), None);
     record(&mut store, 10);
     assert!(!store.contains(0));
+}
+
+#[test]
+fn disjoint_uses_release_memory_in_the_gap_but_keep_the_recording() {
+    let mut store = Residency::new(WRITES + 1);
+    record(&mut store, 0);
+    store
+        .replace(&[need(0, 10, None, 12), need(0, 0, None, 2)])
+        .unwrap();
+    let r = store.prefetch().unwrap();
+    store.complete(r.buffer, true);
+    store.advance_to(2);
+    assert_eq!(store.ready(0), None);
+    assert!(store.prefetch().is_none());
+    for i in 1..10 {
+        record(&mut store, i)
+    }
+    store.advance_to(10);
+    assert_eq!(store.prefetch().unwrap().source, 0);
 }
 
 #[test]

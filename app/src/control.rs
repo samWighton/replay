@@ -1,6 +1,6 @@
-//! Bounded, local command interface for the single-input experiment.
+//! Bounded local control of the programme and preview buses.
 use anyhow::{Result, ensure};
-use replay_app::schedule::{Clip, Schedule, Speed};
+use replay_app::schedule::{Bus, Clip, Schedule, Speed};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Cursor},
@@ -15,10 +15,15 @@ use std::{
 pub const SOURCE: &str = "ed180445-195c-4205-a442-f69c93ab277e";
 pub const CAMERA: &str = "2ffe612f-e339-41a8-92cd-734eac0bca45";
 pub const PROGRAM: &str = "d9589b79-25b9-4182-8f15-48c090c687b4";
+pub const SOURCE_B: &str = "508e5b21-824c-4eda-9601-84be40958302";
+pub const CAMERA_B: &str = "3cb163ce-1bf7-4de4-9f72-43ab915da620";
+pub const PREVIEW: &str = "11bfdf58-df14-41b3-b5ae-568e187186b9";
+pub const B_MARK: u64 = 1 << 63;
 const MAX: usize = 256;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Status {
+    pub cameras: usize,
     pub epoch: u64,
     pub next: u64,
     pub stored: usize,
@@ -31,7 +36,7 @@ pub struct Status {
 #[derive(Debug, PartialEq)]
 enum Command {
     Status,
-    Play(Clip),
+    Play(Bus, usize, Clip),
     Stop,
 }
 
@@ -45,26 +50,37 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     let cmd = match parts.next() {
         Some("status") => Command::Status,
         Some("stop") => Command::Stop,
-        Some("play") => {
-            if parts.next() != Some(SOURCE) {
-                return Err("unknown source");
-            }
+        Some(op @ ("play" | "preview")) => {
+            let bus = if op == "play" {
+                Bus::Programme
+            } else {
+                Bus::Preview
+            };
+            let camera = match parts.next() {
+                Some(SOURCE) => 0,
+                Some(SOURCE_B) => 1,
+                _ => return Err("unknown source"),
+            };
             let mut number = || {
                 parts
                     .next()
                     .and_then(|s| s.parse::<u64>().ok())
                     .ok_or("expected tick")
             };
-            Command::Play(Clip {
-                start: number()?,
-                end: number()?,
-                at: number()?,
-                speed: match parts.next() {
-                    None => Speed::Normal,
-                    Some("--half") => Speed::Half,
-                    Some(_) => return Err("unsupported playback speed"),
+            Command::Play(
+                bus,
+                camera,
+                Clip {
+                    start: number()?,
+                    end: number()?,
+                    at: number()?,
+                    speed: match parts.next() {
+                        None => Speed::Normal,
+                        Some("--half") => Speed::Half,
+                        Some(_) => return Err("unsupported playback speed"),
+                    },
                 },
-            })
+            )
         }
         _ => return Err("unknown command"),
     };
@@ -81,9 +97,9 @@ pub fn listen(session: &Path) -> Result<UnixDatagram> {
 
 pub fn service(
     socket: &UnixDatagram,
-    schedule: &mut Schedule,
+    schedules: &mut [Schedule],
     status: &Status,
-    mut booked: impl FnMut(Clip),
+    mut booked: impl FnMut(Bus, usize, Clip),
 ) -> Result<bool> {
     let mut packet = [0; MAX + 1];
     for _ in 0..4 {
@@ -100,15 +116,21 @@ pub fn service(
         let mut response = [0; 512];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
-            Command::Play(clip) => {
-                schedule.book(clip)?;
-                booked(clip);
+            Command::Play(bus, camera, clip) => {
+                if schedules.len() <= camera || bus as usize >= schedules.len() {
+                    return Err("requires --dual");
+                }
+                if schedules.iter().any(|s| s.conflicts(bus, clip)) {
+                    return Err("output overlap");
+                }
+                schedules[camera].book_on(bus, clip)?;
+                booked(bus, camera, clip);
                 Ok("accepted")
             }
             Command::Status => {
                 let mut out = Cursor::new(&mut response[..]);
                 serde_json::to_writer(&mut out, status).expect("fixed size status");
-                let len = out.position() as usize;
+                let len = usize::try_from(out.position()).expect("bounded response");
                 Ok(std::str::from_utf8(&response[..len]).expect("JSON is UTF-8"))
             }
             Command::Stop => {
@@ -146,19 +168,27 @@ mod tests {
         let valid = format!("play {SOURCE} 12 40 300");
         assert_eq!(
             parse(valid.as_bytes()),
-            Ok(Command::Play(Clip {
-                start: 12,
-                end: 40,
-                at: 300,
-                speed: Speed::Normal,
-            }))
+            Ok(Command::Play(
+                Bus::Programme,
+                0,
+                Clip {
+                    start: 12,
+                    end: 40,
+                    at: 300,
+                    speed: Speed::Normal,
+                }
+            ))
         );
         assert!(matches!(
             parse(format!("{valid} --half").as_bytes()),
-            Ok(Command::Play(Clip {
-                speed: Speed::Half,
-                ..
-            }))
+            Ok(Command::Play(
+                Bus::Programme,
+                0,
+                Clip {
+                    speed: Speed::Half,
+                    ..
+                }
+            ))
         ));
         for suffix in [" extra", "\0", "\nstop", "0000000000000000000000000"] {
             assert!(parse(format!("{valid}{suffix}").as_bytes()).is_err());

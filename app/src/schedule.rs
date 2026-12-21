@@ -1,7 +1,19 @@
-//! Programme decisions for the single camera Flow. All times are session ticks.
+//! Per-camera playout decisions. All times are session ticks.
 #![forbid(unsafe_code)]
 
-use replay_engine::residency::{READS, Requirement, Residency, Window};
+use replay_engine::residency::{MAX_FRAMES, READS, Requirement, Residency, Window};
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Bus {
+    Programme,
+    Preview,
+}
+
+impl Bus {
+    pub const ALL: [Self; 2] = [Self::Programme, Self::Preview];
+}
+
+const _: () = assert!(READS.is_multiple_of(Bus::ALL.len()));
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Speed {
@@ -44,7 +56,8 @@ pub enum Output {
 pub struct Schedule {
     next: u64,
     pub storage: Residency,
-    clip: Option<Clip>,
+    clips: [Option<Clip>; 2],
+    lookahead: u64,
     plan: Vec<Requirement>,
 }
 
@@ -53,9 +66,16 @@ impl Schedule {
         Self {
             next: 0,
             storage: Residency::new(frames),
-            clip: None,
-            plan: Vec::with_capacity(frames),
+            clips: [None; 2],
+            lookahead: READS as u64,
+            plan: Vec::with_capacity(MAX_FRAMES),
         }
+    }
+
+    pub fn dual(frames: usize) -> Self {
+        let mut s = Self::new(frames);
+        s.lookahead /= Bus::ALL.len() as u64;
+        s
     }
 
     pub fn next(&self) -> u64 {
@@ -63,8 +83,26 @@ impl Schedule {
     }
 
     pub fn book(&mut self, clip: Clip) -> Result<(), &'static str> {
-        if self.clip.is_some() {
-            return Err("programme busy");
+        self.book_on(Bus::Programme, clip)
+    }
+
+    pub fn conflicts(&self, bus: Bus, clip: Clip) -> bool {
+        let Some(current) = self.clips[bus as usize] else {
+            return false;
+        };
+        let last = |c: Clip| {
+            c.at.saturating_add(
+                c.end
+                    .saturating_sub(c.start)
+                    .saturating_mul(c.speed.ticks_per_grain()),
+            )
+        };
+        current.at < last(clip) && clip.at < last(current)
+    }
+
+    pub fn book_on(&mut self, bus: Bus, clip: Clip) -> Result<(), &'static str> {
+        if self.clips[bus as usize].is_some() {
+            return Err("camera busy on this output");
         }
         let length = clip.end.checked_sub(clip.start).ok_or("reversed range")?;
         if length == 0 || length > self.plan.capacity() as u64 {
@@ -78,25 +116,42 @@ impl Schedule {
         if !self.storage.recorded(clip.start..clip.end) {
             return Err("range is not fully recorded");
         }
+        let mut proposed = self.clips;
+        proposed[bus as usize] = Some(clip);
         self.plan.clear();
-        for source in clip.start..clip.end {
+        for c in proposed.into_iter().flatten() {
+            self.append(c)?;
+        }
+        self.storage.replace(&self.plan)?;
+        self.clips = proposed;
+        Ok(())
+    }
+
+    fn append(&mut self, clip: Clip) -> Result<(), &'static str> {
+        let span = clip.speed.ticks_per_grain();
+        let start = clip.start + self.next.saturating_sub(clip.at) / span;
+        if clip.end - start > (MAX_FRAMES - self.plan.len()) as u64 {
+            return Err("too many requirements");
+        }
+        for source in start..clip.end {
             let first = clip.at + (source - clip.start) * span;
             self.plan.push(Requirement {
                 source,
                 window: Window {
-                    earliest: first.saturating_sub(READS as u64 - 1),
+                    earliest: first.saturating_sub(self.lookahead - 1),
                     deadline: Some(first),
                     expiry: first + span,
                 },
             });
         }
-        self.storage.replace(&self.plan)?;
-        self.clip = Some(clip);
         Ok(())
     }
 
     pub fn output(&self) -> Output {
-        let Some(source) = self.clip.and_then(|c| c.source(self.next())) else {
+        self.on(Bus::Programme)
+    }
+    pub fn on(&self, bus: Bus) -> Output {
+        let Some(source) = self.clips[bus as usize].and_then(|c| c.source(self.next())) else {
             return Output::Black;
         };
         match self.storage.ready(source) {
@@ -109,11 +164,10 @@ impl Schedule {
     pub fn advance(&mut self) {
         self.next += 1;
         self.storage.advance_to(self.next);
-        if self
-            .clip
-            .is_some_and(|c| self.next() >= c.at && c.source(self.next()).is_none())
-        {
-            self.clip = None;
+        for clip in &mut self.clips {
+            if clip.is_some_and(|c| self.next >= c.at && c.source(self.next).is_none()) {
+                *clip = None;
+            }
         }
     }
 }

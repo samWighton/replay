@@ -3,6 +3,9 @@ name = "replay-app"
 version = "0.1.0"
 edition = "2024"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "replay"
 path = "src/main.rs"

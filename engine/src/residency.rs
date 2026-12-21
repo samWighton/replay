@@ -1,4 +1,4 @@
-//! One Flow and one consumer. The caller advances session time in 50 Hz ticks.
+//! One Flow and a shared local delivery pool. The caller advances session time in 50 Hz ticks.
 //! All storage and scratch space is allocated at construction.
 #![forbid(unsafe_code)]
 
@@ -48,9 +48,10 @@ enum Buffer {
 }
 
 fn lookup(plan: &[Requirement], source: u64) -> Option<Window> {
-    plan.binary_search_by_key(&source, |r| r.source)
-        .ok()
-        .map(|i| plan[i].window)
+    // Only the first unexpired window for this Grain can be eligible now.
+    plan.get(plan.partition_point(|r| r.source < source))
+        .filter(|r| r.source == source)
+        .map(|r| r.window)
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +129,7 @@ impl Residency {
         self.scratch
             .sort_unstable_by_key(|r| (r.source, r.window.earliest));
         let mut count = 0;
+        let mut grains = 0;
         for i in 0..self.scratch.len() {
             let req = self.scratch[i];
             let w = req.window;
@@ -137,19 +139,18 @@ impl Residency {
             if w.expiry <= self.next {
                 continue;
             }
-            if count > 0 && self.scratch[count - 1].source == req.source {
+            let same = count > 0 && self.scratch[count - 1].source == req.source;
+            if same && w.earliest <= self.scratch[count - 1].window.expiry {
                 let prev = &mut self.scratch[count - 1].window;
-                if w.earliest > prev.expiry {
-                    return Err("disjoint windows for one grain");
-                }
                 prev.expiry = prev.expiry.max(w.expiry);
                 prev.deadline = prev.deadline.into_iter().chain(w.deadline).min();
             } else {
+                grains += usize::from(!same);
                 self.scratch[count] = req;
                 count += 1;
             }
         }
-        if count > self.disk.len() - WRITES {
+        if grains > self.disk.len() - WRITES {
             return Err("no room for ingest");
         }
         self.scratch.truncate(count);
@@ -237,6 +238,8 @@ impl Residency {
             return None;
         };
         self.disk[disk] = Cell::Reading(source);
+        assert!(window.contains(self.next));
+        assert!(self.ready(source).is_none());
         let req = Request {
             buffer,
             disk,
@@ -253,6 +256,8 @@ impl Residency {
             panic!("completion for idle slot")
         };
         self.buffers[buffer] = Buffer::Free;
+        assert_eq!(req.buffer, buffer);
+        assert_eq!(req.window.is_some(), buffer >= WRITES);
         let cell = &mut self.disk[req.disk];
         if let Some(window) = req.window {
             assert!(matches!(*cell,Cell::Reading(n) if n==req.source));

@@ -36,7 +36,7 @@ impl Ring {
             stride.checked_mul(slots).context("buffer pool overflow")?,
             4096,
         )?;
-        let ring = IoUring::new(slots as u32).context("create io_uring")?;
+        let ring = IoUring::new(slots.try_into()?).context("create io_uring")?;
         let active = vec![None; slots];
         let mut buffers = Vec::with_capacity(slots);
         // SAFETY: nonempty layout; zero initialization permits reading idle slots.
@@ -99,15 +99,16 @@ impl Ring {
 
     fn queue(&mut self, slot: usize, op: Transfer) -> io::Result<()> {
         let ptr = self.idle_ptr(slot).wrapping_add(op.done);
-        let len = (self.bytes - op.done) as u32;
+        let len = u32::try_from(self.bytes - op.done).expect("validated buffer size");
+        let fixed = u16::try_from(slot).expect("validated registration depth");
         let fd = types::Fd(self.file.as_raw_fd());
         let offset = op.offset + op.done as u64;
         let entry = if op.write {
-            opcode::WriteFixed::new(fd, ptr, len, slot as u16)
+            opcode::WriteFixed::new(fd, ptr, len, fixed)
                 .offset(offset)
                 .build()
         } else {
-            opcode::ReadFixed::new(fd, ptr, len, slot as u16)
+            opcode::ReadFixed::new(fd, ptr, len, fixed)
                 .offset(offset)
                 .build()
         }
@@ -128,14 +129,14 @@ impl Ring {
             let Some(cqe) = self.ring.completion().next() else {
                 break;
             };
-            let slot = cqe.user_data() as usize;
+            let slot = usize::try_from(cqe.user_data()).expect("invalid completion ID");
             let mut op = self.active[slot].take().expect("completion for idle slot");
             let result = match cqe.result() {
                 n if n < 0 => Err(io::Error::from_raw_os_error(-n)),
                 0 if op.write => Err(ErrorKind::WriteZero.into()),
                 0 => Err(ErrorKind::UnexpectedEof.into()),
                 n => {
-                    op.done += n as usize;
+                    op.done += usize::try_from(n).expect("positive transfer length");
                     assert!(op.done <= self.bytes);
                     if op.done < self.bytes {
                         match self.queue(slot, op) {
@@ -196,7 +197,7 @@ mod tests {
     fn fixed_slots_round_trip() -> anyhow::Result<()> {
         let mut ring = Ring::new(tempfile(8192)?, 2, 4096)?;
         for slot in 0..2 {
-            ring.buffer_mut(slot).fill(slot as u8 + 1);
+            ring.buffer_mut(slot).fill(u8::try_from(slot)? + 1);
             ring.start(slot, slot as u64 * 4096, true)?;
         }
         assert_eq!(
@@ -213,7 +214,7 @@ mod tests {
                 if write {
                     ring.start(slot, (1 - slot) as u64 * 4096, false)?;
                 } else {
-                    assert_eq!(ring.buffer(slot), &[2 - slot as u8; 4096]);
+                    assert_eq!(ring.buffer(slot), &[2 - u8::try_from(slot)?; 4096]);
                 }
             }
         }

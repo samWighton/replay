@@ -12,13 +12,21 @@ use std::{
 };
 
 const USAGE: &str = "usage:
-  replay run /dev/shm/SESSION RECORDING_ROOT
+  replay run /dev/shm/SESSION RECORDING_ROOT [--dual]
   replay status|stop /dev/shm/SESSION
-  replay play /dev/shm/SESSION SOURCE_UUID START END AT [--half]
-  replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half]]
+  replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half]
+  replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
 
 fn verify(session: &Path, args: &[String]) -> Result<()> {
+    let (args, flow) = match args {
+        [rest @ .., flag] if flag == "--preview" => (rest, control::PREVIEW),
+        _ => (args, control::PROGRAM),
+    };
+    let (args, marker) = match args {
+        [rest @ .., flag] if flag == "--camera-b" => (rest, control::B_MARK),
+        _ => (args, 0),
+    };
     let (args, repeat) = match args {
         [rest @ .., flag] if flag == "--half" && rest.len() >= 5 => (rest, 2u64),
         _ => (args, 1),
@@ -44,7 +52,7 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
             "source timestamp overflow"
         );
     }
-    let mut reader = Reader::new(&session.join("domain"), control::PROGRAM)?;
+    let mut reader = Reader::new(&session.join("domain"), flow)?;
     let mut frame = vec![0; BYTES];
     let mut played = 0;
     let mut late = 0;
@@ -68,7 +76,7 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
             && (tick - ticks[4]) / repeat < ticks[3] - ticks[2]
         {
             let source = ticks[2] + (tick - ticks[4]) / repeat;
-            (ticks.get(5) != Some(&source)).then_some(status.epoch + source)
+            (ticks.get(5) != Some(&source)).then_some((status.epoch + source) ^ marker)
         } else {
             None
         };
@@ -89,14 +97,17 @@ fn main() -> Result<()> {
     };
     let session = Path::new(path);
     match (op.as_str(), rest) {
-        ("run", [root]) => driver::run(session, Path::new(root)),
+        ("run", [root]) => driver::run(session, Path::new(root), false),
+        ("run", [root, flag]) if flag == "--dual" => driver::run(session, Path::new(root), true),
         ("verify", args) => verify(session, args),
         ("status" | "stop", []) => {
             println!("{}", control::send(session, op)?);
             Ok(())
         }
-        ("play", [_, _, _, _, options @ ..]) if options.is_empty() || options == ["--half"] => {
-            let result = control::send(session, &format!("play {}", rest.join(" ")))?;
+        ("play" | "preview", [_, _, _, _, options @ ..])
+            if options.is_empty() || options == ["--half"] =>
+        {
+            let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result == "accepted", "schedule rejected: {result}");
             println!("{result}");
             Ok(())

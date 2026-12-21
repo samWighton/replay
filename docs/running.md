@@ -67,6 +67,50 @@ released when the last handle closes, including after SIGKILL. On graceful
 exit the MXL domain and socket are removed. The session marker and the last
 two JSONL segments remain for inspection.
 
+## Two-camera playout
+
+Run the hardware test for a scheduled cut from A to B while preview plays A
+at half speed. The test reads both MXL outputs independently, checks all 240
+pictures, rejects a one-tick overlap and checks the number of physical reads.
+
+```sh
+cargo test --release --locked -p replay-app --test playout -- --ignored --exact dual --nocapture
+```
+
+Dual mode uses four MXL Flows, 24 registered buffers (allow at least 128 MiB
+locked memory), and one recording file. `REPLAY_FRAMES` is the **total**,
+split equally between cameras. Each half evicts independently. The test uses
+96 slots (531 MB); the manual example uses 160 (885 MB). Combined recording
+traffic is about 553 MB/s. Run the tests sequentially.
+
+```sh
+REPLAY_FRAMES=160 target/release/replay run /dev/shm/dmf-dual recordings --dual
+```
+
+After two seconds, run this block in another terminal:
+
+```sh
+bin=target/release/replay
+session=/dev/shm/dmf-dual
+a=ed180445-195c-4205-a442-f69c93ab277e
+b=508e5b21-824c-4eda-9601-84be40958302
+n=$("$bin" status "$session" | python3 -c 'import sys,json; print(json.load(sys.stdin)["next"])')
+"$bin" play "$session" "$a" "$((n-60))" "$((n-35))" "$((n+100))"
+"$bin" play "$session" "$b" "$((n-35))" "$((n-10))" "$((n+125))"
+"$bin" preview "$session" "$a" "$((n-60))" "$((n-35))" "$((n+100))" --half
+"$bin" verify "$session" "$((n+90))" "$((n+160))" "$((n-60))" "$((n-35))" "$((n+100))" --half --preview
+"$bin" stop "$session"
+```
+
+`play` schedules programme; `preview` schedules preview. Each camera can have
+one clip per output. Clips on the same output must not overlap. Each command
+is admitted separately. Both outputs publish every 20 ms, with black outside
+their clips. Dual mode uses a four-tick lookahead per output. Camera B toggles
+the high bit of the fixture identity, leaving its MXL timestamp unchanged.
+For a single B clip, append `--camera-b` to `verify` before any `--preview`.
+Status counters aggregate both cameras and outputs. Telemetry uses `camera`
+0 or 1 and `bus` `programme` or `preview` where applicable.
+
 ## Limits and semantics
 
 | Environment variable | Default | Meaning |
@@ -81,9 +125,9 @@ frames displace newer recordings. The budget applies to one engine's recording
 file; the filesystem reserve is a check, not a quota. The engine holds an
 exclusive lock on its recording directory.
 
-`play SESSION SOURCE START END AT [--half]` books one fully recorded range `[START, END)`
-at a time. It reserves the selected frames against eviction and leaves four
-slots for ongoing capture. A second booking while busy is rejected. The engine
+`play SESSION SOURCE START END AT [--half]` books a fully recorded range `[START, END)`.
+It reserves selected frames against eviction and leaves four slots per camera
+for ongoing capture. The engine
 reads up to eight programme frames ahead into registered buffers; playout uses
 the ready buffer directly for publication to MXL. Half speed repeats each frame
 twice, without interpolation. The read buffer expires after the **last** use:
@@ -93,10 +137,10 @@ completion.
 
 ## Local subscription boundary
 
-The CLI selects one Source. Its single camera Flow has one `Residency` instance
-and one local consumer. The playout scheduler owns the programme clock and
+Each camera Flow has one `Residency` instance shared by its local outputs.
+The playout scheduler owns the programme clock and
 converts a clip into a bounded list of requirements. For example, at half
-speed, a Grain first shown at tick 110 has:
+speed in single-camera mode, a Grain first shown at tick 110 has:
 
 - earliest acceptable delivery **103**, the start of the eight-tick lookahead;
 - delivery deadline **110**, since the v210 picture needs no decoding;
@@ -111,8 +155,8 @@ tick, then advances storage time after publication.
 `Residency::replace` validates a complete local snapshot before changing live
 state. It accepts up to 1,800 entries, reserving four disk slots for capture.
 Overlapping or touching windows for a Grain share one delivery with the earliest
-specified deadline. Disjoint windows for the same Grain in one snapshot are
-currently rejected. Missing Grains become eligible as writes complete, even
+specified deadline. Disjoint windows release the read buffer between uses
+while protecting the disk recording. Missing Grains become eligible as writes complete, even
 out of order; the CLI separately requires fully recorded clips.
 
 An empty snapshot cancels demand. Cancelled or expired reads keep their disk

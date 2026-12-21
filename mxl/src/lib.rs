@@ -145,7 +145,7 @@ impl Reader {
                     index,
                     frame.as_mut_ptr(),
                     frame.len(),
-                    remaining.as_nanos() as u64,
+                    remaining.as_nanos().try_into()?,
                 )
             };
             if rc != -4 || Instant::now() >= deadline {

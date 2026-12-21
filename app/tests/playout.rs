@@ -128,31 +128,138 @@ fn playout() -> Result<()> {
         );
         ensure!(command("stop", path).status()?.success());
         engine.finish(3)?;
-        let log = fs::read_to_string(path.join("events.jsonl"))?;
-        let rows = log
-            .lines()
-            .map(serde_json::from_str::<Value>)
-            .collect::<Result<Vec<_>, _>>()?;
-        let misses: Vec<_> = rows.iter().filter(|r| r["kind"] == "miss").collect();
-        ensure!(misses.len() == expected_misses);
-        for (i, miss) in misses.iter().enumerate() {
-            ensure!(miss["source"] == 11 && miss["tick"] == 110 + 11 * copies + i);
-        }
-        let reads = rows.iter().filter(|r| r["kind"] == "read").count();
-        ensure!(
-            reads == 30 - usize::from(missing),
-            "expected one read per available grain, saw {reads}"
-        );
-        let max_late = rows
-            .iter()
-            .filter(|r| matches!(r["kind"].as_str(), Some("present" | "black" | "miss")))
-            .filter_map(|r| r["detail"].as_i64())
-            .max()
-            .context("no output")?;
-        ensure!(max_late == 0, "output committed {max_late} frames late");
+        check_log(path, copies, missing)?;
         ensure!(!path.join("domain").exists() && !path.join("control").exists());
         ensure!(fs::read(&sentinel)? == b"keep" && fs::read_dir(root.path())?.count() == 1);
     }
+    Ok(())
+}
+
+fn check_log(path: &Path, copies: usize, missing: bool) -> Result<()> {
+    let expected_misses = copies * usize::from(missing);
+    let log = fs::read_to_string(path.join("events.jsonl"))?;
+    let rows = log
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let misses: Vec<_> = rows.iter().filter(|r| r["kind"] == "miss").collect();
+    ensure!(misses.len() == expected_misses);
+    for (i, miss) in misses.iter().enumerate() {
+        ensure!(miss["source"] == 11 && miss["tick"] == 110 + 11 * copies + i);
+    }
+    let reads = rows.iter().filter(|r| r["kind"] == "read").count();
+    ensure!(
+        reads == 30 - usize::from(missing),
+        "expected one read per available grain, saw {reads}"
+    );
+    let max_late = rows
+        .iter()
+        .filter(|r| matches!(r["kind"].as_str(), Some("present" | "black" | "miss")))
+        .filter_map(|r| r["detail"].as_i64())
+        .max()
+        .context("no output")?;
+    ensure!(max_late == 0, "output committed {max_late} frames late");
+    Ok(())
+}
+
+#[test]
+#[ignore = "two cameras, two MXL outputs, 531 MB on the recording filesystem"]
+fn dual() -> Result<()> {
+    use replay_mxl::{BYTES, Reader, now};
+    let session = tempfile::tempdir_in("/dev/shm")?;
+    let path = session.path();
+    fs::remove_dir(path)?;
+    let root = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    let mut engine = Process(
+        command("run", path)
+            .arg(root.path())
+            .arg("--dual")
+            .env("REPLAY_FRAMES", "96")
+            .env_remove("REPLAY_WITHHOLD")
+            .spawn()?,
+    );
+    let initial = wait_until(path, 0)?;
+    ensure!(initial["cameras"] == 2);
+    let epoch = initial["epoch"].as_u64().unwrap();
+    let domain = path.join("domain");
+    let mut programme = Reader::new(&domain, "d9589b79-25b9-4182-8f15-48c090c687b4")?;
+    let mut preview = Reader::new(&domain, "11bfdf58-df14-41b3-b5ae-568e187186b9")?;
+    let mut frame = vec![0; BYTES];
+    let deadline = Instant::now() + Duration::from_secs(6);
+    for tick in 0..120 {
+        while now() < epoch + tick {
+            ensure!(Instant::now() < deadline, "clock stalled");
+            thread::sleep(Duration::from_millis(1));
+        }
+        if tick == 32 {
+            book_cut(path)?;
+        }
+        let expected = match tick {
+            80..92 => Some(epoch + tick - 80),
+            92..104 => Some((epoch + tick - 80) ^ (1 << 63)),
+            _ => None,
+        };
+        programme.read(epoch + tick, &mut frame, 250)?;
+        replay_app::fixture::verify(&frame, expected)
+            .with_context(|| format!("programme {tick}"))?;
+        preview.read(epoch + tick, &mut frame, 250)?;
+        let slow = (80..104).contains(&tick).then(|| epoch + (tick - 80) / 2);
+        replay_app::fixture::verify(&frame, slow).with_context(|| format!("preview {tick}"))?;
+    }
+    let s = status(path)?;
+    println!("verified 120 programme and 120 preview frames: {s}");
+    ensure!(
+        s["misses"] == 0 && s["capture_gaps"] == 0 && s["late_outputs"] == 0 && s["dropped"] == 0,
+        "{s}"
+    );
+    ensure!(s["stored"].as_u64().unwrap() <= 96 && s["evicted"].as_u64().unwrap() >= 140);
+    drop((programme, preview));
+    ensure!(command("stop", path).status()?.success());
+    engine.finish(3)?;
+    let log = fs::read_to_string(path.join("events.jsonl"))?;
+    let rows = log
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    // A0..4 have touching or overlapping windows. Later preview uses need fresh reads.
+    let reads = |camera| {
+        rows.iter()
+            .filter(|r| r["kind"] == "read" && r["camera"] == camera)
+            .count()
+    };
+    ensure!(reads(0usize) == 19 && reads(1usize) == 12);
+    ensure!(!path.join("domain").exists() && fs::read_dir(root.path())?.count() == 0);
+    Ok(())
+}
+
+fn book_cut(path: &Path) -> Result<()> {
+    const SECOND: &str = "508e5b21-824c-4eda-9601-84be40958302";
+    ensure!(
+        command("play", path)
+            .args([SOURCE, "0", "12", "80"])
+            .status()?
+            .success()
+    );
+    // Reject a one-tick overlap before booking the cut on the exact boundary.
+    ensure!(
+        !command("play", path)
+            .args([SECOND, "12", "24", "91"])
+            .stderr(Stdio::null())
+            .status()?
+            .success()
+    );
+    ensure!(
+        command("play", path)
+            .args([SECOND, "12", "24", "92"])
+            .status()?
+            .success()
+    );
+    ensure!(
+        command("preview", path)
+            .args([SOURCE, "0", "12", "80", "--half"])
+            .status()?
+            .success()
+    );
     Ok(())
 }
 

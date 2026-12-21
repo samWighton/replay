@@ -28,7 +28,8 @@ impl Store {
             .and_then(|n| i64::try_from(n).ok())
             .context("ring size exceeds Linux file offsets")?;
         ensure!(bytes > 0, "empty recording ring");
-        ensure!(bytes as u64 <= capacity, "ring exceeds recording capacity");
+        let allocation = u64::try_from(bytes)?;
+        ensure!(allocation <= capacity, "ring exceeds recording capacity");
         ensure!(reserve > 0, "a positive free-space reserve is required");
 
         fs::create_dir_all(root)?;
@@ -58,7 +59,7 @@ impl Store {
         let ring = unsafe { File::from_raw_fd(fd) };
         disable_btrfs_cow(&ring).context("configure recording file")?;
         let required = reserve
-            .checked_add(bytes as u64)
+            .checked_add(allocation)
             .context("ring plus reserve overflows byte count")?;
         require_space(&ring, required).context("insufficient space for ring plus reserve")?;
         // Require real filesystem preallocation, never a sparse set_len fallback.

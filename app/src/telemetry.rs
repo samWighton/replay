@@ -14,6 +14,10 @@ const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bus: Option<&'static str>,
     pub kind: &'static str,
     pub tick: u64,
     pub source: u64,
@@ -113,7 +117,12 @@ impl Log {
     }
 
     pub fn record(&self, event: Event) {
-        let elapsed_us = self.start.elapsed().as_micros() as u64;
+        let elapsed_us = self
+            .start
+            .elapsed()
+            .as_micros()
+            .try_into()
+            .unwrap_or(u64::MAX);
         if self
             .sender
             .as_ref()

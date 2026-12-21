@@ -5,10 +5,11 @@ media into a live [Dynamic Media Facility (DMF)](https://tech.ebu.ch/docs/white_
 The footage might be a camera angle recorded five seconds ago or an archive
 clip recorded years ago.
 
-**Status: first Linux implementation.** One virtual camera records to a
-bounded local store while previously recorded frames play back on a live
-MXL output at normal or half speed. The CLI and independent reader exercise
-the complete path. Cloud storage and the GPUI controller are future work.
+**Status: working Linux implementation.** Record one or two virtual cameras
+to a bounded local store while playing previously captured frames at normal
+or half speed. [Dual mode](docs/running.md#two-camera-playout) supports
+scheduled camera cuts and an independent preview output. Cloud storage and
+the GPUI controller are future work.
 
 ## Run the acceptance test
 
@@ -16,11 +17,12 @@ On a Linux NVMe host with `io_uring` enabled, a recent Rust toolchain, CMake
 3.24+, Ninja and a C++20 toolchain:
 
 ```sh
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --release --locked --workspace
 cargo test --release --locked -p replay-app --test playout -- --ignored --exact playout --nocapture
 ```
 
-The second command runs a real camera, recorder, playout and reader. It
+The last command runs a virtual camera, recorder, playout and reader. It
 reserves 354 MB on the checkout filesystem, requires 20 GB of free space
 beyond that, and uses a private MXL domain under `/dev/shm`. It opens no
 network ports. See [requirements, manual operation and endurance testing](docs/running.md).

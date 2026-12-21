@@ -2,6 +2,67 @@ use replay_app::schedule::{Clip, Output, Schedule, Speed};
 use replay_engine::residency::{READS, Request, SLOTS, WRITES};
 use std::collections::VecDeque;
 
+#[test]
+fn independent_outputs_survive_mid_clip_subscription_updates() {
+    use replay_app::schedule::Bus;
+    for (speed_a, a) in [(Speed::Normal, 1), (Speed::Half, 2)] {
+        for (speed_b, b) in [(Speed::Normal, 1), (Speed::Half, 2)] {
+            for offset in 0..12 {
+                let mut s = Schedule::dual(20);
+                for source in 0..16 {
+                    let r = s.storage.capture(source).unwrap();
+                    s.storage.complete(r.buffer, true);
+                }
+                s.book(Clip {
+                    start: 0,
+                    end: 12,
+                    at: 5,
+                    speed: speed_a,
+                })
+                .unwrap();
+                let mut contents = [None; SLOTS];
+                for tick in 0..45 {
+                    if tick == offset + 1 {
+                        s.book_on(
+                            Bus::Preview,
+                            Clip {
+                                start: 4,
+                                end: 16,
+                                at: offset + 5,
+                                speed: speed_b,
+                            },
+                        )
+                        .unwrap();
+                    }
+                    for _ in 0..READS {
+                        let Some(r) = s.storage.prefetch() else { break };
+                        contents[r.buffer] = Some(r.source);
+                        s.storage.complete(r.buffer, true);
+                    }
+                    for (bus, start, at, span) in
+                        [(Bus::Programme, 0, 5, a), (Bus::Preview, 4, offset + 5, b)]
+                    {
+                        let expected = (at..at + 12 * span)
+                            .contains(&tick)
+                            .then(|| start + (tick - at) / span);
+                        match s.on(bus) {
+                            Output::Black => assert_eq!(expected, None),
+                            Output::Frame { source, buffer } => {
+                                assert_eq!(expected, Some(source));
+                                assert_eq!(contents[buffer], expected);
+                            }
+                            Output::Miss { .. } => {
+                                panic!("unexpected miss on {bus:?} tick {tick} offset {offset}")
+                            }
+                        }
+                    }
+                    s.advance();
+                }
+            }
+        }
+    }
+}
+
 // The driver knows actual disk contents, outstanding I/O and the result of
 // each completed read. The editorial oracle is a queue of (tick, source)
 // pairs, independent of Clip::source and the scheduler's reservation logic.
@@ -119,7 +180,8 @@ impl Sim {
             self.tick
         );
         if valid {
-            let frames = (start..end).flat_map(|s| std::iter::repeat_n(s, copies as usize));
+            let frames =
+                (start..end).flat_map(|s| std::iter::repeat_n(s, copies.try_into().unwrap()));
             self.programme.extend((at..).zip(frames));
         }
         valid
@@ -235,7 +297,7 @@ impl Seed {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
-        self.0 as usize % n
+        usize::try_from(self.0 % n as u64).unwrap()
     }
 }
 

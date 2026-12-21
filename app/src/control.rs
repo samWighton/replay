@@ -66,6 +66,7 @@ impl Serialize for FlowId {
 
 #[derive(Serialize, Debug, Default)]
 pub struct RecordingSpace {
+    btrfs_nocow: bool,
     recording_bytes: u64,
     reserve_bytes: u64,
     available_bytes: u64,
@@ -78,6 +79,7 @@ impl From<replay_engine::store::Space> for RecordingSpace {
         assert!(space.minimum_available_bytes <= space.available_bytes);
         assert!(space.minimum_available_bytes >= space.reserve_bytes);
         Self {
+            btrfs_nocow: space.btrfs_nocow,
             recording_bytes: space.recording_bytes,
             reserve_bytes: space.reserve_bytes,
             available_bytes: space.available_bytes,

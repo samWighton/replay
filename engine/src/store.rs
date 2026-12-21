@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -17,6 +17,7 @@ pub struct Store {
 /// Last successful filesystem reserve check and session low-water mark.
 #[derive(Clone, Copy, Debug)]
 pub struct Space {
+    pub btrfs_nocow: bool,
     pub recording_bytes: u64,
     pub reserve_bytes: u64,
     pub available_bytes: u64,
@@ -80,20 +81,29 @@ impl Store {
         }
         // SAFETY: openat returned a new owned descriptor.
         let ring = unsafe { File::from_raw_fd(fd) };
-        disable_btrfs_cow(&ring).context("configure recording file")?;
+        let btrfs = disable_btrfs_cow(&ring).context("configure recording file")?;
         require_space(available_space(&ring)?, required)
             .context("insufficient space for ring plus reserve")?;
         // Require real filesystem preallocation, never a sparse set_len fallback.
         if unsafe { libc::fallocate64(fd, 0, 0, bytes) } != 0 {
             return Err(io::Error::last_os_error()).context("preallocate recording ring");
         }
+        let metadata = ring.metadata()?;
         ensure!(
-            ring.metadata()?.len() == allocation,
+            metadata.len() == allocation,
             "unexpected recording file length"
         );
+        ensure!(metadata.nlink() == 0, "recording file is not anonymous");
+        if btrfs {
+            ensure!(
+                inode_flags(&ring)? & FS_NOCOW_FL != 0,
+                "Btrfs recording file did not retain NOCOW after preallocation"
+            );
+        }
         let mut store = Self {
             ring,
             space: Space {
+                btrfs_nocow: btrfs,
                 recording_bytes: allocation,
                 reserve_bytes: reserve,
                 available_bytes: 0,
@@ -162,34 +172,41 @@ fn require_space(available: u64, required: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn disable_btrfs_cow(file: &File) -> io::Result<()> {
+const FS_NOCOW_FL: libc::c_int = 0x0080_0000;
+
+fn inode_flags(file: &File) -> io::Result<libc::c_int> {
+    let mut flags: libc::c_int = 0;
+    // SAFETY: FS_IOC_GETFLAGS writes a single int into the supplied storage.
+    if unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags)
+}
+
+fn disable_btrfs_cow(file: &File) -> io::Result<bool> {
     let fd = file.as_raw_fd();
     let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(fd, &mut stats) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    if stats.f_type == libc::BTRFS_SUPER_MAGIC {
-        // linux/fs.h: these ioctls take an int pointer. Set NOCOW only on
-        // our empty inode, before any extents exist, preserving other flags.
-        const FS_NOCOW_FL: libc::c_int = 0x0080_0000;
-        let mut flags: libc::c_int = 0;
-        if unsafe { libc::ioctl(fd, libc::FS_IOC_GETFLAGS, &mut flags) } < 0 {
+    if stats.f_type != libc::BTRFS_SUPER_MAGIC {
+        return Ok(false);
+    }
+    let mut flags = inode_flags(file)?;
+    if flags & FS_NOCOW_FL == 0 {
+        // Set NOCOW before any extents exist, preserving other flags.
+        flags |= FS_NOCOW_FL;
+        // SAFETY: FS_IOC_SETFLAGS reads one int from the supplied pointer.
+        if unsafe { libc::ioctl(fd, libc::FS_IOC_SETFLAGS, &flags) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        if flags & FS_NOCOW_FL == 0 {
-            flags |= FS_NOCOW_FL;
-            if unsafe { libc::ioctl(fd, libc::FS_IOC_SETFLAGS, &flags) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn space_checks_reject_read_only_and_impossible_reports() {
@@ -236,6 +253,11 @@ mod tests {
         assert_eq!(metadata.nlink(), 0);
         assert!(open().is_err());
         let first = store.space();
+        let fs_type = rustix::fs::fstatfs(&store.file()?)?.f_type;
+        assert_eq!(first.btrfs_nocow, fs_type == libc::BTRFS_SUPER_MAGIC);
+        if first.btrfs_nocow {
+            assert_ne!(inode_flags(&store.file()?)? & FS_NOCOW_FL, 0);
+        }
         assert_eq!(first.recording_bytes, 8192);
         assert_eq!(first.reserve_bytes, 4096);
         assert!(first.available_bytes >= first.reserve_bytes);

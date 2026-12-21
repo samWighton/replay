@@ -12,7 +12,8 @@
   Leave at least 512 MiB free in `/dev/shm` for the live test.
 - A local recording filesystem with `O_TMPFILE`, `fallocate` and `O_DIRECT`
   support. Use a dedicated root on NVMe. The acceptance test uses the filesystem
-  containing the checkout. The engine requests NOCOW on its new Btrfs file.
+  containing the checkout. On Btrfs, Replay sets NOCOW before allocating
+  extents and refuses startup if the inode lacks that flag afterward.
   There is no buffered-I/O fallback. Before registering buffers, Replay
   checks the recording inode's `STATX_DIOALIGN` requirements against the
   4096-byte aligned pool and frame size. If the filesystem omits these
@@ -819,7 +820,8 @@ exclusive lock on its recording directory.
 reserve check. `available_bytes` already accounts for the preallocated
 `recording_bytes`. `headroom_bytes` is the remaining space above
 `reserve_bytes`; `minimum_headroom_bytes` is the lowest sampled margin
-since preallocation. Reading status adds no filesystem query. These byte
+since preallocation. `btrfs_nocow` is true for a verified Btrfs recording
+inode and false on other filesystems. Reading status adds no filesystem query. These byte
 counts describe the filesystem, while `available` reports how many more
 frames can be protected inside the fixed ring.
 

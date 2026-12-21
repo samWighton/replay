@@ -49,7 +49,7 @@ impl Session {
         Ok(())
     }
 
-    fn create(path: &Path) -> Result<Self> {
+    fn create<T>(path: &Path, allocate: impl FnOnce() -> Result<T>) -> Result<(Self, T)> {
         Self::validate_path(path)?;
         use std::os::unix::fs::MetadataExt;
         let new = match fs::DirBuilder::new().mode(0o700).create(path) {
@@ -74,16 +74,27 @@ impl Session {
         // Anchor cleanup to the locked directory, even if its public name
         // is reused while the engine is running.
         let anchor = PathBuf::from(format!("/proc/self/fd/{}", lock.as_raw_fd()));
+        if new {
+            fs::File::create_new(anchor.join(".replay-session-v1"))?;
+        } else {
+            Self::validate_restart(&anchor)?;
+        }
+        // A failed allocation drops only the lock. Do not construct a Session
+        // (whose destructor owns the domain) until reclamation succeeds.
+        let storage = allocate()?;
         Self::prepare(&anchor, new, || {
             // A crashed producer may still occupy hundreds of MiB in the
             // old domain. Check the actual locked filesystem after reclaim.
             Budget::session(&lock)?.check()
         })?;
-        Ok(Self {
-            anchor,
-            lock,
-            restarting: !new,
-        })
+        Ok((
+            Self {
+                anchor,
+                lock,
+                restarting: !new,
+            },
+            storage,
+        ))
     }
 
     fn has_socket(path: &Path) -> io::Result<bool> {
@@ -98,18 +109,21 @@ impl Session {
         }
     }
 
+    fn validate_restart(path: &Path) -> Result<()> {
+        ensure!(
+            path.join(".replay-session-v1")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == 0),
+            "not a replay session"
+        );
+        Self::has_socket(path)?;
+        Self::log_paths(path)?;
+        Ok(())
+    }
+
     fn prepare(path: &Path, new: bool, check_space: impl FnOnce() -> Result<()>) -> Result<()> {
-        let marker = path.join(".replay-session-v1");
-        if new {
-            fs::File::create_new(marker)?;
-        } else {
-            ensure!(
-                marker
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() == 0),
-                "not a replay session"
-            );
-            Self::has_socket(path)?;
+        if !new {
+            Self::validate_restart(path)?;
             // remove_dir_all does not follow symlinks, including a dangling
             // domain link. Never reclaim until the session marker is valid.
             if let Err(e) = fs::remove_dir_all(path.join("domain"))
@@ -126,23 +140,27 @@ impl Session {
         Ok(())
     }
 
+    fn log_paths(anchor: &Path) -> Result<[PathBuf; 2]> {
+        let paths = ["events.jsonl", "events.jsonl.1"].map(|name| anchor.join(name));
+        for path in &paths {
+            match path.symlink_metadata() {
+                Ok(meta) => ensure!(
+                    meta.is_file(),
+                    "expected a telemetry file at {}",
+                    path.display()
+                ),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(paths)
+    }
+
     // Keep the previous diagnostics until all input/output endpoints and
     // the control socket have opened successfully.
     fn start_log(&self, epoch: u64) -> Result<Log> {
         if self.restarting {
-            let paths = ["events.jsonl", "events.jsonl.1"].map(|name| self.anchor.join(name));
-            for path in &paths {
-                match path.symlink_metadata() {
-                    Ok(meta) => ensure!(
-                        meta.is_file(),
-                        "expected a telemetry file at {}",
-                        path.display()
-                    ),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            for path in paths {
+            for path in Self::log_paths(&self.anchor)? {
                 if let Err(e) = fs::remove_file(path)
                     && e.kind() != io::ErrorKind::NotFound
                 {
@@ -492,8 +510,7 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
         .map(|path| config.open_inputs(path))
         .transpose()?;
     let fault = setting("REPLAY_WITHHOLD", u64::MAX)?;
-    let (store, ring) = plan.open(root)?;
-    let owner = Session::create(session)?;
+    let (owner, (store, ring)) = Session::create(session, || plan.open(root))?;
     let domain = owner.domain();
     let inputs = match external {
         Some(inputs) => inputs,
@@ -981,6 +998,39 @@ mod session_tests {
     }
 
     #[test]
+    fn allocation_failure_preserves_previous_session_and_releases_lock() -> Result<()> {
+        let dir = tempfile::tempdir_in("/dev/shm")?;
+        let path = dir.path();
+        fs::remove_dir(path)?;
+        let fail = || -> Result<()> {
+            assert!(fs::File::open(path)?.try_lock().is_err());
+            anyhow::bail!("storage refused")
+        };
+        let refuse = || {
+            let error = Session::create(path, fail)
+                .err()
+                .expect("allocation failed");
+            assert_eq!(error.to_string(), "storage refused");
+        };
+        refuse();
+        assert_eq!(fs::read_dir(path)?.count(), 1);
+        let domain = path.join("domain");
+        fs::create_dir(&domain)?;
+        fs::write(domain.join("grain"), b"old")?;
+        fs::write(path.join("events.jsonl"), b"log")?;
+        drop(UnixDatagram::bind(path.join("control"))?);
+        refuse();
+        fs::File::open(path)?.try_lock()?;
+        let spare = path.join("events.jsonl.1");
+        symlink("events.jsonl", &spare)?;
+        assert!(Session::create(path, || -> Result<()> { panic!("invalid segment") }).is_err());
+        assert!(Session::has_socket(path)?);
+        assert_eq!(fs::read(spare)?, b"log");
+        assert_eq!(fs::read(domain.join("grain"))?, b"old");
+        Ok(())
+    }
+
+    #[test]
     fn restart_checks_both_segments_before_replacing_previous_diagnostics() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
@@ -1051,7 +1101,12 @@ mod session_tests {
         fs::write(&log, b"preserve")?;
         for suffix in ["", "/", "/."] {
             let name = format!("{}{suffix}", alias.path().display());
-            assert!(Session::create(Path::new(&name)).is_err());
+            assert!(
+                Session::create(Path::new(&name), || -> Result<()> {
+                    panic!("allocated for alias")
+                })
+                .is_err()
+            );
         }
         assert_eq!(fs::read(log)?, b"preserve");
         fs::remove_file(alias.path())?;
@@ -1064,8 +1119,13 @@ mod session_tests {
         let moved = tempfile::tempdir_in("/dev/shm")?;
         let path = session.path();
         fs::remove_dir(path)?;
-        let owner = Session::create(path)?;
-        assert!(Session::create(path).is_err());
+        let (owner, ()) = Session::create(path, || Ok(()))?;
+        assert!(
+            Session::create(path, || -> Result<()> {
+                panic!("allocated for busy session")
+            })
+            .is_err()
+        );
         fs::rename(path, moved.path())?;
         fs::create_dir_all(path.join("domain"))?;
         fs::write(path.join("control"), b"preserve")?;

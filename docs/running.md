@@ -41,6 +41,10 @@ target/release/replay run /dev/shm/dmf-test recordings
 Choose an unused session name directly under `/dev/shm`. The engine owns the
 session directory. Reusing its name after exit replaces that session's logs
 and reclaims its MXL domain after a crash. An unrelated directory is refused.
+Replay locks the session and validates existing control and log paths
+before allocating recording storage. A busy session therefore consumes no
+new recording space. If storage setup fails, a previous domain and its logs
+remain intact; a new session retains only its marker for a retry.
 Replay checks the 512 MiB shared-memory minimum after reclaiming the old
 domain under the session lock. If space is still short, it keeps the old
 logs and session marker so you can retry after freeing space.

@@ -101,6 +101,18 @@ pub struct Residency {
     evicted: u64,
 }
 
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Occupancy {
+    pub empty: usize,
+    pub writing: usize,
+    pub evictable: usize,
+    pub protected: usize,
+    pub reading: usize,
+    pub ready: usize,
+    pub retired: usize,
+    pub failed: usize,
+}
+
 impl Residency {
     pub fn new(frames: usize) -> Self {
         assert!((WRITES + 1..=MAX_FRAMES).contains(&frames));
@@ -119,6 +131,33 @@ impl Residency {
     }
     pub fn stored(&self) -> usize {
         self.stored
+    }
+    fn evictable(&self, source: u64) -> bool {
+        lookup(&self.active, source).is_none() && !held(&self.holds, source)
+    }
+    pub fn occupancy(&self) -> Occupancy {
+        let mut used = Occupancy::default();
+        for &cell in &self.disk {
+            match cell {
+                Cell::Empty => used.empty += 1,
+                Cell::Writing => used.writing += 1,
+                Cell::Recorded(n) if self.evictable(n) => used.evictable += 1,
+                Cell::Recorded(_) | Cell::Reading(_) => used.protected += 1,
+            }
+        }
+        for b in &self.buffers[WRITES..] {
+            match b {
+                Buffer::Free => {}
+                Buffer::Busy(_) => used.reading += 1,
+                Buffer::Ready(_) => used.ready += 1,
+                Buffer::Retired(_) => used.retired += 1,
+                Buffer::Failed(_) => used.failed += 1,
+            }
+        }
+        assert_eq!(used.evictable + used.protected, self.stored);
+        assert_eq!(used.empty + used.writing + self.stored, self.disk.len());
+        assert_eq!(used.writing + used.reading + used.retired, self.inflight());
+        used
     }
     pub fn holds(&self) -> &[Hold] {
         &self.holds
@@ -308,9 +347,7 @@ impl Residency {
                     candidate = Some(i);
                     break;
                 }
-                Cell::Recorded(n)
-                    if n < oldest && lookup(&self.active, n).is_none() && !held(&self.holds, n) =>
-                {
+                Cell::Recorded(n) if n < oldest && self.evictable(n) => {
                     candidate = Some(i);
                     oldest = n;
                 }

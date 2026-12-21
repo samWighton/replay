@@ -289,7 +289,7 @@ fn routes<'a>(
 }
 
 const PAGE: usize = 128;
-const _: () = assert!(PAGE * 44 + 256 <= RESPONSE);
+const _: () = assert!(PAGE * 44 + 1024 <= RESPONSE);
 #[derive(Serialize)]
 struct Availability<'a> {
     source: &'static str,
@@ -298,6 +298,15 @@ struct Availability<'a> {
     next: u64,
     ranges: &'a [[u64; 2]],
     resume: Option<u64>,
+    empty: usize,
+    writing: usize,
+    evictable: usize,
+    protected: usize,
+    additional_frames: usize,
+    reading: usize,
+    ready: usize,
+    retired: usize,
+    failed: usize,
 }
 
 fn available<'a>(
@@ -317,6 +326,7 @@ fn available<'a>(
         count += 1;
     }
     let resume = iter.next().map(|r| r.start);
+    let used = schedule.storage.occupancy();
     json(
         response,
         &Availability {
@@ -326,6 +336,15 @@ fn available<'a>(
             next: status.next,
             ranges: &ranges[..count],
             resume,
+            empty: used.empty,
+            writing: used.writing,
+            evictable: used.evictable,
+            protected: used.protected,
+            additional_frames: schedule.additional_frames(),
+            reading: used.reading,
+            ready: used.ready,
+            retired: used.retired,
+            failed: used.failed,
         },
     )
 }

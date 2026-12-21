@@ -49,6 +49,14 @@ inclusive lower bound. If `resume` is non-null, use it as `FROM` for the next
 page (up to 128 ranges per reply). Each page reflects its own instant.
 Inspecting coverage does not pin footage; the engine rechecks at booking.
 
+Each page also reports pressure across the entire camera partition:
+`empty`, `writing`, `evictable` and `protected` sum to the disk slot count.
+`protected` includes slots still being read after cancellation. The read
+pool reports `reading`, `ready`, `retired` and `failed` buffer counts.
+`additional_frames` is the number of distinct extra source frames that
+could be protected after reserving write slots, delay, holds and inserts.
+It measures disk budget only, not timeline space or delivery readiness.
+
 ### Instant replay
 
 `replay instant SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]`

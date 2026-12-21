@@ -268,6 +268,17 @@ impl Schedule {
         if self.delay == 0 {
             return Ok(());
         }
+        self.headroom(proposed)
+            .map(|_| ())
+            .ok_or("insufficient delayed-playout capacity")
+    }
+
+    pub fn additional_frames(&self) -> usize {
+        self.headroom(&self.clips)
+            .expect("admitted reservations fit")
+    }
+
+    fn headroom(&self, proposed: &[Timeline; 2]) -> Option<usize> {
         let mut ranges = [(0, 0); 2 * MAX_CLIPS + MAX_HOLDS];
         let mut n = 0;
         for h in self.storage.holds() {
@@ -286,10 +297,8 @@ impl Schedule {
             total += b.saturating_sub(a.max(end));
             end = end.max(b);
         }
-        if total > (self.frames - WRITES - self.delay) as u64 {
-            return Err("insufficient delayed-playout capacity");
-        }
-        Ok(())
+        (self.frames - WRITES - self.delay)
+            .checked_sub(usize::try_from(total).expect("bounded requirements"))
     }
 
     pub fn cancel(&mut self, bus: Bus, at: u64) -> Result<Clip, &'static str> {

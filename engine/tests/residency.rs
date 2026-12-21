@@ -203,6 +203,11 @@ fn cancellation_releases_ready_buffers_but_waits_for_kernel_ownership() {
     store.replace(&[]).unwrap();
     assert_eq!(store.delivery(0), Delivery::Retiring);
     assert_eq!(store.delivery(1), Delivery::Recorded);
+    let pressure = store.occupancy();
+    assert_eq!(
+        (pressure.retired, pressure.protected, pressure.evictable),
+        (1, 1, 1)
+    );
     assert_eq!(store.inflight(), 1);
     assert_eq!(store.ready(1), None);
     for source in 2..12 {
@@ -218,6 +223,7 @@ fn cancellation_releases_ready_buffers_but_waits_for_kernel_ownership() {
     assert_eq!(retry.source, 0);
     store.complete(retry.buffer, false);
     assert_eq!(store.delivery(0), Delivery::Failed);
+    assert_eq!(store.occupancy().failed, 1);
 }
 
 #[test]

@@ -74,6 +74,7 @@ fn delayed_hold_reserves_future_space_but_shares_with_both_inserts() {
     assert!(s.hold(Hold { end: 5, ..h }).is_err());
     assert!(s.storage.holds().is_empty());
     s.hold(h).unwrap();
+    assert_eq!(s.additional_frames(), 0);
     for bus in Bus::ALL {
         s.book_on(
             bus,
@@ -94,6 +95,7 @@ fn delayed_hold_reserves_future_space_but_shares_with_both_inserts() {
     }
     assert!(s.storage.holds().is_empty());
     assert!(!s.storage.contains(0));
+    assert_eq!(s.additional_frames(), 4);
 }
 
 #[test]

@@ -28,6 +28,7 @@ const _: () = assert!(BYTES == 5_529_600 && BYTES.is_multiple_of(4096));
 struct Session {
     anchor: PathBuf,
     lock: fs::File,
+    restarting: bool,
 }
 impl Session {
     fn domain(&self) -> PathBuf {
@@ -69,7 +70,11 @@ impl Session {
             // old domain. Check the actual locked filesystem after reclaim.
             Budget::session(&lock)?.check()
         })?;
-        Ok(Self { anchor, lock })
+        Ok(Self {
+            anchor,
+            lock,
+            restarting: !new,
+        })
     }
 
     fn prepare(path: &Path, new: bool, check_space: impl FnOnce() -> Result<()>) -> Result<()> {
@@ -92,17 +97,41 @@ impl Session {
             }
         }
         check_space()?;
-        if !new {
-            for name in ["control", "events.jsonl", "events.jsonl.1"] {
-                if let Err(e) = fs::remove_file(path.join(name))
+        if !new
+            && let Err(e) = fs::remove_file(path.join("control"))
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
+        fs::create_dir(path.join("domain"))?;
+        Ok(())
+    }
+
+    // Keep the previous diagnostics until all input/output endpoints and
+    // the control socket have opened successfully.
+    fn start_log(&self) -> Result<Log> {
+        if self.restarting {
+            let paths = ["events.jsonl", "events.jsonl.1"].map(|name| self.anchor.join(name));
+            for path in &paths {
+                match path.symlink_metadata() {
+                    Ok(meta) => ensure!(
+                        meta.is_file(),
+                        "expected a telemetry file at {}",
+                        path.display()
+                    ),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            for path in paths {
+                if let Err(e) = fs::remove_file(path)
                     && e.kind() != io::ErrorKind::NotFound
                 {
                     return Err(e.into());
                 }
             }
         }
-        fs::create_dir(path.join("domain"))?;
-        Ok(())
+        Log::new(&self.lock)
     }
 }
 
@@ -421,8 +450,8 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
         black,
         epoch: 0,
         withhold: (fault != u64::MAX).then_some(fault),
-        log: Log::new(&owner.lock)?,
         control: control::listen(&owner.anchor)?,
+        log: owner.start_log()?,
     };
     // Allow an independent reader to attach before the first programme frame.
     d.epoch = now().checked_add(50).context("MXL clock unavailable")?;
@@ -858,7 +887,34 @@ mod session_tests {
         assert_eq!(fs::read(&log)?, b"previous run");
         Session::prepare(path, false, || Ok(()))?;
         assert!(domain.is_dir());
-        assert!(!log.exists());
+        assert_eq!(fs::read(&log)?, b"previous run");
+        Ok(())
+    }
+
+    #[test]
+    fn restart_checks_both_segments_before_replacing_previous_diagnostics() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let owner = Session {
+            anchor: path.to_owned(),
+            lock: fs::File::open(path)?,
+            restarting: true,
+        };
+        let current = path.join("events.jsonl");
+        let spare = path.join("events.jsonl.1");
+        fs::write(&current, b"previous run")?;
+        symlink(&current, &spare)?;
+        assert!(owner.start_log().is_err());
+        assert_eq!(fs::read(&current)?, b"previous run");
+        assert!(spare.is_symlink());
+        fs::remove_file(&spare)?;
+        fs::write(&spare, b"old segment")?;
+        let log = owner.start_log()?;
+        log.record(Event::default());
+        drop(log);
+        let row: serde_json::Value = serde_json::from_slice(&fs::read(current)?)?;
+        assert_eq!(row["seq"], 0);
+        assert_eq!(fs::metadata(spare)?.len(), 0);
         Ok(())
     }
 

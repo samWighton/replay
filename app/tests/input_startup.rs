@@ -17,6 +17,10 @@ fn refuses_external_inputs_before_capture() -> Result<()> {
     let root = private.tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     let marker = session.path().join(".replay-session-v1");
     fs::File::create_new(&marker)?;
+    let logs = ["events.jsonl", "events.jsonl.1"].map(|name| session.path().join(name));
+    for (i, path) in logs.iter().enumerate() {
+        fs::write(path, format!("prior segment {i}"))?;
+    }
 
     let domain = producer.path();
     let options = domain.join("options.json");
@@ -65,7 +69,10 @@ fn refuses_external_inputs_before_capture() -> Result<()> {
         assert_eq!(Reader::new(domain, A)?.history(), 2);
         assert!(!domain.join(format!("{B}.mxl-flow")).try_exists()?);
         assert_eq!(fs::metadata(&marker)?.len(), 0);
-        assert_eq!(fs::read_dir(session.path())?.count(), 1);
+        for (i, path) in logs.iter().enumerate() {
+            assert_eq!(fs::read_to_string(path)?, format!("prior segment {i}"));
+        }
+        assert_eq!(fs::read_dir(session.path())?.count(), 3);
         assert!(fs::read_dir(root.path())?.next().is_none());
         fs::File::open(session.path())?.try_lock()?;
         fs::File::open(root.path())?.try_lock()?;

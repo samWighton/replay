@@ -213,6 +213,45 @@ fn instant_uses_latest_complete_picture_and_rejects_gaps_or_conflicts() {
 }
 
 #[test]
+fn recall_rechecks_both_angles_and_outlives_the_mark() {
+    let mut pair = [Schedule::dual(16), Schedule::dual(16)];
+    for tick in 0..8 {
+        for s in &mut pair {
+            s.advance();
+            let w = s.storage.capture(tick).unwrap();
+            s.storage.complete(w.buffer, true);
+        }
+    }
+    let mark = Schedule::mark(&mut pair, 4, 2).unwrap();
+    pair[0].storage.release(mark).unwrap();
+    let bus = Bus::Preview;
+    assert!(Schedule::recall(&mut pair, bus, 1, mark, Speed::Half).is_err());
+    assert!(pair[1].timeline(bus).next().is_none());
+    pair[0].hold(mark).unwrap();
+    let clip = Schedule::recall(&mut pair, bus, 1, mark, Speed::Half).unwrap();
+    assert_eq!(
+        (clip.start, clip.end, clip.at, clip.finish()),
+        (4, 8, 11, Some(19))
+    );
+    assert!(Schedule::recall(&mut pair, bus, 0, mark, Speed::Normal).is_err());
+    assert!(pair.iter().all(|s| s.storage.holds() == [mark]));
+    for _ in 0..3 {
+        for s in &mut pair {
+            s.advance();
+        }
+    }
+    assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
+    assert!(Schedule::recall(&mut pair, Bus::Programme, 1, mark, Speed::Normal).is_err());
+    assert_eq!(pair[1].timeline(bus).next(), Some(clip));
+    let read = pair[1].storage.prefetch().unwrap();
+    pair[1].storage.complete(read.buffer, true);
+    assert!(matches!(
+        pair[1].on(bus),
+        replay_app::schedule::Output::Frame { source: 4, .. }
+    ));
+}
+
+#[test]
 fn mark_uses_common_completed_edge_and_rolls_back_only_new_holds() {
     let mut pair = [Schedule::dual(12), Schedule::dual(12)];
     for tick in 0..10 {

@@ -144,6 +144,19 @@ triples present on every camera appear. In single-camera mode this includes
 every hold. Subtract `next` from `until` for the remaining ticks at the
 snapshot. Pin `REPLAY_EXPECT_EPOCH` to the returned epoch when editing.
 
+To play a mark immediately on a chosen angle, use `replay recall SESSION
+programme|preview SOURCE_UUID START END UNTIL [--half|--quarter]`. For example:
+
+```sh
+"$bin" recall "$session" preview "$source" 100 110 3100 --half
+```
+
+Replay checks the exact triple on every camera and books the chosen angle
+at `next + 3` in one control turn. The reply includes `at` and exclusive
+`finish`. A stale mark or occupied output rejects the command. Recall
+leaves the mark available for another angle. The booked shot stays protected
+even if the mark expires or is released before the first picture airs.
+
 Use the exact `start`, `end` and `until` from the mark to extend or
 release the highlight on **all** cameras together:
 

@@ -32,6 +32,7 @@ const USAGE: &str = "usage:
   replay unmark /dev/shm/SESSION START END UNTIL
   replay holds /dev/shm/SESSION SOURCE_UUID
   replay instant /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
+  replay recall /dev/shm/SESSION programme|preview SOURCE_UUID START END UNTIL [--half|--quarter]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
   replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half|quarter|freeze:TICKS [...]
   replay promote /dev/shm/SESSION PREVIEW_START PREVIEW_END PROGRAMME_AT
@@ -191,6 +192,7 @@ fn main() -> Result<()> {
         }
         ("available", [_] | [_, _])
         | ("marks", [])
+        | ("recall", [_, _, _, _, _] | [_, _, _, _, _, _])
         | ("inspect" | "common", [] | [_])
         | ("routes" | "clear", [_])
         | ("mark", [_, _])

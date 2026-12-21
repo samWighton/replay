@@ -313,6 +313,32 @@ impl Schedule {
         Ok(clip)
     }
 
+    /// Book a live mark without consuming it. Once accepted, the insert
+    /// owns its own storage requirements even if the mark expires.
+    pub fn recall(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        mark: Hold,
+        speed: Speed,
+    ) -> Result<Clip, &'static str> {
+        let schedule = schedules.get(camera).ok_or("requires --dual")?;
+        if !schedules.iter().all(|s| s.storage.holds().contains(&mark)) {
+            return Err("mark no longer present on all cameras");
+        }
+        let clip = Clip {
+            start: mark.start,
+            end: mark.end,
+            at: schedule
+                .next
+                .checked_add(INSTANT_LEAD)
+                .ok_or("presentation overflow")?,
+            speed,
+        };
+        Self::sequence(schedules, bus, &[(camera, clip)])?;
+        Ok(clip)
+    }
+
     /// Protect a single source interval across all angles in this turn.
     /// Never search past a gap for an older, unrelated highlight.
     pub fn mark(schedules: &mut [Self], frames: u64, ttl: u64) -> Result<Hold, &'static str> {

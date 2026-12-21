@@ -87,7 +87,7 @@ enum Command {
     Inspect(Option<u64>),
     Clear(Bus),
     Play(Bus, usize, Clip),
-    Instant(Bus, usize, u64, Speed),
+    Instant(Bus, usize, InstantSource, Speed),
     Sequence(Bus, [(usize, Clip); SHOTS], usize),
     Replace(Bus, usize, usize, Clip),
     Roll(Bus, u64, u64),
@@ -118,6 +118,27 @@ enum MarkRequest {
     Exact(Hold),
 }
 
+#[derive(Debug, PartialEq)]
+enum InstantSource {
+    Recent(u64),
+    Marked(Hold),
+}
+
+impl InstantSource {
+    fn book(
+        self,
+        schedules: &mut [Schedule],
+        bus: Bus,
+        camera: usize,
+        speed: Speed,
+    ) -> Result<Clip, &'static str> {
+        match self {
+            Self::Recent(n) => Schedule::instant(schedules, bus, camera, n, speed),
+            Self::Marked(h) => Schedule::recall(schedules, bus, camera, h, speed),
+        }
+    }
+}
+
 fn output_grain(epoch: u64, tick: u64) -> Result<u64, &'static str> {
     epoch
         .checked_add(tick)
@@ -142,13 +163,17 @@ impl Command {
                 .and_then(|offset| at.checked_add(offset)),
             Self::Cut(_, cut) => Some(cut.at),
             Self::Revise(_, _, Some(at)) => Some(*at),
-            Self::Instant(_, _, frames, speed) => {
+            Self::Instant(_, _, source, speed) => {
+                let frames = match source {
+                    InstantSource::Recent(n) => *n,
+                    InstantSource::Marked(h) => h.end.checked_sub(h.start).ok_or("invalid mark")?,
+                };
                 let at = next
                     .checked_add(replay_app::schedule::INSTANT_LEAD)
                     .ok_or("invalid output interval")?;
                 Clip {
                     start: 0,
-                    end: *frames,
+                    end: frames,
                     at,
                     speed: *speed,
                 }
@@ -375,10 +400,14 @@ fn bus_command(
             )?,
         ),
         "sequence" => sequence(bus, parts)?,
-        "instant" => Command::Instant(
+        "instant" | "recall" => Command::Instant(
             bus,
             camera(parts.next())?,
-            tick(parts.next())?,
+            if op == "recall" {
+                InstantSource::Marked(hold_args(parts)?)
+            } else {
+                InstantSource::Recent(tick(parts.next())?)
+            },
             speed(parts.next())?,
         ),
         "uncut" | "move-cut" => {
@@ -836,8 +865,8 @@ pub fn service(
             parse_request(&packet[..n], status.epoch, status.next).and_then(|cmd| match cmd {
                 Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
                 Command::Clear(bus) => clear(schedules, bus, &mut edited, &mut response),
-                Command::Instant(bus, camera, frames, speed) => {
-                    let clip = Schedule::instant(schedules, bus, camera, frames, speed)?;
+                Command::Instant(bus, camera, source, speed) => {
+                    let clip = source.book(schedules, bus, camera, speed)?;
                     edited(bus, camera, clip, accepted(speed));
                     json(&mut response, &entry(camera, clip))
                 }
@@ -1027,6 +1056,12 @@ mod tests {
         let invalid = last + 1;
         let instant = format!("instant programme {SOURCE} 1 --quarter");
         assert!(parse_request(instant.as_bytes(), 42, last - 6).is_ok());
+        let recall = format!("recall preview {SOURCE_B} 20 21 {last} --quarter");
+        assert!(parse_request(recall.as_bytes(), 42, last - 6).is_ok());
+        assert_eq!(
+            parse_request(recall.as_bytes(), 42, last - 5),
+            Err("invalid output timestamp")
+        );
         assert_eq!(
             parse_request(instant.as_bytes(), 42, last - 5),
             Err("invalid output timestamp")
@@ -1496,6 +1531,7 @@ mod tests {
             "play A 12 40 300",
             "preview B 4 6 12 --half",
             "instant programme B 8 --quarter",
+            "recall preview B 1 4 40 --half",
             "sequence preview 1 A 0 2 normal B 2 6 quarter",
             "replace programme A B 1 5 300 --half",
             "hold A 1 2 3",

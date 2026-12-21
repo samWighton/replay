@@ -450,4 +450,80 @@ impl Residency {
         self.active.retain(|r| r.window.expiry > self.next);
         self.holds.retain(|h| h.until > self.next);
     }
+
+    /// Full cross-table audit for simulation and shutdown, not the dispatch
+    /// path. Reconstruct ownership independently of the cached counters.
+    pub fn assert_consistent(&self) {
+        assert!(self.active.len() <= MAX_FRAMES && self.holds.len() <= MAX_HOLDS);
+        for req in &self.active {
+            let w = req.window;
+            assert!(w.earliest < w.expiry && self.next < w.expiry);
+            assert!(w.deadline.is_none_or(|d| w.contains(d)));
+        }
+        for pair in self.active.windows(2) {
+            let [a, b] = pair else { unreachable!() };
+            assert!(
+                a.source < b.source
+                    || (a.source == b.source && a.window.expiry < b.window.earliest)
+            );
+        }
+        for h in &self.holds {
+            assert!(h.start < h.end && self.next < h.until);
+            assert!(self.recorded(h.start..h.end));
+        }
+        let grains = self.active.chunk_by(|a, b| a.source == b.source).count();
+        assert!(self.fits(&self.active, grains));
+        let mut ticks = [0; MAX_FRAMES];
+        let mut n = 0;
+        let mut kernel = 0;
+        for cell in &self.disk {
+            match *cell {
+                Cell::Empty => continue,
+                Cell::Writing => kernel += 1,
+                Cell::Recorded(source) | Cell::Reading(source) => {
+                    kernel += usize::from(matches!(cell, Cell::Reading(_)));
+                    ticks[n] = source;
+                    n += 1;
+                }
+            }
+        }
+        assert_eq!(kernel, self.inflight());
+        assert_eq!(n, self.stored);
+        ticks[..n].sort_unstable();
+        assert!(ticks[..n].windows(2).all(|p| p[0] < p[1]));
+        self.assert_owners();
+    }
+
+    fn assert_owners(&self) {
+        let mut owners = [false; MAX_FRAMES];
+        for (i, &buffer) in self.buffers.iter().enumerate() {
+            let req = match buffer {
+                Buffer::Free => continue,
+                Buffer::Busy(r) | Buffer::Retired(r) | Buffer::Ready(r) | Buffer::Failed(r) => r,
+            };
+            assert_eq!(req.buffer, i);
+            assert!(!owners[req.disk], "two buffers refer to one disk slot");
+            owners[req.disk] = true;
+            let cell = self.disk[req.disk];
+            if i < WRITES {
+                assert!(req.window.is_none() && matches!(buffer, Buffer::Busy(_)));
+                assert!(matches!(cell, Cell::Writing));
+                continue;
+            }
+            let w = req.window.expect("read window");
+            if !matches!(buffer, Buffer::Retired(_)) {
+                assert!(w.contains(self.next));
+                assert_eq!(lookup(&self.active, req.source), Some(w));
+            }
+            match buffer {
+                Buffer::Busy(_) | Buffer::Retired(_) => {
+                    assert!(matches!(cell,Cell::Reading(s) if s==req.source))
+                }
+                Buffer::Ready(_) | Buffer::Failed(_) => {
+                    assert!(matches!(cell,Cell::Recorded(s) if s==req.source))
+                }
+                Buffer::Free => unreachable!(),
+            }
+        }
+    }
 }

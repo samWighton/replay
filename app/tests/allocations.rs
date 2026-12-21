@@ -107,6 +107,7 @@ fn steady_state_capture_and_editing_use_no_heap() {
             s.advance();
             let r = s.storage.capture(tick).unwrap();
             s.storage.complete(r.buffer, true);
+            s.storage.assert_consistent();
         }
     }
     assert_eq!(

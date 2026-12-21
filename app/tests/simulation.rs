@@ -310,6 +310,7 @@ impl Sim {
     }
 
     fn publish(&mut self) {
+        self.schedule.storage.assert_consistent();
         self.check();
         let expected = match self.programme.front().copied() {
             Some((due, source)) if due == self.tick => {

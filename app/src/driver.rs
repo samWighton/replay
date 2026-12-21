@@ -291,6 +291,44 @@ impl Driver {
             dropped: self.log.dropped(),
         }
     }
+    fn service_control(&mut self, status: &Status) -> Result<bool> {
+        let tick = status.next;
+        let inflight = self.schedules.iter().map(|s| s.storage.inflight()).sum();
+        self.metrics.check(inflight);
+        control::service(
+            &self.control,
+            &mut self.schedules,
+            &mut self.switcher,
+            status,
+            |bus, camera, c, kind| {
+                self.log.record(Event {
+                    camera: Some(camera),
+                    bus: Some(bus_name(bus)),
+                    kind,
+                    tick,
+                    source: c.start,
+                    due: c.at,
+                    detail: c.end.try_into().expect("recorded session tick"),
+                    stored: status.stored,
+                    inflight,
+                    ..Event::default()
+                });
+            },
+            |bus, old, new| {
+                self.log.record(Event {
+                    kind: "roll",
+                    bus: Some(bus_name(bus)),
+                    tick,
+                    due: new,
+                    previous_due: Some(old),
+                    stored: status.stored,
+                    inflight,
+                    ..Event::default()
+                });
+            },
+            &self.metrics,
+        )
+    }
     fn drive(&mut self) -> Result<()> {
         self.log.record(Event {
             kind: "start",
@@ -301,44 +339,7 @@ impl Driver {
             self.poll()?;
             let status = self.status();
             let tick = status.next;
-            let inflight = self.schedules.iter().map(|s| s.storage.inflight()).sum();
-            self.metrics.check(inflight);
-            if control::service(
-                &self.control,
-                &mut self.schedules,
-                &mut self.switcher,
-                &status,
-                |bus, camera, c, kind| {
-                    self.log.record(Event {
-                        offset_us: None,
-                        reason: None,
-                        io_us: None,
-                        previous_due: None,
-                        camera: Some(camera),
-                        bus: Some(bus_name(bus)),
-                        kind,
-                        tick,
-                        source: c.start,
-                        due: c.at,
-                        detail: c.end.try_into().expect("recorded session tick"),
-                        stored: status.stored,
-                        inflight,
-                    });
-                },
-                |bus, old, new| {
-                    self.log.record(Event {
-                        kind: "roll",
-                        bus: Some(bus_name(bus)),
-                        tick,
-                        due: new,
-                        previous_due: Some(old),
-                        stored: status.stored,
-                        inflight,
-                        ..Event::default()
-                    });
-                },
-                &self.metrics,
-            )? {
+            if self.service_control(&status)? {
                 break;
             }
             self.prefetch()?;
@@ -359,6 +360,9 @@ impl Driver {
             let start = Instant::now();
             self.capture(tick, target)?;
             self.metrics.capture.elapsed(start);
+        }
+        for schedule in &self.schedules {
+            schedule.storage.assert_consistent();
         }
         Ok(())
     }

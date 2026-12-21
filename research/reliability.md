@@ -11,7 +11,7 @@ would expose it? What must a release binary do if it happens anyway?
 instruments Rust heap calls on the test thread. The test first verifies that
 the meter sees an allocation. After initialisation it drives two real
 schedulers for 10,240 simulated ticks, with rolling capture, programme cuts,
-shared preview, cancellation and rejected edits. Any allocation or free in
+shared preview, continuous delay, holds, cancellation and rejected edits. Any allocation or free in
 that interval fails the test. This covers the scheduling and residency code
 on these paths, not the kernel, the driver, logging or native MXL allocations.
 
@@ -27,6 +27,13 @@ reference model expands clips into individual output ticks. It remembers
 the first deadline across overlapping uses, even when a delayed read cannot
 start until after its first use. Seed `0x2700004245` exposed that distinction
 in the checker; the reduced scenario runs in the default test suite.
+
+`Residency::assert_consistent` audits both sides of disk and buffer ownership
+at each simulated presentation and at clean driver shutdown. It independently
+counts pending transfers and recorded Grains, checks source uniqueness,
+checks that every hold remains recorded, and verifies that all retained
+delivery buffers match the active merged windows. The audit uses fixed
+scratch arrays. It is kept off the live per-frame path.
 
 The Linux adapter encodes a 16-bit slot and a 48-bit generation in SQE
 `user_data`. Each accepted SQE, including a short-transfer continuation,

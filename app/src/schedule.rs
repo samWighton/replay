@@ -519,13 +519,40 @@ impl Schedule {
     }
 
     pub fn additional_frames(&self) -> usize {
-        (self.frames - WRITES - self.delay).saturating_sub(self.reservations(&self.clips, true))
+        self.headroom(None)
+    }
+
+    /// Snapshot headroom after releasing one exact hold. Reads and all
+    /// independently booked portions of that interval still count.
+    pub fn additional_frames_without(&self, hold: Hold) -> usize {
+        assert!(self.storage.holds().contains(&hold));
+        self.headroom(Some(hold))
+    }
+
+    fn headroom(&self, omitted: Option<Hold>) -> usize {
+        (self.frames - WRITES - self.delay).saturating_sub(self.count_reserved(
+            &self.clips,
+            true,
+            omitted,
+        ))
     }
 
     fn reservations(&self, proposed: &[Timeline; 2], include_reads: bool) -> usize {
+        self.count_reserved(proposed, include_reads, None)
+    }
+
+    fn count_reserved(
+        &self,
+        proposed: &[Timeline; 2],
+        include_reads: bool,
+        omitted: Option<Hold>,
+    ) -> usize {
         let mut ranges = [(0, 0); 2 * MAX_CLIPS + MAX_HOLDS];
         let mut n = 0;
         for h in self.storage.holds() {
+            if Some(*h) == omitted {
+                continue;
+            }
             ranges[n] = (h.start, h.end);
             n += 1;
         }

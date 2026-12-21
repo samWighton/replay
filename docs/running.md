@@ -181,6 +181,14 @@ triples present on every camera appear. In single-camera mode this includes
 every hold. Subtract `next` from `until` for the remaining ticks at the
 snapshot. Pin `REPLAY_EXPECT_EPOCH` to the returned epoch when editing.
 
+Each `budgets` entry identifies a camera by `source` and shows its
+`free_holds` and `additional_frames`. Its `release_gain` array follows
+the same order as `marks`: `[0,12]` means releasing the first mark would
+free a hold slot but no extra frame capacity, while releasing the second
+would recover 12 frames on that camera. Other holds, bookings and pending
+reads can keep footage protected. Each estimate assumes only that mark
+is released; refresh the snapshot after an edit rather than adding gains.
+
 `replay trim-mark SESSION START END UNTIL NEW_START NEW_END` narrows a
 mark on every angle in one operation. For example, `trim-mark SESSION
 100 110 3100 102 109` keeps `[102,109)` until 3100 and returns the new

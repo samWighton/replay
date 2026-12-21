@@ -975,6 +975,34 @@ fn holds<'a>(
     json(response, &rows[..holds.len()])
 }
 
+#[derive(Default, Serialize)]
+struct MarkBudget<'a> {
+    source: &'static str,
+    free_holds: usize,
+    additional_frames: usize,
+    release_gain: &'a [usize],
+}
+
+fn mark_budget<'a>(
+    schedule: &Schedule,
+    camera: usize,
+    rows: &[[u64; 3]],
+    gains: &'a mut [usize; MAX_HOLDS],
+) -> MarkBudget<'a> {
+    let additional_frames = schedule.additional_frames();
+    for (gain, &[start, end, until]) in gains.iter_mut().zip(rows) {
+        let after = schedule.additional_frames_without(Hold { start, end, until });
+        assert!(after >= additional_frames && (after - additional_frames) as u64 <= end - start);
+        *gain = after - additional_frames;
+    }
+    MarkBudget {
+        source: [SOURCE, SOURCE_B][camera],
+        free_holds: MAX_HOLDS - schedule.storage.holds().len(),
+        additional_frames,
+        release_gain: &gains[..rows.len()],
+    }
+}
+
 fn marks<'a>(
     schedules: &[Schedule],
     status: &Status,
@@ -986,6 +1014,7 @@ fn marks<'a>(
         next: u64,
         cameras: usize,
         marks: &'a [[u64; 3]],
+        budgets: &'a [MarkBudget<'a>],
     }
     let [first, others @ ..] = schedules else {
         unreachable!()
@@ -999,6 +1028,11 @@ fn marks<'a>(
         }
     }
     rows[..len].sort_unstable_by_key(|&[start, end, until]| (until, start, end));
+    let mut gains = [[0; MAX_HOLDS]; 2];
+    let mut budgets = [MarkBudget::default(), MarkBudget::default()];
+    for (i, (s, gain)) in schedules.iter().zip(&mut gains).enumerate() {
+        budgets[i] = mark_budget(s, i, &rows[..len], gain);
+    }
     json(
         response,
         &Snapshot {
@@ -1006,6 +1040,7 @@ fn marks<'a>(
             next: status.next,
             cameras: schedules.len(),
             marks: &rows[..len],
+            budgets: &budgets[..schedules.len()],
         },
     )
 }
@@ -1560,6 +1595,7 @@ mod tests {
             .unwrap();
             s.hold(early).unwrap();
         }
+        pair[0].book(Clip::freeze(0, 12, 4).unwrap()).unwrap();
         let snapshot = |schedules: &[Schedule]| {
             let mut response = [0; RESPONSE];
             let status = Status {
@@ -1575,15 +1611,27 @@ mod tests {
         assert_eq!(
             snapshot(&pair),
             serde_json::json!({
-                "epoch":100, "next":5, "cameras":2, "marks":[[2,4,20],[0,2,30]]
+                "epoch":100, "next":5, "cameras":2, "marks":[[2,4,20],[0,2,30]],
+                "budgets":[
+                    {"source":SOURCE,"free_holds":13,"additional_frames":8,"release_gain":[0,1]},
+                    {"source":SOURCE_B,"free_holds":13,"additional_frames":8,"release_gain":[0,2]}
+                ]
             })
         );
         Schedule::revise_mark(&mut pair, early, Some(50)).unwrap();
+        assert_eq!(
+            snapshot(&pair)["budgets"][0]["release_gain"],
+            serde_json::json!([1, 0])
+        );
         assert_eq!(
             snapshot(&pair)["marks"],
             serde_json::json!([[0, 2, 30], [2, 4, 50]])
         );
         Schedule::revise_mark(&mut pair, late, None).unwrap();
+        let after = snapshot(&pair);
+        assert_eq!(after["budgets"][0]["additional_frames"], 9);
+        assert_eq!(after["budgets"][1]["additional_frames"], 10);
+        assert_eq!(after["budgets"][1]["free_holds"], 14);
         assert_eq!(snapshot(&pair)["marks"], serde_json::json!([[2, 4, 50]]));
         assert_eq!(
             snapshot(&pair[..1])["marks"],

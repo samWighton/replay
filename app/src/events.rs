@@ -97,42 +97,60 @@ struct Record<'a> {
 }
 
 #[derive(serde::Serialize)]
-struct ReadError {
+struct StorageError {
     seq: u64,
     source: u64,
     code: i64,
 }
 
+impl StorageError {
+    fn from_row(row: &Record<'_>) -> Result<Self> {
+        let code = row.detail.context("missing storage error code")?;
+        ensure!(
+            code == -1 || (1..=i64::from(i32::MAX)).contains(&code),
+            "invalid storage error code"
+        );
+        Ok(Self {
+            seq: row.seq,
+            source: row.source.context("missing storage error source")?,
+            code,
+        })
+    }
+}
+
 #[derive(Default, serde::Serialize)]
 struct Reads {
     queued: u64,
+    withheld: u64,
     ready: u64,
     discarded: u64,
     errors: u64,
-    first_error: Option<ReadError>,
+    first_error: Option<StorageError>,
 }
 
 impl Reads {
     fn observe(reads: &mut [Self; 2], row: &Record<'_>) -> Result<()> {
-        if !matches!(row.kind, "read" | "ready" | "discarded" | "read_error") {
+        if !matches!(
+            row.kind,
+            "read" | "ready" | "discarded" | "read_error" | "withheld"
+        ) {
             return Ok(());
         }
         let camera = row.camera.context("missing read camera")?;
         let stats = reads.get_mut(camera).context("invalid read camera")?;
-        let source = row.source.context("missing read source")?;
+        row.source.context("missing read source")?;
         // A Grain can be fetched repeatedly for disjoint delivery windows.
         // Count transfers rather than deduplicating by source or deadline.
         match row.kind {
             "read" => stats.queued += 1,
+            "withheld" => stats.withheld += 1,
             "ready" => stats.ready += 1,
             "discarded" => stats.discarded += 1,
             "read_error" => {
                 stats.errors += 1;
-                stats.first_error.get_or_insert(ReadError {
-                    seq: row.seq,
-                    source,
-                    code: row.detail.context("missing read error code")?,
-                });
+                stats
+                    .first_error
+                    .get_or_insert(StorageError::from_row(row)?);
             }
             _ => unreachable!(),
         }
@@ -148,6 +166,7 @@ struct Capture {
     queued: u64,
     recorded: u64,
     write_errors: u64,
+    first_write_error: Option<StorageError>,
     input_gaps: u64,
     write_buffer_gaps: u64,
     disk_gaps: u64,
@@ -172,7 +191,11 @@ impl Capture {
                 return Ok(());
             }
             "write_error" => {
-                inputs[camera()?].write_errors += 1;
+                let input = &mut inputs[camera()?];
+                input
+                    .first_write_error
+                    .get_or_insert(StorageError::from_row(row)?);
+                input.write_errors += 1;
                 return Ok(());
             }
             "write" => None,
@@ -341,6 +364,7 @@ mod tests {
             (1, 7, "read_error", 5),
             (0, 8, "ready", 0),
             (1, 6, "read_error", -1),
+            (0, 9, "withheld", 0),
         ] {
             log.record(Event {
                 camera: Some(camera),
@@ -355,6 +379,7 @@ mod tests {
         let [a, b] = report.reads;
         assert_eq!((a.queued, a.ready, a.discarded, a.errors), (2, 1, 1, 0));
         assert!(a.first_error.is_none());
+        assert_eq!((a.withheld, b.withheld), (1, 0));
         assert_eq!((b.queued, b.ready, b.discarded, b.errors), (0, 1, 0, 2));
         let first = b.first_error.unwrap();
         assert_eq!((first.seq, first.source, first.code), (4, 7, 5));
@@ -380,11 +405,17 @@ mod tests {
             (1, 21, "write"),
             (0, 25, "input_gap"),
             (1, 21, "write_error"),
+            (1, 19, "write_error"),
         ] {
             log.record(Event {
                 camera: Some(camera),
                 source,
                 kind,
+                detail: match (kind, source) {
+                    ("write_error", 21) => 28,
+                    ("write_error", _) => -1,
+                    _ => 0,
+                },
                 ..Event::default()
             });
         }
@@ -394,7 +425,33 @@ mod tests {
         assert_eq!((a.queued, a.recorded, a.write_errors), (2, 3, 0));
         assert_eq!((a.input_gaps, a.write_buffer_gaps, a.disk_gaps), (1, 1, 1));
         assert_eq!((a.longest_gap, a.unreported_sources), (2, 1));
-        assert_eq!((b.input_gaps, b.longest_gap, b.write_errors), (1, 1, 1));
+        assert!(a.first_write_error.is_none());
+        assert_eq!((b.input_gaps, b.longest_gap, b.write_errors), (1, 1, 2));
+        let first = b.first_write_error.unwrap();
+        assert_eq!((first.seq, first.source, first.code), (10, 21, 28));
+        assert_eq!((b.first_source, b.last_source), (Some(20), Some(21)));
+        Ok(())
+    }
+
+    #[test]
+    fn reject_malformed_storage_errors_even_after_the_first_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("events.jsonl.1"), [])?;
+        for kind in ["read_error", "write_error"] {
+            let row = |seq, code: i64| {
+                serde_json::json!({
+                    "seq":seq,"epoch":42,"camera":0,"source":7,"due":0,
+                    "kind":kind,"detail":code,"dropped":0
+                })
+            };
+            for code in [0, -2, i64::MAX] {
+                std::fs::write(
+                    dir.path().join("events.jsonl"),
+                    format!("{}\n{}\n", row(1, 5), row(2, code)),
+                )?;
+                assert!(summarize(&snapshot(dir.path(), None)?).is_err());
+            }
+        }
         Ok(())
     }
 

@@ -1077,11 +1077,16 @@ and `last_source` are inclusive capture-attempt ticks. `input_gaps`,
 counts consecutive failures even when the cause changes, but breaks at
 an unreported attempt (`unreported_sources`). `queued` counts submitted
 writes; `recorded` and `write_errors` count completions independently.
+`first_write_error` gives the first retained failed completion's sequence
+number, source tick and OS error code (`seq`, `source`, `code`), or null.
+The first completion need not have the earliest source tick.
 Completions can arrive out of order or after their submissions rotate
 out, so subtracting these totals does not give the outstanding write count.
 
 `reads[0]` and `reads[1]` count retained storage read submissions (`queued`)
 and completions (`ready`, `discarded`, `errors`) independently for A and B.
+`withheld` counts injected `REPLAY_WITHHOLD` faults separately: these
+requests never reached the disk and do not count as submissions or errors.
 Repeated fetches of one Grain count separately. `discarded` means a successful
 read was no longer needed when it completed, for example after a replay edit.
 `first_error` identifies the first retained read failure by `seq`, source tick

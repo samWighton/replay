@@ -11,6 +11,86 @@ fn recorded(frames: usize) -> Schedule {
 }
 
 #[test]
+fn angle_at_next_uses_only_the_incoming_suffix_and_expires_the_outgoing_head() {
+    let mut pair = [recorded(16), Schedule::dual(16)];
+    let bus = Bus::Programme;
+    let shot = Clip {
+        at: 0,
+        start: 2,
+        end: 6,
+        speed: Speed::Quarter,
+    };
+    pair[0].book(shot).unwrap();
+    for s in &mut pair {
+        for _ in 0..8 {
+            s.advance()
+        }
+    }
+    let pending = pair[1].storage.capture(4).unwrap();
+    let write = pair[1].storage.capture(5).unwrap();
+    pair[1].storage.complete(write.buffer, true);
+    assert!(Schedule::angle(&mut pair, bus, 0, 0, 8).is_err());
+    assert_eq!(pair[0].timeline(bus).next(), Some(shot));
+    pair[1].storage.complete(pending.buffer, true);
+    for cut in [4, 9, 16, u64::MAX] {
+        assert!(Schedule::angle(&mut pair, bus, 0, 0, cut).is_err());
+    }
+    let (a, b) = Schedule::angle(&mut pair, bus, 0, 0, 8).unwrap();
+    assert_eq!(a.finish(), Some(8));
+    assert_eq!(
+        b,
+        Clip {
+            at: 8,
+            start: 4,
+            ..shot
+        }
+    );
+    assert_eq!(pair[0].timeline(bus).next(), None);
+    let r = pair[1].storage.prefetch().unwrap();
+    pair[1].storage.complete(r.buffer, true);
+    assert_eq!(
+        pair[1].output(),
+        Output::Frame {
+            source: 4,
+            buffer: r.buffer
+        }
+    );
+    for s in &pair {
+        s.storage.assert_consistent()
+    }
+}
+
+#[test]
+fn angle_capacity_rejection_preserves_the_outgoing_read() {
+    let mut pair = [recorded(12), recorded(12)];
+    let hold = replay_engine::residency::Hold {
+        start: 4,
+        end: 12,
+        until: 50,
+    };
+    pair[1].hold(hold).unwrap();
+    let shot = Clip {
+        at: 0,
+        start: 0,
+        end: 4,
+        speed: Speed::Normal,
+    };
+    pair[0].book(shot).unwrap();
+    let reads: [_; 4] = std::array::from_fn(|_| pair[0].storage.prefetch().unwrap());
+    assert!(Schedule::angle(&mut pair, Bus::Programme, 0, 0, 2).is_err());
+    assert_eq!(pair[0].timeline(Bus::Programme).next(), Some(shot));
+    assert_eq!(pair[1].timeline(Bus::Programme).next(), None);
+    for r in reads {
+        pair[0].storage.complete(r.buffer, true);
+        assert_eq!(pair[0].storage.ready(r.source), Some(r.buffer));
+    }
+    pair[1].storage.release(hold).unwrap();
+    Schedule::angle(&mut pair, Bus::Programme, 0, 0, 2).unwrap();
+    Schedule::roll(&mut pair, Bus::Programme, 2, 3).unwrap();
+    assert_eq!(pair[1].timeline(Bus::Programme).next().unwrap().start, 3);
+}
+
+#[test]
 fn clear_interrupts_repeats_and_retires_only_unshared_delivery() {
     let mut pair = [recorded(16), recorded(16)];
     let a = Clip {

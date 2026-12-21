@@ -506,6 +506,55 @@ impl Schedule {
         Ok(())
     }
 
+    /// Split a named insert and take its remaining pictures from the other
+    /// camera. Only the suffix needs to be available on the incoming angle.
+    pub fn angle(
+        schedules: &mut [Self],
+        bus: Bus,
+        from: usize,
+        at: u64,
+        cut: u64,
+    ) -> Result<(Clip, Clip), &'static str> {
+        if schedules.len() != 2 || from >= 2 {
+            return Err("requires --dual");
+        }
+        let next = schedules[from].next;
+        let to = 1 - from;
+        assert_eq!(next, schedules[to].next);
+        if cut < next {
+            return Err("cut already aired");
+        }
+        let index = bus as usize;
+        let mut first = schedules[from].clips;
+        let old = first[index].remove(at)?;
+        if cut <= at || cut >= exclusive_end(old) {
+            return Err("cut must be inside the shot");
+        }
+        let boundary = old.boundary(cut)?;
+        let left = Clip {
+            end: boundary,
+            ..old
+        };
+        let right = Clip {
+            start: boundary,
+            at: cut,
+            ..old
+        };
+        assert_eq!(left.finish(), Some(cut));
+        assert_eq!(right.finish(), old.finish());
+        schedules[to].validate(right)?;
+        if schedules[to].conflicts(bus, right) {
+            return Err("output overlap");
+        }
+        if cut > next {
+            first[index].insert(left)?
+        }
+        let mut second = schedules[to].clips;
+        second[index].insert(right)?;
+        Self::apply_pair(schedules, from, first, second)?;
+        Ok((left, right))
+    }
+
     /// Replace an upcoming shot in place. The occupied interval on the
     /// output must stay identical, so neither neighbouring cut can move.
     pub fn replace(

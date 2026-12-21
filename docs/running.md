@@ -347,6 +347,26 @@ rejection (including an already started shot or insufficient capacity)
 preserves the original shot. Successful replacements log `replaced` or
 `replaced_half` or `replaced_quarter`. Use `timeline` to check the result.
 
+### Changing angle inside a replay
+
+`replay angle SESSION BUS SOURCE_UUID AT CUT` splits an existing shot at
+output tick `CUT` and switches its remaining pictures to the other camera.
+Identify the outgoing shot by its Source UUID and original output start `AT`.
+For example:
+
+```sh
+"$bin" play "$session" "$a" 100 120 300 --half
+"$bin" angle "$session" programme "$a" 300 316
+```
+
+A plays source ticks 100–107, then B plays 108–119 at the same half speed.
+The replay still ends at 340. The cut must be inside the shot, at or after
+`next`, and between whole Grains. Only B's suffix must still be recorded.
+Use `mark` before booking to protect both angles. A missing picture or
+capacity rejection leaves the original shot in place. A successful edit
+logs the shortened shot and the new booking, which can be rolled together.
+This edits the insert; `cut` changes the underlying delayed feed.
+
 ### Rolling an upcoming cut
 
 `replay roll SESSION programme|preview OLD_CUT NEW_CUT` moves the boundary

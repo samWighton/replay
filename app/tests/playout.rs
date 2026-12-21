@@ -595,6 +595,18 @@ const EXTERNAL: [&str; 2] = [
     "2c3d250b-d2d6-4942-98de-91c901763bc1",
 ];
 
+fn inspect_external(path: &Path, epoch: u64) -> Result<()> {
+    let result = command("inspect", path).arg("55").output()?;
+    let snapshot: Value = serde_json::from_slice(&result.stdout)?;
+    let p = &snapshot["programme"];
+    ensure!(
+        p["flow"] == EXTERNAL[1] && p["grain"] == epoch + 6 && p["insert"]["speed"] == "half",
+        "{snapshot}"
+    );
+    ensure!(snapshot["preview"]["grain"] == epoch + 47 && snapshot["output_grain"] == epoch + 55);
+    Ok(())
+}
+
 fn external_pictures(epoch: u64, path: &Path, cameras: &mut [replay_mxl::Writer; 2]) -> Result<()> {
     use replay_mxl::{BYTES, Reader, now};
     let domain = path.join("domain");
@@ -635,25 +647,28 @@ fn external_pictures(epoch: u64, path: &Path, cameras: &mut [replay_mxl::Writer;
             );
         }
         if tick == 32 {
-            let result = command("inspect", path).arg("55").output()?;
-            let snapshot: Value = serde_json::from_slice(&result.stdout)?;
-            let p = &snapshot["programme"];
+            inspect_external(path, epoch)?;
             ensure!(
-                p["flow"] == EXTERNAL[1]
-                    && p["grain"] == epoch + 6
-                    && p["insert"]["speed"] == "half",
-                "{snapshot}"
+                command("hold", path)
+                    .args([SOURCE, "7", "10", "64"])
+                    .status()?
+                    .success()
             );
+        }
+        if tick == 51 {
             ensure!(
-                snapshot["preview"]["grain"] == epoch + 47
-                    && snapshot["output_grain"] == epoch + 55
+                command("angle", path)
+                    .args(["programme", SECOND, "50", "56"])
+                    .status()?
+                    .success()
             );
         }
         for (i, reader) in outputs.iter_mut().enumerate() {
             reader.read(epoch + tick, &mut bytes, 250)?;
             let expected = match (i, tick) {
                 (_, 0..8) | (1, 22..25) => None,
-                (0, 50..62) => Some((epoch + 4 + (tick - 50) / 2) ^ markers[1]),
+                (0, 50..56) => Some((epoch + 4 + (tick - 50) / 2) ^ markers[1]),
+                (0, 56..62) => Some((epoch + 7 + (tick - 56) / 2) ^ markers[0]),
                 _ => Some((epoch + tick - 8) ^ markers[i]),
             };
             replay_app::fixture::verify(&bytes, expected)
@@ -703,7 +718,7 @@ fn external() -> Result<()> {
     let p = &m["programme"];
     let v = &m["preview"];
     ensure!(
-        p["black"] == 8 && p["pictures"][1] == 12 && p["misses"] == 0,
+        p["black"] == 8 && p["pictures"][1] == 6 && p["misses"] == 0,
         "{p}"
     );
     ensure!(

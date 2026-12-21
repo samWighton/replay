@@ -102,6 +102,7 @@ enum Command {
     Release(usize, Hold),
     Cancel(Bus, usize, u64),
     Trim(Bus, usize, u64, u64),
+    Angle(Bus, usize, u64, u64),
     Stop,
 }
 
@@ -238,55 +239,62 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         ),
         Some("mark") => Command::Mark(tick(parts.next())?, tick(parts.next())?),
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
-        Some(
-            op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes" | "uncut"
-            | "move-cut" | "sequence" | "instant" | "trim"),
-        ) => {
-            let bus = bus_name(parts.next())?;
-            match op {
-                "sequence" => sequence(bus, &mut parts)?,
-                "instant" => Command::Instant(
-                    bus,
-                    camera(parts.next())?,
-                    tick(parts.next())?,
-                    speed(parts.next())?,
-                ),
-                "uncut" | "move-cut" => {
-                    let old = cut(&mut parts)?;
-                    let new = if op == "move-cut" {
-                        Some(tick(parts.next())?)
-                    } else {
-                        None
-                    };
-                    Command::Revise(bus, old, new)
-                }
-                "cut" => Command::Cut(bus, cut(&mut parts)?),
-                "routes" => Command::Routes(bus),
-                "replace" => Command::Replace(
-                    bus,
-                    camera(parts.next())?,
-                    camera(parts.next())?,
-                    clip(&mut parts)?,
-                ),
-                "timeline" => Command::Timeline(bus),
-                "trim" => Command::Trim(
-                    bus,
-                    camera(parts.next())?,
-                    tick(parts.next())?,
-                    tick(parts.next())?,
-                ),
-                "cancel" => Command::Cancel(bus, camera(parts.next())?, tick(parts.next())?),
-                _ => Command::Roll(bus, tick(parts.next())?, tick(parts.next())?),
-            }
-        }
         Some("play") => Command::Play(Bus::Programme, camera(parts.next())?, clip(&mut parts)?),
         Some("preview") => Command::Play(Bus::Preview, camera(parts.next())?, clip(&mut parts)?),
-        _ => return Err("unknown command"),
+        Some(op) => bus_command(op, &mut parts)?,
+        None => return Err("unknown command"),
     };
     if parts.next().is_some() {
         return Err("trailing data");
     }
     Ok(cmd)
+}
+
+fn bus_command(
+    op: &str,
+    parts: &mut std::str::SplitAsciiWhitespace<'_>,
+) -> Result<Command, &'static str> {
+    let bus = bus_name(parts.next())?;
+    Ok(match op {
+        "sequence" => sequence(bus, parts)?,
+        "instant" => Command::Instant(
+            bus,
+            camera(parts.next())?,
+            tick(parts.next())?,
+            speed(parts.next())?,
+        ),
+        "uncut" | "move-cut" => {
+            let old = cut(parts)?;
+            let new = if op == "move-cut" {
+                Some(tick(parts.next())?)
+            } else {
+                None
+            };
+            Command::Revise(bus, old, new)
+        }
+        "cut" => Command::Cut(bus, cut(parts)?),
+        "routes" => Command::Routes(bus),
+        "replace" => Command::Replace(
+            bus,
+            camera(parts.next())?,
+            camera(parts.next())?,
+            clip(parts)?,
+        ),
+        "timeline" => Command::Timeline(bus),
+        "trim" | "angle" => {
+            let from = camera(parts.next())?;
+            let at = tick(parts.next())?;
+            let end = tick(parts.next())?;
+            if op == "trim" {
+                Command::Trim(bus, from, at, end)
+            } else {
+                Command::Angle(bus, from, at, end)
+            }
+        }
+        "cancel" => Command::Cancel(bus, camera(parts.next())?, tick(parts.next())?),
+        "roll" => Command::Roll(bus, tick(parts.next())?, tick(parts.next())?),
+        _ => return Err("unknown command"),
+    })
 }
 
 #[derive(Serialize, Default, Copy, Clone)]
@@ -699,15 +707,19 @@ fn apply_edit(
                 edited(bus, camera, clip, accepted(clip.speed));
             }
         }
-        Command::Hold(camera, h) => schedules
-            .get_mut(camera)
-            .ok_or("requires --dual")?
-            .hold(h)?,
-        Command::Release(camera, h) => schedules
-            .get_mut(camera)
-            .ok_or("requires --dual")?
-            .storage
-            .release(h)?,
+        Command::Hold(camera, h) | Command::Release(camera, h) => {
+            let s = schedules.get_mut(camera).ok_or("requires --dual")?;
+            if matches!(cmd, Command::Hold(..)) {
+                s.hold(h)?
+            } else {
+                s.storage.release(h)?
+            }
+        }
+        Command::Angle(bus, from, at, cut) => {
+            let (left, right) = Schedule::angle(schedules, bus, from, at, cut)?;
+            edited(bus, from, left, "trimmed");
+            edited(bus, 1 - from, right, accepted(right.speed));
+        }
         Command::Replace(bus, from, to, clip) => {
             Schedule::replace(schedules, bus, from, to, clip)?;
             edited(bus, to, clip, replaced(clip.speed));
@@ -1002,6 +1014,7 @@ mod tests {
             "uncut preview A 4",
             "move-cut programme A 4 6",
             "trim programme B 1 4",
+            "angle programme B 1 4",
             "cancel preview A 5",
         ] {
             let text = command.replace('A', SOURCE).replace('B', SOURCE_B);

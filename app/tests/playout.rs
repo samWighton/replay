@@ -706,6 +706,64 @@ fn inspect_external(path: &Path, epoch: u64) -> Result<()> {
     Ok(())
 }
 
+fn edit_external(path: &Path, epoch: u64, tick: u64) -> Result<()> {
+    match tick {
+        32 => {
+            inspect_external(path, epoch)?;
+            ensure!(
+                command("mark-range", path)
+                    .args(["7", "10", "64"])
+                    .status()?
+                    .success()
+            );
+        }
+        40 => {
+            ensure!(
+                command("angle", path)
+                    .args(["preview", SOURCE, "64", "70"])
+                    .status()?
+                    .success()
+            );
+            ensure!(
+                command("roll", path)
+                    .args(["preview", "70", "69"])
+                    .status()?
+                    .success()
+            );
+        }
+        51 => {
+            ensure!(
+                command("angle", path)
+                    .args(["programme", SECOND, "50", "56"])
+                    .status()?
+                    .success()
+            );
+        }
+        56 => {
+            let result = command("pause", path)
+                .args(["programme", SOURCE, "56", "58", "8"])
+                .output()?;
+            ensure!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let still: Value = serde_json::from_slice(&result.stdout)?;
+            ensure!(
+                still["source"] == SOURCE
+                    && still["start"] == 8
+                    && still["end"] == 9
+                    && still["at"] == 58
+                    && still["finish"] == 66
+                    && still["speed"] == "freeze",
+                "{still}"
+            );
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn external_pictures(epoch: u64, path: &Path, cameras: &mut [replay_mxl::Writer; 2]) -> Result<()> {
     use replay_mxl::{BYTES, Reader, now};
     let domain = path.join("domain");
@@ -745,30 +803,16 @@ fn external_pictures(epoch: u64, path: &Path, cameras: &mut [replay_mxl::Writer;
                     .success()
             );
         }
-        if tick == 32 {
-            inspect_external(path, epoch)?;
-            ensure!(
-                command("hold", path)
-                    .args([SOURCE, "7", "10", "64"])
-                    .status()?
-                    .success()
-            );
-        }
-        if tick == 51 {
-            ensure!(
-                command("angle", path)
-                    .args(["programme", SECOND, "50", "56"])
-                    .status()?
-                    .success()
-            );
-        }
+        edit_external(path, epoch, tick)?;
         for (i, reader) in outputs.iter_mut().enumerate() {
             reader.read(epoch + tick, &mut bytes, 250)?;
             let expected = match (i, tick) {
                 (_, 0..8) | (1, 22..25) => None,
                 (0, 50..56) => Some((epoch + 4 + (tick - 50) / 2) ^ markers[1]),
-                (0, 56..62) => Some((epoch + 7 + (tick - 56) / 2) ^ markers[0]),
-                (1, 64..74) => Some((epoch + 7) ^ markers[0]),
+                (0, 56..58) | (1, 64..69) => Some((epoch + 7) ^ markers[0]),
+                (0, 58..66) => Some((epoch + 8) ^ markers[0]),
+                (0, 66..68) => Some((epoch + 9) ^ markers[0]),
+                (1, 69..74) => Some((epoch + 7) ^ markers[1]),
                 _ => Some((epoch + tick - 8) ^ markers[i]),
             };
             replay_app::fixture::verify(&bytes, expected)
@@ -825,7 +869,7 @@ fn external() -> Result<()> {
         v["black"] == 8 && v["misses"] == 3 && v["reasons"]["not_recorded"] == 3,
         "{v}"
     );
-    ensure!(v["longest_miss"] == 3 && v["consecutive_misses"] == 0 && v["pictures"][0] == 10);
+    ensure!(v["longest_miss"] == 3 && v["consecutive_misses"] == 0 && v["pictures"][0] == 5);
     ensure!(
         v["last_miss"]
             == serde_json::json!({"tick":24,"camera":1,"source":16,"reason":"not_recorded","capture_gap":"input"})

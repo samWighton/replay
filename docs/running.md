@@ -857,9 +857,12 @@ the file size because the tests exercise repeated eviction and reuse.
 
 The external case runs two producers in another local MXL domain, checks
 recovery following a gap, attributes the final preview miss at tick 24 to
-missing input B at source tick 16, checks common coverage, switches a running insert
-from B to A, freezes A on preview for ten ticks and confirms
-that the producer's last Grain remains readable after replay exits.
+missing input B at source tick 16 and checks common coverage. Programme
+switches a running insert from B to A, pauses on source tick 8 for eight
+ticks, then resumes at half speed. Preview holds source tick 7 for ten
+ticks, switching angles halfway through after a one-tick roll. Both shots
+outlive the original mark. The producer's last Grain must remain readable
+after Replay exits.
 
 The delayed test covers a take, queued angle changes and an early trim.
 It recovers a highlight through `marks`, recalls A at half speed over the

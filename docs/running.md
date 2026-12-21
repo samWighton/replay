@@ -637,6 +637,13 @@ freeze to a moving shot beginning on the next source frame on that camera.
 The edit shortens the freeze and moves only that shot, leaving later bookings
 fixed. To end a freeze without moving a following shot, use `trim`.
 
+During a freeze, `inspect` includes `continuation` only if a moving shot
+on the same camera immediately follows on the next source Grain. Use its
+`at` as `OLD_RESUME`. For example, `resume SESSION programme "$a" 310 360 next`
+resumes at the first unpublished tick inside the current freeze, keeping
+at least one still picture. A future or expired freeze, a stale resume
+point or a missing continuation rejects the command.
+
 ### Changing speed inside a replay
 
 `replay speed SESSION BUS SOURCE_UUID AT CUT normal|half|quarter` changes

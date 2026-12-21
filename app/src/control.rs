@@ -147,6 +147,13 @@ enum SplitAt {
 }
 
 impl SplitAt {
+    fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        match value {
+            Some("next") => Ok(Self::Next),
+            _ => tick(value).map(Self::Exact),
+        }
+    }
+
     fn resolve(
         self,
         schedules: &[Schedule],
@@ -173,7 +180,7 @@ impl SplitAt {
 enum TimingEdit {
     Speed(Speed),
     Pause(u64),
-    Resume(u64),
+    Resume(SplitAt),
 }
 
 impl TimingEdit {
@@ -198,6 +205,7 @@ impl TimingEdit {
                 Schedule::pause(schedules, bus, camera, at, cut, duration, last)
             }
             Self::Resume(new) => {
+                let new = new.resolve(schedules, bus, camera, at)?;
                 let (left, right) = Schedule::resume(schedules, bus, camera, at, cut, new)?;
                 Ok((left, right, None))
             }
@@ -553,14 +561,14 @@ fn bus_command(
             if op == "trim" {
                 return Ok(Command::Trim(bus, from, at, tick(value)?));
             }
-            let end = match value {
-                Some("next") if op != "resume" => SplitAt::Next,
-                _ => SplitAt::Exact(tick(value)?),
+            let end = match op {
+                "resume" => SplitAt::Exact(tick(value)?),
+                _ => SplitAt::parse(value)?,
             };
             let edit = match op {
                 "angle" => return Ok(Command::Angle(bus, from, at, end)),
                 "pause" => TimingEdit::Pause(tick(parts.next())?),
-                "resume" => TimingEdit::Resume(tick(parts.next())?),
+                "resume" => TimingEdit::Resume(SplitAt::parse(parts.next())?),
                 _ => TimingEdit::Speed(named_speed(parts.next())?),
             };
             Command::Timing(bus, from, at, end, edit)
@@ -871,6 +879,8 @@ struct Picture {
     #[serde(skip_serializing_if = "Option::is_none")]
     next_split: Option<Option<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    continuation: Option<Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     underlying: Option<Option<GrainView>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     return_point: Option<ReturnPoint>,
@@ -884,6 +894,18 @@ struct Inspection {
     programme: Option<Picture>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<Option<Picture>>,
+}
+
+fn delivery_name(state: Delivery) -> &'static str {
+    match state {
+        Delivery::Missing => "missing",
+        Delivery::Writing => "writing",
+        Delivery::Recorded => "recorded",
+        Delivery::Reading => "reading",
+        Delivery::Retiring => "retiring",
+        Delivery::Ready => "ready",
+        Delivery::Failed => "failed",
+    }
 }
 
 fn inspect<'a>(
@@ -901,15 +923,7 @@ fn inspect<'a>(
     let view = |d: Decision| {
         assert!(d.source <= tick);
         let state = schedules[d.camera].storage.delivery(d.source);
-        let delivery = match state {
-            Delivery::Missing => "missing",
-            Delivery::Writing => "writing",
-            Delivery::Recorded => "recorded",
-            Delivery::Reading => "reading",
-            Delivery::Retiring => "retiring",
-            Delivery::Ready => "ready",
-            Delivery::Failed => "failed",
-        };
+        let delivery = delivery_name(state);
         let capture_pending = (state == Delivery::Missing)
             .then(|| d.source >= status.next.saturating_sub(status.capture_lag));
         let capture_gap = if capture_pending == Some(false) {
@@ -935,6 +949,10 @@ fn inspect<'a>(
             grain: view(d),
             insert: d.insert.map(|c| entry(d.camera, c)),
             next_split: d.insert.map(|clip| clip.next_split(tick)),
+            continuation: d
+                .insert
+                .and_then(|clip| schedules[d.camera].continuation(bus, clip))
+                .map(|shot| entry(d.camera, shot)),
             underlying: d.insert.map(|_| switcher.underlying(bus, tick).map(view)),
             return_point: d.insert.map(|clip| {
                 let at = Schedule::block_finish(schedules, bus, clip);
@@ -2161,6 +2179,55 @@ mod tests {
             assert_eq!(single["pending"][0]["source"], incoming);
             assert_eq!(single["pending"][1]["source"], selected);
         }
+    }
+
+    #[test]
+    fn resume_next_uses_current_freeze_and_validates_the_inspected_continuation() {
+        let mut schedules = [Schedule::new(16)];
+        let bus = Bus::Programme;
+        for n in 0..4 {
+            let w = schedules[0].storage.capture(n).unwrap();
+            schedules[0].storage.complete(w.buffer, true);
+        }
+        let still = Clip::freeze(0, 2, 10).unwrap();
+        let suffix = Clip {
+            start: 1,
+            end: 4,
+            at: 12,
+            speed: Speed::Half,
+        };
+        Schedule::sequence(&mut schedules, bus, &[(0, still), (0, suffix)]).unwrap();
+        let resume = |s: &mut [Schedule], old| {
+            let text = format!("resume programme {SOURCE} 2 {old} next");
+            let Command::Timing(bus, camera, at, SplitAt::Exact(cut), edit) =
+                parse(text.as_bytes()).unwrap()
+            else {
+                panic!()
+            };
+            edit.apply(s, bus, camera, at, cut, 100)
+        };
+        assert!(resume(&mut schedules, 12).is_err());
+        for _ in 0..6 {
+            schedules[0].advance();
+        }
+        let status = Status {
+            next: 6,
+            epoch: 100,
+            input_flows: [Some(FlowId::parse(CAMERA).unwrap()), None],
+            ..Default::default()
+        };
+        let mut response = [0; RESPONSE];
+        let view = inspect(&schedules, &Switcher::new(0), &status, None, &mut response).unwrap();
+        let data: serde_json::Value = serde_json::from_str(view).unwrap();
+        let continuation = &data["programme"]["continuation"];
+        assert_eq!(continuation["at"], 12);
+        assert_eq!(continuation["speed"], "half");
+        assert!(resume(&mut schedules, 11).is_err());
+        assert!(schedules[0].timeline(bus).eq([still, suffix]));
+        let (left, right, _) = resume(&mut schedules, 12).unwrap();
+        assert_eq!(left.finish(), Some(6));
+        assert_eq!(right, Clip { at: 6, ..suffix });
+        assert!(resume(&mut schedules, 12).is_err());
     }
 
     #[test]

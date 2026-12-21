@@ -906,6 +906,17 @@ impl Schedule {
         Ok((left, still, resume))
     }
 
+    /// Find the moving shot eligible for an early resume on this camera.
+    pub fn continuation(&self, bus: Bus, still: Clip) -> Option<Clip> {
+        if !matches!(still.speed, Speed::Freeze(_)) {
+            return None;
+        }
+        let at = still.finish()?;
+        self.timeline(bus).find(|shot| {
+            shot.at == at && shot.start == still.end && !matches!(shot.speed, Speed::Freeze(_))
+        })
+    }
+
     /// Shorten a freeze and bring its contiguous moving suffix forward.
     /// The old resume point is a precondition, not a search hint.
     pub fn resume(
@@ -929,10 +940,11 @@ impl Schedule {
         if !matches!(still.speed, Speed::Freeze(_)) || exclusive_end(still) != old {
             return Err("no matching freeze");
         }
+        let expected = schedule
+            .continuation(bus, still)
+            .ok_or("expected moving continuation on the next grain")?;
         let suffix = timeline.remove(old)?;
-        if matches!(suffix.speed, Speed::Freeze(_)) || suffix.start != still.end {
-            return Err("expected moving continuation on the next grain");
-        }
+        assert_eq!(suffix, expected);
         let left = Clip::freeze(still.start, at, new - at)?;
         let right = Clip { at: new, ..suffix };
         assert_eq!(exclusive_end(right), exclusive_end(suffix) - (old - new));

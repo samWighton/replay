@@ -53,7 +53,7 @@ const USAGE: &str = "usage:
   replay angle /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT|next
   replay speed /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT|next normal|half|quarter
   replay pause /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT|next DURATION
-  replay resume /dev/shm/SESSION programme|preview SOURCE_UUID FREEZE_AT OLD_RESUME NEW_RESUME
+  replay resume /dev/shm/SESSION programme|preview SOURCE_UUID FREEZE_AT OLD_RESUME NEW_RESUME|next
   replay freeze /dev/shm/SESSION programme|preview SOURCE_UUID SOURCE_TICK AT DURATION
   replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter|--freeze TICKS]] [--camera-b] [--preview]

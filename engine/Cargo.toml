@@ -10,4 +10,4 @@ workspace = true
 anyhow = "1"
 io-uring = { version = "0.7", features = ["io_safety"] }
 libc = "0.2"
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "fs"] }

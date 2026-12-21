@@ -66,6 +66,10 @@ impl Store {
         if unsafe { libc::fallocate64(fd, 0, 0, bytes) } != 0 {
             return Err(io::Error::last_os_error()).context("preallocate recording ring");
         }
+        ensure!(
+            ring.metadata()?.len() == allocation,
+            "unexpected recording file length"
+        );
         let store = Self {
             ring,
             reserve,

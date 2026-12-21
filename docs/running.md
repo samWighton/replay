@@ -294,6 +294,10 @@ cargo test --release --locked -p replay-app --test playout -- --ignored --exact 
 
 ## Limits and semantics
 
+The storage adapter checks the preallocated length at startup and rejects
+writes crossing that boundary before queueing. It rejects append descriptors
+and limits the registered buffer pool to 256 MiB, including alignment padding.
+
 | Environment variable | Default | Meaning |
 |---|---:|---|
 | `REPLAY_FRAMES` | 100 | Fixed recording slots, 5–1800; each 5,529,600 bytes |

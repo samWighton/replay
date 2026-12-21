@@ -22,6 +22,7 @@ struct Transfer {
 const GENERATION: u64 = 1 << u16::BITS;
 const SLOT_MASK: u64 = GENERATION - 1;
 const MAX_SUBMISSIONS: u8 = 16;
+const MAX_POOL_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Default)]
 struct Slot {
@@ -48,6 +49,7 @@ impl Slot {
 pub struct Ring {
     ring: IoUring,
     file: File,
+    write_limit: u64,
     active: Vec<Slot>,
     pool: NonNull<u8>,
     layout: Layout,
@@ -59,11 +61,23 @@ impl Ring {
     pub fn new(file: File, slots: usize, bytes: usize) -> anyhow::Result<Self> {
         ensure!((1..=32768).contains(&slots), "invalid io_uring depth");
         ensure!((1..=1 << 30).contains(&bytes), "invalid fixed buffer size");
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), "recording ring requires a regular file");
+        // Linux can ignore positional write offsets on an append descriptor.
+        ensure!(
+            !rustix::fs::fcntl_getfl(&file)?.contains(rustix::fs::OFlags::APPEND),
+            "append mode cannot enforce recording bounds"
+        );
+        let write_limit = metadata.len();
         let stride = bytes.next_multiple_of(4096);
         let layout = Layout::from_size_align(
             stride.checked_mul(slots).context("buffer pool overflow")?,
             4096,
         )?;
+        ensure!(
+            layout.size() <= MAX_POOL_BYTES,
+            "registered buffer pool exceeds 256 MiB"
+        );
         let ring = IoUring::new(slots.try_into()?).context("create io_uring")?;
         let active = vec![Slot::default(); slots];
         let mut buffers = Vec::with_capacity(slots);
@@ -85,6 +99,7 @@ impl Ring {
         Ok(Self {
             ring,
             file,
+            write_limit,
             active,
             pool,
             layout,
@@ -115,6 +130,9 @@ impl Ring {
         if slot >= self.active.len() || offset > i64::MAX as u64 - self.bytes as u64 {
             return Err(ErrorKind::InvalidInput.into());
         }
+        if write && offset + self.bytes as u64 > self.write_limit {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         if self.active[slot].transfer.is_some() {
             return Err(ErrorKind::WouldBlock.into());
         }
@@ -130,6 +148,7 @@ impl Ring {
     }
 
     fn queue(&mut self, slot: usize, mut op: Transfer) -> io::Result<()> {
+        assert!(!op.write || op.offset + self.bytes as u64 <= self.write_limit);
         if op.submissions >= MAX_SUBMISSIONS {
             return Err(io::Error::other("short I/O retry budget exhausted"));
         }
@@ -325,6 +344,32 @@ mod tests {
         let mut bytes = [0; 4];
         assert_eq!(control.recv(&mut bytes)?, 4);
         assert_eq!(&bytes, b"stop");
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_writes_never_reach_the_submission_queue() -> anyhow::Result<()> {
+        let file = tempfile(8192)?;
+        let mut ring = Ring::new(file.try_clone()?, 1, 4096)?;
+        for offset in [4097, 8192, u64::MAX] {
+            assert_eq!(
+                ring.start(0, offset, true).unwrap_err().kind(),
+                ErrorKind::InvalidInput
+            );
+            assert!(ring.ring.submission().is_empty());
+        }
+        ring.start(0, 4096, true)?;
+        drain(&mut ring)?.pop().unwrap().1?;
+        assert_eq!(file.metadata()?.len(), 8192);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_append_descriptors_and_oversized_pools_before_registration() -> anyhow::Result<()> {
+        let file = tempfile(4096)?;
+        assert!(Ring::new(file.try_clone()?, 2, MAX_POOL_BYTES / 2 + 1).is_err());
+        rustix::fs::fcntl_setfl(&file, rustix::fs::OFlags::APPEND)?;
+        assert!(Ring::new(file, 1, 4096).is_err());
         Ok(())
     }
 

@@ -599,6 +599,19 @@ struct CameraMedia {
 }
 
 impl CameraMedia {
+    fn capture(&mut self, s: &mut Schedule, camera: usize, t: u64) {
+        s.advance();
+        let lag = s.capture_lag();
+        let Some(source) = t.checked_sub(lag) else {
+            return;
+        };
+        if !missing(camera, source, lag) {
+            let w = s.storage.capture(source).unwrap();
+            self.disk[w.disk] = Some(source);
+            s.storage.complete(w.buffer, true);
+        }
+    }
+
     fn deliver(&mut self, s: &mut Schedule) {
         let mut pending = [None; READS];
         for slot in &mut pending {
@@ -782,16 +795,7 @@ fn delayed_edits_against_expanded_picture_identities() {
                 ));
             }
             for (camera, s) in pair.iter_mut().enumerate() {
-                s.advance();
-                let Some(source) = t.checked_sub(lag) else {
-                    continue;
-                };
-                if missing(camera, source, lag) {
-                    continue;
-                }
-                let w = s.storage.capture(source).unwrap();
-                media[camera].disk[w.disk] = Some(source);
-                s.storage.complete(w.buffer, true);
+                media[camera].capture(s, camera, t);
             }
         }
         assert!(expected.iter().all(VecDeque::is_empty));
@@ -800,6 +804,88 @@ fn delayed_edits_against_expanded_picture_identities() {
 }
 
 type Pictures = VecDeque<Option<(usize, u64)>>;
+
+fn replay_elapsed_feed(pair: &mut [Schedule; 2], history: &VecDeque<u64>) -> [Pictures; 2] {
+    let mut pictures = [Pictures::new(), Pictures::new()];
+    let t = pair[0].next();
+    let lag = pair[0].capture_lag();
+    let complete = [0, 1].map(|camera| history.iter().all(|&n| !missing(camera, n, lag)));
+    let mark = Schedule::mark_feed(pair, 8, 2);
+    assert_eq!(mark.is_ok(), complete == [true, true]);
+    if let Ok(h) = mark {
+        assert_eq!(
+            (h.start, h.end, h.until),
+            (history[0], history[7] + 1, t + 2)
+        );
+    } else {
+        assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
+    }
+    for (camera, bus) in Bus::ALL.into_iter().enumerate() {
+        let (speed, repeats) = [(Speed::Quarter, 4), (Speed::Half, 2)][camera];
+        let result = match mark {
+            Ok(h) if camera == 1 => Schedule::recall(pair, bus, camera, h, speed),
+            _ => Schedule::instant_feed(pair, bus, camera, 8, speed),
+        };
+        assert_eq!(result.is_ok(), complete[camera]);
+        if complete[camera] {
+            pictures[camera].resize(3, None);
+            for &source in history {
+                pictures[camera].extend(std::iter::repeat_n(Some((camera, source)), repeats));
+            }
+        }
+    }
+    pictures
+}
+
+#[test]
+fn elapsed_feed_replays_survive_mark_expiry_and_recording_wrap() {
+    // The 37-tick booking interval visits every phase of the 64-tick gap pattern.
+    for (delay, lag) in [(2, 0), (7, 5), (16, 9)] {
+        let slots = delay + WRITES + 8;
+        let mut pair = [0, 1].map(|_| {
+            Schedule::delayed(slots, delay)
+                .unwrap()
+                .with_capture_lag(lag)
+        });
+        let mut switch = Switcher::new(delay);
+        let mut media = [CameraMedia::default(), CameraMedia::default()];
+        let mut history = VecDeque::with_capacity(8);
+        let mut expected = [Pictures::new(), Pictures::new()];
+        let mut accepted = [0; 2];
+        for t in 0..37 * 65u64 {
+            if t > 0 && t % 37 == 0 {
+                assert!(expected.iter().all(Pictures::is_empty));
+                expected = replay_elapsed_feed(&mut pair, &history);
+                for i in 0..2 {
+                    accepted[i] += usize::from(!expected[i].is_empty());
+                }
+            }
+            if t % 37 == 3 {
+                assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
+            }
+            let feed = t.checked_sub(delay as u64);
+            for (i, bus) in Bus::ALL.into_iter().enumerate() {
+                media[i].deliver(&mut pair[i]);
+                check_return(&pair, &switch, bus, t, &expected[i]);
+                let insert = expected[i].pop_front().flatten();
+                let want = insert.or_else(|| feed.map(|source| (i, source)));
+                check_delayed_output(&pair, &mut switch, bus, t, want, &media);
+            }
+            if let Some(source) = feed {
+                if history.len() == 8 {
+                    history.pop_front();
+                }
+                history.push_back(source);
+            }
+            for i in 0..2 {
+                media[i].capture(&mut pair[i], i, t);
+            }
+        }
+        // Eight-frame windows intersect a run of N gaps in N + 7 phases.
+        assert_eq!(accepted, if lag == 0 { [64, 64] } else { [54, 52] });
+        assert!(expected.iter().all(Pictures::is_empty));
+    }
+}
 
 fn check_return(pair: &[Schedule; 2], switch: &Switcher, bus: Bus, tick: u64, pictures: &Pictures) {
     let remaining = pictures.iter().take_while(|p| p.is_some()).count();

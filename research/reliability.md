@@ -117,6 +117,17 @@ is required precisely when the selected picture was omitted. Each batch
 of reads completes in reverse order within one tick. At delay 16, the
 mark fills the remaining protection budget.
 
+`elapsed_feed_replays_survive_mark_expiry_and_recording_wrap` checks
+7,215 dual-camera ticks against a rolling history of eight elapsed feed
+ticks. Each camera has exactly eight slots beyond the delay and write
+reserve. Every 37 ticks the test attempts a two-tick mark, then books
+quarter-speed programme and half-speed preview from the elapsed feed.
+The mark expires before either insert airs. A gap rejects the joint mark
+but still permits instant replay from a complete angle. The booking
+interval visits all 64 phases of the gap pattern: 54 programme and 52
+preview bookings succeed in each lagged run, versus 64 each without gaps.
+The checker verifies every delivered picture against simulated disk contents.
+
 The full hold-table test uses the smallest legal recording partition.
 Sixteen overlapping holds protect one Grain. Duplicate requests still
 succeed at capacity, the first expiry frees one hold slot, and the last

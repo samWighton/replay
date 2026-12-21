@@ -395,6 +395,7 @@ struct StoragePlan {
     delay: usize,
     protection_per_camera: usize,
     recording_bytes: u64,
+    file_size_soft_bytes: Option<u64>,
     cap_bytes: u64,
     reserve_bytes: u64,
     required_bytes: u64,
@@ -402,13 +403,16 @@ struct StoragePlan {
 
 impl StoragePlan {
     fn configured(count: usize, delay: usize) -> Result<Self> {
-        Self::new(
+        let mut plan = Self::new(
             count,
             delay,
             usize::try_from(setting("REPLAY_FRAMES", 100)?)?,
             setting("REPLAY_CAP_BYTES", 1_000_000_000)?,
             setting("REPLAY_RESERVE_BYTES", 20_000_000_000)?,
-        )
+        )?;
+        plan.file_size_soft_bytes =
+            rustix::process::getrlimit(rustix::process::Resource::Fsize).current;
+        Ok(plan)
     }
     fn new(
         count: usize,
@@ -446,23 +450,42 @@ impl StoragePlan {
             delay,
             protection_per_camera: frames_per_camera - WRITES - delay,
             recording_bytes,
+            file_size_soft_bytes: None,
             cap_bytes,
             reserve_bytes,
             required_bytes,
         })
     }
 
+    fn file_shortfall(&self) -> u64 {
+        self.recording_bytes
+            .saturating_sub(self.file_size_soft_bytes.unwrap_or(u64::MAX))
+    }
+
+    fn check_file_limit(&self) -> Result<()> {
+        let deficit = self.file_shortfall();
+        ensure!(
+            deficit == 0,
+            "RLIMIT_FSIZE is {deficit} bytes short of the recording size"
+        );
+        Ok(())
+    }
+
     /// Inclusive total slot counts in steps of one complete camera set.
     fn frame_range(&self, available: u64) -> Option<[usize; 2]> {
         let budget = available
             .saturating_sub(self.reserve_bytes)
-            .min(self.cap_bytes);
+            .min(self.cap_bytes)
+            .min(self.file_size_soft_bytes.unwrap_or(u64::MAX));
         let slots = usize::try_from((budget / BYTES as u64).min(MAX_FRAMES as u64))
             .expect("bounded by MAX_FRAMES");
         let maximum = slots - slots % self.cameras;
         let minimum = self.cameras * (WRITES + self.delay.max(1));
         assert!(minimum <= self.frames);
-        assert_eq!(maximum >= self.frames, available >= self.required_bytes);
+        assert_eq!(
+            maximum >= self.frames,
+            available >= self.required_bytes && self.file_shortfall() == 0
+        );
         (minimum <= maximum).then_some([minimum, maximum])
     }
 
@@ -499,6 +522,7 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
         serde_json::json!({
             "layout":layout,"available_bytes":available_bytes,"shortfall_bytes":shortfall_bytes,
             "frame_range":layout.frame_range(available_bytes),
+            "file_size_shortfall_bytes":layout.file_shortfall(),
             "shared_memory":shared_memory,
             "timing": {
                 "capture_lag":lag,
@@ -511,6 +535,7 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
             }
         })
     );
+    layout.check_file_limit()?;
     ensure!(
         shortfall_bytes == 0,
         "recording plus reserve needs {shortfall_bytes} more bytes"
@@ -525,6 +550,8 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let count = if dual { 2 } else { 1 };
     let plan = StoragePlan::configured(count, delay)?;
+    // fallocate past RLIMIT_FSIZE can terminate the process with SIGXFSZ.
+    plan.check_file_limit()?;
     let frames = plan.frames_per_camera;
     // Keep the validated readers. An invalid producer must not trigger
     // recording allocation or reclaim a previous session's domain.

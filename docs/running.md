@@ -897,12 +897,17 @@ or starting media. It uses the same frame, cap, delay and reserve checks as
 four writes). A space shortage returns JSON with `shortfall_bytes` and a
 nonzero exit status. Invalid settings fail before checking free space.
 `frame_range` gives the inclusive range of total `REPLAY_FRAMES` values
-that fit the current delay, camera count, byte cap, filesystem reserve
+that fit the current delay, camera count, byte cap, process file size limit, filesystem reserve
 and 1,800-slot limit. Use even totals in dual mode. For example, with
 `--dual --delay 25`, the minimum is 58 slots (25 delayed pictures and
 four writes per camera). If the requested ring is too large for the
 available space, the range still shows whether a smaller ring could fit.
 Null means even the minimum would breach the budget.
+`layout.file_size_soft_bytes` is the process's `RLIMIT_FSIZE` (null for
+unlimited). `file_size_shortfall_bytes` reports any deficit separately from
+free space. Both cameras share one recording file. If the file would exceed
+the limit, `plan` exits nonzero after printing JSON and `run` refuses before
+creating the session, avoiding a possible `SIGXFSZ` during preallocation.
 Planning and recording use the same count of blocks available to ordinary
 users. Both reject read-only mounts, impossible block counts and byte-count
 overflow. Recording repeats this check after allocation and during capture.

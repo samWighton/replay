@@ -21,7 +21,8 @@ fn preview_budget_without_creating_or_locking_recording_files() -> Result<()> {
     let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
     let layout = &report["layout"];
     let available = report["available_bytes"].as_u64().unwrap();
-    let pairs = (available.saturating_sub(20_000_000_000) / 11_059_200).min(80);
+    let limit = layout["file_size_soft_bytes"].as_u64().unwrap_or(u64::MAX);
+    let pairs = (available.saturating_sub(20_000_000_000).min(limit) / 11_059_200).min(80);
     assert_eq!(
         report["frame_range"],
         serde_json::json!((pairs >= 29).then_some([58, pairs * 2]))
@@ -40,7 +41,7 @@ fn preview_budget_without_creating_or_locking_recording_files() -> Result<()> {
     ensure!(layout["frames_per_camera"] == 80 && layout["protection_per_camera"] == 51);
     let available = report["available_bytes"].as_u64().unwrap();
     ensure!(report["shortfall_bytes"] == 20_884_736_000u64.saturating_sub(available));
-    ensure!(result.status.success() == (available >= 20_884_736_000));
+    ensure!(result.status.success() == (available >= 20_884_736_000 && limit >= 884_736_000));
     let missing = root.join("not-created");
     ensure!(!plan(&missing).output()?.status.success());
     ensure!(fs::read_dir(root)?.next().is_none());
@@ -92,6 +93,55 @@ fn plans_external_history_and_inclusive_delay_bounds_without_a_producer() -> Res
 }
 
 #[test]
+fn file_limit_is_checked_before_session_creation_and_separate_from_free_space() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let session = tempfile::tempdir_in("/dev/shm")?;
+    fs::remove_dir(session.path())?;
+    let limited = |bytes: u64| {
+        let mut command = Command::new("prlimit");
+        command
+            .arg(format!("--fsize={bytes}:{bytes}"))
+            .arg("--")
+            .arg(env!("CARGO_BIN_EXE_replay"))
+            .env("REPLAY_FRAMES", "10")
+            .env("REPLAY_CAP_BYTES", "55296000")
+            .env("REPLAY_RESERVE_BYTES", "20000000000");
+        command
+    };
+    for deficit in [0, 1] {
+        let result = limited(55_296_000 - deficit)
+            .arg("plan")
+            .arg(dir.path())
+            .arg("--dual")
+            .output()?;
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(
+            report["layout"]["file_size_soft_bytes"],
+            55_296_000 - deficit
+        );
+        assert_eq!(report["file_size_shortfall_bytes"], deficit);
+        assert_eq!(
+            result.status.success(),
+            deficit == 0 && report["shortfall_bytes"] == 0
+        );
+        if deficit != 0 {
+            assert!(report["frame_range"].is_null());
+        }
+    }
+    let root = dir.path().join("recordings");
+    let rejected = limited(55_295_999)
+        .arg("run")
+        .arg(session.path())
+        .arg(&root)
+        .arg("--dual")
+        .output()?;
+    ensure!(rejected.status.code().is_some() && !rejected.status.success());
+    ensure!(String::from_utf8_lossy(&rejected.stderr).contains("RLIMIT_FSIZE"));
+    ensure!(!root.try_exists()? && !session.path().try_exists()?);
+    Ok(())
+}
+
+#[test]
 fn reports_fixed_pool_independently_of_recording_capacity() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let limit = rustix::process::getrlimit(rustix::process::Resource::Memlock).current;
@@ -107,7 +157,10 @@ fn reports_fixed_pool_independently_of_recording_capacity() -> Result<()> {
             buffers["memlock_shortfall_bytes"],
             bytes.saturating_sub(limit.unwrap_or(u64::MAX))
         );
-        assert_eq!(result.status.success(), report["shortfall_bytes"] == 0);
+        assert_eq!(
+            result.status.success(),
+            report["shortfall_bytes"] == 0 && report["file_size_shortfall_bytes"] == 0
+        );
     }
     Ok(())
 }

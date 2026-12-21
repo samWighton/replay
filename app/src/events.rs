@@ -1,4 +1,5 @@
 //! Read the two retained segments after playout has stopped.
+use crate::metrics::{MissCounts, MissReason};
 use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};
@@ -87,6 +88,7 @@ struct Record<'a> {
     dropped: u64,
     kind: &'a str,
     bus: Option<&'a str>,
+    reason: Option<MissReason>,
     due: u64,
 }
 
@@ -99,6 +101,10 @@ struct Output {
     black: u64,
     miss: u64,
     first_miss: Option<u64>,
+    reasons: MissCounts,
+    longest_miss: u64,
+    #[serde(skip)]
+    consecutive_misses: u64,
 }
 
 impl Output {
@@ -106,6 +112,9 @@ impl Output {
         if let Some(last) = self.last_tick {
             ensure!(row.due > last, "duplicate or unordered output tick");
             self.unreported_ticks += row.due - last - 1;
+            if row.due - last > 1 {
+                self.consecutive_misses = 0;
+            }
         }
         self.first_tick.get_or_insert(row.due);
         self.last_tick = Some(row.due);
@@ -113,11 +122,17 @@ impl Output {
             "present" => self.present += 1,
             "black" => self.black += 1,
             "miss" => {
+                self.reasons
+                    .record(row.reason.context("missing output miss reason")?);
                 self.miss += 1;
                 self.first_miss.get_or_insert(row.due);
+                self.consecutive_misses += 1;
+                self.longest_miss = self.longest_miss.max(self.consecutive_misses);
+                return Ok(());
             }
             _ => unreachable!(),
         }
+        self.consecutive_misses = 0;
         Ok(())
     }
 }
@@ -178,7 +193,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "seq":seq, "epoch":42, "bus":bus, "kind":kind, "due":due, "dropped":3
+                    "seq":seq, "epoch":42, "bus":bus, "kind":kind, "due":due, "dropped":3,
+                    "reason":(kind == "miss").then_some("read_pending")
                 })
             )
         };
@@ -207,6 +223,35 @@ mod tests {
         assert_eq!(report.preview.first_miss, Some(11));
         assert_eq!(report.preview.unreported_ticks, 0);
         std::fs::write(current, row(94, "programme", "miss", 10))?;
+        assert!(summarize(&snapshot(dir.path(), None)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn retained_miss_runs_cross_rotation_but_stop_at_unreported_ticks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let row = |seq, due, reason: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "seq":seq, "epoch":9, "bus":"programme", "kind":"miss",
+                    "due":due, "dropped":1, "reason":reason
+                })
+            )
+        };
+        std::fs::write(dir.path().join("events.jsonl"), row(1, 40, "read_pending"))?;
+        let spare = dir.path().join("events.jsonl.1");
+        std::fs::write(
+            &spare,
+            row(2, 41, "read_failed") + &row(3, 43, "not_recorded"),
+        )?;
+        let p = summarize(&snapshot(dir.path(), None)?)?.programme;
+        assert_eq!((p.miss, p.longest_miss, p.unreported_ticks), (3, 2, 1));
+        let counts = serde_json::to_value(p.reasons)?;
+        for reason in ["read_pending", "read_failed", "not_recorded"] {
+            assert_eq!(counts[reason], 1);
+        }
+        std::fs::write(spare, row(2, 41, "unknown"))?;
         assert!(summarize(&snapshot(dir.path(), None)?).is_err());
         Ok(())
     }

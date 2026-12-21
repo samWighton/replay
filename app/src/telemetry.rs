@@ -17,7 +17,7 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<&'static str>,
+    pub reason: Option<crate::metrics::MissReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capture_gap: Option<crate::metrics::Gap>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,7 +233,7 @@ mod tests {
                 kind: "replaced_quarter",
                 finish: Some(u64::MAX),
                 offset_us: Some(u64::MAX),
-                reason: Some("not_dispatched"),
+                reason: Some(crate::metrics::MissReason::NotDispatched),
                 capture_gap: Some(crate::metrics::Gap::WriteBuffer),
                 camera: Some(usize::MAX),
                 bus: Some("programme"),

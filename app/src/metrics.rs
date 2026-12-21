@@ -115,8 +115,20 @@ impl InputHealth {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissReason {
+    NotRecorded,
+    WritePending,
+    NotDispatched,
+    ReadPending,
+    Retiring,
+    Withheld,
+    ReadFailed,
+}
+
 #[derive(Default, Clone, Copy, Serialize)]
-struct MissCounts {
+pub struct MissCounts {
     not_recorded: u64,
     write_pending: u64,
     not_dispatched: u64,
@@ -126,12 +138,27 @@ struct MissCounts {
     read_failed: u64,
 }
 
+impl MissCounts {
+    pub fn record(&mut self, reason: MissReason) {
+        let counter = match reason {
+            MissReason::NotRecorded => &mut self.not_recorded,
+            MissReason::WritePending => &mut self.write_pending,
+            MissReason::NotDispatched => &mut self.not_dispatched,
+            MissReason::ReadPending => &mut self.read_pending,
+            MissReason::Retiring => &mut self.retiring,
+            MissReason::Withheld => &mut self.withheld,
+            MissReason::ReadFailed => &mut self.read_failed,
+        };
+        *counter += 1;
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 struct Miss {
     tick: u64,
     camera: usize,
     source: u64,
-    reason: &'static str,
+    reason: MissReason,
     #[serde(skip_serializing_if = "Option::is_none")]
     capture_gap: Option<Gap>,
 }
@@ -156,7 +183,7 @@ impl OutputHealth {
         output: Output,
         late: bool,
         delivery: impl FnOnce(u64) -> (Delivery, bool, Option<Gap>),
-    ) -> Option<&'static str> {
+    ) -> Option<MissReason> {
         assert_eq!(
             self.pictures[0] + self.pictures[1] + self.black + self.misses,
             tick
@@ -169,20 +196,19 @@ impl OutputHealth {
                 self.misses += 1;
                 self.consecutive_misses += 1;
                 self.longest_miss = self.longest_miss.max(self.consecutive_misses);
-                let r = &mut self.reasons;
                 let (state, withheld, capture_gap) = delivery(source);
                 assert!(capture_gap.is_none() || state == Delivery::Missing);
-                let (counter, reason) = match (state, withheld) {
-                    (Delivery::Missing, _) => (&mut r.not_recorded, "not_recorded"),
-                    (Delivery::Writing, _) => (&mut r.write_pending, "write_pending"),
-                    (Delivery::Recorded, _) => (&mut r.not_dispatched, "not_dispatched"),
-                    (Delivery::Reading, _) => (&mut r.read_pending, "read_pending"),
-                    (Delivery::Retiring, _) => (&mut r.retiring, "retiring"),
-                    (Delivery::Failed, true) => (&mut r.withheld, "withheld"),
-                    (Delivery::Failed, false) => (&mut r.read_failed, "read_failed"),
+                let reason = match (state, withheld) {
+                    (Delivery::Missing, _) => MissReason::NotRecorded,
+                    (Delivery::Writing, _) => MissReason::WritePending,
+                    (Delivery::Recorded, _) => MissReason::NotDispatched,
+                    (Delivery::Reading, _) => MissReason::ReadPending,
+                    (Delivery::Retiring, _) => MissReason::Retiring,
+                    (Delivery::Failed, true) => MissReason::Withheld,
+                    (Delivery::Failed, false) => MissReason::ReadFailed,
                     (Delivery::Ready, _) => unreachable!("ready frame reported as missed"),
                 };
-                *counter += 1;
+                self.reasons.record(reason);
                 self.last_miss = Some(Miss {
                     tick,
                     camera,
@@ -388,7 +414,7 @@ mod tests {
             let reason = h.publish(tick, 0, Output::Miss { source: 12 }, tick == 1, |_| {
                 (Delivery::Failed, false, None)
             });
-            assert_eq!(reason, Some("read_failed"));
+            assert_eq!(reason, Some(MissReason::ReadFailed));
         }
         h.publish(2, 0, Output::Black, false, |_| unreachable!());
         h.publish(3, 1, Output::Miss { source: 14 }, false, |_| {

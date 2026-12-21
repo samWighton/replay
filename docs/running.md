@@ -943,7 +943,10 @@ Logs from before per-row epoch tagging must be read directly.
 `replay events SESSION --summary` counts retained `present`, intentional
 `black` and `miss` rows separately for programme and preview. Each bus
 reports the first and last retained output ticks, `first_miss` and
-`unreported_ticks` between those endpoints. A missing report does not
+`unreported_ticks` between those endpoints. `reasons` uses the same miss
+categories as live metrics. `longest_miss` counts consecutive missed output
+ticks, including repeats of a single Grain. Runs can cross segment boundaries
+but stop at an unreported tick. A missing report does not
 establish a missed picture. `sequence_gaps` counts absent sequence numbers
 inside the retained span, `partial_tails` counts skipped fragments, and
 `last_reported_drops` is the cumulative counter in the last complete row.

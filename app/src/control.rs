@@ -1509,6 +1509,37 @@ mod tests {
     }
 
     #[test]
+    fn dual_status_fits_with_full_gap_histories() {
+        use crate::metrics::{Gap, InputHealth};
+        let mut health = InputHealth::default();
+        for tick in 0..20 {
+            health.gap(
+                tick,
+                if tick % 2 == 0 {
+                    Gap::Input
+                } else {
+                    Gap::WriteBuffer
+                },
+            );
+        }
+        let status = Status {
+            input_health: [Some(health); 2],
+            input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
+            cameras: 2,
+            next: 20,
+            ..Default::default()
+        };
+        let mut response = [0; RESPONSE];
+        let text = json(&mut response, &status).unwrap();
+        let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        for camera in [0, 1] {
+            let input = &view["input_health"][camera];
+            assert_eq!(input["recent_gaps"][7]["start"], 12);
+            assert_eq!(input["omitted_gap_runs"], 12);
+        }
+    }
+
+    #[test]
     fn inspection_distinguishes_hidden_black_from_no_insert() {
         let mut schedules = [Schedule::new(16)];
         let w = schedules[0].storage.capture(0).unwrap();

@@ -1,15 +1,52 @@
-//! Session-local measurements. No sample history, heap allocation or I/O.
+//! Session-local measurements. No heap allocation or I/O.
 #![forbid(unsafe_code)]
 use replay_app::schedule::Output;
 use replay_engine::residency::{Delivery, SLOTS, WRITES};
 use serde::Serialize;
 use std::time::Instant;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Gap {
     Input,
     WriteBuffer,
     Disk,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct GapRun {
+    start: u64,
+    end: u64,
+    cause: Gap,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+struct RecentGaps([Option<GapRun>; 8]);
+
+impl RecentGaps {
+    fn push(&mut self, source: u64, cause: Gap) -> bool {
+        if let Some(last) = &mut self.0[0] {
+            assert!(last.end <= source);
+            if last.end == source && last.cause == cause {
+                last.end += 1;
+                return false;
+            }
+        }
+        let displaced = self.0.last().unwrap().is_some();
+        self.0.rotate_right(1);
+        self.0[0] = Some(GapRun {
+            start: source,
+            end: source + 1,
+            cause,
+        });
+        displaced
+    }
+}
+
+impl Serialize for RecentGaps {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().flatten())
+    }
 }
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
@@ -22,6 +59,8 @@ pub struct InputHealth {
     write_buffer_gaps: u64,
     disk_gaps: u64,
     last_gap: Option<u64>,
+    recent_gaps: RecentGaps,
+    omitted_gap_runs: u64,
     consecutive_gaps: u64,
     longest_gap: u64,
 }
@@ -40,6 +79,7 @@ impl InputHealth {
         assert_eq!(source, self.attempted);
         self.attempted += 1;
         self.last_gap = Some(source);
+        self.omitted_gap_runs += u64::from(self.recent_gaps.push(source, cause));
         self.consecutive_gaps += 1;
         self.longest_gap = self.longest_gap.max(self.consecutive_gaps);
         let (counter, kind) = match cause {
@@ -344,6 +384,43 @@ mod tests {
         assert_eq!((h.longest_miss, h.consecutive_misses), (2, 1));
         assert_eq!((h.reasons.read_failed, h.reasons.withheld), (2, 1));
     }
+    #[test]
+    fn gap_history_splits_on_recovery_or_cause_and_counts_displaced_runs() {
+        let mut h = InputHealth::default();
+        for tick in 0..8 {
+            h.gap(tick, if tick % 2 == 0 { Gap::Disk } else { Gap::Input });
+        }
+        h.gap(8, Gap::Input);
+        assert_eq!(h.omitted_gap_runs, 0);
+        h.queue(9);
+        h.gap(10, Gap::Input);
+        h.gap(11, Gap::WriteBuffer);
+        h.gap(12, Gap::WriteBuffer);
+        h.record(9);
+        h.check(13, 0);
+        let status = serde_json::to_value(h).unwrap();
+        let runs = status["recent_gaps"].as_array().unwrap();
+        assert_eq!(runs.len(), 8);
+        assert_eq!(
+            runs[0],
+            serde_json::json!({"start":11,"end":13,"cause":"write_buffer"})
+        );
+        assert_eq!(
+            runs[1],
+            serde_json::json!({"start":10,"end":11,"cause":"input"})
+        );
+        assert_eq!(
+            runs[2],
+            serde_json::json!({"start":7,"end":9,"cause":"input"})
+        );
+        assert_eq!(
+            runs[7],
+            serde_json::json!({"start":2,"end":3,"cause":"disk"})
+        );
+        assert_eq!(status["omitted_gap_runs"], 2);
+        assert_eq!((h.gaps(), h.longest_gap, h.consecutive_gaps), (12, 9, 3));
+    }
+
     #[test]
     fn input_gaps_and_reordered_writes_keep_the_latest_source_time() {
         let mut h = InputHealth::default();

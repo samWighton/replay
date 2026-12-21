@@ -276,6 +276,13 @@ separate unavailable pictures from write pool and disk pressure. `last_gap`
 is a source tick; `consecutive_gaps` resets at the next accepted write and
 `longest_gap` reports the largest run across all causes.
 
+`recent_gaps` lists up to eight missing source intervals per camera,
+newest first. Each row gives `start`, exclusive `end` and `cause`
+(`input`, `write_buffer` or `disk`). A change of cause or an accepted
+write starts a separate run. `omitted_gap_runs` counts older runs displaced
+from the list. These intervals describe capture failures, not later eviction;
+use `available` or `common` to check what remains recorded.
+
 The `verify` command checks fixture-specific picture markers and is not
 a validator for arbitrary camera content.
 

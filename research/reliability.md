@@ -54,14 +54,20 @@ the first deadline across overlapping uses, even when a delayed read cannot
 start until after its first use. Seed `0x2700004245` exposed that distinction
 in the checker; the reduced scenario runs in the default test suite.
 
-`delayed_edits_against_expanded_picture_identities` runs 24,576 additional
-dual-camera ticks at delays of 2, 7 and 16. It checks both outputs and the
-underlying buffer identities against independent lists of expected pictures.
+`delayed_edits_against_expanded_picture_identities` runs 49,152 additional
+dual-camera ticks at (delay, capture lag) pairs (2, 0), (7, 0), (16, 0),
+(3, 1), (7, 5) and (16, 9). It checks planned and delivered pictures on
+both buses against independent lists. Each camera has a simulated disk:
+reads copy the identity last written to the requested physical slot into
+the registered buffer, rather than trusting the read request's source ID.
 Each round marks footage, books two preview angles at independently chosen
 rates, promotes the sequence, rejects an overlap and sometimes cancels the
 second preview angle. Random camera cuts and takes continue underneath.
-Reads complete immediately in this test, isolating scheduling errors from
-I/O failures. At delay 16, the mark fills the remaining protection budget.
+Lagged runs also omit different pictures on A and B, change the preview
+angle during a shot and interrupt programme in alternating rounds. A miss
+is required precisely when the selected picture was omitted. Each batch
+of reads completes in reverse order within one tick. At delay 16, the
+mark fills the remaining protection budget.
 
 The full hold-table test uses the smallest legal recording partition.
 Sixteen overlapping holds protect one Grain. Duplicate requests still

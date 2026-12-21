@@ -440,22 +440,115 @@ fn overdue_dispatch_keeps_original_deadline_across_a_gap_between_uses() {
     assert!(sim.held.is_empty());
 }
 
+// Keep gaps outside the 12 pictures marked at the end of each round.
+fn missing(camera: usize, source: u64, lag: u64) -> bool {
+    lag != 0 && matches!((camera, source % 64), (0, 1..=3) | (1, 9..=13))
+}
+
+fn edit_running_highlight(pair: &mut [Schedule; 2], expected: &mut [Pictures; 2], t: u64) {
+    if t < 64 {
+        return;
+    }
+    match t % 64 {
+        5 => {
+            // The preview's first picture has aired. Derive the cut from
+            // the expanded list, independently of the scheduler's phase.
+            let preview = &mut expected[Bus::Preview as usize];
+            let first = t - 5 - pair[0].capture_lag() - 12;
+            let camera = preview[0].unwrap().0;
+            let offset = preview
+                .iter()
+                .position(|&p| p == Some((camera, first + 3)))
+                .unwrap();
+            let cut = t + offset as u64;
+            Schedule::angle(pair, Bus::Preview, camera, t - 1, cut).unwrap();
+            for (angle, source) in preview.iter_mut().flatten() {
+                if (first + 3..first + 6).contains(source) {
+                    *angle = 1 - camera
+                }
+            }
+        }
+        15 if t % 128 == 15 => {
+            assert_eq!(Schedule::clear(pair, Bus::Programme).unwrap().count(), 2);
+            expected[Bus::Programme as usize].clear();
+        }
+        _ => {}
+    }
+}
+
+fn check_delayed_output(
+    pair: &[Schedule; 2],
+    switch: &mut Switcher,
+    bus: Bus,
+    t: u64,
+    want: Option<(usize, u64)>,
+    media: &[CameraMedia; 2],
+) -> bool {
+    let lag = pair[0].capture_lag();
+    let plan = switch.decision(pair, bus, t).map(|d| (d.camera, d.source));
+    assert_eq!(plan, want, "plan lag={lag} tick={t} {bus:?}");
+    let (camera, out) = switch.select(pair, bus);
+    match (want, out) {
+        (None, Output::Black) => false,
+        (Some((angle, n)), Output::Frame { source, buffer }) => {
+            assert_eq!((camera, source), (angle, n));
+            assert!(!missing(angle, n, lag));
+            assert_eq!(media[camera].buffers[buffer], Some(n));
+            false
+        }
+        (Some((angle, n)), Output::Miss { source }) if missing(angle, n, lag) => {
+            assert_eq!((camera, source), (angle, n));
+            true
+        }
+        _ => panic!(
+            "delay={} lag={lag} tick={t} {bus:?} expected={want:?} got {camera}:{out:?}",
+            switch.delay()
+        ),
+    }
+}
+
+#[derive(Default)]
+struct CameraMedia {
+    disk: [Option<u64>; 32],
+    buffers: [Option<u64>; SLOTS],
+}
+
+impl CameraMedia {
+    fn deliver(&mut self, s: &mut Schedule) {
+        let mut pending = [None; READS];
+        for slot in &mut pending {
+            let Some(read) = s.storage.prefetch() else {
+                break;
+            };
+            assert_eq!(self.disk[read.disk], Some(read.source));
+            *slot = Some(read);
+        }
+        for read in pending.into_iter().rev().flatten() {
+            assert_eq!(s.storage.outstanding(read.buffer), Some(read));
+            self.buffers[read.buffer] = self.disk[read.disk];
+            s.storage.complete(read.buffer, true);
+        }
+        s.storage.assert_consistent();
+    }
+}
+
 #[test]
 fn delayed_edits_against_expanded_picture_identities() {
-    for delay in [2, 7, 16] {
-        let mut pair = [
-            Schedule::delayed(32, delay).unwrap(),
-            Schedule::delayed(32, delay).unwrap(),
-        ];
+    for (delay, lag) in [(2, 0), (7, 0), (16, 0), (3, 1), (7, 5), (16, 9)] {
+        let mut pair = [0, 1].map(|_| Schedule::delayed(32, delay).unwrap().with_capture_lag(lag));
+        let mut misses = 0;
         let mut switch = Switcher::new(delay);
         let mut rng = Seed(0xdeadbeef + delay as u64);
         let mut routes = [0, 1];
-        let mut contents = [[None; SLOTS]; 2];
+        let mut media = [CameraMedia::default(), CameraMedia::default()];
         let mut expected = [VecDeque::new(), VecDeque::new()];
         for t in 0..8192u64 {
             if t >= 64 && t % 64 == 0 {
                 assert!(expected.iter().all(VecDeque::is_empty));
-                expected = prepare_highlight(&mut pair, &mut rng, t);
+                expected = prepare_highlight(&mut pair, &mut rng, t, lag);
+            }
+            if lag != 0 {
+                edit_running_highlight(&mut pair, &mut expected, t)
             }
             match rng.pick(5) {
                 0 => {
@@ -478,48 +571,46 @@ fn delayed_edits_against_expanded_picture_identities() {
                 }
                 _ => {}
             }
-            for (s, buffers) in pair.iter_mut().zip(&mut contents) {
-                for _ in 0..READS {
-                    let Some(read) = s.storage.prefetch() else {
-                        break;
-                    };
-                    buffers[read.buffer] = Some(read.source);
-                    s.storage.complete(read.buffer, true);
-                }
-                s.storage.assert_consistent();
+            for (s, camera) in pair.iter_mut().zip(&mut media) {
+                camera.deliver(s);
             }
             for (i, bus) in Bus::ALL.into_iter().enumerate() {
                 let insert = expected[i].pop_front().flatten();
                 let want = insert.or_else(|| t.checked_sub(delay as u64).map(|n| (routes[i], n)));
-                let (camera, out) = switch.select(&pair, bus);
-                let actual = match out {
-                    Output::Black => None,
-                    Output::Frame { buffer, source } => {
-                        assert_eq!(contents[camera][buffer], Some(source));
-                        Some((camera, source))
-                    }
-                    Output::Miss { source } => {
-                        panic!("delay {delay} tick {t} {bus:?} missed {source}")
-                    }
-                };
-                assert_eq!(actual, want, "delay {delay} tick {t} {bus:?}");
+                misses += usize::from(check_delayed_output(
+                    &pair,
+                    &mut switch,
+                    bus,
+                    t,
+                    want,
+                    &media,
+                ));
             }
-            for s in &mut pair {
+            for (camera, s) in pair.iter_mut().enumerate() {
                 s.advance();
-                let w = s.storage.capture(t).unwrap();
+                let Some(source) = t.checked_sub(lag) else {
+                    continue;
+                };
+                if missing(camera, source, lag) {
+                    continue;
+                }
+                let w = s.storage.capture(source).unwrap();
+                media[camera].disk[w.disk] = Some(source);
                 s.storage.complete(w.buffer, true);
             }
         }
+        assert_eq!(misses > 0, lag != 0);
     }
 }
 
 type Pictures = VecDeque<Option<(usize, u64)>>;
 
-fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64) -> [Pictures; 2] {
+fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64, lag: u64) -> [Pictures; 2] {
     // Each 64-tick round inserts 12 source frames into two outputs at
     // different times. Delay 16 fills the entire admission budget.
     let h = Schedule::mark(pair, 12, 20).unwrap();
-    assert_eq!((h.start, h.end), (t - 12, t));
+    let edge = t - lag;
+    assert_eq!((h.start, h.end), (edge - 12, edge));
     let camera = rng.pick(2);
     let rates = [(Speed::Normal, 1), (Speed::Half, 2), (Speed::Quarter, 4)];
     let (left, a) = rates[rng.pick(3)];
@@ -531,8 +622,8 @@ fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64) -> [Pictu
         (
             camera,
             Clip {
-                start: t - 12,
-                end: t - 6,
+                start: edge - 12,
+                end: edge - 6,
                 at: start,
                 speed: left,
             },
@@ -540,8 +631,8 @@ fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64) -> [Pictu
         (
             1 - camera,
             Clip {
-                start: t - 6,
-                end: t,
+                start: edge - 6,
+                end: edge,
                 at: cut,
                 speed: right,
             },
@@ -555,8 +646,8 @@ fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64) -> [Pictu
     assert!(Schedule::promote(pair, start, end, t + 13).is_err());
     let mut preview = Pictures::from([None; 4]);
     let mut programme = Pictures::from([None; 12]);
-    for source in t - 12..t {
-        let (angle, copies) = if source < t - 6 {
+    for source in edge - 12..edge {
+        let (angle, copies) = if source < edge - 6 {
             (camera, a)
         } else {
             (1 - camera, b)

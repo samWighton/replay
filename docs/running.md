@@ -131,6 +131,14 @@ output is following a delayed feed. Missing history, a capture edge more
 than four ticks behind, a conflicting shot or insufficient capacity rejects
 the command. It never falls back to an older highlight.
 
+Use `replay instant-feed SESSION BUS SOURCE_UUID FRAMES [--half|--quarter]`
+to replay what just happened on the delayed feed from a chosen angle.
+At `next=150` with delay 25, `instant-feed SESSION preview "$b" 10 --half`
+books camera B's `[115,125)` for preview ticks `[153,173)`. The source
+window follows the underlying feed even during an insert. Only the requested
+angle needs complete coverage. No mark is created; use `mark-feed` instead
+to keep both angles available for later edits.
+
 ### Protecting a highlight before booking
 
 For a live event, `replay mark SESSION FRAMES TTL` protects the same recent

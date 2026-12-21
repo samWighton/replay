@@ -252,6 +252,37 @@ fn recall_rechecks_both_angles_and_outlives_the_mark() {
 }
 
 #[test]
+fn instant_feed_uses_only_the_requested_angle_and_never_slides_past_gaps() {
+    let mut pair = [0, 1].map(|_| Schedule::delayed(32, 8).unwrap().with_capture_lag(3));
+    let book = |pair: &mut [Schedule; 2], camera| {
+        Schedule::instant_feed(pair, Bus::Preview, camera, 4, Speed::Half)
+    };
+    assert!(book(&mut pair, 0).is_err());
+    for tick in 0..20u64 {
+        for (camera, s) in pair.iter_mut().enumerate() {
+            s.advance();
+            if let Some(source) = tick.checked_sub(3) {
+                let write = s.storage.capture(source).unwrap();
+                s.storage
+                    .complete(write.buffer, !(camera == 0 && source == 9));
+            }
+        }
+    }
+    assert!(book(&mut pair, 0).is_err());
+    let clip = book(&mut pair, 1).unwrap();
+    assert_eq!(
+        (clip.start, clip.end, clip.at, clip.finish()),
+        (8, 12, 23, Some(31))
+    );
+    assert!(book(&mut pair, 1).is_err());
+    assert!(pair[0].timeline(Bus::Preview).next().is_none());
+    assert!(pair[1].timeline(Bus::Preview).eq([clip]));
+    assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
+    let live = Schedule::instant(&mut pair, Bus::Programme, 1, 4, Speed::Normal).unwrap();
+    assert_eq!((live.start, live.end), (13, 17));
+}
+
+#[test]
 fn feed_mark_ends_after_last_elapsed_feed_tick_even_under_an_insert() {
     let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap().with_capture_lag(2));
     assert!(Schedule::mark_feed(&mut pair, 1, 40).is_err());

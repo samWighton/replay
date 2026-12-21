@@ -186,6 +186,7 @@ enum MarkRequest {
 #[derive(Debug, PartialEq)]
 enum InstantSource {
     Recent(u64),
+    Feed(u64),
     Marked(Hold),
 }
 
@@ -199,6 +200,7 @@ impl InstantSource {
     ) -> Result<Clip, &'static str> {
         match self {
             Self::Recent(n) => Schedule::instant(schedules, bus, camera, n, speed),
+            Self::Feed(n) => Schedule::instant_feed(schedules, bus, camera, n, speed),
             Self::Marked(h) => Schedule::recall(schedules, bus, camera, h, speed),
         }
     }
@@ -232,7 +234,7 @@ impl Command {
             }
             Self::Instant(_, _, source, speed) => {
                 let frames = match source {
-                    InstantSource::Recent(n) => *n,
+                    InstantSource::Recent(n) | InstantSource::Feed(n) => *n,
                     InstantSource::Marked(h) => h.end.checked_sub(h.start).ok_or("invalid mark")?,
                 };
                 let at = next
@@ -477,13 +479,13 @@ fn bus_command(
             )?,
         ),
         "sequence" => sequence(bus, parts)?,
-        "instant" | "recall" => Command::Instant(
+        "instant" | "instant-feed" | "recall" => Command::Instant(
             bus,
             camera(parts.next())?,
-            if op == "recall" {
-                InstantSource::Marked(hold_args(parts)?)
-            } else {
-                InstantSource::Recent(tick(parts.next())?)
+            match op {
+                "recall" => InstantSource::Marked(hold_args(parts)?),
+                "instant-feed" => InstantSource::Feed(tick(parts.next())?),
+                _ => InstantSource::Recent(tick(parts.next())?),
             },
             speed(parts.next())?,
         ),
@@ -1288,6 +1290,20 @@ mod tests {
         assert_eq!(parse_request(b"take", 42, 17), Ok(Command::Take(17)));
         assert_eq!(parse(b"take 52"), Ok(Command::Take(52)));
         let instant = format!("instant programme {SOURCE} 1 --quarter");
+        let feed = format!("instant-feed preview {SOURCE_B} 1 --quarter");
+        assert_eq!(
+            parse_request(feed.as_bytes(), 42, last - 6),
+            Ok(Command::Instant(
+                Bus::Preview,
+                1,
+                InstantSource::Feed(1),
+                Speed::Quarter
+            ))
+        );
+        assert_eq!(
+            parse_request(feed.as_bytes(), 42, last - 5),
+            Err("invalid output timestamp")
+        );
         assert!(parse_request(instant.as_bytes(), 42, last - 6).is_ok());
         let recall = format!("recall preview {SOURCE_B} 20 21 {last} --quarter");
         assert!(parse_request(recall.as_bytes(), 42, last - 6).is_ok());
@@ -2004,6 +2020,7 @@ mod tests {
             "play A 12 40 300",
             "preview B 4 6 12 --half",
             "instant programme B 8 --quarter",
+            "instant-feed preview A 4 --half",
             "recall preview B 1 4 40 --half",
             "sequence preview 1 A 0 2 normal B 2 6 quarter",
             "replace programme A B 1 5 300 --half",
@@ -2035,21 +2052,24 @@ mod tests {
             for suffix in [" stop", "\0", "\nstatus", " extra"] {
                 assert!(parse(format!("{text}{suffix}").as_bytes()).is_err());
             }
-            let mut bytes = text.into_bytes();
-            for i in 0..bytes.len() {
-                let original = bytes[i];
-                for b in 0..=255 {
-                    bytes[i] = b;
-                    let result = parse(&bytes);
-                    if b == original {
-                        assert_eq!(result.as_ref().unwrap(), &parsed)
-                    }
-                    if b == 0 || b >= 128 {
-                        assert!(result.is_err())
-                    }
+            check_byte_mutations(text.into_bytes(), &parsed);
+        }
+    }
+
+    fn check_byte_mutations(mut bytes: Vec<u8>, parsed: &Command) {
+        for i in 0..bytes.len() {
+            let original = bytes[i];
+            for b in 0..=255 {
+                bytes[i] = b;
+                let result = parse(&bytes);
+                if b == original {
+                    assert_eq!(result.as_ref().unwrap(), parsed)
                 }
-                bytes[i] = original;
+                if b == 0 || b >= 128 {
+                    assert!(result.is_err())
+                }
             }
+            bytes[i] = original;
         }
     }
 }

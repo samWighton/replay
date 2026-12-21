@@ -349,6 +349,30 @@ impl Schedule {
     ) -> Result<Clip, &'static str> {
         let schedule = schedules.get(camera).ok_or("requires --dual")?;
         let end = schedule.recent_end()?;
+        Self::instant_ending(schedules, bus, camera, frames, speed, end)
+    }
+
+    /// Replay one angle of the elapsed delayed feed without requiring a mark.
+    pub fn instant_feed(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        frames: u64,
+        speed: Speed,
+    ) -> Result<Clip, &'static str> {
+        let end = Self::feed_end(schedules)?;
+        Self::instant_ending(schedules, bus, camera, frames, speed, end)
+    }
+
+    fn instant_ending(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        frames: u64,
+        speed: Speed,
+        end: u64,
+    ) -> Result<Clip, &'static str> {
+        let schedule = schedules.get(camera).ok_or("requires --dual")?;
         let clip = Clip {
             start: end
                 .checked_sub(frames)
@@ -373,21 +397,11 @@ impl Schedule {
         mark: Hold,
         speed: Speed,
     ) -> Result<Clip, &'static str> {
-        let schedule = schedules.get(camera).ok_or("requires --dual")?;
         if !schedules.iter().all(|s| s.storage.holds().contains(&mark)) {
             return Err("mark no longer present on all cameras");
         }
-        let clip = Clip {
-            start: mark.start,
-            end: mark.end,
-            at: schedule
-                .next
-                .checked_add(INSTANT_LEAD)
-                .ok_or("presentation overflow")?,
-            speed,
-        };
-        Self::sequence(schedules, bus, &[(camera, clip)])?;
-        Ok(clip)
+        let frames = mark.end.checked_sub(mark.start).ok_or("invalid mark")?;
+        Self::instant_ending(schedules, bus, camera, frames, speed, mark.end)
     }
 
     /// Protect a single source interval across all angles in this turn.
@@ -407,6 +421,11 @@ impl Schedule {
     /// Protect the last `frames` elapsed delayed-feed ticks on both angles,
     /// even when a replay insert obscured the underlying selection.
     pub fn mark_feed(schedules: &mut [Self], frames: u64, ttl: u64) -> Result<Hold, &'static str> {
+        let end = Self::feed_end(schedules)?;
+        Self::mark_ending(schedules, end, frames, ttl)
+    }
+
+    fn feed_end(schedules: &[Self]) -> Result<u64, &'static str> {
         let [a, b] = schedules else {
             return Err("requires delayed mode");
         };
@@ -415,11 +434,7 @@ impl Schedule {
         if a.delay == 0 {
             return Err("requires delayed mode");
         }
-        let end = a
-            .next
-            .checked_sub(a.delay as u64)
-            .ok_or("feed not started")?;
-        Self::mark_ending(schedules, end, frames, ttl)
+        a.next.checked_sub(a.delay as u64).ok_or("feed not started")
     }
 
     fn mark_ending(

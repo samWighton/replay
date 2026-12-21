@@ -317,6 +317,36 @@ impl Schedule {
             .checked_sub(usize::try_from(total).expect("bounded requirements"))
     }
 
+    /// Interrupt all inserts on this bus at the next unpublished tick, even
+    /// mid-repeat. Return the removed bookings only after both plans commit.
+    pub fn clear(
+        schedules: &mut [Self],
+        bus: Bus,
+    ) -> Result<impl Iterator<Item = (usize, Clip)> + use<>, &'static str> {
+        assert!((1..=2).contains(&schedules.len()));
+        let index = bus as usize;
+        if index >= schedules.len() {
+            return Err("requires --dual");
+        }
+        let empty = Timeline([None; MAX_CLIPS]);
+        let mut removed = [empty; 2];
+        let mut proposed = [[empty; 2]; 2];
+        for (camera, s) in schedules.iter().enumerate() {
+            assert_eq!(s.next, schedules[0].next);
+            proposed[camera] = s.clips;
+            removed[camera] = std::mem::replace(&mut proposed[camera][index], empty);
+        }
+        if schedules.len() == 1 {
+            schedules[0].apply(proposed[0])?;
+        } else {
+            Self::apply_pair(schedules, 0, proposed[0], proposed[1])?;
+        }
+        Ok(removed
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, line)| line.0.into_iter().flatten().map(move |clip| (i, clip))))
+    }
+
     pub fn cancel(&mut self, bus: Bus, at: u64) -> Result<Clip, &'static str> {
         if at < self.next {
             return Err("clip already started");

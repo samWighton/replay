@@ -90,6 +90,9 @@ fn steady_state_capture_and_editing_use_no_heap() {
             assert_eq!(mark.end, tick);
             edit(&mut pair, tick)
         }
+        if tick >= 64 && tick % 64 == 9 {
+            assert_eq!(Schedule::clear(&mut pair, Bus::Preview).unwrap().count(), 1);
+        }
         for s in &mut pair {
             for _ in 0..READS {
                 let Some(r) = s.storage.prefetch() else { break };

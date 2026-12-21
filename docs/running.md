@@ -270,6 +270,16 @@ with a new booking. Cancellation and rebooking are separate commands.
 Shared footage remains protected for the other clips that still need it.
 Programme timeline operations also work in single-camera mode.
 
+`replay clear SESSION programme|preview` interrupts the current insert and
+removes every queued insert on that bus across both cameras in one edit.
+It takes effect on the next unpublished tick, even partway through a repeated
+picture. The response gives that tick as `at` and the number of shots
+`removed` (zero on an empty timeline). In delayed mode the underlying
+camera selection resumes immediately; otherwise the bus goes to black.
+The other bus, pending camera cuts and explicit holds stay in place.
+Each removed booking produces a `cleared` event with its original start
+tick in `due` and the interruption tick in `tick`.
+
 ### Booking a sequence
 
 `replay sequence SESSION BUS AT SOURCE_UUID START END SPEED [...]` books

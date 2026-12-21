@@ -83,6 +83,7 @@ enum Command {
     Status,
     Metrics,
     Inspect(Option<u64>),
+    Clear(Bus),
     Play(Bus, usize, Clip),
     Instant(Bus, usize, u64, Speed),
     Sequence(Bus, [(usize, Clip); SHOTS], usize),
@@ -229,6 +230,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         Some("inspect") => Command::Inspect(parts.next().map(|n| tick(Some(n))).transpose()?),
         Some("stop") => Command::Stop,
         Some("take") => Command::Take,
+        Some("clear") => Command::Clear(bus_name(parts.next())?),
         Some("promote") => Command::Promote(
             tick(parts.next())?,
             tick(parts.next())?,
@@ -563,6 +565,27 @@ fn mark<'a>(
     )
 }
 
+#[derive(Serialize)]
+struct Cleared {
+    at: u64,
+    removed: usize,
+}
+
+fn clear<'a>(
+    schedules: &mut [Schedule],
+    bus: Bus,
+    edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    let at = schedules[0].next();
+    let mut removed = 0;
+    for (camera, clip) in Schedule::clear(schedules, bus)? {
+        edited(bus, camera, clip, "cleared");
+        removed += 1;
+    }
+    json(response, &Cleared { at, removed })
+}
+
 pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
@@ -593,6 +616,7 @@ pub fn service(
         let mut response = [0; RESPONSE];
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
             Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
+            Command::Clear(bus) => clear(schedules, bus, &mut edited, &mut response),
             Command::Instant(bus, camera, frames, speed) => {
                 let clip = Schedule::instant(schedules, bus, camera, frames, speed)?;
                 edited(bus, camera, clip, accepted(speed));
@@ -709,6 +733,7 @@ fn apply_edit(
             edited(bus, camera, clip, accepted(clip.speed));
         }
         Command::Metrics
+        | Command::Clear(_)
         | Command::Inspect(_)
         | Command::Instant(_, _, _, _)
         | Command::Mark(_, _)
@@ -957,6 +982,7 @@ mod tests {
             "status",
             "metrics",
             "inspect 20",
+            "clear preview",
             "take",
             "mark 3 20",
             "promote 1 20 60",

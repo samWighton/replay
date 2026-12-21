@@ -11,6 +11,65 @@ fn recorded(frames: usize) -> Schedule {
 }
 
 #[test]
+fn clear_interrupts_repeats_and_retires_only_unshared_delivery() {
+    let mut pair = [recorded(16), recorded(16)];
+    let a = Clip {
+        at: 0,
+        start: 0,
+        end: 2,
+        speed: Speed::Quarter,
+    };
+    let b = Clip {
+        at: 8,
+        start: 2,
+        end: 4,
+        speed: Speed::Normal,
+    };
+    Schedule::sequence(&mut pair, Bus::Programme, &[(0, a), (1, b)]).unwrap();
+    pair[0].book_on(Bus::Preview, Clip { end: 1, ..a }).unwrap();
+    let hold = replay_engine::residency::Hold {
+        start: 2,
+        end: 4,
+        until: 20,
+    };
+    pair[1].hold(hold).unwrap();
+    let shared = pair[0].storage.prefetch().unwrap();
+    pair[0].storage.complete(shared.buffer, true);
+    for s in &mut pair {
+        s.advance()
+    }
+    let pending = pair[0].storage.prefetch().unwrap();
+    assert_eq!(pending.source, 1);
+    let removed = Schedule::clear(&mut pair, Bus::Programme)
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(removed, [(0, a), (1, b)]);
+    assert_eq!(pair[0].storage.occupancy().retired, 1);
+    assert_eq!(pair[1].storage.holds(), [hold]);
+    assert!(
+        pair.iter()
+            .all(|s| s.timeline(Bus::Programme).next().is_none())
+    );
+    assert_eq!(pair[0].output(), Output::Black);
+    assert_eq!(
+        pair[0].on(Bus::Preview),
+        Output::Frame {
+            source: 0,
+            buffer: shared.buffer
+        }
+    );
+    pair[0].storage.complete(pending.buffer, true);
+    assert_eq!(pair[0].storage.ready(1), None);
+    assert_eq!(
+        Schedule::clear(&mut pair, Bus::Programme).unwrap().count(),
+        0
+    );
+    for s in &pair {
+        s.storage.assert_consistent()
+    }
+}
+
+#[test]
 fn trimmed_tail_keeps_kernel_ownership_and_shared_preview_delivery() {
     let mut s = recorded(12);
     let clip = Clip {

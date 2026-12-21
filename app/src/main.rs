@@ -32,6 +32,7 @@ const USAGE: &str = "usage:
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview
   replay cancel /dev/shm/SESSION programme|preview SOURCE_UUID AT
+  replay clear /dev/shm/SESSION programme|preview
   replay trim /dev/shm/SESSION programme|preview SOURCE_UUID AT UNTIL
   replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter]] [--camera-b] [--preview]
@@ -150,7 +151,7 @@ fn main() -> Result<()> {
         }
         ("available", [_] | [_, _])
         | ("inspect", [] | [_])
-        | ("routes", [_])
+        | ("routes" | "clear", [_])
         | ("mark", [_, _])
         | ("instant", [_, _, _] | [_, _, _, _]) => {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;

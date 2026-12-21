@@ -494,7 +494,6 @@ fn mark_highlight(path: &Path) -> Result<u64> {
 #[test]
 #[ignore = "continuous delayed switching, two inputs and outputs, 354 MB recording file"]
 fn delayed() -> Result<()> {
-    use replay_mxl::{BYTES, Reader, now};
     let session = tempfile::tempdir_in("/dev/shm")?;
     let path = session.path();
     fs::remove_dir(path)?;
@@ -510,11 +509,20 @@ fn delayed() -> Result<()> {
     let initial = wait_until(path, 0)?;
     ensure!(initial["delay"] == 12);
     let epoch = initial["epoch"].as_u64().unwrap();
+    delayed_pictures(path, epoch)?;
+    check_delayed_session(path)?;
+    ensure!(command("stop", path).status()?.success());
+    engine.finish(3)
+}
+
+fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
+    use replay_mxl::{BYTES, Reader, now};
     let domain = path.join("domain");
     let mut programme = Reader::new(&domain, "d9589b79-25b9-4182-8f15-48c090c687b4")?;
     let mut preview = Reader::new(&domain, "11bfdf58-df14-41b3-b5ae-568e187186b9")?;
     route_cameras(path)?;
     let mut highlight = 0;
+    let mut preview_end = 92;
     let mut frame = vec![0; BYTES];
     let deadline = Instant::now() + Duration::from_secs(5);
     for tick in 0..100u64 {
@@ -536,6 +544,12 @@ fn delayed() -> Result<()> {
         if tick == 65 {
             insert_highlight(path, highlight)?;
         }
+        if tick == 84 {
+            let reply = command("clear", path).arg("preview").output()?;
+            let cleared: Value = serde_json::from_slice(&reply.stdout)?;
+            preview_end = cleared["at"].as_u64().context("clear tick")?;
+            ensure!(cleared["removed"] == 1 && (84..92).contains(&preview_end));
+        }
         let live = tick.checked_sub(12).map(|t| epoch + t);
         let replay = (80..92)
             .contains(&tick)
@@ -553,16 +567,13 @@ fn delayed() -> Result<()> {
         replay_app::fixture::verify(
             &frame,
             replay
+                .filter(|_| tick < preview_end)
                 .map(|_| epoch + highlight + (tick - 80) / 4)
                 .or(live)
                 .map(|t| if tick >= 35 { t ^ (1 << 63) } else { t }),
         )
         .with_context(|| format!("preview {tick}"))?;
     }
-    drop((programme, preview));
-    check_delayed_session(path)?;
-    ensure!(command("stop", path).status()?.success());
-    engine.finish(3)?;
     Ok(())
 }
 

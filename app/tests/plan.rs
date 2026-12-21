@@ -1,0 +1,68 @@
+use anyhow::{Result, ensure};
+use std::{fs, path::Path, process::Command};
+
+fn plan(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_replay"));
+    cmd.arg("plan")
+        .arg(root)
+        .env("REPLAY_FRAMES", "160")
+        .env("REPLAY_CAP_BYTES", "884736000")
+        .env("REPLAY_RESERVE_BYTES", "20000000000");
+    cmd
+}
+
+#[test]
+fn preview_budget_without_creating_or_locking_recording_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let lock = fs::File::open(root)?;
+    lock.try_lock()?;
+    let result = plan(root).args(["--dual", "--delay", "25"]).output()?;
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    let layout = &report["layout"];
+    ensure!(
+        layout["recording_bytes"] == 884_736_000u64
+            && layout["required_bytes"] == 20_884_736_000u64
+    );
+    ensure!(layout["frames_per_camera"] == 80 && layout["protection_per_camera"] == 51);
+    let available = report["available_bytes"].as_u64().unwrap();
+    ensure!(report["shortfall_bytes"] == 20_884_736_000u64.saturating_sub(available));
+    ensure!(result.status.success() == (available >= 20_884_736_000));
+    let missing = root.join("not-created");
+    ensure!(!plan(&missing).output()?.status.success());
+    ensure!(fs::read_dir(root)?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn refuses_invalid_layouts_and_insufficient_reserve_without_allocating() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for (key, value) in [
+        ("REPLAY_FRAMES", "159"),
+        ("REPLAY_FRAMES", "0"),
+        ("REPLAY_CAP_BYTES", "884735999"),
+        ("REPLAY_RESERVE_BYTES", "0"),
+        ("REPLAY_RESERVE_BYTES", "18446744073709551615"),
+    ] {
+        let result = plan(root).arg("--dual").env(key, value).output()?;
+        ensure!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{key}={value}"
+        );
+    }
+    ensure!(
+        !plan(root)
+            .args(["--dual", "--delay", "77"])
+            .output()?
+            .status
+            .success()
+    );
+    let short = plan(root)
+        .env("REPLAY_RESERVE_BYTES", "9000000000000000000")
+        .output()?;
+    let report: serde_json::Value = serde_json::from_slice(&short.stdout)?;
+    ensure!(!short.status.success() && report["shortfall_bytes"].as_u64().unwrap() > 0);
+    ensure!(fs::read_dir(root)?.next().is_none());
+    Ok(())
+}

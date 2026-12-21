@@ -501,6 +501,21 @@ frames displace newer recordings. The budget applies to one engine's recording
 file; the filesystem reserve is a check, not a quota. The engine holds an
 exclusive lock on its recording directory.
 
+Use `plan` on an **existing** directory to check space before recording:
+
+```sh
+REPLAY_FRAMES=160 target/release/replay plan recordings --dual --delay 25
+```
+
+This reads filesystem capacity without creating files, locking the directory
+or starting media. It uses the same frame, cap, delay and reserve checks as
+`run`. In this example `layout.recording_bytes` is 884,736,000 and
+`layout.protection_per_camera` is 51 frames (80 slots minus 25 delay and
+four writes). A space shortage returns JSON with `shortfall_bytes` and a
+nonzero exit status. Invalid settings fail before checking free space.
+The check is a snapshot: `run` still verifies preallocation, filesystem
+support, actual remaining reserve and input configuration separately.
+
 `play SESSION SOURCE START END AT [--half|--quarter]` books a fully recorded range `[START, END)`.
 It reserves selected frames against eviction and leaves four slots per camera
 for ongoing capture. The engine

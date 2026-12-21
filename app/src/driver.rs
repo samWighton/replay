@@ -127,7 +127,7 @@ struct Config {
 }
 
 impl Config {
-    fn parse(session: &Path, options: &[String]) -> Result<Self> {
+    fn layout(options: &[String]) -> Result<(bool, usize, &[String])> {
         let (dual, rest) = match options {
             [flag, rest @ ..] if flag == "--dual" => (true, rest),
             _ => (false, options),
@@ -140,6 +140,10 @@ impl Config {
             }
             _ => (0, rest),
         };
+        Ok((dual, delay, rest))
+    }
+    fn parse(session: &Path, options: &[String]) -> Result<Self> {
+        let (dual, delay, rest) = Self::layout(options)?;
         let (lag, rest) = match rest {
             [args @ .., flag, value] if flag == "--lag" => {
                 let n = value.parse::<u64>()?;
@@ -259,25 +263,101 @@ fn setting(name: &str, default: u64) -> Result<u64> {
     }
 }
 
-fn storage(root: &Path, count: usize, delay: usize) -> Result<(Store, Ring, usize)> {
-    let frames = usize::try_from(setting("REPLAY_FRAMES", 100)?)?;
-    ensure!(
-        (count * (WRITES + 1)..=MAX_FRAMES).contains(&frames) && frames.is_multiple_of(count),
-        "REPLAY_FRAMES must divide evenly with at least five frames per input"
-    );
-    ensure!(
-        delay == 0 || (count == 2 && (2..=frames / count - WRITES).contains(&delay)),
-        "delay requires two cameras, at least two ticks and four spare slots per camera"
-    );
-    let store = Store::open(
+#[derive(serde::Serialize, Debug)]
+struct StoragePlan {
+    cameras: usize,
+    frames: usize,
+    frames_per_camera: usize,
+    delay: usize,
+    protection_per_camera: usize,
+    recording_bytes: u64,
+    cap_bytes: u64,
+    reserve_bytes: u64,
+    required_bytes: u64,
+}
+
+impl StoragePlan {
+    fn configured(count: usize, delay: usize) -> Result<Self> {
+        Self::new(
+            count,
+            delay,
+            usize::try_from(setting("REPLAY_FRAMES", 100)?)?,
+            setting("REPLAY_CAP_BYTES", 1_000_000_000)?,
+            setting("REPLAY_RESERVE_BYTES", 20_000_000_000)?,
+        )
+    }
+    fn new(
+        count: usize,
+        delay: usize,
+        frames: usize,
+        cap_bytes: u64,
+        reserve_bytes: u64,
+    ) -> Result<Self> {
+        assert!((1..=2).contains(&count));
+        ensure!(
+            (count * (WRITES + 1)..=MAX_FRAMES).contains(&frames) && frames.is_multiple_of(count),
+            "REPLAY_FRAMES must divide evenly with at least five frames per input"
+        );
+        ensure!(
+            delay == 0 || (count == 2 && (2..=frames / count - WRITES).contains(&delay)),
+            "delay requires two cameras, at least two ticks and four spare slots per camera"
+        );
+        let recording_bytes = frames as u64 * BYTES as u64;
+        ensure!(
+            recording_bytes <= cap_bytes,
+            "recording needs {recording_bytes} bytes, exceeds REPLAY_CAP_BYTES={cap_bytes}"
+        );
+        ensure!(
+            reserve_bytes > 0,
+            "a positive free-space reserve is required"
+        );
+        let required_bytes = recording_bytes
+            .checked_add(reserve_bytes)
+            .context("ring plus reserve overflows byte count")?;
+        let frames_per_camera = frames / count;
+        Ok(Self {
+            cameras: count,
+            frames,
+            frames_per_camera,
+            delay,
+            protection_per_camera: frames_per_camera - WRITES - delay,
+            recording_bytes,
+            cap_bytes,
+            reserve_bytes,
+            required_bytes,
+        })
+    }
+
+    fn open(&self, root: &Path) -> Result<(Store, Ring)> {
+        let store = Store::open(root, self.frames, BYTES, self.cap_bytes, self.reserve_bytes)?;
+        let ring = Ring::new(store.file()?, SLOTS * self.cameras, BYTES)?;
+        Ok((store, ring))
+    }
+}
+
+pub fn plan(root: &Path, options: &[String]) -> Result<()> {
+    let (dual, delay, rest) = Config::layout(options)?;
+    ensure!(rest.is_empty(), "{}", crate::USAGE);
+    let layout = StoragePlan::configured(1 + usize::from(dual), delay)?;
+    use rustix::fs::{Mode, OFlags, open};
+    let directory = open(
         root,
-        frames,
-        BYTES,
-        setting("REPLAY_CAP_BYTES", 1_000_000_000)?,
-        setting("REPLAY_RESERVE_BYTES", 20_000_000_000)?,
-    )?;
-    let ring = Ring::new(store.file()?, SLOTS * count, BYTES)?;
-    Ok((store, ring, frames / count))
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .context("plan requires an existing recording directory")?;
+    let stats = rustix::fs::fstatvfs(&directory)?;
+    let available_bytes = u64::try_from(u128::from(stats.f_bavail) * u128::from(stats.f_frsize))?;
+    let shortfall_bytes = layout.required_bytes.saturating_sub(available_bytes);
+    println!(
+        "{}",
+        serde_json::json!({"layout":layout,"available_bytes":available_bytes,"shortfall_bytes":shortfall_bytes})
+    );
+    ensure!(
+        shortfall_bytes == 0,
+        "recording plus reserve needs {shortfall_bytes} more bytes"
+    );
+    Ok(())
 }
 
 pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
@@ -285,7 +365,9 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     let (dual, delay) = (config.dual, config.delay);
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let count = if dual { 2 } else { 1 };
-    let (store, ring, frames) = storage(root, count, delay)?;
+    let plan = StoragePlan::configured(count, delay)?;
+    let frames = plan.frames_per_camera;
+    let (store, ring) = plan.open(root)?;
     let owner = Session::create(session)?;
     let domain = owner.domain();
     let mut inputs = Vec::with_capacity(count);

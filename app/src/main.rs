@@ -15,6 +15,7 @@ use std::{
 
 const USAGE: &str = "usage:
   replay plan RECORDING_ROOT [--dual [--delay TICKS]] [--lag TICKS]
+  replay inputs DOMAIN FLOW_A [FLOW_B] [--lag TICKS]
   replay events /dev/shm/SESSION [--summary]
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
@@ -190,6 +191,7 @@ fn main() -> Result<()> {
     let session = Path::new(path);
     match (op.as_str(), rest) {
         ("plan", options) => driver::plan(session, options),
+        ("inputs", options) => driver::inputs(session, options),
         ("events", []) => events::export(session),
         ("events", [flag]) if flag == "--summary" => events::summary(session),
         ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),

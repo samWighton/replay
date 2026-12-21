@@ -8,6 +8,45 @@ const B: &str = "53b880cf-0380-4772-8fb7-ba3e8b1c09a4";
 const OPTIONS: &str = r#"{"urn:x-mxl:option:history_duration/v1.0":40000000}"#;
 
 #[test]
+fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {
+    let dir = tempfile::tempdir_in("/dev/shm")?;
+    let domain = dir.path();
+    fs::write(domain.join("options.json"), OPTIONS)?;
+    let _a = Writer::new(domain, A)?;
+    let probe = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_replay"))
+            .arg("inputs")
+            .arg(domain)
+            .args(args)
+            .output()
+    };
+    let single = probe(&[A])?;
+    ensure!(single.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&single.stdout)?;
+    assert_eq!(data["history"], serde_json::json!([2]));
+    assert!(data["minimum_delay"].is_null());
+    for args in [&[A, B][..], &[A, A], &[A, "--lag", "2"], &[A, "--lag", "0"]] {
+        let result = probe(args)?;
+        ensure!(!result.status.success() && result.stdout.is_empty());
+    }
+    assert!(!domain.join(format!("{B}.mxl-flow")).try_exists()?);
+    let _b = Writer::new(domain, B)?;
+    let pair = probe(&[B, A, "--lag", "1"])?;
+    ensure!(pair.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&pair.stdout)?;
+    assert_eq!(
+        data,
+        serde_json::json!({
+            "input_flows":[B,A], "history":[2,2], "capture_lag":1,
+            "maximum_lag":1, "minimum_delay":3
+        })
+    );
+    assert!(!domain.join(".replay-session-v1").try_exists()?);
+    assert!(!domain.join("control").try_exists()?);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires MXL, io_uring, 512 MiB free in /dev/shm and 56 MB plus 20 GB reserve on the checkout filesystem"]
 fn refuses_external_inputs_before_capture() -> Result<()> {
     let mut private = tempfile::Builder::new();

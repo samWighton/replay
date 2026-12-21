@@ -161,6 +161,15 @@ struct Config {
 }
 
 impl Config {
+    fn external_domain(path: &Path) -> Result<PathBuf> {
+        let domain = path.canonicalize().context("open external MXL domain")?;
+        ensure!(
+            domain.is_dir() && domain.starts_with("/dev/shm") && domain != Path::new("/dev/shm"),
+            "use an existing MXL domain under /dev/shm"
+        );
+        Ok(domain)
+    }
+
     fn layout(options: &[String]) -> Result<(bool, usize, &[String])> {
         let (dual, rest) = match options {
             [flag, rest @ ..] if flag == "--dual" => (true, rest),
@@ -202,15 +211,7 @@ impl Config {
         let external = match rest {
             [] => None,
             [flag, domain, ids @ ..] if flag == "--input" && ids.len() == 1 + usize::from(dual) => {
-                let domain = Path::new(domain)
-                    .canonicalize()
-                    .context("open external MXL domain")?;
-                ensure!(
-                    domain.is_dir()
-                        && domain.starts_with("/dev/shm")
-                        && domain != Path::new("/dev/shm"),
-                    "use an existing MXL domain under /dev/shm"
-                );
+                let domain = Self::external_domain(Path::new(domain))?;
                 ensure!(
                     !domain.starts_with(session) && !session.starts_with(&domain),
                     "input and replay session must be separate"
@@ -240,13 +241,7 @@ impl Config {
         } else {
             Some(Writer::new(source, flow.text())?)
         };
-        let reader = Reader::new(source, flow.text())?;
-        ensure!(
-            self.lag < reader.history(),
-            "capture lag must be less than the {}-Grain history of {}",
-            reader.history(),
-            flow.text()
-        );
+        let reader = open_input(source, flow, self.lag)?;
         Ok(Input {
             health: InputHealth::default(),
             flow,
@@ -254,6 +249,46 @@ impl Config {
             camera,
         })
     }
+}
+
+fn open_input(domain: &Path, flow: FlowId, lag: u64) -> Result<Reader> {
+    let reader = Reader::new(domain, flow.text())?;
+    ensure!(
+        lag < reader.history(),
+        "capture lag must be less than the {}-Grain history of {}",
+        reader.history(),
+        flow.text()
+    );
+    Ok(reader)
+}
+
+/// Validate producer contracts without opening a recording or waiting for media.
+pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
+    let (lag, ids) = Config::lag(options, 0, false)?;
+    ensure!((1..=2).contains(&ids.len()), "{}", crate::USAGE);
+    let domain = Config::external_domain(path)?;
+    let flows = ids
+        .iter()
+        .map(|id| FlowId::parse(id))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        flows.len() == 1 || flows[0] != flows[1],
+        "duplicate camera Flow"
+    );
+    let mut history = Vec::with_capacity(flows.len());
+    for &flow in &flows {
+        history.push(open_input(&domain, flow, lag)?.history());
+    }
+    let shortest = history.iter().min().expect("at least one Flow");
+    let maximum = (shortest - 1).min(MAX_FRAMES as u64);
+    println!(
+        "{}",
+        serde_json::json!({
+            "input_flows": flows, "history": history, "capture_lag": lag,
+            "maximum_lag": maximum, "minimum_delay": (flows.len() == 2).then_some(lag + 2)
+        })
+    );
+    Ok(())
 }
 
 // Partition one file and one registered buffer pool. The partitions never grow.

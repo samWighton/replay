@@ -314,6 +314,16 @@ replay leaves the producer's domain intact. The printed Source UUIDs
 are local editorial aliases for inputs A and B, in argument order.
 `status.input_flows` and `available.flow` identify the actual input Flows.
 
+Before starting a recording, run `replay inputs DOMAIN FLOW_A [FLOW_B]
+[--lag TICKS]` against the producer. It opens each reader with the same
+format and history checks as `run`, without waiting for a picture or
+allocating a recording. The JSON `history` array follows `input_flows`
+in argument order. `maximum_lag` is the shortest history minus one,
+capped at Replay's 1,800-tick limit;
+`minimum_delay` is the timing minimum for the requested lag on two inputs
+(null for one). Check storage capacity separately with `plan`. An idle
+producer can pass this check; use `status.input_health` during capture.
+
 The producer and replay engine must share the MXL TAI clock. Replay samples
 the preceding tick without waiting by default (`capture_lag: 1`). Append
 `--lag N` after the UUIDs for producers that take longer to finish a Grain.

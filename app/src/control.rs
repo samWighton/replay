@@ -24,6 +24,8 @@ const MAX: usize = 512;
 const COMMANDS_PER_TURN: usize = 4;
 const SHOTS: usize = 4;
 const RESPONSE: usize = 8192;
+const STALE: &str = "session epoch mismatch";
+const EXPECT_EPOCH: &str = "REPLAY_EXPECT_EPOCH";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FlowId([u8; 36]);
@@ -223,14 +225,28 @@ fn bus_name(name: Option<&str>) -> Result<Bus, &'static str> {
     }
 }
 
-fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
+fn parse_request(bytes: &[u8], epoch: u64) -> Result<Command, &'static str> {
     if bytes.len() > MAX {
         return Err("command too large");
     }
     let mut parts = std::str::from_utf8(bytes)
         .map_err(|_| "invalid UTF-8")?
         .split_ascii_whitespace();
-    let cmd = match parts.next() {
+    let mut verb = parts.next();
+    if let Some(expected) = verb.and_then(|v| v.strip_prefix('@')) {
+        if expected.is_empty() || !expected.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid session epoch");
+        }
+        if expected
+            .parse::<u64>()
+            .map_err(|_| "invalid session epoch")?
+            != epoch
+        {
+            return Err(STALE);
+        }
+        verb = parts.next();
+    }
+    let cmd = match verb {
         Some("status") => Command::Status,
         Some("metrics") => Command::Metrics,
         Some("inspect") => Command::Inspect(parts.next().map(|n| tick(Some(n))).transpose()?),
@@ -629,7 +645,7 @@ pub fn service(
             continue;
         }
         let mut response = [0; RESPONSE];
-        let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+        let result = parse_request(&packet[..n], status.epoch).and_then(|cmd| match cmd {
             Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
             Command::Clear(bus) => clear(schedules, bus, &mut edited, &mut response),
             Command::Instant(bus, camera, frames, speed) => {
@@ -773,6 +789,17 @@ fn apply_edit(
 }
 
 pub fn send(session: &Path, command: &str) -> Result<String> {
+    let guarded;
+    let command = if let Some(value) = std::env::var_os(EXPECT_EPOCH) {
+        let expected = value
+            .to_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| anyhow::anyhow!("invalid {EXPECT_EPOCH}"))?;
+        guarded = format!("@{expected} {command}");
+        guarded.as_str()
+    } else {
+        command
+    };
     ensure!(command.len() <= MAX, "command too large");
     let name = format!("replay-{}", std::process::id());
     let socket = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
@@ -780,14 +807,80 @@ pub fn send(session: &Path, command: &str) -> Result<String> {
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     socket.connect(session.join("control"))?;
     socket.send(command.as_bytes())?;
-    let mut response = [0; RESPONSE];
+    let mut response = [0; RESPONSE + 1];
     let n = socket.recv(&mut response)?;
-    Ok(std::str::from_utf8(&response[..n])?.to_owned())
+    ensure!(n <= RESPONSE, "oversized control reply");
+    let text = std::str::from_utf8(&response[..n])?;
+    ensure!(text != STALE, "{STALE}: check {EXPECT_EPOCH}");
+    Ok(text.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
+        parse_request(bytes, 42)
+    }
+
+    #[test]
+    fn stale_clients_cannot_stop_or_clear_a_restarted_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let server = listen(dir.path())?;
+        let name = format!("replay-epoch-{}", std::process::id());
+        let client = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
+        client.connect(dir.path().join("control"))?;
+        client.set_nonblocking(true)?;
+        let mut schedules = [Schedule::new(8)];
+        let s = &mut schedules[0];
+        let w = s.storage.capture(0).unwrap();
+        s.storage.complete(w.buffer, true);
+        let clip = Clip {
+            start: 0,
+            end: 1,
+            at: 10,
+            speed: Speed::Normal,
+        };
+        s.book(clip).unwrap();
+        let mut metrics = crate::metrics::Metrics::default();
+        for request in [
+            "@41 stop",
+            "@41 clear programme",
+            "@42 timeline programme",
+            "@42 stop",
+        ] {
+            client.send(request.as_bytes())?;
+        }
+        let status = Status {
+            epoch: 42,
+            ..Default::default()
+        };
+        assert!(service(
+            &server,
+            &mut schedules,
+            &mut Switcher::new(0),
+            &status,
+            |_, _, _, _| panic!(),
+            |_, _, _| panic!(),
+            &mut metrics
+        )?);
+        assert_eq!(metrics.control.rejected, 2);
+        assert_eq!(schedules[0].timeline(Bus::Programme).next(), Some(clip));
+        let mut reply = [0; RESPONSE];
+        for prefix in [STALE, STALE, "[{", "stopping"] {
+            let n = client.recv(&mut reply)?;
+            assert!(reply[..n].starts_with(prefix.as_bytes()));
+        }
+        for bad in [
+            "@ stop",
+            "@+42 stop",
+            "@18446744073709551616 stop",
+            "@42 @42 stop",
+            "@42",
+        ] {
+            assert!(parse(bad.as_bytes()).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn bad_or_abandoned_clients_spend_budget_without_blocking_the_next_turn() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1029,6 +1122,11 @@ mod tests {
         ] {
             let text = command.replace('A', SOURCE).replace('B', SOURCE_B);
             let parsed = parse(text.as_bytes()).unwrap();
+            assert_eq!(
+                parse(format!("@42 {text}").as_bytes()).as_ref(),
+                Ok(&parsed)
+            );
+            assert_eq!(parse(format!("@43 {text}").as_bytes()), Err(STALE));
             for suffix in [" stop", "\0", "\nstatus", " extra"] {
                 assert!(parse(format!("{text}{suffix}").as_bytes()).is_err());
             }

@@ -44,6 +44,23 @@ After a few seconds, run this in another terminal. The CLI uses **50 Hz ticks
 relative to the session epoch** printed at startup. The epoch is an absolute
 MXL grain index. `next` is the next tick due on the programme output.
 
+For scripts that reuse a session path, pin the expected epoch once before
+issuing edits. For example, using `jq`:
+
+```sh
+bin=target/release/replay
+session=/dev/shm/dmf-test
+epoch=$("$bin" status "$session" | jq -er .epoch)
+REPLAY_EXPECT_EPOCH="$epoch" "$bin" inspect "$session"
+```
+
+With `REPLAY_EXPECT_EPOCH` set, the CLI prefixes each control datagram with
+`@EPOCH ` within the 512-byte limit. The engine checks this in the same
+turn as the command, including `clear` and `stop`. A mismatched epoch
+rejects the request and the CLI exits unsuccessfully. Unset the variable
+to discover a new session. This checks session time, not intervening edits
+within the same session.
+
 To inspect actual recorded coverage, use `replay available SESSION SOURCE_UUID [FROM]`:
 
 ```sh

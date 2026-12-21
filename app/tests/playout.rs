@@ -35,7 +35,7 @@ impl Drop for Process {
 
 fn command(op: &str, session: &Path) -> Command {
     let mut cmd = Command::new(BIN);
-    cmd.arg(op).arg(session);
+    cmd.arg(op).arg(session).env_remove("REPLAY_EXPECT_EPOCH");
     cmd
 }
 fn status(session: &Path) -> Result<Value> {
@@ -99,6 +99,19 @@ fn start(session: &Path, root: &Path, missing: bool) -> Result<Process> {
     Ok(process)
 }
 
+fn check_restart_epoch(path: &Path, previous: u64) -> Result<u64> {
+    let stale = command("stop", path)
+        .env("REPLAY_EXPECT_EPOCH", previous.to_string())
+        .output()?;
+    ensure!(
+        !stale.status.success()
+            && String::from_utf8_lossy(&stale.stderr).contains("session epoch mismatch")
+    );
+    let current = status(path)?["epoch"].as_u64().context("new epoch")?;
+    ensure!(current != previous);
+    Ok(current)
+}
+
 #[test]
 #[ignore = "real-time MXL, io_uring and 354 MB on the recording filesystem"]
 fn playout() -> Result<()> {
@@ -118,18 +131,22 @@ fn playout() -> Result<()> {
     );
     fs::remove_dir(path)?;
     let mut crashed = start(path, root.path(), false)?;
-    wait_until(path, 5)?;
+    let previous = wait_until(path, 5)?["epoch"]
+        .as_u64()
+        .context("initial epoch")?;
     crashed.0.kill()?;
     crashed.0.wait()?;
     ensure!(fs::read_dir(root.path())?.count() == 1);
     for (missing, half) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut engine = start(path, root.path(), missing)?;
+        let epoch = check_restart_epoch(path, previous)?;
         let mut cmd = command("verify", path);
         cmd.args(["0", if half { "185" } else { "155" }, "0", "30", "110"]);
         if missing {
             cmd.arg("11");
         }
         let mut play = command("play", path);
+        play.env("REPLAY_EXPECT_EPOCH", epoch.to_string());
         play.args([SOURCE, "0", "30", "110"]);
         if half {
             cmd.arg("--half");

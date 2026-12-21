@@ -346,7 +346,8 @@ tick in `due` and the interruption tick in `tick`.
 
 `replay sequence SESSION BUS AT SOURCE_UUID START END SPEED [...]` books
 one to four contiguous shots. Repeat the final four arguments for each
-angle. Specify `normal`, `half` or `quarter` for each shot. For example:
+angle. Specify `normal`, `half`, `quarter` or `freeze:TICKS` for each shot.
+For example:
 
 ```sh
 "$bin" sequence "$session" programme 300 "$a" 100 110 normal "$b" 110 120 half
@@ -355,6 +356,15 @@ angle. Specify `normal`, `half` or `quarter` for each shot. For example:
 A occupies ticks 300–309, B occupies 310–329. If any range is missing,
 overlaps an existing booking, or exceeds either camera's capacity, the
 whole sequence is rejected. Accepted shots are individually editable.
+
+A `freeze:TICKS` shot takes exactly one source Grain (`END = START + 1`)
+and holds it for 1–65,535 output ticks. This preview plays ten pictures,
+holds picture 110 for one second, then resumes on B at source tick 111
+and output tick 360:
+
+```sh
+"$bin" sequence "$session" preview 300 "$a" 100 110 normal "$a" 110 111 freeze:50 "$b" 111 121 half
+```
 
 ### Copying preview to programme
 

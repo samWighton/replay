@@ -32,7 +32,7 @@ const USAGE: &str = "usage:
   replay holds /dev/shm/SESSION SOURCE_UUID
   replay instant /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
-  replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half|quarter [...]
+  replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half|quarter|freeze:TICKS [...]
   replay promote /dev/shm/SESSION PREVIEW_START PREVIEW_END PROGRAMME_AT
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview

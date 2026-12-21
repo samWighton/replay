@@ -262,11 +262,22 @@ fn sequence(
     let mut n = 0;
     for shot in &mut shots {
         let Some(id) = parts.next() else { break };
-        let clip = Clip {
-            start: tick(parts.next())?,
-            end: tick(parts.next())?,
-            at,
-            speed: named_speed(parts.next())?,
+        let start = tick(parts.next())?;
+        let end = tick(parts.next())?;
+        let mode = parts.next().ok_or("missing sequence speed")?;
+        let clip = if let Some(duration) = mode.strip_prefix("freeze:") {
+            let still = Clip::freeze(start, at, tick(Some(duration))?)?;
+            if still.end != end {
+                return Err("freeze requires exactly one source grain");
+            }
+            still
+        } else {
+            Clip {
+                start,
+                end,
+                at,
+                speed: named_speed(Some(mode))?,
+            }
         };
         at = clip.finish().ok_or("invalid sequence timing")?;
         *shot = (camera(Some(id))?, clip);
@@ -1112,6 +1123,46 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn sequence_freeze_resumes_motion_and_rejects_missing_tail_atomically() {
+        let text = format!(
+            "sequence preview 20 {SOURCE} 0 2 normal {SOURCE} 2 3 freeze:50 {SOURCE_B} 3 5 half"
+        );
+        let Command::Sequence(bus, shots, n) = parse(text.as_bytes()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(n, 3);
+        assert_eq!(shots[1].1, Clip::freeze(2, 22, 50).unwrap());
+        assert_eq!(shots[2].1.at, 72);
+        let mut pair = [Schedule::dual(16), Schedule::dual(16)];
+        for s in &mut pair {
+            for source in 0..4 {
+                let w = s.storage.capture(source).unwrap();
+                s.storage.complete(w.buffer, true);
+            }
+        }
+        assert!(Schedule::sequence(&mut pair, bus, &shots[..n]).is_err());
+        for s in &mut pair {
+            assert_eq!(s.timeline(bus).count(), 0);
+            assert_eq!(s.storage.occupancy().protected, 0);
+        }
+        let w = pair[1].storage.capture(4).unwrap();
+        pair[1].storage.complete(w.buffer, true);
+        Schedule::sequence(&mut pair, bus, &shots[..n]).unwrap();
+        let promoted: Vec<_> = Schedule::promote(&mut pair, 20, 76, 100).unwrap().collect();
+        assert_eq!(promoted[1], (0, Clip::freeze(2, 102, 50).unwrap()));
+        assert_eq!(promoted[2].1.finish(), Some(156));
+        for invalid in [
+            "2 4 freeze:50",
+            "2 3 freeze:0",
+            "2 3 freeze:65536",
+            "2 3 freeze:",
+            "2 3 freeze:5:0",
+        ] {
+            assert!(parse(text.replace("2 3 freeze:50", invalid).as_bytes()).is_err());
+        }
+    }
+
     #[test]
     fn mixed_sequence_advances_by_output_duration_and_never_truncates() {
         let text = format!("sequence preview 20 {SOURCE} 11 15 half {SOURCE_B} 2 3 normal");

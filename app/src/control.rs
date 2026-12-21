@@ -113,14 +113,14 @@ enum Command {
 fn output_grain(epoch: u64, tick: u64) -> Result<u64, &'static str> {
     epoch
         .checked_add(tick)
-        .filter(|&n| n != u64::MAX)
+        .filter(|&n| n <= replay_mxl::MAX_CLOCK_INDEX)
         .ok_or("invalid output timestamp")
 }
 
 impl Command {
-    // Validate the last *inclusive* output index. u64::MAX can be an
-    // exclusive end but is the SDK's undefined sentinel for a Grain.
-    fn check_timestamp(&self, epoch: u64) -> Result<(), &'static str> {
+    // Validate the last *inclusive* boundary. The exclusive end can be
+    // one beyond the SDK's last representable nanosecond timestamp.
+    fn check_timestamp(&self, epoch: u64, next: u64) -> Result<(), &'static str> {
         let last = match self {
             Self::Play(_, _, clip) | Self::Replace(_, _, _, clip) => {
                 clip.finish().and_then(|end| end.checked_sub(1))
@@ -134,6 +134,19 @@ impl Command {
                 .and_then(|offset| at.checked_add(offset)),
             Self::Cut(_, cut) => Some(cut.at),
             Self::Revise(_, _, Some(at)) => Some(*at),
+            Self::Instant(_, _, frames, speed) => {
+                let at = next
+                    .checked_add(replay_app::schedule::INSTANT_LEAD)
+                    .ok_or("invalid output interval")?;
+                Clip {
+                    start: 0,
+                    end: *frames,
+                    at,
+                    speed: *speed,
+                }
+                .finish()
+                .and_then(|end| end.checked_sub(1))
+            }
             // Other edits either preserve existing outer bounds or derive
             // their output tick from the live clock, not a supplied time.
             _ => return Ok(()),
@@ -259,7 +272,7 @@ fn bus_name(name: Option<&str>) -> Result<Bus, &'static str> {
     }
 }
 
-fn parse_request(bytes: &[u8], epoch: u64) -> Result<Command, &'static str> {
+fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'static str> {
     if bytes.len() > MAX {
         return Err("command too large");
     }
@@ -311,7 +324,7 @@ fn parse_request(bytes: &[u8], epoch: u64) -> Result<Command, &'static str> {
     if parts.next().is_some() {
         return Err("trailing data");
     }
-    cmd.check_timestamp(epoch)?;
+    cmd.check_timestamp(epoch, next)?;
     Ok(cmd)
 }
 
@@ -724,42 +737,43 @@ pub fn service(
             continue;
         }
         let mut response = [0; RESPONSE];
-        let result = parse_request(&packet[..n], status.epoch).and_then(|cmd| match cmd {
-            Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
-            Command::Clear(bus) => clear(schedules, bus, &mut edited, &mut response),
-            Command::Instant(bus, camera, frames, speed) => {
-                let clip = Schedule::instant(schedules, bus, camera, frames, speed)?;
-                edited(bus, camera, clip, accepted(speed));
-                json(&mut response, &entry(camera, clip))
-            }
-            Command::Mark(frames, ttl) => mark(schedules, frames, ttl, &mut response),
-            Command::Holds(camera) => holds(schedules, camera, &mut response),
-            Command::Revise(bus, old, new) => {
-                switcher.revise(bus, old, new, status.next)?;
-                Ok("accepted")
-            }
-            Command::Take => {
-                switcher.take(status.next)?;
-                Ok("accepted")
-            }
-            Command::Cut(bus, cut) => {
-                switcher.cut(bus, cut, status.next)?;
-                Ok("accepted")
-            }
-            Command::Routes(bus) => routes(switcher, bus, status.next, &mut response),
-            Command::Common(start) => common(schedules, start, status, &mut response),
-            Command::Available(camera, start) => {
-                available(schedules, camera, start, status, &mut response)
-            }
-            Command::Timeline(bus) => timeline(schedules, bus, &mut response),
-            Command::Status => json(&mut response, status),
-            Command::Metrics => json(&mut response, &metrics.summary()),
-            Command::Stop => {
-                stop = true;
-                Ok("stopping")
-            }
-            edit => apply_edit(edit, schedules, &mut edited, &mut rolled),
-        });
+        let result =
+            parse_request(&packet[..n], status.epoch, status.next).and_then(|cmd| match cmd {
+                Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
+                Command::Clear(bus) => clear(schedules, bus, &mut edited, &mut response),
+                Command::Instant(bus, camera, frames, speed) => {
+                    let clip = Schedule::instant(schedules, bus, camera, frames, speed)?;
+                    edited(bus, camera, clip, accepted(speed));
+                    json(&mut response, &entry(camera, clip))
+                }
+                Command::Mark(frames, ttl) => mark(schedules, frames, ttl, &mut response),
+                Command::Holds(camera) => holds(schedules, camera, &mut response),
+                Command::Revise(bus, old, new) => {
+                    switcher.revise(bus, old, new, status.next)?;
+                    Ok("accepted")
+                }
+                Command::Take => {
+                    switcher.take(status.next)?;
+                    Ok("accepted")
+                }
+                Command::Cut(bus, cut) => {
+                    switcher.cut(bus, cut, status.next)?;
+                    Ok("accepted")
+                }
+                Command::Routes(bus) => routes(switcher, bus, status.next, &mut response),
+                Command::Common(start) => common(schedules, start, status, &mut response),
+                Command::Available(camera, start) => {
+                    available(schedules, camera, start, status, &mut response)
+                }
+                Command::Timeline(bus) => timeline(schedules, bus, &mut response),
+                Command::Status => json(&mut response, status),
+                Command::Metrics => json(&mut response, &metrics.summary()),
+                Command::Stop => {
+                    stop = true;
+                    Ok("stopping")
+                }
+                edit => apply_edit(edit, schedules, &mut edited, &mut rolled),
+            });
         // A departed command client must not interrupt playout.
         metrics.control.rejected += u64::from(result.is_err());
         let sent = socket.send_to_addr(result.unwrap_or_else(|msg| msg).as_bytes(), &addr);
@@ -900,15 +914,22 @@ pub fn send(session: &Path, command: &str) -> Result<String> {
 mod tests {
     use super::*;
     fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
-        parse_request(bytes, 42)
+        parse_request(bytes, 42, 0)
     }
 
     #[test]
-    fn edits_reject_undefined_absolute_grains_but_accept_exclusive_sentinel() {
-        let last = u64::MAX - 43;
+    fn edits_reject_unclockable_grains_but_accept_last_nanosecond_boundary() {
+        let last = u64::MAX / 20_000_000 - 42;
         let invalid = last + 1;
+        let instant = format!("instant programme {SOURCE} 1 --quarter");
+        assert!(parse_request(instant.as_bytes(), 42, last - 6).is_ok());
+        assert_eq!(
+            parse_request(instant.as_bytes(), 42, last - 5),
+            Err("invalid output timestamp")
+        );
         for request in [
             format!("play {SOURCE} 0 1 {invalid}"),
+            format!("play {SOURCE} 0 1 {}", u64::MAX - 1),
             format!("preview {SOURCE} 0 1 {last} --half"),
             format!("replace programme {SOURCE} {SOURCE_B} 1 2 {last} --quarter"),
             format!("sequence programme {last} {SOURCE} 0 1 normal {SOURCE_B} 0 1 half"),

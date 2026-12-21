@@ -46,9 +46,10 @@ the CLI uses a private Unix datagram socket. A separate thread drains telemetry.
 After a few seconds, run this in another terminal. The CLI uses **50 Hz ticks
 relative to the session epoch** printed at startup. The epoch is an absolute
 MXL grain index. `next` is the next tick due on the programme output.
-Bookings and scheduled cuts must fit the absolute MXL clock. The last
-presented Grain must be below `2^64 - 1`, the SDK's undefined index;
-the exclusive end may equal that value.
+Bookings and scheduled cuts must fit the absolute MXL nanosecond clock.
+The last presented Grain index (`epoch + tick`) must be at most
+922,337,203,685, so multiplying by 20,000,000 ns remains representable.
+The exclusive end may be one tick later.
 
 For scripts that reuse a session path, pin the expected epoch once before
 issuing edits. For example, using `jq`:
@@ -655,8 +656,14 @@ cargo fmt --all --check
 cargo clippy --offline --locked --workspace --all-targets -- -D warnings
 cargo test --offline --locked --release --workspace
 cargo test --offline --locked --release -p replay-app --test simulation -- --ignored --exact million_tick_programmes
+cargo test --offline --locked --release -p replay-app --test input_startup -- --ignored
 cargo test --offline --locked --release -p replay-app --test playout -- --ignored --skip endurance --test-threads=1 --nocapture
 ```
+
+`input_startup` checks rejected external inputs with an idle producer,
+ten recording slots and a `timeout` watchdog. It verifies that a missing
+second Flow or a lag equal to the producer history releases session
+resources and leaves producer files intact.
 
 The final command runs the four media tests sequentially. The largest
 recording file is 96 frames (530,841,600 bytes). Total bytes written exceed

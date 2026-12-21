@@ -86,6 +86,7 @@ pub enum Output {
 }
 
 pub const MAX_CLIPS: usize = 16;
+pub const INSTANT_LEAD: u64 = 3;
 
 /// Packed, chronologically sorted prefix. Copying a proposal has fixed cost.
 #[derive(Clone, Copy)]
@@ -238,7 +239,7 @@ impl Schedule {
             end,
             at: schedule
                 .next
-                .checked_add(3)
+                .checked_add(INSTANT_LEAD)
                 .ok_or("presentation overflow")?,
             speed,
         };

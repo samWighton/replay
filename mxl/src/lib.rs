@@ -10,6 +10,9 @@ use std::{
 };
 
 pub const BYTES: usize = 5_529_600;
+const PERIOD_NS: u64 = 20_000_000;
+/// Last 50 Hz Grain boundary representable on the SDK's nanosecond clock.
+pub const MAX_CLOCK_INDEX: u64 = u64::MAX / PERIOD_NS;
 
 #[repr(C)]
 struct Endpoint {
@@ -52,7 +55,7 @@ pub fn now() -> u64 {
 
 fn boundary(index: u64) -> Result<(u64, u64)> {
     let target = index
-        .checked_mul(20_000_000)
+        .checked_mul(PERIOD_NS)
         .context("MXL timestamp overflow")?;
     // SAFETY: the SDK clock accessor has no parameters or endpoint lifetime.
     let ns = unsafe { mxlGetTime() };

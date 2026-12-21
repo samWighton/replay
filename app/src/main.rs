@@ -50,7 +50,10 @@ fn check_range(status: &control::Status, first: u64, limit: u64) -> Result<()> {
         "invalid verification range"
     );
     ensure!(
-        status.epoch.checked_add(limit).is_some(),
+        status
+            .epoch
+            .checked_add(limit - 1)
+            .is_some_and(|n| n <= replay_mxl::MAX_CLOCK_INDEX),
         "output timestamp overflow"
     );
     Ok(())
@@ -93,7 +96,9 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
             "invalid clip"
         );
         ensure!(
-            ticks[3].checked_add(status.epoch).is_some(),
+            (ticks[3] - 1)
+                .checked_add(status.epoch)
+                .is_some_and(|n| n <= replay_mxl::MAX_CLOCK_INDEX),
             "source timestamp overflow"
         );
     }
@@ -199,6 +204,10 @@ mod tests {
         assert!(check_range(&status, 0, 4_320_001).is_err());
         assert!(check_range(&status, u64::MAX - 1, u64::MAX).is_err());
         assert!(check_range(&status, 10, 9).is_err());
+        status.epoch = replay_mxl::MAX_CLOCK_INDEX - 1;
+        assert!(check_range(&status, 0, 2).is_ok());
+        assert!(check_range(&status, 0, 3).is_err());
+        status.epoch = 10;
         status.next = 0;
         assert!(check_range(&status, 4_320_000, 4_320_001).is_err());
         assert!(check_range(&status, 0, 4_320_000).is_ok());

@@ -1033,6 +1033,13 @@ inside the retained span, `partial_tails` counts skipped fragments, and
 Queue drops can occur before sequence assignment, so these counts are
 not additive. A rotated log covers only the retained portion of a session.
 
+Each bus's `cameras` array splits `present` and `miss` counts by camera A
+and B. Intentional black belongs to neither camera. For `not_recorded`
+misses, `input_gap`, `write_buffer_gap` and `disk_gap` count output ticks
+with a known capture cause. `unknown_gap` means the miss row carried no
+cause. A single missing Grain repeated at half speed counts twice here,
+even if its original capture attempt has rotated out of the log.
+
 `inputs[0]` and `inputs[1]` summarize cameras A and B. `first_source`
 and `last_source` are inclusive capture-attempt ticks. `input_gaps`,
 `write_buffer_gaps` and `disk_gaps` count known failures. `longest_gap`

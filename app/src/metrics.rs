@@ -5,7 +5,7 @@ use replay_engine::residency::{Delivery, SLOTS, WRITES};
 use serde::Serialize;
 use std::time::Instant;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Gap {
     Input,

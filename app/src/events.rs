@@ -1,5 +1,5 @@
 //! Read the two retained segments after playout has stopped.
-use crate::metrics::{MissCounts, MissReason};
+use crate::metrics::{Gap, MissCounts, MissReason};
 use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};
@@ -91,6 +91,7 @@ struct Record<'a> {
     source: Option<u64>,
     bus: Option<&'a str>,
     reason: Option<MissReason>,
+    capture_gap: Option<Gap>,
     due: u64,
     detail: Option<i64>,
 }
@@ -212,7 +213,35 @@ impl Capture {
 }
 
 #[derive(Default, serde::Serialize)]
+struct CameraOutput {
+    present: u64,
+    miss: u64,
+    input_gap: u64,
+    write_buffer_gap: u64,
+    disk_gap: u64,
+    unknown_gap: u64,
+}
+
+impl CameraOutput {
+    fn observe(&mut self, reason: MissReason, gap: Option<Gap>) -> Result<()> {
+        self.miss += 1;
+        if reason != MissReason::NotRecorded {
+            ensure!(gap.is_none(), "capture gap on a recorded picture");
+            return Ok(());
+        }
+        match gap {
+            Some(Gap::Input) => self.input_gap += 1,
+            Some(Gap::WriteBuffer) => self.write_buffer_gap += 1,
+            Some(Gap::Disk) => self.disk_gap += 1,
+            None => self.unknown_gap += 1,
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default, serde::Serialize)]
 struct Output {
+    cameras: [CameraOutput; 2],
     first_tick: Option<u64>,
     last_tick: Option<u64>,
     unreported_ticks: u64,
@@ -228,6 +257,15 @@ struct Output {
 
 impl Output {
     fn observe(&mut self, row: &Record<'_>) -> Result<()> {
+        let camera = || -> Result<usize> {
+            let index = row.camera.context("missing output camera")?;
+            ensure!(index < 2, "invalid output camera");
+            Ok(index)
+        };
+        ensure!(
+            row.kind == "miss" || row.capture_gap.is_none(),
+            "unexpected capture gap"
+        );
         if let Some(last) = self.last_tick {
             ensure!(row.due > last, "duplicate or unordered output tick");
             self.unreported_ticks += row.due - last - 1;
@@ -238,11 +276,15 @@ impl Output {
         self.first_tick.get_or_insert(row.due);
         self.last_tick = Some(row.due);
         match row.kind {
-            "present" => self.present += 1,
+            "present" => {
+                self.cameras[camera()?].present += 1;
+                self.present += 1;
+            }
             "black" => self.black += 1,
             "miss" => {
-                self.reasons
-                    .record(row.reason.context("missing output miss reason")?);
+                let reason = row.reason.context("missing output miss reason")?;
+                self.cameras[camera()?].observe(reason, row.capture_gap)?;
+                self.reasons.record(reason);
                 self.miss += 1;
                 self.first_miss.get_or_insert(row.due);
                 self.consecutive_misses += 1;
@@ -380,6 +422,45 @@ mod tests {
     }
 
     #[test]
+    fn retained_output_attributes_repeated_misses_without_guessing_missing_causes() -> Result<()> {
+        use crate::telemetry::{Event, Log};
+        let dir = tempfile::tempdir()?;
+        let mut log = Log::new(&File::open(dir.path())?, 123)?;
+        for (due, (camera, gap)) in [
+            (0, Some(Gap::Input)),
+            (0, Some(Gap::Input)),
+            (1, Some(Gap::Disk)),
+            (1, None),
+            (1, Some(Gap::WriteBuffer)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            log.record(Event {
+                bus: Some("programme"),
+                camera: Some(camera),
+                source: 10 + due as u64 / 2,
+                due: due as u64,
+                kind: "miss",
+                reason: Some(MissReason::NotRecorded),
+                capture_gap: gap,
+                ..Event::default()
+            });
+        }
+        log.finish()?;
+        let report = summarize(&snapshot(dir.path(), None)?)?;
+        let [a, b] = report.programme.cameras;
+        assert_eq!((a.miss, a.input_gap, a.unknown_gap), (2, 2, 0));
+        assert_eq!(
+            (b.miss, b.disk_gap, b.write_buffer_gap, b.unknown_gap),
+            (3, 1, 1, 1)
+        );
+        assert_eq!(report.preview.miss, 0);
+        assert!(report.inputs.iter().all(|i| i.first_source.is_none()));
+        Ok(())
+    }
+
+    #[test]
     fn summary_distinguishes_missing_reports_from_black_and_missed_pictures() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let row = |seq, bus: &str, kind: &str, due| {
@@ -387,6 +468,7 @@ mod tests {
                 "{}\n",
                 serde_json::json!({
                     "seq":seq, "epoch":42, "bus":bus, "kind":kind, "due":due, "dropped":3,
+                    "camera":(kind != "black").then_some(1),
                     "reason":(kind == "miss").then_some("read_pending")
                 })
             )
@@ -414,6 +496,9 @@ mod tests {
             (1, 1, 0, 1)
         );
         assert_eq!(report.preview.first_miss, Some(11));
+        assert_eq!(p.cameras[1].present, 1);
+        assert_eq!(report.preview.cameras[1].miss, 1);
+        assert_eq!(report.preview.cameras[1].unknown_gap, 0);
         assert_eq!(report.preview.unreported_ticks, 0);
         std::fs::write(current, row(94, "programme", "miss", 10))?;
         assert!(summarize(&snapshot(dir.path(), None)?).is_err());
@@ -428,7 +513,7 @@ mod tests {
                 "{}\n",
                 serde_json::json!({
                     "seq":seq, "epoch":9, "bus":"programme", "kind":"miss",
-                    "due":due, "dropped":1, "reason":reason
+                    "due":due, "dropped":1, "reason":reason, "camera":0
                 })
             )
         };

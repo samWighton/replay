@@ -454,6 +454,7 @@ fn event(
     Event {
         offset_us: None,
         reason: None,
+        capture_gap: None,
         io_us: None,
         previous_due: None,
         finish: None,
@@ -714,7 +715,13 @@ impl Driver {
                 camera,
                 out,
                 lag > 0,
-                |n| (schedule.storage.delivery(n), self.withhold == Some(n)),
+                |n| {
+                    let state = schedule.storage.delivery(n);
+                    if state == replay_engine::residency::Delivery::Missing {
+                        row.capture_gap = self.inputs[camera].health.gap_at(n);
+                    }
+                    (state, self.withhold == Some(n), row.capture_gap)
+                },
             );
             if out == Output::Black {
                 row.camera = None

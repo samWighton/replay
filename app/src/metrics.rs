@@ -66,6 +66,15 @@ pub struct InputHealth {
 }
 
 impl InputHealth {
+    pub fn gap_at(&self, source: u64) -> Option<Gap> {
+        self.recent_gaps
+            .0
+            .iter()
+            .flatten()
+            .find(|run| (run.start..run.end).contains(&source))
+            .map(|run| run.cause)
+    }
+
     pub fn gaps(&self) -> u64 {
         self.input_gaps + self.write_buffer_gaps + self.disk_gaps
     }
@@ -123,6 +132,8 @@ struct Miss {
     camera: usize,
     source: u64,
     reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_gap: Option<Gap>,
 }
 
 #[derive(Default, Clone, Copy, Serialize)]
@@ -144,7 +155,7 @@ impl OutputHealth {
         camera: usize,
         output: Output,
         late: bool,
-        delivery: impl FnOnce(u64) -> (Delivery, bool),
+        delivery: impl FnOnce(u64) -> (Delivery, bool, Option<Gap>),
     ) -> Option<&'static str> {
         assert_eq!(
             self.pictures[0] + self.pictures[1] + self.black + self.misses,
@@ -159,7 +170,9 @@ impl OutputHealth {
                 self.consecutive_misses += 1;
                 self.longest_miss = self.longest_miss.max(self.consecutive_misses);
                 let r = &mut self.reasons;
-                let (counter, reason) = match delivery(source) {
+                let (state, withheld, capture_gap) = delivery(source);
+                assert!(capture_gap.is_none() || state == Delivery::Missing);
+                let (counter, reason) = match (state, withheld) {
                     (Delivery::Missing, _) => (&mut r.not_recorded, "not_recorded"),
                     (Delivery::Writing, _) => (&mut r.write_pending, "write_pending"),
                     (Delivery::Recorded, _) => (&mut r.not_dispatched, "not_dispatched"),
@@ -175,6 +188,7 @@ impl OutputHealth {
                     camera,
                     source,
                     reason,
+                    capture_gap,
                 });
                 return Some(reason);
             }
@@ -372,18 +386,51 @@ mod tests {
         let mut h = OutputHealth::default();
         for tick in 0..2 {
             let reason = h.publish(tick, 0, Output::Miss { source: 12 }, tick == 1, |_| {
-                (Delivery::Failed, false)
+                (Delivery::Failed, false, None)
             });
             assert_eq!(reason, Some("read_failed"));
         }
         h.publish(2, 0, Output::Black, false, |_| unreachable!());
         h.publish(3, 1, Output::Miss { source: 14 }, false, |_| {
-            (Delivery::Failed, true)
+            (Delivery::Failed, true, None)
         });
         assert_eq!((h.misses, h.black, h.late), (3, 1, 1));
         assert_eq!((h.longest_miss, h.consecutive_misses), (2, 1));
         assert_eq!((h.reasons.read_failed, h.reasons.withheld), (2, 1));
     }
+    #[test]
+    fn miss_retains_exact_gap_cause_after_input_history_rolls_over() {
+        let mut input = InputHealth::default();
+        input.queue(0);
+        input.gap(1, Gap::Input);
+        input.gap(2, Gap::Input);
+        input.gap(3, Gap::Disk);
+        assert_eq!(input.gap_at(0), None);
+        assert_eq!(input.gap_at(1), Some(Gap::Input));
+        assert_eq!(input.gap_at(3), Some(Gap::Disk));
+        assert_eq!(input.gap_at(4), None);
+        let mut output = OutputHealth::default();
+        output.publish(0, 1, Output::Miss { source: 2 }, false, |n| {
+            (Delivery::Missing, false, input.gap_at(n))
+        });
+        for n in 4..14 {
+            input.gap(n, if n % 2 == 0 { Gap::Input } else { Gap::Disk });
+        }
+        assert_eq!(input.gap_at(2), None);
+        let miss = serde_json::to_value(output.last_miss).unwrap();
+        assert_eq!(miss["capture_gap"], "input");
+        assert_eq!(miss["reason"], "not_recorded");
+        output.publish(1, 1, Output::Miss { source: 2 }, false, |n| {
+            (Delivery::Missing, false, input.gap_at(n))
+        });
+        assert!(
+            serde_json::to_value(output.last_miss)
+                .unwrap()
+                .get("capture_gap")
+                .is_none()
+        );
+    }
+
     #[test]
     fn gap_history_splits_on_recovery_or_cause_and_counts_displaced_runs() {
         let mut h = InputHealth::default();

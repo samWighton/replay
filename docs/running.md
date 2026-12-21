@@ -736,6 +736,12 @@ independently of content. `last_miss` reports the output tick, camera
 `longest_miss` are measured in output ticks. These counters survive event
 log rotation. An unused preview has zero counts.
 
+When a `not_recorded` miss matches an exact source tick in that camera's
+recent gap history, `last_miss` and the `miss` event include `capture_gap`
+(`input`, `write_buffer` or `disk`). The cause is saved at presentation.
+An absent field means no matching capture failure was known; older gaps
+may have fallen out of history.
+
 `miss` events also record the observed storage state in `reason`:
 
 | Reason | At the presentation tick |
@@ -760,7 +766,7 @@ an accepted edit. `full_turns` counts turns consuming all four datagram
 slots. `max_turn_us` measures the longest nonempty control batch completed
 before the query. Commands are limited to 512 bytes; replies to 8 KiB.
 Individual terminal I/O events also carry `io_us` in the JSONL log.
-The telemetry worker serializes into a fixed 512-byte buffer including the
+The telemetry worker serializes into a fixed 576-byte buffer including the
 newline. Oversized rows count as dropped and never enter either segment.
 
 `status` reports occupancy, eviction count, missed frames, late MXL commits,
@@ -811,7 +817,8 @@ the file size because the tests exercise repeated eviction and reuse.
 | `external` | 160 | 3 deliberately absent camera B pictures |
 
 The external case runs two producers in another local MXL domain, checks
-recovery following a gap, checks common coverage, switches a running insert
+recovery following a gap, attributes the final preview miss at tick 24 to
+missing input B at source tick 16, checks common coverage, switches a running insert
 from B to A, freezes A on preview for ten ticks and confirms
 that the producer's last Grain remains readable after replay exits.
 

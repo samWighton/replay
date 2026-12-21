@@ -10,7 +10,7 @@ use serde::Serialize;
 
 const QUEUE_SIZE: usize = 1024;
 const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
-const ROW_BYTES: usize = 512;
+const ROW_BYTES: usize = 576;
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
@@ -18,6 +18,8 @@ pub struct Event {
     pub offset_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_gap: Option<crate::metrics::Gap>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub io_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,7 +206,8 @@ mod tests {
                 kind: "replaced_quarter",
                 finish: Some(u64::MAX),
                 offset_us: Some(u64::MAX),
-                reason: Some("read_failed"),
+                reason: Some("not_dispatched"),
+                capture_gap: Some(crate::metrics::Gap::WriteBuffer),
                 camera: Some(usize::MAX),
                 bus: Some("programme"),
                 tick: u64::MAX,

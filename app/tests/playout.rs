@@ -828,7 +828,7 @@ fn external() -> Result<()> {
     ensure!(v["longest_miss"] == 3 && v["consecutive_misses"] == 0 && v["pictures"][0] == 10);
     ensure!(
         v["last_miss"]
-            == serde_json::json!({"tick":24,"camera":1,"source":16,"reason":"not_recorded"})
+            == serde_json::json!({"tick":24,"camera":1,"source":16,"reason":"not_recorded","capture_gap":"input"})
     );
     ensure!(
         state["capture_gaps"] == 3

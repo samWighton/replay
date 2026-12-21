@@ -80,6 +80,14 @@ inclusive lower bound. If `resume` is non-null, use it as `FROM` for the next
 page (up to 128 ranges per reply). Each page reflects its own instant.
 Inspecting coverage does not pin footage; the engine rechecks at booking.
 
+In dual mode, use `replay common SESSION [FROM]` to find intervals recorded
+on **both** angles in a single control turn. The response gives `epoch`,
+`next`, input `flows` in A/B order, `ranges` and `resume` with the same
+pagination rules. A gap on either camera splits the shared interval.
+For example, A covering `[10,20)` and B covering `[12,15)` and `[16,24)`
+returns `[[12,15],[16,20]]`. Pending reads remain recorded, but pending
+writes do not count until completion.
+
 Each page also reports pressure across the entire camera partition:
 `empty`, `writing`, `evictable` and `protected` sum to the disk slot count.
 `protected` includes slots still being read after cancellation. The read

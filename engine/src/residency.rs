@@ -298,6 +298,39 @@ impl Residency {
         range: Range<u64>,
         scratch: &'a mut [u64; MAX_FRAMES],
     ) -> impl Iterator<Item = Range<u64>> + 'a + use<'a> {
+        Self::runs(self.sorted(range, scratch))
+    }
+
+    /// Intersect two committed snapshots in source order. Never walk the
+    /// timestamp span: both cursors are bounded by physical slot counts.
+    pub fn common<'a>(
+        &self,
+        other: &Self,
+        range: Range<u64>,
+        scratch: &'a mut [[u64; MAX_FRAMES]; 2],
+    ) -> impl Iterator<Item = Range<u64>> + 'a + use<'a> {
+        let [a, b] = scratch;
+        let left = self.sorted(range.clone(), a);
+        let right = other.sorted(range, b);
+        let (mut j, mut count) = (0, 0);
+        for i in 0..left.len() {
+            while j < right.len() && right[j] < left[i] {
+                j += 1
+            }
+            if j == right.len() {
+                break;
+            }
+            if right[j] == left[i] {
+                assert!(count <= i);
+                left[count] = left[i];
+                count += 1;
+                j += 1;
+            }
+        }
+        Self::runs(&left[..count])
+    }
+
+    fn sorted<'a>(&self, range: Range<u64>, scratch: &'a mut [u64; MAX_FRAMES]) -> &'a mut [u64] {
         let mut count = 0;
         for n in self.resident_ticks().filter(|n| range.contains(n)) {
             scratch[count] = n;
@@ -306,6 +339,10 @@ impl Residency {
         assert!(count <= self.stored);
         let ticks = &mut scratch[..count];
         ticks.sort_unstable();
+        ticks
+    }
+
+    fn runs(ticks: &[u64]) -> impl Iterator<Item = Range<u64>> + '_ {
         // Each tick is strictly below range.end, even at u64::MAX.
         ticks
             .chunk_by(|a, b| *a + 1 == *b)

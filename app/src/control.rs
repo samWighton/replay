@@ -98,6 +98,7 @@ enum Command {
     Promote(u64, u64, u64),
     Routes(Bus),
     Available(usize, u64),
+    Common(u64),
     Holds(usize),
     Mark(u64, u64),
     ReviseMark(Hold, Option<u64>),
@@ -283,6 +284,13 @@ fn parse_request(bytes: &[u8], epoch: u64) -> Result<Command, &'static str> {
         Some("status") => Command::Status,
         Some("metrics") => Command::Metrics,
         Some("inspect") => Command::Inspect(parts.next().map(|n| tick(Some(n))).transpose()?),
+        Some("common") => Command::Common(
+            parts
+                .next()
+                .map(|n| tick(Some(n)))
+                .transpose()?
+                .unwrap_or(0),
+        ),
         Some("stop") => Command::Stop,
         Some("take") => Command::Take,
         Some("clear") => Command::Clear(bus_name(parts.next())?),
@@ -399,6 +407,52 @@ fn routes<'a>(
 
 const PAGE: usize = 128;
 const _: () = assert!(PAGE * 44 + 1024 <= RESPONSE);
+fn page(
+    mut iter: impl Iterator<Item = std::ops::Range<u64>>,
+    ranges: &mut [[u64; 2]; PAGE],
+) -> (&[[u64; 2]], Option<u64>) {
+    let mut count = 0;
+    for range in iter.by_ref().take(PAGE) {
+        ranges[count] = [range.start, range.end];
+        count += 1;
+    }
+    (&ranges[..count], iter.next().map(|r| r.start))
+}
+
+#[derive(Serialize)]
+struct Common<'a> {
+    epoch: u64,
+    next: u64,
+    flows: [Option<FlowId>; 2],
+    ranges: &'a [[u64; 2]],
+    resume: Option<u64>,
+}
+
+fn common<'a>(
+    schedules: &[Schedule],
+    start: u64,
+    status: &Status,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    let [a, b] = schedules else {
+        return Err("requires --dual");
+    };
+    let mut scratch = [[0; MAX_FRAMES]; 2];
+    let iter = a.storage.common(&b.storage, start..u64::MAX, &mut scratch);
+    let mut entries = [[0; 2]; PAGE];
+    let (ranges, resume) = page(iter, &mut entries);
+    json(
+        response,
+        &Common {
+            epoch: status.epoch,
+            next: status.next,
+            flows: status.input_flows,
+            ranges,
+            resume,
+        },
+    )
+}
+
 #[derive(Serialize)]
 struct Availability<'a> {
     source: &'static str,
@@ -427,14 +481,9 @@ fn available<'a>(
 ) -> Result<&'a str, &'static str> {
     let schedule = schedules.get(camera).ok_or("requires --dual")?;
     let mut scratch = [0; MAX_FRAMES];
-    let mut iter = schedule.storage.available(start..u64::MAX, &mut scratch);
-    let mut ranges = [[0; 2]; PAGE];
-    let mut count = 0;
-    for range in iter.by_ref().take(PAGE) {
-        ranges[count] = [range.start, range.end];
-        count += 1;
-    }
-    let resume = iter.next().map(|r| r.start);
+    let iter = schedule.storage.available(start..u64::MAX, &mut scratch);
+    let mut entries = [[0; 2]; PAGE];
+    let (ranges, resume) = page(iter, &mut entries);
     let used = schedule.storage.occupancy();
     json(
         response,
@@ -446,7 +495,7 @@ fn available<'a>(
                 .text(),
             epoch: status.epoch,
             next: status.next,
-            ranges: &ranges[..count],
+            ranges,
             resume,
             empty: used.empty,
             writing: used.writing,
@@ -698,6 +747,7 @@ pub fn service(
                 Ok("accepted")
             }
             Command::Routes(bus) => routes(switcher, bus, status.next, &mut response),
+            Command::Common(start) => common(schedules, start, status, &mut response),
             Command::Available(camera, start) => {
                 available(schedules, camera, start, status, &mut response)
             }
@@ -810,6 +860,7 @@ fn apply_edit(
         | Command::Stop
         | Command::Timeline(_)
         | Command::Available(_, _)
+        | Command::Common(_)
         | Command::Routes(_)
         | Command::Cut(_, _) => {
             unreachable!("not an edit")
@@ -1011,6 +1062,48 @@ mod tests {
         }
     }
     #[test]
+    fn common_ranges_skip_writes_and_gaps_but_keep_pending_reads() {
+        let mut pair = [Schedule::dual(16), Schedule::dual(16)];
+        for (i, s) in pair.iter_mut().enumerate() {
+            for n in 0..10 {
+                if (i, n) == (0, 3) || (i, n) == (1, 6) {
+                    continue;
+                }
+                let w = s.storage.capture(n).unwrap();
+                s.storage.complete(w.buffer, true);
+            }
+        }
+        pair[0]
+            .book(Clip {
+                start: 1,
+                end: 3,
+                at: 0,
+                speed: Speed::Normal,
+            })
+            .unwrap();
+        let reading = pair[0].storage.prefetch().unwrap();
+        let writing = pair[0].storage.capture(10).unwrap();
+        let other = pair[1].storage.capture(10).unwrap();
+        pair[1].storage.complete(other.buffer, true);
+        let status = Status {
+            input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
+            ..Default::default()
+        };
+        let mut response = [0; RESPONSE];
+        assert!(common(&pair[..1], 0, &status, &mut response).is_err());
+        let view = common(&pair, 1, &status, &mut response).unwrap();
+        let data: serde_json::Value = serde_json::from_str(view).unwrap();
+        assert_eq!(data["flows"], serde_json::json!([CAMERA, CAMERA_B]));
+        assert_eq!(data["ranges"], serde_json::json!([[1, 3], [4, 6], [7, 10]]));
+        assert!(data["resume"].is_null());
+        pair[0].storage.complete(writing.buffer, true);
+        pair[0].storage.complete(reading.buffer, true);
+        let view = common(&pair, 8, &status, &mut response).unwrap();
+        let data: serde_json::Value = serde_json::from_str(view).unwrap();
+        assert_eq!(data["ranges"], serde_json::json!([[8, 11]]));
+    }
+
+    #[test]
     fn availability_pages_cover_all_sparse_ranges_without_truncation() {
         let mut s = Schedule::new(MAX_FRAMES);
         for i in (0..=PAGE).rev() {
@@ -1171,6 +1264,7 @@ mod tests {
             "release B 4 7 9",
             "holds A",
             "available B 1",
+            "common 12",
             "cut programme B 1",
             "uncut preview A 4",
             "move-cut programme A 4 6",

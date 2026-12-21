@@ -371,23 +371,7 @@ fn book_cut(path: &Path) -> Result<()> {
             .status()?
             .success()
     );
-    ensure!(
-        command("sequence", path)
-            .args([
-                "programme",
-                "80",
-                SOURCE,
-                "0",
-                "12",
-                "normal",
-                SECOND,
-                "12",
-                "24",
-                "normal"
-            ])
-            .status()?
-            .success()
-    );
+    promote_cut(path)?;
     // Reject a one-tick overlap with the start of the sequence.
     ensure!(
         !command("play", path)
@@ -413,6 +397,32 @@ fn book_cut(path: &Path) -> Result<()> {
             && clips[2]["source"] == SOURCE
             && clips[2]["speed"] == "normal"
     );
+    Ok(())
+}
+
+fn promote_cut(path: &Path) -> Result<()> {
+    ensure!(
+        command("sequence", path)
+            .args([
+                "preview", "140", SOURCE, "0", "12", "normal", SECOND, "12", "24", "normal"
+            ])
+            .status()?
+            .success()
+    );
+    ensure!(
+        command("promote", path)
+            .args(["140", "164", "80"])
+            .status()?
+            .success()
+    );
+    for (camera, at) in [(SOURCE, "140"), (SECOND, "152")] {
+        ensure!(
+            command("cancel", path)
+                .args(["preview", camera, at])
+                .status()?
+                .success()
+        );
+    }
     Ok(())
 }
 

@@ -51,6 +51,7 @@ enum Command {
     Cut(Bus, Cut),
     Revise(Bus, Cut, Option<u64>),
     Take,
+    Promote(u64, u64, u64),
     Routes(Bus),
     Available(usize, u64),
     Holds(usize),
@@ -165,6 +166,14 @@ fn sequence(
     Ok(Command::Sequence(bus, shots, n))
 }
 
+fn bus_name(name: Option<&str>) -> Result<Bus, &'static str> {
+    match name {
+        Some("programme") => Ok(Bus::Programme),
+        Some("preview") => Ok(Bus::Preview),
+        _ => Err("unknown output"),
+    }
+}
+
 fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     if bytes.len() > MAX {
         return Err("command too large");
@@ -177,17 +186,18 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
         Some("metrics") => Command::Metrics,
         Some("stop") => Command::Stop,
         Some("take") => Command::Take,
+        Some("promote") => Command::Promote(
+            tick(parts.next())?,
+            tick(parts.next())?,
+            tick(parts.next())?,
+        ),
         Some("mark") => Command::Mark(tick(parts.next())?, tick(parts.next())?),
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
         Some(
             op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes" | "uncut"
             | "move-cut" | "sequence" | "instant"),
         ) => {
-            let bus = match parts.next() {
-                Some("programme") => Bus::Programme,
-                Some("preview") => Bus::Preview,
-                _ => return Err("unknown output"),
-            };
+            let bus = bus_name(parts.next())?;
             match op {
                 "sequence" => sequence(bus, &mut parts)?,
                 "instant" => Command::Instant(
@@ -513,6 +523,11 @@ fn apply_edit(
     rolled: &mut impl FnMut(Bus, u64, u64),
 ) -> Result<&'static str, &'static str> {
     match cmd {
+        Command::Promote(start, end, at) => {
+            for (camera, clip) in Schedule::promote(schedules, start, end, at)? {
+                edited(Bus::Programme, camera, clip, accepted(clip.speed));
+            }
+        }
         Command::Sequence(bus, shots, n) => {
             Schedule::sequence(schedules, bus, &shots[..n])?;
             for &(camera, clip) in &shots[..n] {
@@ -553,13 +568,7 @@ fn apply_edit(
             rolled(bus, old, new);
         }
         Command::Play(bus, camera, clip) => {
-            if schedules.len() <= camera || bus as usize >= schedules.len() {
-                return Err("requires --dual");
-            }
-            if schedules.iter().any(|s| s.conflicts(bus, clip)) {
-                return Err("output overlap");
-            }
-            schedules[camera].book_on(bus, clip)?;
+            Schedule::sequence(schedules, bus, &[(camera, clip)])?;
             edited(bus, camera, clip, accepted(clip.speed));
         }
         Command::Metrics

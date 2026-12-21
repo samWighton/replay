@@ -332,6 +332,19 @@ impl Schedule {
         if shots.is_empty() || shots.len() > MAX_CLIPS {
             return Err("invalid sequence length");
         }
+        if let &[(camera, clip)] = shots {
+            if schedules
+                .iter()
+                .enumerate()
+                .any(|(i, s)| i != camera && s.conflicts(bus, clip))
+            {
+                return Err("output overlap");
+            }
+            return schedules
+                .get_mut(camera)
+                .ok_or("requires --dual")?
+                .book_on(bus, clip);
+        }
         let mut proposed = [schedules[0].clips, schedules[0].clips];
         if let Some(b) = schedules.get(1) {
             proposed[1] = b.clips
@@ -355,6 +368,51 @@ impl Schedule {
             return schedules[0].apply(proposed[0]);
         }
         Self::apply_pair(schedules, 0, proposed[0], proposed[1])
+    }
+
+    /// Copy whole, contiguous preview shots. Return the committed programme
+    /// decisions in presentation order so the caller can report each edit.
+    pub fn promote(
+        schedules: &mut [Self],
+        start: u64,
+        end: u64,
+        at: u64,
+    ) -> Result<impl Iterator<Item = (usize, Clip)> + use<>, &'static str> {
+        if schedules.len() != 2 {
+            return Err("requires --dual");
+        }
+        if start >= end || start < schedules[0].next() {
+            return Err("expected an upcoming preview range");
+        }
+        let find = |tick| {
+            schedules
+                .iter()
+                .enumerate()
+                .find_map(|(camera, s)| {
+                    s.timeline(Bus::Preview)
+                        .find(|clip| clip.at == tick)
+                        .map(|clip| (camera, clip))
+                })
+                .ok_or("expected contiguous whole preview clips")
+        };
+        let mut shots = [find(start)?; MAX_CLIPS];
+        let mut cursor = start;
+        for i in 0..MAX_CLIPS {
+            let (camera, clip) = find(cursor)?;
+            let target = at
+                .checked_add(cursor - start)
+                .ok_or("presentation overflow")?;
+            shots[i] = (camera, Clip { at: target, ..clip });
+            cursor = exclusive_end(clip);
+            if cursor > end {
+                return Err("range splits a preview clip");
+            }
+            if cursor == end {
+                Self::sequence(schedules, Bus::Programme, &shots[..=i])?;
+                return Ok(shots.into_iter().take(i + 1));
+            }
+        }
+        Err("too many preview clips")
     }
 
     fn validate(&self, clip: Clip) -> Result<(), &'static str> {

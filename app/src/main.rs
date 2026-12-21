@@ -27,6 +27,7 @@ const USAGE: &str = "usage:
   replay instant /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
   replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half|quarter [...]
+  replay promote /dev/shm/SESSION PREVIEW_START PREVIEW_END PROGRAMME_AT
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview
   replay cancel /dev/shm/SESSION programme|preview SOURCE_UUID AT
@@ -144,7 +145,7 @@ fn main() -> Result<()> {
         ("take", [])
         | ("sequence", [_, _, _, _, _, _, ..])
         | ("move-cut" | "hold" | "release", [_, _, _, _])
-        | ("roll" | "cancel" | "cut" | "uncut", [_, _, _])
+        | ("roll" | "cancel" | "cut" | "uncut" | "promote", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
         | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])
             if !matches!(rest.len(), 5 | 7)

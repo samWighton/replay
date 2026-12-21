@@ -212,6 +212,22 @@ A occupies ticks 300–309, B occupies 310–329. If any range is missing,
 overlaps an existing booking, or exceeds either camera's capacity, the
 whole sequence is rejected. Accepted shots are individually editable.
 
+### Copying preview to programme
+
+`replay promote SESSION PREVIEW_START PREVIEW_END PROGRAMME_AT` copies
+up to 16 whole, adjacent future preview shots to programme. For example:
+
+```sh
+"$bin" sequence "$session" preview 300 "$a" 100 110 normal "$b" 110 120 half
+"$bin" promote "$session" 300 330 400
+```
+
+The new shots begin at 400 and 410 and finish at 430. This is a snapshot:
+editing or cancelling preview afterwards has no effect on programme.
+A gap, partial shot, already started preview, occupied programme interval or
+capacity failure rejects the entire copy. `promote` copies replay inserts;
+`take` exchanges the underlying delayed camera selections.
+
 ### Replacing a clip in place
 
 `replay replace SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]`

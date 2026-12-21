@@ -11,6 +11,45 @@ fn recorded(frames: usize) -> Schedule {
 }
 
 #[test]
+fn promotion_copies_only_complete_unbroken_shots_and_preserves_preview() {
+    let mut pair = [recorded(24), recorded(24)];
+    let a = Clip {
+        start: 1,
+        end: 3,
+        at: 10,
+        speed: Speed::Quarter,
+    };
+    let b = Clip {
+        start: 4,
+        end: 8,
+        at: 18,
+        speed: Speed::Half,
+    };
+    Schedule::sequence(&mut pair, Bus::Preview, &[(0, a), (1, b)]).unwrap();
+    let later = Clip { at: 27, ..a };
+    pair[0].book_on(Bus::Preview, later).unwrap();
+    for (start, end, at) in [
+        (11, 26, 5),
+        (10, 25, 5),
+        (10, 35, 5),
+        (10, 26, u64::MAX - 10),
+    ] {
+        assert!(Schedule::promote(&mut pair, start, end, at).is_err());
+        assert!(
+            pair.iter()
+                .all(|s| s.timeline(Bus::Programme).next().is_none())
+        );
+    }
+    let promoted = Schedule::promote(&mut pair, 10, 26, 30).unwrap();
+    assert!(promoted.eq([(0, Clip { at: 30, ..a }), (1, Clip { at: 38, ..b })]));
+    assert!(Schedule::promote(&mut pair, 10, 26, 20).is_err());
+    pair[0].cancel(Bus::Preview, 10).unwrap();
+    assert!(pair[0].timeline(Bus::Programme).eq([Clip { at: 30, ..a }]));
+    assert!(pair[1].timeline(Bus::Preview).eq([b]));
+    assert!(pair[0].timeline(Bus::Preview).eq([later]));
+}
+
+#[test]
 fn sequence_is_atomic_on_late_conflict_and_second_camera_rejection() {
     let mut pair = [recorded(8), recorded(8)];
     let first = Clip {

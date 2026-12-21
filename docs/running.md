@@ -18,7 +18,10 @@
 
 MXL readers check the Flow ID, video/v210 media type, progressive 1920×1080
 BT.709 format and 10-bit 4:2:2 components at startup. The Flow definition
-must fit in 16 KiB including its terminating NUL. The native adapter checks
+must specify a 50 Hz `grain_rate` (omitted denominator defaults to 1).
+Omitted `transfer_characteristic` and `component_range` default to `SDR`
+and `NARROW`; other values are rejected. The definition must fit in
+16 KiB including its terminating NUL. The native adapter checks
 the 50 Hz rate, host memory and row layout, then validates the exact Grain
 index and completeness both before and after copying.
 

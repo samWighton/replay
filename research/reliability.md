@@ -33,6 +33,10 @@ latency under sustained load. The one-hour endurance run remains outstanding.
 
 ### CPU-only and adapter checks
 
+The [bounded scheduling cost experiment](scheduling-cost.md) measures
+dual-camera turns and edit bursts with simulated completions. It excludes
+the MXL adapter, actual NVMe service and the control socket.
+
 `cargo test --offline --release --locked -p replay-app --test allocations`
 instruments Rust heap calls on the test thread. The test first verifies that
 the meter sees an allocation. After initialisation it drives two real

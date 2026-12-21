@@ -87,9 +87,83 @@ struct Record<'a> {
     seq: u64,
     dropped: u64,
     kind: &'a str,
+    camera: Option<usize>,
+    source: Option<u64>,
     bus: Option<&'a str>,
     reason: Option<MissReason>,
     due: u64,
+}
+
+#[derive(Default, serde::Serialize)]
+struct Capture {
+    first_source: Option<u64>,
+    last_source: Option<u64>,
+    unreported_sources: u64,
+    queued: u64,
+    recorded: u64,
+    write_errors: u64,
+    input_gaps: u64,
+    write_buffer_gaps: u64,
+    disk_gaps: u64,
+    longest_gap: u64,
+    #[serde(skip)]
+    consecutive_gaps: u64,
+}
+
+impl Capture {
+    fn observe(inputs: &mut [Self; 2], row: &Record<'_>) -> Result<()> {
+        let camera = || {
+            row.camera.context("missing capture camera").and_then(|i| {
+                ensure!(i < 2, "invalid capture camera");
+                Ok(i)
+            })
+        };
+        // Completions may be out of order or belong to attempts that
+        // rotated out of the log. Only attempts advance the source cursor.
+        let kind = match row.kind {
+            "recorded" => {
+                inputs[camera()?].recorded += 1;
+                return Ok(());
+            }
+            "write_error" => {
+                inputs[camera()?].write_errors += 1;
+                return Ok(());
+            }
+            "write" => None,
+            "input_gap" => Some(crate::metrics::Gap::Input),
+            "capture_gap" => Some(crate::metrics::Gap::WriteBuffer),
+            "disk_gap" => Some(crate::metrics::Gap::Disk),
+            _ => return Ok(()),
+        };
+        inputs[camera()?].attempt(row.source.context("missing capture source")?, kind)
+    }
+
+    fn attempt(&mut self, source: u64, gap: Option<crate::metrics::Gap>) -> Result<()> {
+        use crate::metrics::Gap;
+        if let Some(last) = self.last_source {
+            ensure!(source > last, "duplicate or unordered capture attempt");
+            let absent = source - last - 1;
+            self.unreported_sources += absent;
+            if absent > 0 {
+                self.consecutive_gaps = 0;
+            }
+        }
+        self.first_source.get_or_insert(source);
+        self.last_source = Some(source);
+        match gap {
+            None => {
+                self.queued += 1;
+                self.consecutive_gaps = 0;
+                return Ok(());
+            }
+            Some(Gap::Input) => self.input_gaps += 1,
+            Some(Gap::WriteBuffer) => self.write_buffer_gaps += 1,
+            Some(Gap::Disk) => self.disk_gaps += 1,
+        }
+        self.consecutive_gaps += 1;
+        self.longest_gap = self.longest_gap.max(self.consecutive_gaps);
+        Ok(())
+    }
 }
 
 #[derive(Default, serde::Serialize)]
@@ -146,6 +220,7 @@ struct Summary {
     sequence_gaps: u64,
     last_reported_drops: Option<u64>,
     partial_tails: usize,
+    inputs: [Capture; 2],
     programme: Output,
     preview: Output,
 }
@@ -164,6 +239,7 @@ fn summarize(segments: &[Segment; 2]) -> Result<Summary> {
                 report.sequence_gaps += row.seq - last - 1;
             }
             report.last_reported_drops = Some(row.dropped);
+            Capture::observe(&mut report.inputs, &row)?;
             if matches!(row.kind, "present" | "black" | "miss") {
                 match row.bus {
                     Some("programme") => report.programme.observe(&row)?,
@@ -185,6 +261,41 @@ pub fn summary(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_summary_keeps_reordered_completions_out_of_gap_runs() -> Result<()> {
+        use crate::telemetry::{Event, Log};
+        let dir = tempfile::tempdir()?;
+        let mut log = Log::new(&File::open(dir.path())?, 123)?;
+        for (camera, source, kind) in [
+            (0, 18, "recorded"),
+            (0, 20, "write"),
+            (1, 20, "input_gap"),
+            (0, 21, "write"),
+            (0, 22, "capture_gap"),
+            (0, 21, "recorded"),
+            (0, 20, "recorded"),
+            (0, 23, "disk_gap"),
+            (1, 21, "write"),
+            (0, 25, "input_gap"),
+            (1, 21, "write_error"),
+        ] {
+            log.record(Event {
+                camera: Some(camera),
+                source,
+                kind,
+                ..Event::default()
+            });
+        }
+        log.finish()?;
+        let [a, b] = summarize(&snapshot(dir.path(), Some(123))?)?.inputs;
+        assert_eq!((a.first_source, a.last_source), (Some(20), Some(25)));
+        assert_eq!((a.queued, a.recorded, a.write_errors), (2, 3, 0));
+        assert_eq!((a.input_gaps, a.write_buffer_gaps, a.disk_gaps), (1, 1, 1));
+        assert_eq!((a.longest_gap, a.unreported_sources), (2, 1));
+        assert_eq!((b.input_gaps, b.longest_gap, b.write_errors), (1, 1, 1));
+        Ok(())
+    }
 
     #[test]
     fn summary_distinguishes_missing_reports_from_black_and_missed_pictures() -> Result<()> {

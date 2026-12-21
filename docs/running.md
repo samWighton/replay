@@ -953,6 +953,15 @@ inside the retained span, `partial_tails` counts skipped fragments, and
 Queue drops can occur before sequence assignment, so these counts are
 not additive. A rotated log covers only the retained portion of a session.
 
+`inputs[0]` and `inputs[1]` summarize cameras A and B. `first_source`
+and `last_source` are inclusive capture-attempt ticks. `input_gaps`,
+`write_buffer_gaps` and `disk_gaps` count known failures. `longest_gap`
+counts consecutive failures even when the cause changes, but breaks at
+an unreported attempt (`unreported_sources`). `queued` counts submitted
+writes; `recorded` and `write_errors` count completions independently.
+Completions can arrive out of order or after their submissions rotate
+out, so subtracting these totals does not give the outstanding write count.
+
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
 by `seq` within each session. Every row includes the session `epoch`, even
 after the `start` event rotates out. For a `present` or `miss` event,

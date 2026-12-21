@@ -9,9 +9,27 @@ use anyhow::{Context, Result, ensure};
 /// Keep alive until all ring handles and outstanding I/O have been released.
 pub struct Store {
     ring: File,
-    reserve: u64,
+    space: Space,
     // Drop the directory lock after closing our ring handle.
     _directory: File,
+}
+
+/// Last successful filesystem reserve check and session low-water mark.
+#[derive(Clone, Copy, Debug)]
+pub struct Space {
+    pub recording_bytes: u64,
+    pub reserve_bytes: u64,
+    pub available_bytes: u64,
+    pub minimum_available_bytes: u64,
+}
+
+impl Space {
+    fn observe(&mut self, available: u64) -> io::Result<()> {
+        require_space(available, self.reserve_bytes)?;
+        self.available_bytes = available;
+        self.minimum_available_bytes = self.minimum_available_bytes.min(available);
+        Ok(())
+    }
 }
 
 impl Store {
@@ -63,7 +81,8 @@ impl Store {
         // SAFETY: openat returned a new owned descriptor.
         let ring = unsafe { File::from_raw_fd(fd) };
         disable_btrfs_cow(&ring).context("configure recording file")?;
-        require_space(&ring, required).context("insufficient space for ring plus reserve")?;
+        require_space(available_space(&ring)?, required)
+            .context("insufficient space for ring plus reserve")?;
         // Require real filesystem preallocation, never a sparse set_len fallback.
         if unsafe { libc::fallocate64(fd, 0, 0, bytes) } != 0 {
             return Err(io::Error::last_os_error()).context("preallocate recording ring");
@@ -72,9 +91,14 @@ impl Store {
             ring.metadata()?.len() == allocation,
             "unexpected recording file length"
         );
-        let store = Self {
+        let mut store = Self {
             ring,
-            reserve,
+            space: Space {
+                recording_bytes: allocation,
+                reserve_bytes: reserve,
+                available_bytes: 0,
+                minimum_available_bytes: u64::MAX,
+            },
             _directory: directory,
         };
         // Account for block rounding, metadata and concurrent allocations.
@@ -89,8 +113,12 @@ impl Store {
         Ok(self.ring.try_clone()?)
     }
 
-    pub fn check_reserve(&self) -> io::Result<()> {
-        require_space(&self.ring, self.reserve)
+    pub fn check_reserve(&mut self) -> io::Result<()> {
+        self.space.observe(available_space(&self.ring)?)
+    }
+
+    pub fn space(&self) -> Space {
+        self.space
     }
 }
 
@@ -126,8 +154,8 @@ fn checked_available(stats: &libc::statvfs) -> io::Result<u64> {
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
 }
 
-fn require_space(file: &File, required: u64) -> io::Result<()> {
-    if available_space(file)? < required {
+fn require_space(available: u64, required: u64) -> io::Result<()> {
+    if available < required {
         return Err(io::Error::from_raw_os_error(libc::ENOSPC));
     }
     Ok(())
@@ -201,17 +229,26 @@ mod tests {
         let root = std::env::temp_dir().join(format!("replay-store-{}", std::process::id()));
         fs::create_dir(&root)?;
         let open = || Store::open(&root, 2, 4096, 8192, 4096);
-        let store = open()?;
+        let mut store = open()?;
         let metadata = store.file()?.metadata()?;
         assert_eq!(metadata.len(), 8192);
         assert_eq!(metadata.nlink(), 0);
         assert!(open().is_err());
+        let first = store.space();
+        assert_eq!(first.recording_bytes, 8192);
+        assert_eq!(first.reserve_bytes, 4096);
+        assert!(first.available_bytes >= first.reserve_bytes);
+        assert_eq!(first.minimum_available_bytes, first.available_bytes);
+        store.check_reserve()?;
+        let mut sample = store.space();
+        sample.observe(4096)?;
+        sample.observe(8192)?;
+        assert_eq!(sample.minimum_available_bytes, 4096);
         assert_eq!(
-            require_space(&store.ring, u64::MAX)
-                .unwrap_err()
-                .raw_os_error(),
+            sample.observe(4095).unwrap_err().raw_os_error(),
             Some(libc::ENOSPC)
         );
+        assert_eq!(sample.available_bytes, 8192);
         drop(store);
         drop(open()?);
         fs::remove_dir(root)?;

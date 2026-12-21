@@ -64,8 +64,33 @@ impl Serialize for FlowId {
     }
 }
 
+#[derive(Serialize, Debug, Default)]
+pub struct RecordingSpace {
+    recording_bytes: u64,
+    reserve_bytes: u64,
+    available_bytes: u64,
+    headroom_bytes: u64,
+    minimum_headroom_bytes: u64,
+}
+
+impl From<replay_engine::store::Space> for RecordingSpace {
+    fn from(space: replay_engine::store::Space) -> Self {
+        assert!(space.minimum_available_bytes <= space.available_bytes);
+        assert!(space.minimum_available_bytes >= space.reserve_bytes);
+        Self {
+            recording_bytes: space.recording_bytes,
+            reserve_bytes: space.reserve_bytes,
+            available_bytes: space.available_bytes,
+            headroom_bytes: space.available_bytes - space.reserve_bytes,
+            minimum_headroom_bytes: space.minimum_available_bytes - space.reserve_bytes,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Status {
+    #[serde(skip_deserializing)]
+    pub recording_space: RecordingSpace,
     #[serde(skip_deserializing)]
     pub input_health: [Option<crate::metrics::InputHealth>; 2],
     #[serde(skip_deserializing)]

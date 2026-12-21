@@ -462,6 +462,7 @@ fn event(
 impl Driver {
     fn status(&self) -> Status {
         Status {
+            recording_space: self.store.space().into(),
             input_health: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.health)),
             input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),
             capture_lag: self.schedules[0].capture_lag(),

@@ -629,6 +629,14 @@ frames displace newer recordings. The budget applies to one engine's recording
 file; the filesystem reserve is a check, not a quota. The engine holds an
 exclusive lock on its recording directory.
 
+`replay status SESSION` reports `recording_space` from the last successful
+reserve check. `available_bytes` already accounts for the preallocated
+`recording_bytes`. `headroom_bytes` is the remaining space above
+`reserve_bytes`; `minimum_headroom_bytes` is the lowest sampled margin
+since preallocation. Reading status adds no filesystem query. These byte
+counts describe the filesystem, while `available` reports how many more
+frames can be protected inside the fixed ring.
+
 Use `plan` on an **existing** directory to check space before recording:
 
 ```sh

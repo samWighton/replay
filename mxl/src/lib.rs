@@ -19,6 +19,7 @@ struct Endpoint {
 }
 
 unsafe extern "C" {
+    fn mxlGetTime() -> u64;
     fn replay_now() -> u64;
     fn replay_open(
         ep: &mut Endpoint,
@@ -40,6 +41,17 @@ unsafe extern "C" {
 /// Current TAI grain index at 50 fps.
 pub fn now() -> u64 {
     unsafe { replay_now() }
+}
+
+/// Time remaining until a 50 Hz boundary, on the same TAI clock as now().
+pub fn until(index: u64) -> Result<Duration> {
+    let target = index
+        .checked_mul(20_000_000)
+        .context("MXL timestamp overflow")?;
+    // SAFETY: the SDK clock accessor has no parameters or endpoint lifetime.
+    let ns = unsafe { mxlGetTime() };
+    ensure!(ns != 0 && ns != u64::MAX, "MXL clock unavailable");
+    Ok(Duration::from_nanos(target.saturating_sub(ns)))
 }
 
 fn check(rc: i32) -> Result<()> {

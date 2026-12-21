@@ -17,7 +17,6 @@ use std::{
     os::unix::{fs::DirBuilderExt, net::UnixDatagram},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -213,7 +212,7 @@ pub fn run(session: &Path, root: &Path, dual: bool, delay: usize) -> Result<()> 
         control: control::listen(session)?,
     };
     // Allow an independent reader to attach before the first programme frame.
-    d.epoch = now() + 50;
+    d.epoch = now().checked_add(50).context("MXL clock unavailable")?;
     if dual {
         println!(
             "source_b={} preview={}",
@@ -327,9 +326,10 @@ impl Driver {
             }
             self.prefetch()?;
             let target = self.epoch + tick;
-            let clock = now();
-            if clock < target {
-                thread::sleep(Duration::from_micros(500));
+            let wait = replay_mxl::until(target)?;
+            if !wait.is_zero() {
+                self.ring
+                    .wait(&self.control, wait.min(Duration::from_millis(20)))?;
                 continue;
             }
             let start = Instant::now();

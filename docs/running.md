@@ -294,6 +294,11 @@ the network protocol remains open.
 
 ## Observing a run
 
+Between frames the driver waits on the `io_uring` descriptor and the control
+socket with a timeout derived from the next MXL TAI boundary. It submits
+pending work before waiting and rechecks the clock on every wake. A wait
+is capped at 20 ms, including during the startup countdown.
+
 `replay metrics SESSION` returns cumulative timing distributions for the
 current session. `reads` and `writes` measure elapsed time from queueing a
 logical transfer to observing its terminal completion, including submission,

@@ -1,9 +1,10 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::fs::File;
 use std::io::{self, ErrorKind};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::ptr::NonNull;
 use std::slice;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use io_uring::{IoUring, opcode, squeue, types};
@@ -164,7 +165,7 @@ impl Ring {
     /// One submit without waiting, then at most one CQE per slot. A submit
     /// error leaves all accepted slots owned by the ring; poll again or drop.
     pub fn poll(&mut self, complete: &mut impl FnMut(usize, io::Result<()>)) -> io::Result<()> {
-        self.ring.submit()?;
+        self.flush()?;
         for _ in 0..self.active.len() {
             let Some(cqe) = self.ring.completion().next() else {
                 break;
@@ -193,6 +194,46 @@ impl Ring {
         }
         Ok(())
     }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // This ring has neither DEFER_TASKRUN nor IOPOLL. One outstanding
+        // SQE per buffer bounds completion count below the CQ capacity.
+        if !self.ring.submission().is_empty() {
+            self.ring.submit()?;
+        }
+        Ok(())
+    }
+
+    /// Submit newly prepared reads and continuations before sleeping. The
+    /// caller rechecks the media clock and drains both sources on every wake.
+    pub fn wait(&mut self, control: &impl AsFd, timeout: Duration) -> io::Result<()> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let start = Instant::now();
+        self.flush()?;
+        let timeout = timeout.saturating_sub(start.elapsed());
+        if !self.ring.submission().is_empty() || timeout.is_zero() {
+            return Ok(());
+        }
+        let mut fds = [
+            PollFd::new(&self.ring, PollFlags::IN),
+            PollFd::new(control, PollFlags::IN),
+        ];
+        let limit = Timespec::try_from(timeout).map_err(|_| ErrorKind::InvalidInput)?;
+        match poll(&mut fds, Some(&limit)) {
+            Err(rustix::io::Errno::INTR) => return Ok(()),
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+        if fds.iter().any(|fd| {
+            fd.revents()
+                .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+        }) {
+            return Err(io::Error::other(
+                "storage or control descriptor unavailable",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Ring {
@@ -211,7 +252,7 @@ impl Drop for Ring {
 mod tests {
     use super::*;
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
-    use std::time::{Duration, Instant};
+    use std::os::unix::net::UnixDatagram;
 
     #[test]
     fn stale_completion_cannot_release_the_current_owner() {
@@ -261,14 +302,30 @@ mod tests {
     }
 
     fn drain(ring: &mut Ring) -> io::Result<Vec<(usize, io::Result<()>)>> {
+        let (control, _peer) = UnixDatagram::pair()?;
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut results = Vec::new();
         while ring.active.iter().any(|s| s.transfer.is_some()) {
             assert!(Instant::now() < deadline, "io_uring completion timeout");
+            ring.wait(&control, Duration::from_secs(2))?;
             ring.poll(&mut |slot, result| results.push((slot, result)))?;
-            std::thread::yield_now();
         }
         Ok(results)
+    }
+
+    #[test]
+    fn control_wakes_idle_ring_without_consuming_command() -> anyhow::Result<()> {
+        let mut ring = Ring::new(tempfile(4096)?, 1, 4096)?;
+        let (control, peer) = UnixDatagram::pair()?;
+        control.set_nonblocking(true)?;
+        peer.send(b"stop")?;
+        let start = Instant::now();
+        ring.wait(&control, Duration::from_secs(2))?;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let mut bytes = [0; 4];
+        assert_eq!(control.recv(&mut bytes)?, 4);
+        assert_eq!(&bytes, b"stop");
+        Ok(())
     }
 
     #[test]

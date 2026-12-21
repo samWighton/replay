@@ -264,10 +264,16 @@ fn book_cut(path: &Path) -> Result<()> {
             .status()?
             .success()
     );
-    // Book the return to A first, out of programme order.
+    // Reserve six output ticks on B, then substitute A at normal speed.
     ensure!(
         command("play", path)
-            .args([SOURCE, "24", "30", "104"])
+            .args([SECOND, "24", "27", "104", "--half"])
+            .status()?
+            .success()
+    );
+    ensure!(
+        command("replace", path)
+            .args(["programme", SECOND, SOURCE, "24", "30", "104"])
             .status()?
             .success()
     );
@@ -301,7 +307,12 @@ fn book_cut(path: &Path) -> Result<()> {
     ensure!(result.status.success());
     let clips: Vec<Value> = serde_json::from_slice(&result.stdout)?;
     ensure!(
-        clips.len() == 3 && clips[0]["at"] == 80 && clips[1]["at"] == 92 && clips[2]["at"] == 104
+        clips.len() == 3
+            && clips[0]["at"] == 80
+            && clips[1]["at"] == 92
+            && clips[2]["at"] == 104
+            && clips[2]["source"] == SOURCE
+            && clips[2]["speed"] == "normal"
     );
     Ok(())
 }

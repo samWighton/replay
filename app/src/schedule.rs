@@ -100,6 +100,16 @@ impl Timeline {
         Ok(())
     }
 
+    fn remove(&mut self, at: u64) -> Result<Clip, &'static str> {
+        let slot = self
+            .iter()
+            .position(|c| c.at == at)
+            .ok_or("no clip at that tick")?;
+        let clip = self.0[slot].take().expect("matched clip");
+        self.0[slot..].rotate_left(1);
+        Ok(clip)
+    }
+
     fn expire(&mut self, next: u64) {
         if self.0[0].is_some_and(|c| exclusive_end(c) <= next) {
             self.0[0] = None;
@@ -150,13 +160,7 @@ impl Schedule {
             return Err("clip already started");
         }
         let mut proposed = self.clips;
-        let entries = &mut proposed[bus as usize].0;
-        let slot = entries
-            .iter()
-            .position(|c| c.is_some_and(|c| c.at == at))
-            .ok_or("no clip at that tick")?;
-        let clip = entries[slot].take().expect("matched clip");
-        entries[slot..].rotate_left(1);
+        let clip = proposed[bus as usize].remove(at)?;
         self.apply(proposed)?;
         Ok(clip)
     }
@@ -168,6 +172,16 @@ impl Schedule {
     }
 
     pub fn book_on(&mut self, bus: Bus, clip: Clip) -> Result<(), &'static str> {
+        self.validate(clip)?;
+        if self.conflicts(bus, clip) {
+            return Err("output overlap");
+        }
+        let mut proposed = self.clips;
+        proposed[bus as usize].insert(clip)?;
+        self.apply(proposed)
+    }
+
+    fn validate(&self, clip: Clip) -> Result<(), &'static str> {
         let length = clip.end.checked_sub(clip.start).ok_or("reversed range")?;
         if length == 0 || length > self.plan.capacity() as u64 {
             return Err("invalid length");
@@ -175,16 +189,41 @@ impl Schedule {
         if clip.at < self.next() || clip.finish().is_none() {
             return Err("invalid presentation time");
         }
-        if self.conflicts(bus, clip) {
-            return Err("output overlap");
-        }
         // This CLI only books recorded footage. Storage also supports gaps.
         if !self.storage.recorded(clip.start..clip.end) {
             return Err("range is not fully recorded");
         }
-        let mut proposed = self.clips;
-        proposed[bus as usize].insert(clip)?;
-        self.apply(proposed)
+        Ok(())
+    }
+
+    /// Replace an upcoming shot in place. The occupied interval on the
+    /// output must stay identical, so neither neighbouring cut can move.
+    pub fn replace(
+        schedules: &mut [Self],
+        bus: Bus,
+        from: usize,
+        to: usize,
+        clip: Clip,
+    ) -> Result<(), &'static str> {
+        if from >= schedules.len() || to >= schedules.len() || bus as usize >= schedules.len() {
+            return Err("requires --dual");
+        }
+        let mut first = schedules[from].clips;
+        let old = first[bus as usize].remove(clip.at)?;
+        schedules[to].validate(clip)?;
+        if clip.finish() != old.finish() {
+            return Err("replacement must preserve output duration");
+        }
+        if from == to {
+            first[bus as usize].insert(clip)?;
+            return schedules[from].apply(first);
+        }
+        if schedules[to].conflicts(bus, clip) {
+            return Err("output overlap");
+        }
+        let mut second = schedules[to].clips;
+        second[bus as usize].insert(clip)?;
+        Self::apply_pair(schedules, from, first, second)
     }
 
     fn apply(&mut self, proposed: [Timeline; 2]) -> Result<(), &'static str> {
@@ -269,6 +308,15 @@ impl Schedule {
         first[index].expire(schedules[from].next);
         let mut second = schedules[to].clips;
         second[index].0[j] = Some(right);
+        Self::apply_pair(schedules, from, first, second)
+    }
+
+    fn apply_pair(
+        schedules: &mut [Self],
+        from: usize,
+        first: [Timeline; 2],
+        second: [Timeline; 2],
+    ) -> Result<(), &'static str> {
         let [a, b] = schedules else { unreachable!() };
         let (outgoing, incoming) = if from == 0 { (a, b) } else { (b, a) };
         outgoing.prepare(&first)?;

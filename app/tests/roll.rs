@@ -92,6 +92,95 @@ fn play(s: &mut Schedule, bus: Bus) -> Option<u64> {
 }
 
 #[test]
+fn replacement_checks_both_flows_and_preserves_preview() {
+    let mut pair = [recorded(12), recorded(12)];
+    let old = Clip {
+        start: 0,
+        end: 6,
+        at: 2,
+        speed: Speed::Normal,
+    };
+    pair[0].book(old).unwrap();
+    pair[0].book_on(Bus::Preview, old).unwrap();
+    let preview = pair[0].storage.prefetch().unwrap();
+    let new = Clip {
+        start: 7,
+        end: 10,
+        speed: Speed::Half,
+        ..old
+    };
+    assert!(Schedule::replace(&mut pair, Bus::Programme, 0, 1, Clip { end: 11, ..new }).is_err());
+    assert!(
+        Schedule::replace(
+            &mut pair,
+            Bus::Programme,
+            0,
+            1,
+            Clip {
+                start: 10,
+                end: 13,
+                ..new
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(pair[0].timeline(Bus::Programme).next(), Some(old));
+    Schedule::replace(&mut pair, Bus::Programme, 0, 1, new).unwrap();
+    assert!(Schedule::replace(&mut pair, Bus::Programme, 0, 1, new).is_err());
+    pair[0].storage.complete(preview.buffer, true);
+    assert_eq!(pair[0].storage.ready(0), Some(preview.buffer));
+    assert!(pair[0].timeline(Bus::Programme).next().is_none());
+    for t in 0..9 {
+        assert_eq!(
+            play(&mut pair[0], Bus::Preview),
+            (2..8).contains(&t).then(|| t - 2)
+        );
+        assert_eq!(
+            play(&mut pair[1], Bus::Programme),
+            (2..8).contains(&t).then(|| 7 + (t - 2) / 2)
+        );
+    }
+}
+
+#[test]
+fn replacement_does_not_drop_an_accepted_clip_if_destination_over_budget() {
+    let mut pair = [recorded(8), recorded(8)];
+    let clip = Clip {
+        start: 0,
+        end: 4,
+        at: 0,
+        speed: Speed::Normal,
+    };
+    pair[0].book(clip).unwrap();
+    pair[1]
+        .book_on(
+            Bus::Preview,
+            Clip {
+                start: 4,
+                end: 8,
+                ..clip
+            },
+        )
+        .unwrap();
+    let read = pair[0].storage.prefetch().unwrap();
+    assert_eq!(
+        Schedule::replace(&mut pair, Bus::Programme, 0, 1, clip),
+        Err("no room for ingest")
+    );
+    pair[0].storage.complete(read.buffer, true);
+    assert_eq!(
+        pair[0].output(),
+        Output::Frame {
+            source: 0,
+            buffer: read.buffer
+        }
+    );
+    assert_eq!(pair[1].output(), Output::Black);
+    assert_eq!(play(&mut pair[0], Bus::Programme), Some(0));
+    assert!(Schedule::replace(&mut pair, Bus::Programme, 0, 0, clip).is_err());
+}
+
+#[test]
 fn second_flow_rejection_preserves_first_flow_inflight_and_ready_reads() {
     let mut pair = [recorded(8), recorded(8)];
     pair[0]

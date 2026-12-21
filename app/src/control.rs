@@ -38,6 +38,7 @@ pub struct Status {
 enum Command {
     Status,
     Play(Bus, usize, Clip),
+    Replace(Bus, usize, usize, Clip),
     Roll(Bus, u64, u64),
     Timeline(Bus),
     Cancel(Bus, usize, u64),
@@ -56,6 +57,19 @@ fn tick(value: Option<&str>) -> Result<u64, &'static str> {
     value.and_then(|s| s.parse().ok()).ok_or("expected tick")
 }
 
+fn clip(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Clip, &'static str> {
+    Ok(Clip {
+        start: tick(parts.next())?,
+        end: tick(parts.next())?,
+        at: tick(parts.next())?,
+        speed: match parts.next() {
+            None => Speed::Normal,
+            Some("--half") => Speed::Half,
+            Some(_) => return Err("unsupported playback speed"),
+        },
+    })
+}
+
 fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     if bytes.len() > MAX {
         return Err("command too large");
@@ -66,13 +80,19 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     let cmd = match parts.next() {
         Some("status") => Command::Status,
         Some("stop") => Command::Stop,
-        Some(op @ ("roll" | "timeline" | "cancel")) => {
+        Some(op @ ("roll" | "timeline" | "cancel" | "replace")) => {
             let bus = match parts.next() {
                 Some("programme") => Bus::Programme,
                 Some("preview") => Bus::Preview,
                 _ => return Err("unknown output"),
             };
             match op {
+                "replace" => Command::Replace(
+                    bus,
+                    camera(parts.next())?,
+                    camera(parts.next())?,
+                    clip(&mut parts)?,
+                ),
                 "timeline" => Command::Timeline(bus),
                 "cancel" => Command::Cancel(bus, camera(parts.next())?, tick(parts.next())?),
                 _ => Command::Roll(bus, tick(parts.next())?, tick(parts.next())?),
@@ -85,20 +105,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
                 Bus::Preview
             };
             let camera = camera(parts.next())?;
-            Command::Play(
-                bus,
-                camera,
-                Clip {
-                    start: tick(parts.next())?,
-                    end: tick(parts.next())?,
-                    at: tick(parts.next())?,
-                    speed: match parts.next() {
-                        None => Speed::Normal,
-                        Some("--half") => Speed::Half,
-                        Some(_) => return Err("unsupported playback speed"),
-                    },
-                },
-            )
+            Command::Play(bus, camera, clip(&mut parts)?)
         }
         _ => return Err("unknown command"),
     };
@@ -184,43 +191,12 @@ pub fn service(
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
             Command::Timeline(bus) => timeline(schedules, bus, &mut response),
-            Command::Cancel(bus, camera, at) => {
-                if schedules.len() <= camera || bus as usize >= schedules.len() {
-                    return Err("requires --dual");
-                }
-                let clip = schedules[camera].cancel(bus, at)?;
-                edited(bus, camera, clip, "cancelled");
-                Ok("accepted")
-            }
-            Command::Roll(bus, old, new) => {
-                Schedule::roll(schedules, bus, old, new)?;
-                rolled(bus, old, new);
-                Ok("accepted")
-            }
-            Command::Play(bus, camera, clip) => {
-                if schedules.len() <= camera || bus as usize >= schedules.len() {
-                    return Err("requires --dual");
-                }
-                if schedules.iter().any(|s| s.conflicts(bus, clip)) {
-                    return Err("output overlap");
-                }
-                schedules[camera].book_on(bus, clip)?;
-                edited(
-                    bus,
-                    camera,
-                    clip,
-                    match clip.speed {
-                        Speed::Normal => "accepted",
-                        Speed::Half => "accepted_half",
-                    },
-                );
-                Ok("accepted")
-            }
             Command::Status => json(&mut response, status),
             Command::Stop => {
                 stop = true;
                 Ok("stopping")
             }
+            edit => apply_edit(edit, schedules, &mut edited, &mut rolled),
         });
         // A departed command client must not interrupt playout.
         let _ = socket.send_to_addr(result.unwrap_or_else(|msg| msg).as_bytes(), &addr);
@@ -229,6 +205,59 @@ pub fn service(
         }
     }
     Ok(false)
+}
+
+fn apply_edit(
+    cmd: Command,
+    schedules: &mut [Schedule],
+    edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
+    rolled: &mut impl FnMut(Bus, u64, u64),
+) -> Result<&'static str, &'static str> {
+    match cmd {
+        Command::Replace(bus, from, to, clip) => {
+            Schedule::replace(schedules, bus, from, to, clip)?;
+            edited(
+                bus,
+                to,
+                clip,
+                match clip.speed {
+                    Speed::Normal => "replaced",
+                    Speed::Half => "replaced_half",
+                },
+            );
+        }
+        Command::Cancel(bus, camera, at) => {
+            if schedules.len() <= camera || bus as usize >= schedules.len() {
+                return Err("requires --dual");
+            }
+            let clip = schedules[camera].cancel(bus, at)?;
+            edited(bus, camera, clip, "cancelled");
+        }
+        Command::Roll(bus, old, new) => {
+            Schedule::roll(schedules, bus, old, new)?;
+            rolled(bus, old, new);
+        }
+        Command::Play(bus, camera, clip) => {
+            if schedules.len() <= camera || bus as usize >= schedules.len() {
+                return Err("requires --dual");
+            }
+            if schedules.iter().any(|s| s.conflicts(bus, clip)) {
+                return Err("output overlap");
+            }
+            schedules[camera].book_on(bus, clip)?;
+            edited(
+                bus,
+                camera,
+                clip,
+                match clip.speed {
+                    Speed::Normal => "accepted",
+                    Speed::Half => "accepted_half",
+                },
+            );
+        }
+        Command::Status | Command::Stop | Command::Timeline(_) => unreachable!("not an edit"),
+    }
+    Ok("accepted")
 }
 
 pub fn send(session: &Path, command: &str) -> Result<String> {

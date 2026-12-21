@@ -132,6 +132,26 @@ with a new booking. Cancellation and rebooking are separate commands.
 Shared footage remains protected for the other clips that still need it.
 Programme timeline operations also work in single-camera mode.
 
+### Replacing a clip in place
+
+`replay replace SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half]`
+substitutes a clip without releasing the original booking first. `AT` and
+`OLD_SOURCE` identify the existing shot. `START` and `END` are the new
+source range. Both cameras may be the same. The new clip must occupy
+exactly the old output interval, so subsequent edits stay in sync.
+
+For example, to replace a 50-tick shot on A at tick 300 with 25 frames
+from B repeated twice, assuming those frames are recorded:
+
+```sh
+"$bin" replace "$session" programme "$a" "$b" 100 125 300 --half
+```
+
+Both storage plans must pass admission before the edit takes effect. A
+rejection (including an already started shot or insufficient capacity)
+preserves the original shot. Successful replacements log `replaced` or
+`replaced_half`. Use `timeline` to check the result.
+
 ### Rolling an upcoming cut
 
 `replay roll SESSION programme|preview OLD_CUT NEW_CUT` moves the boundary

@@ -18,6 +18,7 @@ const USAGE: &str = "usage:
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview
   replay cancel /dev/shm/SESSION programme|preview SOURCE_UUID AT
+  replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half]
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
 
@@ -113,8 +114,10 @@ fn main() -> Result<()> {
             println!("{result}");
             Ok(())
         }
-        ("roll" | "cancel", [_, _, _]) | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
-            if rest.len() != 5 || rest[4] == "--half" =>
+        ("roll" | "cancel", [_, _, _])
+        | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
+        | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])
+            if !matches!(rest.len(), 5 | 7) || rest.last().is_some_and(|opt| opt == "--half") =>
         {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result == "accepted", "schedule rejected: {result}");

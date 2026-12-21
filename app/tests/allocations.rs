@@ -67,6 +67,7 @@ fn edit(pair: &mut [Schedule; 2], at: u64) {
         )
         .unwrap();
     pair[1].cancel(Bus::Preview, at + 32).unwrap();
+    Schedule::replace(pair, Bus::Programme, 0, 1, clip(24, 8)).unwrap();
     Schedule::roll(pair, Bus::Programme, at + 12, at + 14).unwrap();
     assert!(Schedule::roll(pair, Bus::Programme, at + 12, at + 15).is_err());
 }

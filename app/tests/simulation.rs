@@ -226,6 +226,7 @@ impl Sim {
             Speed::Normal => 1,
             Speed::Half => 2,
             Speed::Quarter => 4,
+            Speed::Freeze(n) => u64::from(n.get()),
         };
         let valid = self.ends.len() < replay_app::schedule::MAX_CLIPS
             && (1..=(self.disk.len() - WRITES) as u64).contains(&length)

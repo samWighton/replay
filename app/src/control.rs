@@ -342,6 +342,15 @@ fn bus_command(
 ) -> Result<Command, &'static str> {
     let bus = bus_name(parts.next())?;
     Ok(match op {
+        "freeze" => Command::Play(
+            bus,
+            camera(parts.next())?,
+            Clip::freeze(
+                tick(parts.next())?,
+                tick(parts.next())?,
+                tick(parts.next())?,
+            )?,
+        ),
         "sequence" => sequence(bus, parts)?,
         "instant" => Command::Instant(
             bus,
@@ -533,6 +542,8 @@ fn available<'a>(
 
 #[derive(Clone, Copy, Default, Serialize)]
 struct Entry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration: Option<u16>,
     source: &'static str,
     start: u64,
     end: u64,
@@ -552,6 +563,10 @@ fn json<'a>(
 
 fn entry(camera: usize, clip: Clip) -> Entry {
     Entry {
+        duration: match clip.speed {
+            Speed::Freeze(n) => Some(n.get()),
+            _ => None,
+        },
         source: [SOURCE, SOURCE_B][camera],
         start: clip.start,
         end: clip.end,
@@ -560,6 +575,7 @@ fn entry(camera: usize, clip: Clip) -> Entry {
             Speed::Normal => "normal",
             Speed::Half => "half",
             Speed::Quarter => "quarter",
+            Speed::Freeze(_) => "freeze",
         },
     }
 }
@@ -814,6 +830,7 @@ fn accepted(speed: Speed) -> &'static str {
         Speed::Normal => "accepted",
         Speed::Half => "accepted_half",
         Speed::Quarter => "accepted_quarter",
+        Speed::Freeze(_) => "accepted_freeze",
     }
 }
 
@@ -822,6 +839,7 @@ fn replaced(speed: Speed) -> &'static str {
         Speed::Normal => "replaced",
         Speed::Half => "replaced_half",
         Speed::Quarter => "replaced_quarter",
+        Speed::Freeze(_) => "replaced_freeze",
     }
 }
 
@@ -1172,6 +1190,19 @@ mod tests {
         assert!(data["resume"].is_null());
     }
     #[test]
+    fn freeze_reports_duration_and_rejects_unclockable_end() {
+        let text = format!("freeze preview {SOURCE_B} 0 12 65535");
+        let Command::Play(Bus::Preview, 1, clip) = parse(text.as_bytes()).unwrap() else {
+            panic!()
+        };
+        let row = serde_json::to_value(entry(1, clip)).unwrap();
+        assert_eq!(row["speed"], "freeze");
+        assert_eq!(row["duration"], 65535);
+        assert_eq!(clip.finish(), Some(65547));
+        assert!(parse_request(text.as_bytes(), replay_mxl::MAX_CLOCK_INDEX - 65545, 0).is_err());
+    }
+
+    #[test]
     fn largest_timeline_fits_one_response() {
         let mut pair = [Schedule::dual(8), Schedule::dual(8)];
         for (camera, s) in pair.iter_mut().enumerate() {
@@ -1312,6 +1343,7 @@ mod tests {
             "trim programme B 1 4",
             "angle programme B 1 4",
             "speed programme B 1 4 quarter",
+            "freeze preview B 4 80 50",
             "cancel preview A 5",
         ] {
             let text = command.replace('A', SOURCE).replace('B', SOURCE_B);

@@ -23,6 +23,8 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_due: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bus: Option<&'static str>,
@@ -199,7 +201,8 @@ mod tests {
             elapsed_us: u64::MAX,
             dropped: u64::MAX,
             event: Event {
-                kind: "replaced_half",
+                kind: "replaced_quarter",
+                finish: Some(u64::MAX),
                 offset_us: Some(u64::MAX),
                 reason: Some("read_failed"),
                 camera: Some(usize::MAX),

@@ -634,6 +634,20 @@ const EXTERNAL: [&str; 2] = [
 ];
 
 fn inspect_external(path: &Path, epoch: u64) -> Result<()> {
+    let coverage = command("common", path).output()?;
+    let both: Value = serde_json::from_slice(&coverage.stdout)?;
+    ensure!(
+        both["flows"] == serde_json::json!(EXTERNAL)
+            && both["ranges"][0] == serde_json::json!([0, 14])
+            && both["ranges"][1][0] == 17,
+        "{both}"
+    );
+    ensure!(
+        command("freeze", path)
+            .args(["preview", SOURCE, "7", "64", "10"])
+            .status()?
+            .success()
+    );
     let result = command("inspect", path).arg("55").output()?;
     let snapshot: Value = serde_json::from_slice(&result.stdout)?;
     let p = &snapshot["programme"];
@@ -707,6 +721,7 @@ fn external_pictures(epoch: u64, path: &Path, cameras: &mut [replay_mxl::Writer;
                 (_, 0..8) | (1, 22..25) => None,
                 (0, 50..56) => Some((epoch + 4 + (tick - 50) / 2) ^ markers[1]),
                 (0, 56..62) => Some((epoch + 7 + (tick - 56) / 2) ^ markers[0]),
+                (1, 64..74) => Some((epoch + 7) ^ markers[0]),
                 _ => Some((epoch + tick - 8) ^ markers[i]),
             };
             replay_app::fixture::verify(&bytes, expected)
@@ -763,7 +778,7 @@ fn external() -> Result<()> {
         v["black"] == 8 && v["misses"] == 3 && v["reasons"]["not_recorded"] == 3,
         "{v}"
     );
-    ensure!(v["longest_miss"] == 3 && v["consecutive_misses"] == 0);
+    ensure!(v["longest_miss"] == 3 && v["consecutive_misses"] == 0 && v["pictures"][0] == 10);
     ensure!(
         v["last_miss"]
             == serde_json::json!({"tick":24,"camera":1,"source":16,"reason":"not_recorded"})

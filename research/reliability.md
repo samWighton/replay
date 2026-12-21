@@ -17,6 +17,18 @@ tick after capture lag. These checks do not scan recording history.
 
 ### Local acceptance sample, 21 December 2026
 
+At `88f2c01` the four sequential media cases checked 1,280 output pictures:
+200 delayed, 240 dual, 160 external and 680 single-camera. Three missing
+external B Grains and three withheld presentations accounted for all six
+misses. No unexpected misses, late outputs or telemetry drops were reported.
+Coverage included clearing preview, changing angle mid-shot and rejecting
+stale epoch-guarded commands after restart. A separate delayed run for
+`8e21580` checked all 200 pictures with a live half-to-quarter speed change
+at tick 86 and no misses or late outputs.
+The subsequent external freeze case checked 160 pictures, including ten
+preview ticks held on A and a return to B. Only the three injected B gaps
+caused misses. Neither targeted run reported drops.
+
 The [short local regression run](../docs/running.md#short-local-regression-run)
 at `706215b` used Rust 1.98.1, Linux 7.1.10-200.fc44.x86_64 and Btrfs on
 local NVMe. All three release media cases passed sequentially (26.28 s).

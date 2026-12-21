@@ -402,6 +402,23 @@ rejection (including an already started shot or insufficient capacity)
 preserves the original shot. Successful replacements log `replaced` or
 `replaced_half` or `replaced_quarter`. Use `timeline` to check the result.
 
+### Freezing one picture
+
+`replay freeze SESSION BUS SOURCE_UUID SOURCE_TICK AT DURATION` displays
+a single recorded picture for 1–65,535 output ticks. For example:
+
+```sh
+"$bin" freeze "$session" preview "$a" 120 300 100
+```
+
+Preview shows source tick 120 for two seconds starting at tick 300 and
+returns to the underlying feed or black at 400. This is a booking: the
+output interval must be free. `timeline` and `inspect` show `speed` as
+`freeze` and `duration` in ticks. A freeze uses one protected Grain and
+one delivery window. A late read can still serve the remaining ticks.
+Promote the whole freeze, use `trim` at any interior tick to end it early,
+or `clear` the bus. A still cannot be split or rolled.
+
 ### Changing speed inside a replay
 
 `replay speed SESSION BUS SOURCE_UUID AT CUT normal|half|quarter` changes
@@ -658,6 +675,8 @@ its black replacement went out on time.
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
 by `seq`. Each is limited to 4 MiB. `elapsed_us` is measured on the producer's
 monotonic clock. `accepted`, `accepted_half` and `accepted_quarter` mark playback rates.
+`accepted_freeze` records a still. Clip edits include `finish`, the exclusive
+output end, so a freeze's duration is `finish - due` even after a trim.
 For `read` and `ready`, `due` is the first planned use of that source frame.
 For `present` and `miss`, it is the individual output tick. `tick` is the
 next programme tick at event time. `discarded` records successful reads whose
@@ -696,7 +715,8 @@ the file size because the tests exercise repeated eviction and reuse.
 | `external` | 160 | 3 deliberately absent camera B pictures |
 
 The external case runs two producers in another local MXL domain, checks
-recovery following a gap, switches a running insert from B to A and confirms
+recovery following a gap, checks common coverage, switches a running insert
+from B to A, freezes A on preview for ten ticks and confirms
 that the producer's last Grain remains readable after replay exits.
 
 The delayed test covers a take, queued angle changes, an early trim and

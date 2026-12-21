@@ -40,6 +40,7 @@ const USAGE: &str = "usage:
   replay trim /dev/shm/SESSION programme|preview SOURCE_UUID AT UNTIL
   replay angle /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT
   replay speed /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT normal|half|quarter
+  replay freeze /dev/shm/SESSION programme|preview SOURCE_UUID SOURCE_TICK AT DURATION
   replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
@@ -173,12 +174,14 @@ fn main() -> Result<()> {
             Ok(())
         }
         ("take", [])
+        | ("freeze", [_, _, _, _, _])
         | ("sequence", [_, _, _, _, _, _, ..])
         | ("move-cut" | "hold" | "release" | "trim" | "angle" | "renew", [_, _, _, _])
         | ("roll" | "cancel" | "cut" | "uncut" | "promote" | "unmark", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
         | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])
-            if !matches!(rest.len(), 5 | 7)
+            if op == "freeze"
+                || !matches!(rest.len(), 5 | 7)
                 || rest
                     .last()
                     .is_some_and(|opt| matches!(opt.as_str(), "--half" | "--quarter")) =>

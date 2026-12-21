@@ -26,6 +26,7 @@ pub enum Speed {
     Normal,
     Half,
     Quarter,
+    Freeze(std::num::NonZeroU16),
 }
 
 impl Speed {
@@ -34,6 +35,7 @@ impl Speed {
             Self::Normal => 1,
             Self::Half => 2,
             Self::Quarter => 4,
+            Self::Freeze(ticks) => u64::from(ticks.get()),
         }
     }
 }
@@ -47,7 +49,26 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// A still consumes one Grain regardless of the duration on air.
+    pub fn freeze(source: u64, at: u64, ticks: u64) -> Result<Self, &'static str> {
+        let duration = u16::try_from(ticks)
+            .ok()
+            .and_then(std::num::NonZeroU16::new)
+            .ok_or("freeze must last 1 to 65535 ticks")?;
+        let clip = Self {
+            start: source,
+            end: source.checked_add(1).ok_or("source overflow")?,
+            at,
+            speed: Speed::Freeze(duration),
+        };
+        clip.finish().ok_or("presentation overflow")?;
+        Ok(clip)
+    }
+
     pub fn finish(self) -> Option<u64> {
+        if matches!(self.speed, Speed::Freeze(_)) && self.end.checked_sub(self.start) != Some(1) {
+            return None;
+        }
         let duration = self
             .end
             .checked_sub(self.start)?
@@ -58,6 +79,9 @@ impl Clip {
     // Roll edits keep the mapping on either side fixed, including the
     // phase of repeated frames. A boundary cannot bisect a repeated Grain.
     fn boundary(self, tick: u64) -> Result<u64, &'static str> {
+        if matches!(self.speed, Speed::Freeze(_)) {
+            return Err("cannot split or roll a freeze");
+        }
         let span = self.speed.ticks_per_grain();
         let delta = tick.abs_diff(self.at);
         if !delta.is_multiple_of(span) {
@@ -419,7 +443,11 @@ impl Schedule {
         if until <= at || until >= exclusive_end(clip) {
             return Err("out point must be inside the shot");
         }
-        clip.end = clip.boundary(until)?;
+        if matches!(clip.speed, Speed::Freeze(_)) {
+            clip = Clip::freeze(clip.start, at, until - at)?;
+        } else {
+            clip.end = clip.boundary(until)?;
+        }
         assert_eq!(clip.finish(), Some(until));
         if until > self.next {
             timeline.insert(clip)?;

@@ -11,6 +11,59 @@ fn recorded(frames: usize) -> Schedule {
 }
 
 #[test]
+fn timed_freeze_shares_one_read_across_wrap_promotion_and_early_trim() {
+    for ticks in [0, 65536, u64::MAX] {
+        assert!(Clip::freeze(3, 0, ticks).is_err())
+    }
+    assert!(Clip::freeze(u64::MAX, 0, 1).is_err());
+    assert!(Clip::freeze(1, u64::MAX, 1).is_err());
+    let mut pair = [recorded(8), recorded(8)];
+    let still = Clip::freeze(3, 0, 100).unwrap();
+    assert!(pair[0].book(Clip { end: 5, ..still }).is_err());
+    pair[0].book_on(Bus::Preview, still).unwrap();
+    assert_eq!(Schedule::promote(&mut pair, 0, 100, 4).unwrap().count(), 1);
+    assert_eq!(pair[0].additional_frames(), 3);
+    let r = pair[0].storage.prefetch().unwrap();
+    assert_eq!(r.window.unwrap().expiry, 104);
+    for tick in 0..105 {
+        if tick == 2 {
+            pair[0].storage.complete(r.buffer, true);
+        }
+        if tick == 9 {
+            pair[0].trim(Bus::Preview, 0, 10).unwrap();
+        }
+        let frame = Output::Frame {
+            source: 3,
+            buffer: r.buffer,
+        };
+        assert_eq!(
+            pair[0].on(Bus::Preview),
+            match tick {
+                0..2 => Output::Miss { source: 3 },
+                2..10 => frame,
+                _ => Output::Black,
+            }
+        );
+        assert_eq!(
+            pair[0].output(),
+            if (4..104).contains(&tick) {
+                frame
+            } else {
+                Output::Black
+            }
+        );
+        assert!(pair[0].storage.prefetch().is_none());
+        for s in &mut pair {
+            s.advance();
+            let w = s.storage.capture(tick + 8).unwrap();
+            s.storage.complete(w.buffer, true);
+            s.storage.assert_consistent();
+        }
+    }
+    assert!(!pair[0].storage.contains(3));
+}
+
+#[test]
 fn live_speed_changes_keep_source_order_and_independent_preview() {
     let mut pair = [recorded(16), recorded(16)];
     let shot = Clip {

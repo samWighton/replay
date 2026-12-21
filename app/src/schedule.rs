@@ -101,6 +101,21 @@ impl Clip {
             .filter(|&s| s < self.end)
     }
 
+    fn excerpt(self, start: u64, end: u64) -> Result<Self, &'static str> {
+        assert!(self.at <= start && start < end && end <= exclusive_end(self));
+        if matches!(self.speed, Speed::Freeze(_)) {
+            return Self::freeze(self.start, start, end - start);
+        }
+        let clip = Self {
+            start: self.boundary(start)?,
+            end: self.boundary(end)?,
+            at: start,
+            speed: self.speed,
+        };
+        assert_eq!(clip.finish(), Some(end));
+        Ok(clip)
+    }
+
     fn split(self, cut: u64) -> Result<(Self, Self), &'static str> {
         if cut <= self.at || cut >= exclusive_end(self) {
             return Err("cut must be inside the shot");
@@ -130,6 +145,12 @@ pub enum Output {
 
 pub const MAX_CLIPS: usize = 16;
 pub const INSTANT_LEAD: u64 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Promotion {
+    WholeShots,
+    Range,
+}
 
 /// Packed, chronologically sorted prefix. Copying a proposal has fixed cost.
 #[derive(Clone, Copy)]
@@ -594,6 +615,18 @@ impl Schedule {
         end: u64,
         at: u64,
     ) -> Result<impl Iterator<Item = (usize, Clip)> + use<>, &'static str> {
+        Self::copy_preview(schedules, start, end, at, Promotion::WholeShots)
+    }
+
+    /// Copy an unpublished preview interval. Range mode permits cropping
+    /// the outer shots, but never changes the phase of a repeated Grain.
+    pub fn copy_preview(
+        schedules: &mut [Self],
+        start: u64,
+        end: u64,
+        at: u64,
+        mode: Promotion,
+    ) -> Result<impl Iterator<Item = (usize, Clip)> + use<>, &'static str> {
         if schedules.len() != 2 {
             return Err("requires --dual");
         }
@@ -606,23 +639,28 @@ impl Schedule {
                 .enumerate()
                 .find_map(|(camera, s)| {
                     s.timeline(Bus::Preview)
-                        .find(|clip| clip.at == tick)
+                        .find(|clip| clip.at <= tick && tick < exclusive_end(*clip))
                         .map(|clip| (camera, clip))
                 })
-                .ok_or("expected contiguous whole preview clips")
+                .ok_or("expected contiguous preview clips")
         };
         let mut shots = [find(start)?; MAX_CLIPS];
         let mut cursor = start;
         for i in 0..MAX_CLIPS {
             let (camera, clip) = find(cursor)?;
+            let finish = exclusive_end(clip).min(end);
+            let clip = match mode {
+                Promotion::WholeShots if cursor != clip.at || finish != exclusive_end(clip) => {
+                    return Err("range splits a preview clip");
+                }
+                Promotion::WholeShots => clip,
+                Promotion::Range => clip.excerpt(cursor, finish)?,
+            };
             let target = at
                 .checked_add(cursor - start)
                 .ok_or("presentation overflow")?;
             shots[i] = (camera, Clip { at: target, ..clip });
-            cursor = exclusive_end(clip);
-            if cursor > end {
-                return Err("range splits a preview clip");
-            }
+            cursor = finish;
             if cursor == end {
                 Self::sequence(schedules, Bus::Programme, &shots[..=i])?;
                 return Ok(shots.into_iter().take(i + 1));

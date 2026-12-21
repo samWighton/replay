@@ -1,6 +1,8 @@
 //! Bounded local control of the programme and preview buses.
 use anyhow::{Result, ensure};
-use replay_app::schedule::{Bus, Clip, Cut, Decision, MAX_CLIPS, Schedule, Speed, Switcher};
+use replay_app::schedule::{
+    Bus, Clip, Cut, Decision, MAX_CLIPS, Promotion, Schedule, Speed, Switcher,
+};
 use replay_engine::residency::{Delivery, Hold, MAX_FRAMES, MAX_HOLDS};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -95,7 +97,7 @@ enum Command {
     Cut(Bus, Cut),
     Revise(Bus, Cut, Option<u64>),
     Take(u64),
-    Promote(u64, u64, u64),
+    Promote(u64, u64, u64, Promotion),
     Routes(Bus),
     Available(usize, u64),
     Common(u64),
@@ -157,7 +159,7 @@ impl Command {
             Self::Sequence(_, shots, n) => {
                 shots[*n - 1].1.finish().and_then(|end| end.checked_sub(1))
             }
-            Self::Promote(start, end, at) => end
+            Self::Promote(start, end, at, _) => end
                 .checked_sub(*start)
                 .and_then(|span| span.checked_sub(1))
                 .and_then(|offset| at.checked_add(offset)),
@@ -358,10 +360,15 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
         Some("stop") => Command::Stop,
         Some("take") => Command::Take(parts.next().map_or(Ok(next), |n| tick(Some(n)))?),
         Some("clear") => Command::Clear(bus_name(parts.next())?),
-        Some("promote") => Command::Promote(
+        Some(op @ ("promote" | "promote-range")) => Command::Promote(
             tick(parts.next())?,
             tick(parts.next())?,
             tick(parts.next())?,
+            if op == "promote" {
+                Promotion::WholeShots
+            } else {
+                Promotion::Range
+            },
         ),
         Some("mark") => Command::Mark(MarkRequest::Recent(
             tick(parts.next())?,
@@ -963,8 +970,8 @@ fn apply_edit(
     rolled: &mut impl FnMut(Bus, u64, u64),
 ) -> Result<&'static str, &'static str> {
     match cmd {
-        Command::Promote(start, end, at) => {
-            for (camera, clip) in Schedule::promote(schedules, start, end, at)? {
+        Command::Promote(start, end, at, mode) => {
+            for (camera, clip) in Schedule::copy_preview(schedules, start, end, at, mode)? {
                 edited(Bus::Programme, camera, clip, accepted(clip.speed));
             }
         }
@@ -1088,6 +1095,7 @@ mod tests {
             format!("replace programme {SOURCE} {SOURCE_B} 1 2 {last} --quarter"),
             format!("sequence programme {last} {SOURCE} 0 1 normal {SOURCE_B} 0 1 half"),
             format!("promote 10 12 {last}"),
+            format!("promote-range 10 12 {last}"),
             format!("cut programme {SOURCE} {invalid}"),
             format!("take {invalid}"),
             format!("move-cut preview {SOURCE_B} 2 {}", u64::MAX),

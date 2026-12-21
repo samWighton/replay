@@ -415,6 +415,14 @@ A gap, partial shot, already started preview, occupied programme interval or
 capacity failure rejects the entire copy. `promote` copies replay inserts;
 `take` exchanges the underlying delayed camera selections.
 
+Use `promote-range` with the same arguments to copy just the unpublished
+part you want, even if the first preview shot is already running. For the
+sequence above, `promote-range SESSION 305 320 400` copies five normal
+frames from A and five half-speed frames from B, finishing at tick 415.
+The range must be continuous and start at or after `next`. Both edges
+must respect whole source frames at half or quarter speed. A freeze can
+be cropped at any tick. The copy is atomic and independent of preview.
+
 ### Ending a replay early
 
 `replay trim SESSION BUS SOURCE_UUID AT UNTIL` shortens an upcoming or

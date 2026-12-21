@@ -374,6 +374,74 @@ fn trimming_a_running_shot_respects_repeat_phase_and_does_not_shift_following_cl
 }
 
 #[test]
+fn promote_range_crops_running_slow_motion_and_freezes_atomically() {
+    use replay_app::schedule::Promotion::Range;
+    let mut pair = [recorded(32), recorded(32)];
+    let a = Clip {
+        start: 2,
+        end: 5,
+        at: 0,
+        speed: Speed::Quarter,
+    };
+    let b = Clip::freeze(9, 12, 10).unwrap();
+    let c = Clip {
+        start: 12,
+        end: 16,
+        at: 22,
+        speed: Speed::Half,
+    };
+    Schedule::sequence(&mut pair, Bus::Preview, &[(0, a), (1, b), (0, c)]).unwrap();
+    for _ in 0..4 {
+        assert_eq!(play(&mut pair[0], Bus::Preview), Some(2));
+        assert_eq!(play(&mut pair[1], Bus::Preview), None);
+    }
+    for (start, end) in [(0, 12), (5, 16), (4, 25), (4, 31)] {
+        assert!(Schedule::copy_preview(&mut pair, start, end, 8, Range).is_err());
+        assert!(
+            pair.iter()
+                .all(|s| s.timeline(Bus::Programme).next().is_none())
+        );
+    }
+    assert!(Schedule::promote(&mut pair, 4, 16, 8).is_err());
+    let early = Schedule::copy_preview(&mut pair, 4, 16, 8, Range).unwrap();
+    assert!(early.eq([
+        (
+            0,
+            Clip {
+                start: 3,
+                at: 8,
+                ..a
+            }
+        ),
+        (1, Clip::freeze(9, 16, 4).unwrap()),
+    ]));
+    let late = Schedule::copy_preview(&mut pair, 19, 26, 20, Range).unwrap();
+    assert!(late.eq([
+        (1, Clip::freeze(9, 20, 3).unwrap()),
+        (
+            0,
+            Clip {
+                end: 14,
+                at: 23,
+                ..c
+            }
+        ),
+    ]));
+    assert_eq!(Schedule::clear(&mut pair, Bus::Preview).unwrap().count(), 3);
+    for tick in 4..28 {
+        let want = match tick {
+            8..16 => [Some(3 + (tick - 8) / 4), None],
+            16..23 => [None, Some(9)],
+            23..27 => [Some(12 + (tick - 23) / 2), None],
+            _ => [None, None],
+        };
+        for (s, source) in pair.iter_mut().zip(want) {
+            assert_eq!(play(s, Bus::Programme), source);
+        }
+    }
+}
+
+#[test]
 fn promotion_copies_only_complete_unbroken_shots_and_preserves_preview() {
     let mut pair = [recorded(24), recorded(24)];
     let a = Clip {

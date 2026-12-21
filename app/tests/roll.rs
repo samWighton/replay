@@ -64,6 +64,47 @@ fn timed_freeze_shares_one_read_across_wrap_promotion_and_early_trim() {
 }
 
 #[test]
+fn live_freeze_angle_and_roll_preserve_the_moment_and_return_tick() {
+    let mut pair = [recorded(16), recorded(16)];
+    let bus = Bus::Preview;
+    let still = Clip::freeze(5, 0, 12).unwrap();
+    pair[0].book_on(bus, still).unwrap();
+    for tick in 0..13 {
+        if tick == 3 {
+            assert!(Schedule::retime(&mut pair, bus, 0, 0, 4, Speed::Normal, 100).is_err());
+            let split = Schedule::angle(&mut pair, bus, 0, 0, 3).unwrap();
+            assert_eq!(
+                split,
+                (
+                    Clip::freeze(5, 0, 3).unwrap(),
+                    Clip::freeze(5, 3, 9).unwrap()
+                )
+            );
+            Schedule::roll(&mut pair, bus, 3, 7).unwrap();
+            Schedule::roll(&mut pair, bus, 7, 5).unwrap();
+            Schedule::angle(&mut pair, bus, 1, 5, 9).unwrap();
+        }
+        let b = (5..9).contains(&tick);
+        assert_eq!(play(&mut pair[0], bus), (!b && tick < 12).then_some(5));
+        assert_eq!(play(&mut pair[1], bus), b.then_some(5));
+    }
+}
+
+#[test]
+fn freeze_angle_rejects_missing_grain_and_roll_rejects_overlong_still() {
+    let mut pair = [recorded(16), recorded(8)];
+    let bus = Bus::Programme;
+    let still = Clip::freeze(11, 0, 65535).unwrap();
+    pair[0].book(still).unwrap();
+    assert!(Schedule::angle(&mut pair, bus, 0, 0, 10).is_err());
+    let next = Clip::freeze(2, 65535, 10).unwrap();
+    pair[1].book(next).unwrap();
+    assert!(Schedule::roll(&mut pair, bus, 65535, 65536).is_err());
+    assert!(pair[0].timeline(bus).eq([still]));
+    assert!(pair[1].timeline(bus).eq([next]));
+}
+
+#[test]
 fn live_speed_changes_keep_source_order_and_independent_preview() {
     let mut pair = [recorded(16), recorded(16)];
     let shot = Clip {

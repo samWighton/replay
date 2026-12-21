@@ -498,7 +498,18 @@ output interval must be free. `timeline` and `inspect` show `speed` as
 `freeze` and `duration` in ticks. A freeze uses one protected Grain and
 one delivery window. A late read can still serve the remaining ticks.
 Promote the whole freeze, use `trim` at any interior tick to end it early,
-or `clear` the bus. A still cannot be split or rolled.
+or `clear` the bus. To show the same frozen moment from both angles:
+
+```sh
+"$bin" angle "$session" preview "$a" 300 350
+"$bin" roll "$session" preview 350 360
+```
+
+The freeze above now shows A for 60 ticks and B for 40, both at source
+tick 120. The return stays at 400. The other camera must still have the
+picture. A cut between two freezes can roll by individual ticks while
+each duration remains in 1–65,535. A freeze cannot roll against a moving
+shot or accept a `speed` edit.
 
 ### Changing speed inside a replay
 

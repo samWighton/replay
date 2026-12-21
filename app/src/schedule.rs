@@ -80,7 +80,7 @@ impl Clip {
     // phase of repeated frames. A boundary cannot bisect a repeated Grain.
     fn boundary(self, tick: u64) -> Result<u64, &'static str> {
         if matches!(self.speed, Speed::Freeze(_)) {
-            return Err("cannot split or roll a freeze");
+            return Err("cannot roll a freeze against a moving shot");
         }
         let span = self.speed.ticks_per_grain();
         let delta = tick.abs_diff(self.at);
@@ -120,19 +120,10 @@ impl Clip {
         if cut <= self.at || cut >= exclusive_end(self) {
             return Err("cut must be inside the shot");
         }
-        let boundary = self.boundary(cut)?;
-        let left = Self {
-            end: boundary,
-            ..self
-        };
-        let right = Self {
-            start: boundary,
-            at: cut,
-            ..self
-        };
-        assert_eq!(left.finish(), Some(cut));
-        assert_eq!(right.finish(), self.finish());
-        Ok((left, right))
+        Ok((
+            self.excerpt(self.at, cut)?,
+            self.excerpt(cut, exclusive_end(self))?,
+        ))
     }
 }
 
@@ -738,6 +729,9 @@ impl Schedule {
         let mut proposal = schedules[camera].clips;
         let timeline = &mut proposal[bus as usize];
         let old = timeline.remove(at)?;
+        if matches!(old.speed, Speed::Freeze(_)) || matches!(speed, Speed::Freeze(_)) {
+            return Err("speed edits require moving shots");
+        }
         if speed == old.speed {
             return Err("speed unchanged");
         }
@@ -858,21 +852,33 @@ impl Schedule {
         if new <= left.at || new >= finish {
             return Err("cut must leave both clips nonempty");
         }
-        let left_end = left.boundary(new)?;
-        let right_start = right.boundary(new)?;
-        // Already aired footage may have been evicted. Only require the new
-        // extension, since both original tails are protected by subscriptions.
-        let available = if new > old {
-            schedules[from].storage.recorded(left.end..left_end)
+        if matches!(
+            (left.speed, right.speed),
+            (Speed::Freeze(_), Speed::Freeze(_))
+        ) {
+            // At the first unpublished tick the outgoing still may already
+            // have lost its reservation. Recheck it before extending.
+            if new > old && !schedules[from].storage.recorded(left.start..left.end) {
+                return Err("extension is not fully recorded");
+            }
+            left = Clip::freeze(left.start, left.at, new - left.at)?;
+            right = Clip::freeze(right.start, new, finish - new)?;
         } else {
-            schedules[to].storage.recorded(right_start..right.start)
-        };
-        if !available {
-            return Err("extension is not fully recorded");
+            let left_end = left.boundary(new)?;
+            let right_start = right.boundary(new)?;
+            // Only the extension needs checking. Aired footage may be gone.
+            let available = if new > old {
+                schedules[from].storage.recorded(left.end..left_end)
+            } else {
+                schedules[to].storage.recorded(right_start..right.start)
+            };
+            if !available {
+                return Err("extension is not fully recorded");
+            }
+            left.end = left_end;
+            right.start = right_start;
+            right.at = new;
         }
-        left.end = left_end;
-        right.start = right_start;
-        right.at = new;
         assert_eq!(left.finish(), Some(new));
         assert_eq!(right.finish(), Some(finish));
         let mut first = schedules[from].clips;

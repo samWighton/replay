@@ -1,0 +1,106 @@
+//! Count successful-path heap activity on the thread driving the production
+//! scheduler. Keep the allocator shim out of the shipped binaries.
+use replay_app::schedule::{Bus, Clip, Output, Schedule, Speed};
+use replay_engine::residency::READS;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+};
+
+thread_local! {
+    static ACTIVITY: Cell<usize> = const {Cell::new(0)};
+}
+
+struct Meter;
+
+fn count() {
+    // A const, destructor-free TLS counter neither allocates nor locks.
+    ACTIVITY.with(|n| n.set(n.get().wrapping_add(1)));
+}
+
+// SAFETY: all layouts, pointers and ownership pass through unchanged to
+// System. The default realloc and alloc_zeroed methods use these hooks too.
+unsafe impl GlobalAlloc for Meter {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count();
+        // SAFETY: same preconditions as the caller's GlobalAlloc::alloc.
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count();
+        // SAFETY: the matching allocation was made by System.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+#[global_allocator]
+static ALLOCATOR: Meter = Meter;
+
+fn edit(pair: &mut [Schedule; 2], at: u64) {
+    // Each cycle covers 32 programme ticks. Use the previous cycle's
+    // recordings, with a shared half-speed preview and a temporary booking.
+    let start = at - 32;
+    let clip = |offset, len| Clip {
+        start: start + offset,
+        end: start + offset + len,
+        at: at + offset,
+        speed: Speed::Normal,
+    };
+    pair[0].book(clip(24, 8)).unwrap();
+    pair[0].book(clip(0, 12)).unwrap();
+    pair[1].book(clip(12, 12)).unwrap();
+    pair[0]
+        .book_on(
+            Bus::Preview,
+            Clip {
+                speed: Speed::Half,
+                ..clip(0, 16)
+            },
+        )
+        .unwrap();
+    pair[1]
+        .book_on(
+            Bus::Preview,
+            Clip {
+                at: at + 32,
+                ..clip(4, 6)
+            },
+        )
+        .unwrap();
+    pair[1].cancel(Bus::Preview, at + 32).unwrap();
+    Schedule::roll(pair, Bus::Programme, at + 12, at + 14).unwrap();
+    assert!(Schedule::roll(pair, Bus::Programme, at + 12, at + 15).is_err());
+}
+
+#[test]
+fn steady_state_capture_and_editing_use_no_heap() {
+    let mut pair = [Schedule::dual(64), Schedule::dual(64)];
+    let before = ACTIVITY.get();
+    drop(std::hint::black_box(Box::new(1_u64)));
+    assert!(
+        ACTIVITY.get() > before,
+        "allocation instrumentation inactive"
+    );
+    let baseline = ACTIVITY.get();
+    for tick in 0..10_240 {
+        if tick >= 32 && tick % 32 == 0 {
+            edit(&mut pair, tick)
+        }
+        for s in &mut pair {
+            for _ in 0..READS {
+                let Some(r) = s.storage.prefetch() else { break };
+                s.storage.complete(r.buffer, true);
+            }
+            for bus in Bus::ALL {
+                assert!(!matches!(s.on(bus), Output::Miss { .. }));
+            }
+            s.advance();
+            let r = s.storage.capture(tick).unwrap();
+            s.storage.complete(r.buffer, true);
+        }
+    }
+    assert_eq!(
+        ACTIVITY.get(),
+        baseline,
+        "heap activity in media scheduling"
+    );
+}

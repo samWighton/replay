@@ -5,6 +5,16 @@ delivery engine. For each failure, ask: can the type system exclude it? Can
 we check it at build time? If it depends on history, what sequence of events
 would expose it? What must a release binary do if it happens anyway?
 
+## Local regression checks
+
+`cargo test --offline --release --locked -p replay-app --test allocations`
+instruments Rust heap calls on the test thread. The test first verifies that
+the meter sees an allocation. After initialisation it drives two real
+schedulers for 10,240 simulated ticks, with rolling capture, programme cuts,
+shared preview, cancellation and rejected edits. Any allocation or free in
+that interval fails the test. This covers the scheduling and residency code
+on these paths, not the kernel, the driver, logging or native MXL allocations.
+
 ## From JPL to TigerBeetle
 
 Gerard Holzmann's [Power of Ten](https://spinroot.com/gerard/pdf/P10.pdf)

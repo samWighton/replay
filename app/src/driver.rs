@@ -156,19 +156,27 @@ impl Session {
         Ok(paths)
     }
 
-    // Keep the previous diagnostics until all input/output endpoints and
-    // the control socket have opened successfully.
+    // Stage both fresh files under the disposable domain. A failed open or
+    // worker spawn leaves both previous segments in place. The worker has
+    // no events until we return, and rotation uses the same open handles.
     fn start_log(&self, epoch: u64) -> Result<Log> {
-        if self.restarting {
-            for path in Self::log_paths(&self.anchor)? {
-                if let Err(e) = fs::remove_file(path)
-                    && e.kind() != io::ErrorKind::NotFound
-                {
-                    return Err(e.into());
-                }
-            }
+        use rustix::fs::{Mode, OFlags, openat, renameat};
+        if !self.restarting {
+            return Log::new(&self.lock, epoch);
         }
-        Log::new(&self.lock, epoch)
+        let paths = Self::log_paths(&self.anchor)?;
+        let directory = fs::File::from(openat(
+            &self.lock,
+            "domain",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let log = Log::new(&directory, epoch)?;
+        for path in paths {
+            let name = path.file_name().expect("fixed telemetry segment name");
+            renameat(&directory, name, &self.lock, name)?;
+        }
+        Ok(log)
     }
 }
 
@@ -1129,6 +1137,7 @@ mod session_tests {
         };
         let current = path.join("events.jsonl");
         let spare = path.join("events.jsonl.1");
+        fs::create_dir(owner.domain())?;
         fs::write(&current, b"previous run")?;
         symlink(&current, &spare)?;
         assert!(owner.start_log(123).is_err());
@@ -1136,7 +1145,16 @@ mod session_tests {
         assert!(spare.is_symlink());
         fs::remove_file(&spare)?;
         fs::write(&spare, b"old segment")?;
+        // Force failure after only the first new descriptor opens.
+        let staged_spare = owner.domain().join("events.jsonl.1");
+        fs::File::create_new(&staged_spare)?;
+        assert!(owner.start_log(123).is_err());
+        assert_eq!(fs::read(&current)?, b"previous run");
+        assert_eq!(fs::read(&spare)?, b"old segment");
+        fs::remove_file(staged_spare)?;
+        fs::remove_file(owner.domain().join("events.jsonl"))?;
         let log = owner.start_log(123)?;
+        assert!(fs::read_dir(owner.domain())?.next().is_none());
         log.record(Event::default());
         drop(log);
         let row: serde_json::Value = serde_json::from_slice(&fs::read(current)?)?;

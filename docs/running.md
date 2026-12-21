@@ -49,9 +49,11 @@ Replay checks the 512 MiB shared-memory minimum after reclaiming the old
 domain under the session lock. If space is still short, it keeps the old
 logs and session marker so you can retry after freeing space.
 Previous telemetry also survives a failed input or output open, a rejected
-capture lag or a failed control socket bind. Replay replaces both segments
-when starting the new logger; an unexpected symlink or directory at either
-segment path stops startup before either old segment is removed.
+capture lag or a failed control socket bind. On restart Replay opens both
+new segments in the fresh domain and starts the logger before replacing
+the previous files. An open or worker startup failure preserves both old
+segments. Each rename is atomic individually, not as a pair. An unexpected
+symlink or directory at either segment path stops startup before replacement.
 Use the literal `/dev/shm/NAME` path without a trailing slash or symlink.
 `NAME` must fit in 90 bytes so clients can address the full Linux socket
 path. Replay checks this before opening inputs or allocating storage.

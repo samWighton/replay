@@ -1,4 +1,4 @@
-use replay_app::schedule::{Clip, Output, Schedule, Speed};
+use replay_app::schedule::{Bus, Clip, Cut, Output, Schedule, Speed, Switcher};
 use replay_engine::residency::{READS, Request, SLOTS, WRITES};
 use std::collections::VecDeque;
 
@@ -35,7 +35,6 @@ fn fourth_tick_can_use_one_late_read_without_extending_the_clip() {
 
 #[test]
 fn independent_outputs_survive_mid_clip_subscription_updates() {
-    use replay_app::schedule::Bus;
     let speeds = [(Speed::Normal, 1), (Speed::Half, 2), (Speed::Quarter, 4)];
     for (speed_a, a) in speeds {
         for (speed_b, b) in speeds {
@@ -439,6 +438,139 @@ fn overdue_dispatch_keeps_original_deadline_across_a_gap_between_uses() {
         sim.publish()
     }
     assert!(sim.held.is_empty());
+}
+
+#[test]
+fn delayed_edits_against_expanded_picture_identities() {
+    for delay in [2, 7, 16] {
+        let mut pair = [
+            Schedule::delayed(32, delay).unwrap(),
+            Schedule::delayed(32, delay).unwrap(),
+        ];
+        let mut switch = Switcher::new(delay);
+        let mut rng = Seed(0xdeadbeef + delay as u64);
+        let mut routes = [0, 1];
+        let mut contents = [[None; SLOTS]; 2];
+        let mut expected = [VecDeque::new(), VecDeque::new()];
+        for t in 0..8192u64 {
+            if t >= 64 && t % 64 == 0 {
+                assert!(expected.iter().all(VecDeque::is_empty));
+                expected = prepare_highlight(&mut pair, &mut rng, t);
+            }
+            match rng.pick(5) {
+                0 => {
+                    switch.take(t).unwrap();
+                    routes.swap(0, 1);
+                }
+                1 | 2 => {
+                    let i = rng.pick(2);
+                    routes[i] = rng.pick(2);
+                    switch
+                        .cut(
+                            Bus::ALL[i],
+                            Cut {
+                                camera: routes[i],
+                                at: t,
+                            },
+                            t,
+                        )
+                        .unwrap();
+                }
+                _ => {}
+            }
+            for (s, buffers) in pair.iter_mut().zip(&mut contents) {
+                for _ in 0..READS {
+                    let Some(read) = s.storage.prefetch() else {
+                        break;
+                    };
+                    buffers[read.buffer] = Some(read.source);
+                    s.storage.complete(read.buffer, true);
+                }
+                s.storage.assert_consistent();
+            }
+            for (i, bus) in Bus::ALL.into_iter().enumerate() {
+                let insert = expected[i].pop_front().flatten();
+                let want = insert.or_else(|| t.checked_sub(delay as u64).map(|n| (routes[i], n)));
+                let (camera, out) = switch.select(&pair, bus);
+                let actual = match out {
+                    Output::Black => None,
+                    Output::Frame { buffer, source } => {
+                        assert_eq!(contents[camera][buffer], Some(source));
+                        Some((camera, source))
+                    }
+                    Output::Miss { source } => {
+                        panic!("delay {delay} tick {t} {bus:?} missed {source}")
+                    }
+                };
+                assert_eq!(actual, want, "delay {delay} tick {t} {bus:?}");
+            }
+            for s in &mut pair {
+                s.advance();
+                let w = s.storage.capture(t).unwrap();
+                s.storage.complete(w.buffer, true);
+            }
+        }
+    }
+}
+
+type Pictures = VecDeque<Option<(usize, u64)>>;
+
+fn prepare_highlight(pair: &mut [Schedule; 2], rng: &mut Seed, t: u64) -> [Pictures; 2] {
+    // Each 64-tick round inserts 12 source frames into two outputs at
+    // different times. Delay 16 fills the entire admission budget.
+    let h = Schedule::mark(pair, 12, 20).unwrap();
+    assert_eq!((h.start, h.end), (t - 12, t));
+    let camera = rng.pick(2);
+    let rates = [(Speed::Normal, 1), (Speed::Half, 2), (Speed::Quarter, 4)];
+    let (left, a) = rates[rng.pick(3)];
+    let (right, b) = rates[rng.pick(3)];
+    let start = t + 4;
+    let cut = start + 6 * a;
+    let end = cut + 6 * b;
+    let shots = [
+        (
+            camera,
+            Clip {
+                start: t - 12,
+                end: t - 6,
+                at: start,
+                speed: left,
+            },
+        ),
+        (
+            1 - camera,
+            Clip {
+                start: t - 6,
+                end: t,
+                at: cut,
+                speed: right,
+            },
+        ),
+    ];
+    Schedule::sequence(pair, Bus::Preview, &shots).unwrap();
+    assert_eq!(
+        Schedule::promote(pair, start, end, t + 12).unwrap().count(),
+        2
+    );
+    assert!(Schedule::promote(pair, start, end, t + 13).is_err());
+    let mut preview = Pictures::from([None; 4]);
+    let mut programme = Pictures::from([None; 12]);
+    for source in t - 12..t {
+        let (angle, copies) = if source < t - 6 {
+            (camera, a)
+        } else {
+            (1 - camera, b)
+        };
+        for _ in 0..copies {
+            programme.push_back(Some((angle, source)));
+            preview.push_back(Some((angle, source)));
+        }
+    }
+    if rng.pick(2) == 0 {
+        pair[1 - camera].cancel(Bus::Preview, cut).unwrap();
+        preview.truncate(usize::try_from(cut - t).unwrap());
+    }
+    [programme, preview]
 }
 
 #[test]

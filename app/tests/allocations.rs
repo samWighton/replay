@@ -46,8 +46,7 @@ fn edit(pair: &mut [Schedule; 2], at: u64) {
         speed: Speed::Normal,
     };
     pair[0].book(clip(24, 8)).unwrap();
-    pair[0].book(clip(0, 12)).unwrap();
-    pair[1].book(clip(12, 12)).unwrap();
+    Schedule::sequence(pair, Bus::Programme, &[(0, clip(0, 12)), (1, clip(12, 12))]).unwrap();
     pair[0]
         .book_on(
             Bus::Preview,
@@ -87,13 +86,8 @@ fn steady_state_capture_and_editing_use_no_heap() {
     let baseline = ACTIVITY.get();
     for tick in 0..10_240 {
         if tick >= 32 && tick % 32 == 0 {
-            pair[0]
-                .hold(replay_engine::residency::Hold {
-                    start: tick - 8,
-                    end: tick,
-                    until: tick + 24,
-                })
-                .unwrap();
+            let mark = Schedule::mark(&mut pair, 8, 24).unwrap();
+            assert_eq!(mark.end, tick);
             edit(&mut pair, tick)
         }
         for s in &mut pair {

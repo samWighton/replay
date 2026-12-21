@@ -28,6 +28,15 @@ the first deadline across overlapping uses, even when a delayed read cannot
 start until after its first use. Seed `0x2700004245` exposed that distinction
 in the checker; the reduced scenario runs in the default test suite.
 
+`delayed_edits_against_expanded_picture_identities` runs 24,576 additional
+dual-camera ticks at delays of 2, 7 and 16. It checks both outputs and the
+underlying buffer identities against independent lists of expected pictures.
+Each round marks footage, books two preview angles at independently chosen
+rates, promotes the sequence, rejects an overlap and sometimes cancels the
+second preview angle. Random camera cuts and takes continue underneath.
+Reads complete immediately in this test, isolating scheduling errors from
+I/O failures. At delay 16, the mark fills the remaining protection budget.
+
 `Residency::assert_consistent` audits both sides of disk and buffer ownership
 at each simulated presentation and at clean driver shutdown. It independently
 counts pending transfers and recorded Grains, checks source uniqueness,

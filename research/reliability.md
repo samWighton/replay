@@ -7,6 +7,24 @@ would expose it? What must a release binary do if it happens anyway?
 
 ## Local regression checks
 
+### Local acceptance sample, 21 December 2026
+
+The [short local regression run](../docs/running.md#short-local-regression-run)
+at `706215b` used Rust 1.98.1, Linux 7.1.10-200.fc44.x86_64 and Btrfs on
+local NVMe. All three release media cases passed sequentially (26.28 s).
+The independent readers checked 1,120 output pictures, including three
+deliberately withheld presentations. There were no unexpected misses, late
+commits, capture gaps or telemetry drops. The forced-restart check passed.
+
+In the 100-tick delayed case, the largest observed publication offsets
+were 3,771 µs on programme and 7,103 µs on preview. The driver observed
+194 logical reads and 200 writes. Maximum queue-to-completion times were
+9,682 µs and 20,180 µs respectively. A write can span a tick while other
+buffers continue capturing. This short sample does not establish tail
+latency under sustained load. The one-hour endurance run remains outstanding.
+
+### CPU-only and adapter checks
+
 `cargo test --offline --release --locked -p replay-app --test allocations`
 instruments Rust heap calls on the test thread. The test first verifies that
 the meter sees an allocation. After initialisation it drives two real

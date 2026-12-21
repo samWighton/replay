@@ -53,7 +53,10 @@ the MXL adapter, actual NVMe service and the control socket.
 instruments Rust heap calls on the test thread. The test first verifies that
 the meter sees an allocation. After initialisation it drives two real
 schedulers for 10,240 simulated ticks, with rolling capture, programme cuts,
-shared preview, continuous delay, holds, cancellation and rejected edits. Any allocation or free in
+shared preview, continuous delay, holds, cancellation and rejected edits.
+At `7701594` the release check also passed with 160 live preview retimes,
+exact range marks and timed freezes, checking source identity through each
+transition. Any allocation or free in
 that interval fails the test. This covers the scheduling and residency code
 on these paths, not the kernel, the driver, logging or native MXL allocations.
 

@@ -310,8 +310,8 @@ Status counters aggregate both cameras and outputs. Telemetry uses `camera`
 ### Inspecting and cancelling clips
 
 Use `replay inspect SESSION [AT]` for a snapshot of both planned outputs
-at an unpublished tick (default: `next`). The result includes the absolute
-MXL `output_grain`. Each bus reports its editorial `source`, input `flow`,
+at an unpublished tick (default: `next`). The result includes the session
+`epoch` and absolute MXL `output_grain`. Each bus reports its editorial `source`, input `flow`,
 relative `source_tick`, absolute `grain` and current `delivery` state.
 `insert` gives the overriding clip or is null for delayed feed. A null bus
 means intentional black; single-camera sessions omit preview. A future
@@ -321,7 +321,10 @@ protect footage or trigger reads.
 
 `replay timeline SESSION programme|preview` prints a JSON array ordered by
 presentation time. Each entry gives the Source UUID, source `start` and `end`,
-presentation tick `at` and `speed`. Completed clips leave the timeline
+output `at` and `finish`, and `speed`. Source and output intervals are
+half-open: `finish` is the first output tick after the shot. `inspect`
+inserts and the `speed` and `instant` replies use the same fields.
+Completed clips leave the timeline
 automatically. The list is a snapshot; the clock keeps running.
 
 `replay cancel SESSION programme|preview SOURCE_UUID AT` removes a clip

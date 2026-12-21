@@ -569,6 +569,7 @@ struct Entry {
     start: u64,
     end: u64,
     at: u64,
+    finish: u64,
     speed: &'static str,
 }
 
@@ -592,6 +593,7 @@ fn entry(camera: usize, clip: Clip) -> Entry {
         start: clip.start,
         end: clip.end,
         at: clip.at,
+        finish: clip.finish().expect("admitted clip has a valid output end"),
         speed: match clip.speed {
             Speed::Normal => "normal",
             Speed::Half => "half",
@@ -612,6 +614,7 @@ struct Picture {
 }
 #[derive(Serialize)]
 struct Inspection {
+    epoch: u64,
     next: u64,
     tick: u64,
     output_grain: u64,
@@ -656,6 +659,7 @@ fn inspect<'a>(
     json(
         response,
         &Inspection {
+            epoch: status.epoch,
             next: status.next,
             tick,
             output_grain,
@@ -1272,13 +1276,10 @@ mod tests {
             let write = s.storage.capture(u64::MAX - 1).unwrap();
             s.storage.complete(write.buffer, true);
             for i in 0..MAX_CLIPS {
-                s.book(Clip {
-                    start: u64::MAX - 1,
-                    end: u64::MAX,
-                    at: u64::MAX - (i * 2 + camera + 1) as u64,
-                    speed: Speed::Normal,
-                })
-                .unwrap();
+                // Maximum-width timestamps and the optional duration field.
+                let at = u64::MAX - (i * 2 + camera + 1) as u64 * 65535;
+                s.book(Clip::freeze(u64::MAX - 1, at, 65535).unwrap())
+                    .unwrap();
             }
         }
         let mut response = [0; RESPONSE];
@@ -1290,6 +1291,8 @@ mod tests {
                 .all(|r| r[0]["at"].as_u64() < r[1]["at"].as_u64())
         );
         assert_eq!(rows[0]["source"], SOURCE_B);
+        assert_eq!(rows.last().unwrap()["finish"], u64::MAX);
+        assert!(rows.windows(2).all(|r| r[0]["finish"] == r[1]["at"]));
     }
     #[test]
     fn hostile_commands() {
@@ -1365,6 +1368,8 @@ mod tests {
         assert_eq!(after["programme"]["grain"], 110);
         assert!(after["programme"]["insert"].is_null());
         let during = query(Some(15)).unwrap();
+        assert_eq!(during["epoch"], 100);
+        assert_eq!(during["programme"]["insert"]["finish"], 16);
         assert_eq!(during["programme"]["source"], SOURCE);
         assert_eq!(during["programme"]["grain"], 103);
         assert_eq!(during["programme"]["insert"]["speed"], "half");

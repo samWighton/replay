@@ -213,6 +213,9 @@ two JSONL segments remain for inspection.
 
 ## External MXL inputs
 
+For a local two-angle source, see the
+[basketball practice producer](../tools/virtual-basketball-camera-generator/).
+
 Append `--input DOMAIN FLOW_A [FLOW_B]` to `run` to attach to existing
 producer-owned 1080p50 v210 Flows instead of creating virtual cameras.
 Start the producer first. For example, with the producer's actual lowercase

@@ -20,6 +20,9 @@ The [two-camera operator walkthrough](docs/operator-walkthrough.md) covers
 marking a highlight, cueing preview, promoting to programme, switching
 angles during slow motion and returning to the delayed feed.
 
+Use the [basketball practice producer](tools/virtual-basketball-camera-generator/)
+to feed Replay two synchronised angles from the standalone virtual cameras.
+
 ## Run the acceptance test
 
 On a Linux NVMe host with `io_uring` enabled, a recent Rust toolchain, CMake

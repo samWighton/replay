@@ -1,0 +1,157 @@
+//! Stream two synchronised local practice proxies into an isolated MXL domain.
+use anyhow::{Context, Result, ensure};
+use replay_mxl::{BYTES, Writer, now, until};
+use serde_json::Value;
+use std::{
+    io::Read,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+};
+
+const A: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400001";
+const B: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400002";
+static STOP: AtomicBool = AtomicBool::new(false);
+
+fn frames(stream: &Value) -> Result<u64> {
+    ensure!(
+        stream["start_pts"] == 0
+            && stream["r_frame_rate"] == "50/1"
+            && stream["avg_frame_rate"] == "50/1",
+        "expected a zero-based 50 fps proxy"
+    );
+    let scale: u64 = stream["time_base"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("1/"))
+        .context("expected reciprocal time base")?
+        .parse()?;
+    let duration = stream["duration_ts"].as_u64().context("missing duration")?;
+    let ticks = duration.checked_mul(50).context("duration overflow")?;
+    ensure!(
+        scale > 0 && ticks > 0 && ticks.is_multiple_of(scale),
+        "invalid frame count"
+    );
+    Ok(ticks / scale)
+}
+
+fn probe(path: &Path) -> Result<u64> {
+    ensure!(path.is_file(), "expected a local proxy file");
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .args(["stream=start_pts,r_frame_rate,avg_frame_rate,time_base,duration_ts"])
+        .args(["-of", "json", "-protocol_whitelist", "file", "-i"])
+        .arg(path)
+        .output()?;
+    ensure!(output.status.success(), "cannot probe {}", path.display());
+    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    frames(&metadata["streams"][0])
+}
+
+struct Camera {
+    decoder: Child,
+    picture: Vec<u8>,
+    writer: Writer,
+}
+
+impl Camera {
+    fn open(path: &Path, domain: &Path, flow: &str) -> Result<Self> {
+        let writer = Writer::new(domain, flow)?;
+        let decoder = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-xerror", "-stream_loop", "-1"])
+            .args(["-threads", "2", "-protocol_whitelist", "file", "-i"])
+            .arg(path)
+            .args(["-map", "0:v:0", "-filter_threads", "2", "-vf"])
+            .arg("scale=1920:1080:flags=bilinear:out_color_matrix=bt709:out_range=tv,format=yuv422p10le")
+            .args(["-fps_mode", "passthrough", "-threads", "2", "-c:v", "v210"])
+            .args(["-f", "rawvideo", "pipe:1"])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(Self {
+            decoder,
+            picture: vec![0; BYTES],
+            writer,
+        })
+    }
+
+    fn decode(&mut self) -> Result<()> {
+        self.decoder
+            .stdout
+            .as_mut()
+            .context("missing pipe")?
+            .read_exact(&mut self.picture)
+            .context("incomplete v210 picture")
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        let _ = self.decoder.kill();
+        let _ = self.decoder.wait();
+    }
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).take(3).collect();
+    let [left, right] = args.as_slice() else {
+        anyhow::bail!("usage: practice ANGLE_A.mp4 ANGLE_B.mp4");
+    };
+    let (left, right) = (Path::new(left), Path::new(right));
+    let count = probe(left)?;
+    ensure!(count == probe(right)?, "proxy durations differ");
+    ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
+    let domain = tempfile::Builder::new()
+        .prefix("practice-")
+        .tempdir_in("/dev/shm")?;
+    let mut cameras = [
+        Camera::open(left, domain.path(), A)?,
+        Camera::open(right, domain.path(), B)?,
+    ];
+    let mut next = None;
+    while !STOP.load(Ordering::Relaxed) {
+        for camera in &mut cameras {
+            camera.decode()?;
+        }
+        let index = *next.get_or_insert_with(|| {
+            let first = now() + 2;
+            println!("first={first} loop_frames={count}");
+            println!("--input {} {A} {B} --lag 3", domain.path().display());
+            first
+        });
+        next = Some(index.checked_add(1).context("clock exhausted")?);
+        thread::sleep(until(index)?);
+        // Never relabel a late picture as a later instant of the match.
+        if now() == index {
+            for camera in &mut cameras {
+                camera.writer.publish(index, &camera.picture)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn require_aligned_whole_frame_loops() -> Result<()> {
+        let mut video = json!({"start_pts":0,"r_frame_rate":"50/1","avg_frame_rate":"50/1",
+            "time_base":"1/12800","duration_ts":614400});
+        assert_eq!(frames(&video)?, 2400);
+        for (field, invalid) in [
+            ("start_pts", json!(256)),
+            ("duration_ts", json!(614399)),
+            ("duration_ts", json!(u64::MAX)),
+            ("avg_frame_rate", json!("25/1")),
+            ("time_base", json!("1/0")),
+        ] {
+            let original = video[field].take();
+            video[field] = invalid;
+            assert!(frames(&video).is_err());
+            video[field] = original;
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,231 @@
+use std::fs::File;
+use std::io::{self, Seek, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use serde::Serialize;
+
+const QUEUE_SIZE: usize = 1024;
+const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Default, Clone, Copy, Debug, Serialize)]
+pub struct Event {
+    pub kind: &'static str,
+    pub tick: u64,
+    pub source: u64,
+    pub due: u64,
+    pub stored: usize,
+    pub inflight: usize,
+    pub detail: i64,
+}
+
+#[derive(Serialize)]
+struct Row {
+    seq: u64,
+    elapsed_us: u64,
+    dropped: u64,
+    #[serde(flatten)]
+    event: Event,
+}
+
+pub struct Log {
+    start: Instant,
+    sender: Option<SyncSender<(u64, Event)>>,
+    dropped: Arc<AtomicU64>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Log {
+    /// Reserve two segments in a fresh run directory. Use `seq` to order
+    /// retained rows across `path` and `path.1` after wraparound.
+    pub fn new(path: &Path) -> anyhow::Result<Self> {
+        Self::start(path, SEGMENT_BYTES)
+    }
+
+    fn start(path: &Path, limit: usize) -> anyhow::Result<Self> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            anyhow::ensure!(parent.symlink_metadata()?.is_dir(), "invalid run directory");
+        }
+        let mut second = path.as_os_str().to_owned();
+        second.push(".1");
+        // Exclusive creation rejects even dangling symlinks. Rotation only
+        // operates on these handles, never on a subsequently replaced path.
+        let mut current = File::create_new(path)?;
+        let mut spare = File::create_new(second)?;
+        let (sender, receiver) = sync_channel::<(u64, Event)>(QUEUE_SIZE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&dropped);
+        let worker = thread::Builder::new()
+            .name("telemetry".into())
+            .spawn(move || {
+                let mut used = 0;
+                let mut line = Vec::with_capacity(256);
+                let mut failed = false;
+                for (seq, (elapsed_us, event)) in receiver.into_iter().enumerate() {
+                    if failed {
+                        counter.fetch_add(1, Relaxed);
+                        continue;
+                    }
+                    let row = Row {
+                        seq: seq as u64,
+                        elapsed_us,
+                        dropped: counter.load(Relaxed),
+                        event,
+                    };
+                    line.clear();
+                    if event.kind.len() >= limit
+                        || serde_json::to_writer(&mut line, &row).is_err()
+                        || line.len() >= limit
+                    {
+                        counter.fetch_add(1, Relaxed);
+                        continue;
+                    }
+                    line.push(b'\n');
+                    let mut write = || -> io::Result<()> {
+                        if used + line.len() > limit {
+                            std::mem::swap(&mut current, &mut spare);
+                            current.rewind()?;
+                            current.set_len(0)?;
+                            used = 0;
+                        }
+                        current.write_all(&line)?;
+                        used += line.len();
+                        Ok(())
+                    };
+                    if let Err(error) = write() {
+                        // Don't append to a potentially partial JSON line.
+                        failed = true;
+                        counter.fetch_add(1, Relaxed);
+                        eprintln!("telemetry write failed: {error}");
+                    }
+                }
+            })?;
+        Ok(Self {
+            start: Instant::now(),
+            sender: Some(sender),
+            dropped,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn record(&self, event: Event) {
+        let elapsed_us = self.start.elapsed().as_micros() as u64;
+        if self
+            .sender
+            .as_ref()
+            .unwrap()
+            .try_send((elapsed_us, event))
+            .is_err()
+        {
+            self.dropped.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Relaxed)
+    }
+}
+
+impl Drop for Log {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct Run(PathBuf);
+
+    impl Run {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "telemetry-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn full_and_disconnected_queue_count_drops() {
+        let (sender, receiver) = sync_channel(1);
+        let log = Log {
+            start: Instant::now(),
+            sender: Some(sender),
+            dropped: Arc::default(),
+            worker: None,
+        };
+        log.record(Event::default());
+        log.record(Event::default());
+        assert_eq!(log.dropped(), 1);
+        drop(receiver);
+        log.record(Event::default());
+        assert_eq!(log.dropped(), 2);
+    }
+
+    #[test]
+    fn drains_and_rotates_whole_rows() {
+        let run = Run::new();
+        let path = run.0.join("events");
+        let log = Log::start(&path, 200).unwrap();
+        log.record(Event {
+            kind: "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            ..Event::default()
+        });
+        for tick in 0..10 {
+            log.record(Event {
+                kind: "frame\nready",
+                tick,
+                ..Event::default()
+            });
+        }
+        drop(log);
+        for (path, tick) in [(path, 8), (run.0.join("events.1"), 9)] {
+            let data = fs::read_to_string(path).unwrap();
+            assert!(data.len() <= 200 && data.ends_with('\n'));
+            let row: serde_json::Value = serde_json::from_str(&data).unwrap();
+            assert_eq!(row["tick"], tick);
+            assert_eq!(row["kind"], "frame\nready");
+            assert_eq!(row["dropped"], 1);
+        }
+    }
+
+    #[test]
+    fn refuses_existing_files() {
+        let run = Run::new();
+        let path = run.0.join("events");
+        fs::write(&path, "existing").unwrap();
+        assert!(Log::new(&path).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "existing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_dangling_rotation_symlink() {
+        let run = Run::new();
+        let target = run.0.join("target");
+        std::os::unix::fs::symlink(&target, run.0.join("events.1")).unwrap();
+        assert!(Log::new(&run.0.join("events")).is_err());
+        assert!(!target.exists());
+    }
+}

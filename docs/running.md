@@ -13,7 +13,11 @@
 - A local recording filesystem with `O_TMPFILE`, `fallocate` and `O_DIRECT`
   support. Use a dedicated root on NVMe. The acceptance test uses the filesystem
   containing the checkout. The engine requests NOCOW on its new Btrfs file.
-  There is no buffered-I/O fallback.
+  There is no buffered-I/O fallback. Before registering buffers, Replay
+  checks the recording inode's `STATX_DIOALIGN` requirements against the
+  4096-byte aligned pool and frame size. If the filesystem omits these
+  fields, Replay requires 4096-byte alignment. A short transfer that leaves
+  a misaligned buffer or offset fails instead of submitting an invalid retry.
 
 ## Manual run
 

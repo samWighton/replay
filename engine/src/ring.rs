@@ -23,6 +23,56 @@ const GENERATION: u64 = 1 << u16::BITS;
 const SLOT_MASK: u64 = GENERATION - 1;
 const MAX_SUBMISSIONS: u8 = 16;
 const MAX_POOL_BYTES: usize = 256 * 1024 * 1024;
+const POOL_ALIGN: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct Alignment {
+    memory: usize,
+    offset: usize,
+}
+
+impl Alignment {
+    fn direct(file: &File) -> anyhow::Result<Self> {
+        use rustix::fs::{AtFlags, StatxFlags, statx};
+        let mask = StatxFlags::DIOALIGN;
+        let stats =
+            statx(file, "", AtFlags::EMPTY_PATH, mask).context("query direct I/O alignment")?;
+        if stats.stx_mask & mask.bits() == 0 {
+            // Older kernels and some filesystems do not report DIOALIGN.
+            return Ok(Self {
+                memory: POOL_ALIGN,
+                offset: POOL_ALIGN,
+            });
+        }
+        let memory = stats.stx_dio_mem_align as usize;
+        let offset = stats.stx_dio_offset_align as usize;
+        ensure!(
+            memory > 0 && offset > 0,
+            "file reports no direct I/O support"
+        );
+        Ok(Self { memory, offset })
+    }
+
+    fn validate(self, bytes: usize) -> anyhow::Result<()> {
+        ensure!(
+            POOL_ALIGN.is_multiple_of(self.memory),
+            "fixed pool cannot meet {}-byte direct I/O memory alignment",
+            self.memory
+        );
+        ensure!(
+            bytes.is_multiple_of(self.offset),
+            "frame size must be a multiple of {} bytes for direct I/O",
+            self.offset
+        );
+        Ok(())
+    }
+
+    fn accepts(self, op: Transfer) -> bool {
+        op.offset.is_multiple_of(self.offset as u64)
+            && op.done.is_multiple_of(self.memory)
+            && op.done.is_multiple_of(self.offset)
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct Slot {
@@ -50,6 +100,7 @@ pub struct Ring {
     ring: IoUring,
     file: File,
     write_limit: u64,
+    alignment: Alignment,
     active: Vec<Slot>,
     pool: NonNull<u8>,
     layout: Layout,
@@ -66,10 +117,10 @@ impl Ring {
     fn pool_layout(slots: usize, bytes: usize) -> anyhow::Result<(usize, Layout)> {
         ensure!((1..=32768).contains(&slots), "invalid io_uring depth");
         ensure!((1..=1 << 30).contains(&bytes), "invalid fixed buffer size");
-        let stride = bytes.next_multiple_of(4096);
+        let stride = bytes.next_multiple_of(POOL_ALIGN);
         let layout = Layout::from_size_align(
             stride.checked_mul(slots).context("buffer pool overflow")?,
-            4096,
+            POOL_ALIGN,
         )?;
         ensure!(
             layout.size() <= MAX_POOL_BYTES,
@@ -83,10 +134,20 @@ impl Ring {
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "recording ring requires a regular file");
         // Linux can ignore positional write offsets on an append descriptor.
+        let flags = rustix::fs::fcntl_getfl(&file)?;
         ensure!(
-            !rustix::fs::fcntl_getfl(&file)?.contains(rustix::fs::OFlags::APPEND),
+            !flags.contains(rustix::fs::OFlags::APPEND),
             "append mode cannot enforce recording bounds"
         );
+        let alignment = if flags.contains(rustix::fs::OFlags::DIRECT) {
+            Alignment::direct(&file)?
+        } else {
+            Alignment {
+                memory: 1,
+                offset: 1,
+            }
+        };
+        alignment.validate(bytes)?;
         let write_limit = metadata.len();
         let ring = IoUring::new(slots.try_into()?).context("create io_uring")?;
         let active = vec![Slot::default(); slots];
@@ -110,6 +171,7 @@ impl Ring {
             ring,
             file,
             write_limit,
+            alignment,
             active,
             pool,
             layout,
@@ -165,6 +227,9 @@ impl Ring {
 
     fn queue(&mut self, slot: usize, mut op: Transfer) -> io::Result<()> {
         assert!(!op.write || op.offset + self.bytes as u64 <= self.write_limit);
+        if !self.alignment.accepts(op) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         if op.submissions >= MAX_SUBMISSIONS {
             return Err(io::Error::other("short I/O retry budget exhausted"));
         }
@@ -360,6 +425,55 @@ mod tests {
         let mut bytes = [0; 4];
         assert_eq!(control.recv(&mut bytes)?, 4);
         assert_eq!(&bytes, b"stop");
+        Ok(())
+    }
+
+    #[test]
+    fn direct_alignment_rejects_incompatible_frames_offsets_and_short_retries() -> anyhow::Result<()>
+    {
+        let mut ring = Ring::new(tempfile(16384)?, 1, 8192)?;
+        // Model a device with different buffer and file offset constraints.
+        let alignment = Alignment {
+            memory: 4096,
+            offset: 512,
+        };
+        assert!(alignment.validate(8191).is_err());
+        assert!(
+            Alignment {
+                memory: 8192,
+                offset: 512
+            }
+            .validate(8192)
+            .is_err()
+        );
+        alignment.validate(ring.bytes)?;
+        ring.alignment = alignment;
+        for write in [false, true] {
+            assert_eq!(
+                ring.start(0, 1, write).unwrap_err().kind(),
+                ErrorKind::InvalidInput
+            );
+            let short = Transfer {
+                offset: 512,
+                done: 512,
+                submissions: 1,
+                write,
+            };
+            assert_eq!(
+                ring.queue(0, short).unwrap_err().kind(),
+                ErrorKind::InvalidInput
+            );
+            assert!(ring.ring.submission().is_empty());
+            assert!(ring.transfer(0).is_none());
+            ring.queue(
+                0,
+                Transfer {
+                    done: 4096,
+                    ..short
+                },
+            )?;
+            drain(&mut ring)?.pop().unwrap().1?;
+        }
         Ok(())
     }
 

@@ -1,0 +1,301 @@
+//! One Flow and one consumer. The caller advances session time in 50 Hz ticks.
+//! All storage and scratch space is allocated at construction.
+#![forbid(unsafe_code)]
+
+use std::ops::Range;
+
+pub const WRITES: usize = 4;
+pub const READS: usize = 8;
+pub const SLOTS: usize = WRITES + READS;
+pub const MAX_FRAMES: usize = 1800;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Requirement {
+    pub source: u64,
+    pub window: Window,
+}
+
+/// Deadline affects dispatch priority, never expiry.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Window {
+    pub earliest: u64,
+    pub deadline: Option<u64>,
+    pub expiry: u64,
+}
+
+impl Window {
+    fn contains(self, tick: u64) -> bool {
+        (self.earliest..self.expiry).contains(&tick)
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub buffer: usize,
+    pub disk: usize,
+    pub source: u64,
+    // None denotes a write.
+    pub window: Option<Window>,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum Buffer {
+    Free,
+    Busy(Request),
+    Retired(Request),
+    Ready(Request),
+    Failed(Request),
+}
+
+fn lookup(plan: &[Requirement], source: u64) -> Option<Window> {
+    plan.binary_search_by_key(&source, |r| r.source)
+        .ok()
+        .map(|i| plan[i].window)
+}
+
+#[derive(Clone, Copy)]
+enum Cell {
+    Empty,
+    Writing,
+    Recorded(u64),
+    Reading(u64),
+}
+
+pub struct Residency {
+    disk: Box<[Cell]>,
+    buffers: [Buffer; SLOTS],
+    active: Vec<Requirement>,
+    scratch: Vec<Requirement>,
+    // An empty dispatch scan remains valid until time, demand or I/O changes.
+    idle: bool,
+    next: u64,
+    last_capture: Option<u64>,
+    stored: usize,
+    evicted: u64,
+}
+
+impl Residency {
+    pub fn new(frames: usize) -> Self {
+        assert!((WRITES + 1..=MAX_FRAMES).contains(&frames));
+        Self {
+            disk: vec![Cell::Empty; frames].into_boxed_slice(),
+            buffers: [Buffer::Free; SLOTS],
+            active: Vec::with_capacity(MAX_FRAMES),
+            scratch: Vec::with_capacity(MAX_FRAMES),
+            idle: true,
+            next: 0,
+            last_capture: None,
+            stored: 0,
+            evicted: 0,
+        }
+    }
+    pub fn stored(&self) -> usize {
+        self.stored
+    }
+    pub fn evicted(&self) -> u64 {
+        self.evicted
+    }
+    pub fn inflight(&self) -> usize {
+        self.buffers
+            .iter()
+            .filter(|b| matches!(b, Buffer::Busy(_) | Buffer::Retired(_)))
+            .count()
+    }
+    pub fn contains(&self, source: u64) -> bool {
+        self.disk
+            .iter()
+            .any(|c| matches!(c, Cell::Recorded(n)|Cell::Reading(n) if *n==source))
+    }
+    pub fn recorded(&self, range: Range<u64>) -> bool {
+        let covered = self
+            .disk
+            .iter()
+            .filter(
+                |cell| matches!(cell, Cell::Recorded(n) | Cell::Reading(n) if range.contains(n)),
+            )
+            .count();
+        range.end.checked_sub(range.start) == Some(covered as u64)
+    }
+
+    /// Replace all requirements atomically. An empty snapshot cancels delivery.
+    /// Missing Grains become eligible on write completion.
+    pub fn replace(&mut self, plan: &[Requirement]) -> Result<(), &'static str> {
+        if plan.len() > MAX_FRAMES {
+            return Err("too many requirements");
+        }
+        self.scratch.clear();
+        self.scratch.extend_from_slice(plan);
+        self.scratch
+            .sort_unstable_by_key(|r| (r.source, r.window.earliest));
+        let mut count = 0;
+        for i in 0..self.scratch.len() {
+            let req = self.scratch[i];
+            let w = req.window;
+            if w.earliest >= w.expiry || w.deadline.is_some_and(|d| !w.contains(d)) {
+                return Err("invalid residency window");
+            }
+            if w.expiry <= self.next {
+                continue;
+            }
+            if count > 0 && self.scratch[count - 1].source == req.source {
+                let prev = &mut self.scratch[count - 1].window;
+                if w.earliest > prev.expiry {
+                    return Err("disjoint windows for one grain");
+                }
+                prev.expiry = prev.expiry.max(w.expiry);
+                prev.deadline = prev.deadline.into_iter().chain(w.deadline).min();
+            } else {
+                self.scratch[count] = req;
+                count += 1;
+            }
+        }
+        if count > self.disk.len() - WRITES {
+            return Err("no room for ingest");
+        }
+        self.scratch.truncate(count);
+        std::mem::swap(&mut self.active, &mut self.scratch);
+        self.idle = false;
+        for b in &mut self.buffers[WRITES..] {
+            let (Buffer::Busy(r) | Buffer::Ready(r) | Buffer::Failed(r)) = b else {
+                continue;
+            };
+            if let Some(w) = lookup(&self.active, r.source).filter(|w| w.contains(self.next)) {
+                r.window = Some(w);
+            } else {
+                *b = match *b {
+                    Buffer::Busy(r) => Buffer::Retired(r),
+                    _ => Buffer::Free,
+                };
+            }
+        }
+        Ok(())
+    }
+    fn free(&self, mut range: Range<usize>) -> Option<usize> {
+        range.find(|&i| self.buffers[i] == Buffer::Free)
+    }
+    pub fn capture(&mut self, source: u64) -> Option<Request> {
+        assert!(self.last_capture.is_none_or(|last| source > last));
+        self.last_capture = Some(source);
+        let buffer = self.free(0..WRITES)?;
+        let mut candidate = None;
+        let mut oldest = u64::MAX;
+        for (i, cell) in self.disk.iter().enumerate() {
+            match *cell {
+                Cell::Empty => {
+                    candidate = Some(i);
+                    break;
+                }
+                Cell::Recorded(n) if n < oldest && lookup(&self.active, n).is_none() => {
+                    candidate = Some(i);
+                    oldest = n;
+                }
+                _ => {}
+            }
+        }
+        let disk = candidate?;
+        if matches!(self.disk[disk], Cell::Recorded(_)) {
+            self.stored -= 1;
+            self.evicted += 1;
+        }
+        self.disk[disk] = Cell::Writing;
+        let req = Request {
+            buffer,
+            disk,
+            source,
+            window: None,
+        };
+        self.buffers[buffer] = Buffer::Busy(req);
+        Some(req)
+    }
+    pub fn prefetch(&mut self) -> Option<Request> {
+        if self.idle || self.active.is_empty() {
+            return None;
+        }
+        let buffer = self.free(WRITES..SLOTS)?;
+        // Reading cells (including cancelled I/O) are never candidates.
+        let candidate = self
+            .disk
+            .iter()
+            .enumerate()
+            .filter_map(|(i, cell)| {
+                let Cell::Recorded(source) = *cell else {
+                    return None;
+                };
+                let window = lookup(&self.active, source)?;
+                if !window.contains(self.next)
+                    || self.buffers[WRITES..]
+                        .iter()
+                        .any(|b| matches!(b,Buffer::Ready(r)|Buffer::Failed(r) if r.source==source))
+                {
+                    return None;
+                }
+                Some((i, source, window))
+            })
+            .min_by_key(|&(_, source, w)| (w.deadline.unwrap_or(u64::MAX), w.expiry, source));
+        let Some((disk, source, window)) = candidate else {
+            self.idle = true;
+            return None;
+        };
+        self.disk[disk] = Cell::Reading(source);
+        let req = Request {
+            buffer,
+            disk,
+            source,
+            window: Some(window),
+        };
+        self.buffers[buffer] = Buffer::Busy(req);
+        Some(req)
+    }
+    pub fn complete(&mut self, buffer: usize, ok: bool) -> Request {
+        self.idle = false;
+        let retired = matches!(self.buffers[buffer], Buffer::Retired(_));
+        let (Buffer::Busy(req) | Buffer::Retired(req)) = self.buffers[buffer] else {
+            panic!("completion for idle slot")
+        };
+        self.buffers[buffer] = Buffer::Free;
+        let cell = &mut self.disk[req.disk];
+        if let Some(window) = req.window {
+            assert!(matches!(*cell,Cell::Reading(n) if n==req.source));
+            *cell = Cell::Recorded(req.source);
+            if !retired && self.next < window.expiry {
+                self.buffers[buffer] = if ok {
+                    Buffer::Ready(req)
+                } else {
+                    Buffer::Failed(req)
+                };
+            }
+        } else {
+            assert!(matches!(*cell, Cell::Writing));
+            *cell = if ok {
+                self.stored += 1;
+                Cell::Recorded(req.source)
+            } else {
+                Cell::Empty
+            };
+        }
+        assert!(self.stored <= self.disk.len());
+        req
+    }
+    pub fn ready(&self, source: u64) -> Option<usize> {
+        self.buffers[WRITES..].iter().find_map(|b| match b {
+            Buffer::Ready(r) if r.source == source => Some(r.buffer),
+            _ => None,
+        })
+    }
+    /// Release expired deliveries, but never recycle a kernel-owned buffer.
+    pub fn advance_to(&mut self, tick: u64) {
+        assert!(tick >= self.next);
+        self.next = tick;
+        self.idle = false;
+        for b in &mut self.buffers[WRITES..] {
+            match *b {
+                Buffer::Ready(r) | Buffer::Failed(r) if r.window.unwrap().expiry <= self.next => {
+                    *b = Buffer::Free
+                }
+                Buffer::Busy(r) if r.window.unwrap().expiry <= self.next => *b = Buffer::Retired(r),
+                _ => {}
+            }
+        }
+        self.active.retain(|r| r.window.expiry > self.next);
+    }
+}

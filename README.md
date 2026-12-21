@@ -73,6 +73,11 @@ The **processing layer** owns the presentation schedule. It can prepare media
 ahead of time and publishes a continuous [MXL](https://github.com/dmf-mxl/mxl)
 Flow on the production clock.
 
+In this implementation, [the playout scheduler](app/src/schedule.rs) converts
+a clip into per-Grain requirements. [The storage engine](engine/src/residency.rs)
+accepts those requirements independently of playback speed or output decisions.
+See [the local subscription boundary](docs/running.md#local-subscription-boundary).
+
 Later, a **GPUI controller** will let operators work with proxies while
 playout uses production-quality media. An **optional cloud archive** will
 extend the available footage, including recordings uploaded directly by

@@ -1,6 +1,6 @@
 //! Bounded, local command interface for the single-input experiment.
 use anyhow::{Result, ensure};
-use replay_engine::schedule::{Clip, Schedule, Speed};
+use replay_app::schedule::{Clip, Schedule, Speed};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Cursor},

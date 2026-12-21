@@ -4,9 +4,10 @@ use crate::{
     telemetry::{Event, Log},
 };
 use anyhow::{Context, Result, ensure};
+use replay_app::schedule::{Output, Schedule, Speed};
 use replay_engine::{
+    residency::{MAX_FRAMES, READS, SLOTS, WRITES},
     ring::Ring,
-    schedule::{MAX_FRAMES, Output, READS, SLOTS, Schedule, Speed, WRITES},
     store::Store,
 };
 use replay_mxl::{BYTES, Reader, Writer, now};
@@ -172,8 +173,8 @@ fn event(s: &Schedule, kind: &'static str, source: u64, due: u64, detail: i64) -
         tick: s.next(),
         source,
         due,
-        stored: s.stored(),
-        inflight: s.inflight(),
+        stored: s.storage.stored(),
+        inflight: s.storage.inflight(),
         detail,
     }
 }
@@ -183,8 +184,8 @@ impl Driver {
         Status {
             epoch: self.epoch,
             next: self.schedule.next(),
-            stored: self.schedule.stored(),
-            evicted: self.schedule.evicted(),
+            stored: self.schedule.storage.stored(),
+            evicted: self.schedule.storage.evicted(),
             misses: self.misses,
             capture_gaps: self.gaps,
             late_outputs: self.late_outputs,
@@ -198,7 +199,7 @@ impl Driver {
             self.poll()?;
             let tick = self.schedule.next();
             let status = self.status();
-            let inflight = self.schedule.inflight();
+            let inflight = self.schedule.storage.inflight();
             if control::service(&self.control, &mut self.schedule, &status, |c| {
                 self.log.record(Event {
                     kind: match c.speed {
@@ -231,26 +232,27 @@ impl Driver {
     fn poll(&mut self) -> Result<()> {
         let mut fatal = None;
         self.ring.poll(&mut |slot, result| {
-            let r = self.schedule.complete(slot, result.is_ok());
+            let r = self.schedule.storage.complete(slot, result.is_ok());
             let detail = result
                 .as_ref()
                 .err()
                 .map(|e| e.raw_os_error().unwrap_or(-1) as i64)
                 .unwrap_or(0);
-            let kind = match (r.presentation, result) {
+            let kind = match (r.window, result) {
                 (None, Ok(())) => "recorded",
                 (None, Err(e)) => {
                     fatal = Some(e);
                     "write_error"
                 }
-                (Some(_), Ok(())) => "ready",
+                (Some(_), Ok(())) if self.schedule.storage.ready(r.source) == Some(slot) => "ready",
+                (Some(_), Ok(())) => "discarded",
                 (Some(_), Err(_)) => "read_error",
             };
             self.log.record(event(
                 &self.schedule,
                 kind,
                 r.source,
-                r.presentation.map_or(0, |w| w.first),
+                r.window.and_then(|w| w.deadline).unwrap_or_default(),
                 detail,
             ));
         })?;
@@ -261,12 +263,12 @@ impl Driver {
     }
     fn prefetch(&mut self) -> io::Result<()> {
         for _ in 0..READS {
-            let Some(req) = self.schedule.prefetch() else {
+            let Some(req) = self.schedule.storage.prefetch() else {
                 break;
             };
-            let due = req.presentation.unwrap().first;
+            let due = req.window.unwrap().deadline.unwrap_or_default();
             if self.withhold == Some(req.source) {
-                self.schedule.complete(req.buffer, false);
+                self.schedule.storage.complete(req.buffer, false);
                 self.log
                     .record(event(&self.schedule, "withheld", req.source, due, 0));
             } else {
@@ -305,7 +307,7 @@ impl Driver {
         self.store
             .check_reserve()
             .context("recording free-space reserve breached")?;
-        if let Some(req) = self.schedule.capture(tick) {
+        if let Some(req) = self.schedule.storage.capture(tick) {
             self.reader
                 .read(target, self.ring.buffer_mut(req.buffer), 5)?;
             self.ring

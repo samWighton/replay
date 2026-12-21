@@ -89,8 +89,36 @@ the ready buffer directly for publication to MXL. Half speed repeats each frame
 twice, without interpolation. The read buffer expires after the **last** use:
 if a read completes between the two ticks, only the first tick is black.
 In-flight storage stays protected until the actual I/O
-completion. This is a single-clip implementation of the broader
-[subscription model](../CONTEXT.md), not a remote media protocol.
+completion.
+
+## Local subscription boundary
+
+The CLI selects one Source. Its single camera Flow has one `Residency` instance
+and one local consumer. The playout scheduler owns the programme clock and
+converts a clip into a bounded list of requirements. For example, at half
+speed, a Grain first shown at tick 110 has:
+
+- earliest acceptable delivery **103**, the start of the eight-tick lookahead;
+- delivery deadline **110**, since the v210 picture needs no decoding;
+- exclusive expiry **112**, after the second use.
+
+Storage protects the recording as soon as the request is accepted. It issues
+reads only inside the window, prioritising the earliest deadline among eligible
+Grains. Requests without deadlines follow those with deadlines. A late read
+can still deliver until expiry. Playout chooses the picture or black for each
+tick, then advances storage time after publication.
+
+`Residency::replace` validates a complete local snapshot before changing live
+state. It accepts up to 1,800 entries, reserving four disk slots for capture.
+Overlapping or touching windows for a Grain share one delivery with the earliest
+specified deadline. Disjoint windows for the same Grain in one snapshot are
+currently rejected. Missing Grains become eligible as writes complete, even
+out of order; the CLI separately requires fully recorded clips.
+
+An empty snapshot cancels demand. Cancelled or expired reads keep their disk
+and buffer reservations until completion, then discard the result. The local
+snapshot is an implementation of the [subscription model](../CONTEXT.md);
+the network protocol remains open.
 
 ## Observing a run
 
@@ -104,7 +132,8 @@ by `seq`. Each is limited to 4 MiB. `elapsed_us` is measured on the producer's
 monotonic clock. `accepted` and `accepted_half` mark the two playback rates.
 For `read` and `ready`, `due` is the first planned use of that source frame.
 For `present` and `miss`, it is the individual output tick. `tick` is the
-next programme tick at event time.
+next programme tick at event time. `discarded` records successful reads whose
+results were no longer wanted when the completion arrived.
 `detail` contains the epoch on `start`, exclusive end on `accepted`, disk slot
 on `write`, errno on I/O errors and lateness in ticks on output events.
 Check `dropped` before interpreting an absent event.

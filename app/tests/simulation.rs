@@ -1,4 +1,5 @@
-use replay_engine::schedule::{Clip, Output, READS, Request, SLOTS, Schedule, Speed, WRITES};
+use replay_app::schedule::{Clip, Output, Schedule, Speed};
+use replay_engine::residency::{READS, Request, SLOTS, WRITES};
 use std::collections::VecDeque;
 
 // The driver knows actual disk contents, outstanding I/O and the result of
@@ -29,12 +30,15 @@ impl Sim {
 
     fn check(&self) {
         assert_eq!(self.schedule.next(), self.tick);
-        assert_eq!(self.schedule.inflight(), self.pending.len());
-        assert_eq!(self.schedule.evicted(), self.evicted);
-        assert_eq!(self.schedule.stored(), self.disk.iter().flatten().count());
+        assert_eq!(self.schedule.storage.inflight(), self.pending.len());
+        assert_eq!(self.schedule.storage.evicted(), self.evicted);
+        assert_eq!(
+            self.schedule.storage.stored(),
+            self.disk.iter().flatten().count()
+        );
         for &source in self.disk.iter().flatten() {
             assert!(
-                self.schedule.contains(source),
+                self.schedule.storage.contains(source),
                 "lost {source} at {}",
                 self.tick
             );
@@ -61,39 +65,35 @@ impl Sim {
             .map(|(_, &content)| content)
             .filter(|content| !self.programme.iter().any(|&(_, s)| Some(s) == *content))
             .min(); // Empty (None) precedes even the oldest eligible recording.
-        let writes = self
-            .pending
-            .iter()
-            .filter(|r| r.presentation.is_none())
-            .count();
-        let result = self.schedule.capture(source);
+        let writes = self.pending.iter().filter(|r| r.window.is_none()).count();
+        let result = self.schedule.storage.capture(source);
         assert_eq!(result.is_some(), writes < WRITES && victim.is_some());
         let req = result?;
         assert!(req.buffer < WRITES);
-        assert_eq!((req.source, req.presentation), (source, None));
+        assert_eq!((req.source, req.window), (source, None));
         self.submit(req);
         let old = self.disk[req.disk].take();
         assert_eq!(Some(old), victim);
         if let Some(s) = old {
             self.evicted += 1;
-            assert!(!self.schedule.contains(s));
+            assert!(!self.schedule.storage.contains(s));
         }
-        assert!(!self.schedule.contains(source));
+        assert!(!self.schedule.storage.contains(source));
         Some(req)
     }
 
     fn complete(&mut self, index: usize, ok: bool) {
         let req = self.pending.swap_remove(index);
-        assert_eq!(self.schedule.complete(req.buffer, ok), req);
-        if let Some(window) = req.presentation {
+        assert_eq!(self.schedule.storage.complete(req.buffer, ok), req);
+        if let Some(window) = req.window {
             assert_eq!(self.disk[req.disk], Some(req.source));
-            if window.end > self.tick {
+            if window.expiry > self.tick {
                 self.held.push((req, ok));
             }
         } else {
             assert_eq!(self.disk[req.disk], None);
             self.disk[req.disk] = ok.then_some(req.source);
-            assert_eq!(self.schedule.contains(req.source), ok);
+            assert_eq!(self.schedule.storage.contains(req.source), ok);
         }
     }
 
@@ -127,34 +127,30 @@ impl Sim {
 
     fn prefetch(&mut self) {
         loop {
-            let reads = self
-                .pending
-                .iter()
-                .filter(|r| r.presentation.is_some())
-                .count();
+            let reads = self.pending.iter().filter(|r| r.window.is_some()).count();
             let expected = self.programme.iter().copied().find(|&(due, source)| {
                 due - self.tick < READS as u64
                     && !self.pending.iter().any(|r| r.source == source)
                     && !self.held.iter().any(|(r, _)| r.source == source)
             });
-            let result = self.schedule.prefetch();
+            let result = self.schedule.storage.prefetch();
             assert_eq!(
                 result.is_some(),
                 expected.is_some() && reads + self.held.len() < READS
             );
             let Some(req) = result else { break };
             assert!((WRITES..SLOTS).contains(&req.buffer));
-            let window = req.presentation.unwrap();
+            let window = req.window.unwrap();
             // An outstanding read from a previous booking can delay dispatch
             // until the second use. The oracle only keeps unplayed ticks.
-            let first_remaining = window.first.max(self.tick);
+            let first_remaining = window.deadline.unwrap().max(self.tick);
             assert_eq!(Some((first_remaining, req.source)), expected);
             let copies = self
                 .programme
                 .iter()
                 .filter(|&&(_, source)| source == req.source)
                 .count();
-            assert_eq!(window.end, first_remaining + copies as u64);
+            assert_eq!(window.expiry, first_remaining + copies as u64);
             assert_eq!(self.disk[req.disk], Some(req.source));
             self.submit(req);
         }
@@ -298,8 +294,8 @@ fn seeded_live_programmes() {
 #[test]
 fn rebook_after_miss_while_previous_read_is_still_pending() {
     let mut schedule = Schedule::new(WRITES + 1);
-    let write = schedule.capture(0).unwrap();
-    schedule.complete(write.buffer, true);
+    let write = schedule.storage.capture(0).unwrap();
+    schedule.storage.complete(write.buffer, true);
     let clip = Clip {
         start: 0,
         end: 1,
@@ -307,22 +303,22 @@ fn rebook_after_miss_while_previous_read_is_still_pending() {
         speed: Speed::Normal,
     };
     schedule.book(clip).unwrap();
-    let late = schedule.prefetch().unwrap();
+    let late = schedule.storage.prefetch().unwrap();
     assert_eq!(schedule.output(), Output::Miss { source: 0 });
     schedule.advance();
 
     let next = Clip { at: 1, ..clip };
     let accepted = schedule.book(next).is_ok();
-    let early = schedule.prefetch();
-    schedule.complete(late.buffer, true);
+    let early = schedule.storage.prefetch();
+    schedule.storage.complete(late.buffer, true);
     if !accepted {
         assert!(early.is_none());
         schedule.book(next).unwrap();
     }
     assert_eq!(schedule.output(), Output::Miss { source: 0 });
-    let fresh = early.or_else(|| schedule.prefetch()).unwrap();
-    assert_eq!(fresh.presentation.unwrap().first, 1);
-    schedule.complete(fresh.buffer, true);
+    let fresh = early.or_else(|| schedule.storage.prefetch()).unwrap();
+    assert_eq!(fresh.window.unwrap().deadline, Some(1));
+    schedule.storage.complete(fresh.buffer, true);
     assert_eq!(
         schedule.output(),
         Output::Frame {
@@ -354,8 +350,8 @@ fn delayed_dispatch_after_rebooking_still_serves_the_second_tick() {
 #[test]
 fn second_presentation_can_still_use_a_late_read() {
     let mut s = Schedule::new(WRITES + 1);
-    let write = s.capture(0).unwrap();
-    s.complete(write.buffer, true);
+    let write = s.storage.capture(0).unwrap();
+    s.storage.complete(write.buffer, true);
     let clip = Clip {
         start: 0,
         end: 1,
@@ -370,11 +366,11 @@ fn second_presentation_can_still_use_a_late_read() {
         .is_err()
     );
     s.book(clip).unwrap();
-    let read = s.prefetch().unwrap();
-    assert!(s.prefetch().is_none());
+    let read = s.storage.prefetch().unwrap();
+    assert!(s.storage.prefetch().is_none());
     assert_eq!(s.output(), Output::Miss { source: 0 });
     s.advance();
-    s.complete(read.buffer, true);
+    s.storage.complete(read.buffer, true);
     assert_eq!(
         s.output(),
         Output::Frame {

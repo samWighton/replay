@@ -1,7 +1,7 @@
 //! Bounded local control of the programme and preview buses.
 use anyhow::{Result, ensure};
 use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Schedule, Speed, Switcher};
-use replay_engine::residency::{Hold, MAX_FRAMES, MAX_HOLDS};
+use replay_engine::residency::{Delivery, Hold, MAX_FRAMES, MAX_HOLDS};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Cursor},
@@ -82,6 +82,7 @@ pub struct Status {
 enum Command {
     Status,
     Metrics,
+    Inspect(Option<u64>),
     Play(Bus, usize, Clip),
     Instant(Bus, usize, u64, Speed),
     Sequence(Bus, [(usize, Clip); SHOTS], usize),
@@ -225,6 +226,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     let cmd = match parts.next() {
         Some("status") => Command::Status,
         Some("metrics") => Command::Metrics,
+        Some("inspect") => Command::Inspect(parts.next().map(|n| tick(Some(n))).transpose()?),
         Some("stop") => Command::Stop,
         Some("take") => Command::Take,
         Some("promote") => Command::Promote(
@@ -425,6 +427,74 @@ fn entry(camera: usize, clip: Clip) -> Entry {
     }
 }
 
+#[derive(Serialize)]
+struct Picture {
+    source: &'static str,
+    flow: FlowId,
+    source_tick: u64,
+    grain: u64,
+    delivery: &'static str,
+    insert: Option<Entry>,
+}
+#[derive(Serialize)]
+struct Inspection {
+    next: u64,
+    tick: u64,
+    output_grain: u64,
+    programme: Option<Picture>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<Option<Picture>>,
+}
+
+fn inspect<'a>(
+    schedules: &[Schedule],
+    switcher: &Switcher,
+    status: &Status,
+    at: Option<u64>,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    let tick = at.unwrap_or(status.next);
+    if tick < status.next {
+        return Err("tick already aired");
+    }
+    let output_grain = status
+        .epoch
+        .checked_add(tick)
+        .filter(|&n| n != u64::MAX)
+        .ok_or("invalid output timestamp")?;
+    let resolve = |bus| {
+        let d = switcher.decision(schedules, bus, tick)?;
+        assert!(d.source <= tick);
+        let delivery = match schedules[d.camera].storage.delivery(d.source) {
+            Delivery::Missing => "missing",
+            Delivery::Writing => "writing",
+            Delivery::Recorded => "recorded",
+            Delivery::Reading => "reading",
+            Delivery::Retiring => "retiring",
+            Delivery::Ready => "ready",
+            Delivery::Failed => "failed",
+        };
+        Some(Picture {
+            source: [SOURCE, SOURCE_B][d.camera],
+            flow: status.input_flows[d.camera].expect("configured input"),
+            source_tick: d.source,
+            grain: status.epoch + d.source,
+            delivery,
+            insert: d.insert.map(|c| entry(d.camera, c)),
+        })
+    };
+    json(
+        response,
+        &Inspection {
+            next: status.next,
+            tick,
+            output_grain,
+            programme: resolve(Bus::Programme),
+            preview: (schedules.len() == 2).then(|| resolve(Bus::Preview)),
+        },
+    )
+}
+
 fn timeline<'a>(
     schedules: &[Schedule],
     bus: Bus,
@@ -522,6 +592,7 @@ pub fn service(
         }
         let mut response = [0; RESPONSE];
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
             Command::Instant(bus, camera, frames, speed) => {
                 let clip = Schedule::instant(schedules, bus, camera, frames, speed)?;
                 edited(bus, camera, clip, accepted(speed));
@@ -578,6 +649,14 @@ fn accepted(speed: Speed) -> &'static str {
     }
 }
 
+fn replaced(speed: Speed) -> &'static str {
+    match speed {
+        Speed::Normal => "replaced",
+        Speed::Half => "replaced_half",
+        Speed::Quarter => "replaced_quarter",
+    }
+}
+
 fn apply_edit(
     cmd: Command,
     schedules: &mut [Schedule],
@@ -607,16 +686,7 @@ fn apply_edit(
             .release(h)?,
         Command::Replace(bus, from, to, clip) => {
             Schedule::replace(schedules, bus, from, to, clip)?;
-            edited(
-                bus,
-                to,
-                clip,
-                match clip.speed {
-                    Speed::Normal => "replaced",
-                    Speed::Half => "replaced_half",
-                    Speed::Quarter => "replaced_quarter",
-                },
-            );
+            edited(bus, to, clip, replaced(clip.speed));
         }
         Command::Cancel(bus, camera, at) | Command::Trim(bus, camera, at, _) => {
             if schedules.len() <= camera || bus as usize >= schedules.len() {
@@ -639,6 +709,7 @@ fn apply_edit(
             edited(bus, camera, clip, accepted(clip.speed));
         }
         Command::Metrics
+        | Command::Inspect(_)
         | Command::Instant(_, _, _, _)
         | Command::Mark(_, _)
         | Command::Holds(_)
@@ -831,11 +902,61 @@ mod tests {
     }
 
     #[test]
+    fn inspection_observes_inserts_over_pending_cuts_without_consuming_them() {
+        let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap());
+        for tick in 0..10 {
+            for s in &mut pair {
+                s.advance();
+                let w = s.storage.capture(tick).unwrap();
+                s.storage.complete(w.buffer, true);
+            }
+        }
+        let mut switcher = Switcher::new(6);
+        let cut = Cut { camera: 1, at: 13 };
+        switcher.cut(Bus::Programme, cut, 10).unwrap();
+        pair[0]
+            .book(Clip {
+                at: 12,
+                start: 2,
+                end: 4,
+                speed: Speed::Half,
+            })
+            .unwrap();
+        let status = Status {
+            next: 10,
+            epoch: 100,
+            input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
+            ..Default::default()
+        };
+        let query = |at| {
+            let mut response = [0; RESPONSE];
+            inspect(&pair, &switcher, &status, at, &mut response)
+                .map(|text| serde_json::from_str::<serde_json::Value>(text).unwrap())
+        };
+        assert!(query(Some(9)).is_err());
+        assert!(query(Some(u64::MAX - 100)).is_err());
+        assert!(query(Some(u64::MAX)).is_err());
+        let after = query(Some(16)).unwrap();
+        assert_eq!(after["programme"]["source"], SOURCE_B);
+        assert_eq!(after["programme"]["grain"], 110);
+        assert!(after["programme"]["insert"].is_null());
+        let during = query(Some(15)).unwrap();
+        assert_eq!(during["programme"]["source"], SOURCE);
+        assert_eq!(during["programme"]["grain"], 103);
+        assert_eq!(during["programme"]["insert"]["speed"], "half");
+        assert_eq!(during["preview"]["grain"], 109);
+        assert_eq!(query(None).unwrap()["programme"]["grain"], 104);
+        assert_eq!(switcher.cuts(Bus::Programme).collect::<Vec<_>>(), [cut]);
+        assert_eq!(switcher.selected(Bus::Programme), 0);
+    }
+
+    #[test]
     fn mutate_every_control_verb_and_reject_appended_commands() {
         for command in [
             "stop",
             "status",
             "metrics",
+            "inspect 20",
             "take",
             "mark 3 20",
             "promote 1 20 60",

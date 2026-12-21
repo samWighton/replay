@@ -248,6 +248,16 @@ Status counters aggregate both cameras and outputs. Telemetry uses `camera`
 
 ### Inspecting and cancelling clips
 
+Use `replay inspect SESSION [AT]` for a snapshot of both planned outputs
+at an unpublished tick (default: `next`). The result includes the absolute
+MXL `output_grain`. Each bus reports its editorial `source`, input `flow`,
+relative `source_tick`, absolute `grain` and current `delivery` state.
+`insert` gives the overriding clip or is null for delayed feed. A null bus
+means intentional black; single-camera sessions omit preview. A future
+picture may still be `missing` because it has yet to be captured. This is
+a snapshot, not a delivery guarantee. Inspection does not consume cuts,
+protect footage or trigger reads.
+
 `replay timeline SESSION programme|preview` prints a JSON array ordered by
 presentation time. Each entry gives the Source UUID, source `start` and `end`,
 presentation tick `at` and `speed`. Completed clips leave the timeline

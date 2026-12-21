@@ -623,6 +623,21 @@ fn external_pictures(epoch: u64, path: &Path, cameras: &mut [replay_mxl::Writer;
                     .success()
             );
         }
+        if tick == 32 {
+            let result = command("inspect", path).arg("55").output()?;
+            let snapshot: Value = serde_json::from_slice(&result.stdout)?;
+            let p = &snapshot["programme"];
+            ensure!(
+                p["flow"] == EXTERNAL[1]
+                    && p["grain"] == epoch + 6
+                    && p["insert"]["speed"] == "half",
+                "{snapshot}"
+            );
+            ensure!(
+                snapshot["preview"]["grain"] == epoch + 47
+                    && snapshot["output_grain"] == epoch + 55
+            );
+        }
         for (i, reader) in outputs.iter_mut().enumerate() {
             reader.read(epoch + tick, &mut bytes, 250)?;
             let expected = match (i, tick) {

@@ -20,6 +20,7 @@ const USAGE: &str = "usage:
   replay take /dev/shm/SESSION
   replay routes /dev/shm/SESSION programme|preview
   replay status|metrics|stop /dev/shm/SESSION
+  replay inspect /dev/shm/SESSION [AT]
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
   replay mark /dev/shm/SESSION FRAMES TTL
@@ -148,6 +149,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ("available", [_] | [_, _])
+        | ("inspect", [] | [_])
         | ("routes", [_])
         | ("mark", [_, _])
         | ("instant", [_, _, _] | [_, _, _, _]) => {

@@ -659,13 +659,6 @@ impl Schedule {
         self.picture(source)
     }
 
-    fn delayed_picture(&self) -> Output {
-        assert_ne!(self.delay, 0);
-        self.next
-            .checked_sub(self.delay as u64)
-            .map_or(Output::Black, |s| self.picture(s))
-    }
-
     fn picture(&self, source: u64) -> Output {
         match self.storage.ready(source) {
             Some(buffer) => Output::Frame { source, buffer },
@@ -691,6 +684,14 @@ impl Schedule {
 pub struct Cut {
     pub camera: usize,
     pub at: u64,
+}
+
+/// A planned picture identity, independent of current storage readiness.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub camera: usize,
+    pub source: u64,
+    pub insert: Option<Clip>,
 }
 
 /// Each bus has an underlying delayed camera selection. A scheduled clip
@@ -802,6 +803,42 @@ impl Switcher {
         Ok(())
     }
 
+    /// Resolve inserts and pending cuts without consuming either queue.
+    /// Callers supply an unpublished tick on an enabled bus.
+    pub fn decision(&self, schedules: &[Schedule], bus: Bus, tick: u64) -> Option<Decision> {
+        assert!(tick >= schedules[0].next());
+        assert!((bus as usize) < schedules.len());
+        let mut inserts = schedules.iter().enumerate().filter_map(|(camera, s)| {
+            assert_eq!(s.delay, self.delay);
+            let timeline = &s.clips[bus as usize].0;
+            let i = timeline.partition_point(|c| c.is_some_and(|clip| exclusive_end(clip) <= tick));
+            let clip = (*timeline.get(i)?)?;
+            Some(Decision {
+                camera,
+                source: clip.source(tick)?,
+                insert: Some(clip),
+            })
+        });
+        if let Some(clip) = inserts.next() {
+            assert!(inserts.next().is_none(), "overlapping output decisions");
+            return Some(clip);
+        }
+        if self.delay == 0 {
+            return None;
+        }
+        let source = tick.checked_sub(self.delay as u64)?;
+        let camera = self
+            .cuts(bus)
+            .take_while(|c| c.at <= tick)
+            .last()
+            .map_or(self.selected(bus), |c| c.camera);
+        Some(Decision {
+            camera,
+            source,
+            insert: None,
+        })
+    }
+
     pub fn select(&mut self, schedules: &[Schedule], bus: Bus) -> (usize, Output) {
         let entries = &mut self.pending[bus as usize];
         let next = schedules[0].next();
@@ -813,21 +850,11 @@ impl Switcher {
             entries[0] = None;
             entries.rotate_left(1);
         }
-        let mut clips = schedules
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (i, s.on(bus)))
-            .filter(|(_, out)| *out != Output::Black);
-        if let Some(clip) = clips.next() {
-            assert!(clips.next().is_none(), "overlapping output decisions");
-            return clip;
+        match self.decision(schedules, bus, next) {
+            Some(d) => (d.camera, schedules[d.camera].picture(d.source)),
+            None if self.delay != 0 => (self.selected(bus), Output::Black),
+            None => (0, Output::Black),
         }
-        if self.delay == 0 {
-            return (0, Output::Black);
-        }
-        let camera = self.selected(bus);
-        assert_eq!(schedules[camera].delay, self.delay);
-        (camera, schedules[camera].delayed_picture())
     }
 }
 

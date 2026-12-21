@@ -252,6 +252,35 @@ fn recall_rechecks_both_angles_and_outlives_the_mark() {
 }
 
 #[test]
+fn feed_mark_ends_after_last_elapsed_feed_tick_even_under_an_insert() {
+    let mut pair = [0, 1].map(|_| Schedule::delayed(32, 6).unwrap().with_capture_lag(2));
+    assert!(Schedule::mark_feed(&mut pair, 1, 40).is_err());
+    assert!(Schedule::mark_feed(&mut [Schedule::dual(32), Schedule::dual(32)], 1, 40).is_err());
+    for tick in 0..16u64 {
+        if tick == 10 {
+            pair[0].book(Clip::freeze(1, 10, 10).unwrap()).unwrap();
+        }
+        for (camera, s) in pair.iter_mut().enumerate() {
+            s.advance();
+            if let Some(source) = tick.checked_sub(2) {
+                let write = s.storage.capture(source).unwrap();
+                s.storage
+                    .complete(write.buffer, !(camera == 1 && source == 5));
+            }
+        }
+    }
+    assert!(Schedule::mark_feed(&mut pair, 5, 40).is_err());
+    assert!(Schedule::mark_feed(&mut pair, 4, u64::MAX).is_err());
+    assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
+    let h = Schedule::mark_feed(&mut pair, 4, 40).unwrap();
+    assert_eq!((h.start, h.end, h.until), (6, 10, 56));
+    assert!(pair.iter().all(|s| s.storage.holds() == [h]));
+    assert_eq!(Schedule::mark(&mut pair, 4, 40).unwrap().end, 14);
+    let clip = Schedule::recall(&mut pair, Bus::Preview, 1, h, Speed::Half).unwrap();
+    assert_eq!((clip.start, clip.end, clip.at), (6, 10, 19));
+}
+
+#[test]
 fn mark_uses_common_completed_edge_and_rolls_back_only_new_holds() {
     let mut pair = [Schedule::dual(12), Schedule::dual(12)];
     for tick in 0..10 {

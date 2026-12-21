@@ -28,6 +28,7 @@ const USAGE: &str = "usage:
   replay common /dev/shm/SESSION [FROM]
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
   replay mark /dev/shm/SESSION FRAMES TTL
+  replay mark-feed /dev/shm/SESSION FRAMES TTL
   replay mark-range /dev/shm/SESSION START END UNTIL
   replay marks /dev/shm/SESSION
   replay renew /dev/shm/SESSION START END UNTIL NEW_UNTIL
@@ -203,7 +204,7 @@ fn main() -> Result<()> {
         | ("routes", [] | [_])
         | ("clear", [_])
         | ("clear-current", [_, _])
-        | ("mark", [_, _])
+        | ("mark" | "mark-feed", [_, _])
         | ("mark-range", [_, _, _])
         | ("speed" | "pause" | "resume", [_, _, _, _, _])
         | ("instant", [_, _, _] | [_, _, _, _]) => {

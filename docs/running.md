@@ -142,6 +142,15 @@ the earlier of the cameras' newest committed frames. A gap in that range,
 an edge more than four ticks behind capture, or insufficient space on either
 camera rejects the whole mark. The TTL starts at the next unpublished tick.
 
+When watching the delayed feed, `replay mark-feed SESSION FRAMES TTL`
+protects the last `FRAMES` elapsed feed ticks on both angles. With `next`
+at 150 and delay 25, `mark-feed SESSION 10 3000` protects `[115,125)`
+until tick 3150. The anchor is `next - delay`, even during a replay insert;
+capture lag is not subtracted again. This marks the underlying footage,
+including pictures that may have missed their output deadline. A gap on
+either camera or insufficient recorded history rejects the request rather
+than shifting the window. Use the returned triple with `recall` as usual.
+
 For an older interval found with `common`, use
 `replay mark-range SESSION START END UNTIL`. For example, `mark-range
 /dev/shm/dmf-test 100 110 3100` protects `[100,110)` on every camera

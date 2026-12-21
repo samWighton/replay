@@ -401,6 +401,34 @@ impl Schedule {
             assert_eq!(s.capture_lag, schedules[0].capture_lag);
             end = end.min(s.recent_end()?);
         }
+        Self::mark_ending(schedules, end, frames, ttl)
+    }
+
+    /// Protect the last `frames` elapsed delayed-feed ticks on both angles,
+    /// even when a replay insert obscured the underlying selection.
+    pub fn mark_feed(schedules: &mut [Self], frames: u64, ttl: u64) -> Result<Hold, &'static str> {
+        let [a, b] = schedules else {
+            return Err("requires delayed mode");
+        };
+        assert_eq!(a.delay, b.delay);
+        assert_eq!(a.next, b.next);
+        if a.delay == 0 {
+            return Err("requires delayed mode");
+        }
+        let end = a
+            .next
+            .checked_sub(a.delay as u64)
+            .ok_or("feed not started")?;
+        Self::mark_ending(schedules, end, frames, ttl)
+    }
+
+    fn mark_ending(
+        schedules: &mut [Self],
+        end: u64,
+        frames: u64,
+        ttl: u64,
+    ) -> Result<Hold, &'static str> {
+        let next = schedules[0].next;
         let h = Hold {
             start: end
                 .checked_sub(frames)

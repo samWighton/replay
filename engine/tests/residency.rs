@@ -185,15 +185,24 @@ fn disjoint_uses_release_memory_in_the_gap_but_keep_the_recording() {
 
 #[test]
 fn cancellation_releases_ready_buffers_but_waits_for_kernel_ownership() {
+    use replay_engine::residency::Delivery;
     let mut store = Residency::new(WRITES + 2);
-    record(&mut store, 0);
+    assert_eq!(store.delivery(0), Delivery::Missing);
+    let w = store.capture(0).unwrap();
+    assert_eq!(store.delivery(0), Delivery::Writing);
+    store.complete(w.buffer, true);
+    assert_eq!(store.delivery(0), Delivery::Recorded);
     record(&mut store, 1);
     let plan = [need(0, 0, None, 5), need(1, 0, None, 5)];
     store.replace(&plan).unwrap();
     let pending = store.prefetch().unwrap();
     let ready = store.prefetch().unwrap();
     store.complete(ready.buffer, true);
+    assert_eq!(store.delivery(0), Delivery::Reading);
+    assert_eq!(store.delivery(1), Delivery::Ready);
     store.replace(&[]).unwrap();
+    assert_eq!(store.delivery(0), Delivery::Retiring);
+    assert_eq!(store.delivery(1), Delivery::Recorded);
     assert_eq!(store.inflight(), 1);
     assert_eq!(store.ready(1), None);
     for source in 2..12 {
@@ -205,7 +214,10 @@ fn cancellation_releases_ready_buffers_but_waits_for_kernel_ownership() {
     assert!(store.prefetch().is_none());
     store.complete(pending.buffer, true);
     assert_eq!(store.ready(0), None);
-    assert_eq!(store.prefetch().unwrap().source, 0);
+    let retry = store.prefetch().unwrap();
+    assert_eq!(retry.source, 0);
+    store.complete(retry.buffer, false);
+    assert_eq!(store.delivery(0), Delivery::Failed);
 }
 
 #[test]

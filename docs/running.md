@@ -367,6 +367,24 @@ errors and discarded reads; simulated withheld reads never enter the ring.
 `capture` and `publish` each measure the complete stage across all cameras
 or outputs, once per tick.
 
+`programme_offset` and `preview_offset` measure the time from the intended
+MXL frame boundary to the return from that output's publish call. They use
+the MXL TAI clock, rounded down to microseconds. Each `present`, `black`
+and `miss` event includes this value as `offset_us`. At 50 Hz an offset
+of 20,000 µs or more counts as late.
+
+`miss` events also record the observed storage state in `reason`:
+
+| Reason | At the presentation tick |
+|---|---|
+| `not_recorded` | No recorded Grain or pending write |
+| `write_pending` | Capture has not completed |
+| `not_dispatched` | Recorded but no read issued |
+| `read_pending` | Read issued, no terminal completion observed |
+| `retiring` | A cancelled read still owns the slot |
+| `read_failed` | Read completed with an error |
+| `withheld` | Fault injection suppressed the read |
+
 Each distribution gives `samples`, `p50_le_us`, `p99_le_us` and `max_us`.
 Percentiles are upper bounds from fixed buckets, capped at the observed
 maximum. Timings are in microseconds; a null latency means no samples.

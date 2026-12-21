@@ -48,7 +48,7 @@ struct Distribution {
 }
 
 impl Timing {
-    fn observe(&mut self, us: u64) {
+    pub fn observe(&mut self, us: u64) {
         self.buckets[LIMITS.partition_point(|&bound| bound < us)] += 1;
         self.samples += 1;
         self.maximum = self.maximum.max(us);
@@ -93,6 +93,7 @@ pub struct Metrics {
     reads: Timing,
     writes: Timing,
     pub publish: Timing,
+    pub offset: [Timing; 2],
     pub capture: Timing,
     inflight: usize,
     peak: usize,
@@ -105,6 +106,8 @@ pub struct Summary {
     reads: Distribution,
     writes: Distribution,
     publish: Distribution,
+    programme_offset: Distribution,
+    preview_offset: Distribution,
     capture: Distribution,
     inflight: usize,
     peak_inflight: usize,
@@ -144,6 +147,8 @@ impl Metrics {
             writes: self.writes.summary(),
             capture: self.capture.summary(),
             publish: self.publish.summary(),
+            programme_offset: self.offset[0].summary(),
+            preview_offset: self.offset[1].summary(),
             inflight: self.inflight,
             peak_inflight: self.peak,
             errors: self.errors,

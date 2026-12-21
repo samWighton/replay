@@ -16,6 +16,10 @@ const ROW_BYTES: usize = 512;
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub io_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_due: Option<u64>,
@@ -192,6 +196,8 @@ mod tests {
             dropped: u64::MAX,
             event: Event {
                 kind: "replaced_half",
+                offset_us: Some(u64::MAX),
+                reason: Some("read_failed"),
                 camera: Some(usize::MAX),
                 bus: Some("programme"),
                 tick: u64::MAX,

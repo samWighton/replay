@@ -18,6 +18,18 @@ pub struct Hold {
     pub until: u64,
 }
 
+/// Observable storage state when the consumer requires a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Missing,
+    Writing,
+    Recorded,
+    Reading,
+    Retiring,
+    Failed,
+    Ready,
+}
+
 fn held(holds: &[Hold], source: u64) -> bool {
     holds.iter().any(|h| (h.start..h.end).contains(&source))
 }
@@ -398,6 +410,28 @@ impl Residency {
             Buffer::Ready(r) if r.source == source => Some(r.buffer),
             _ => None,
         })
+    }
+    pub fn delivery(&self, source: u64) -> Delivery {
+        for &buffer in &self.buffers {
+            match buffer {
+                Buffer::Busy(r) if r.source == source => {
+                    return if r.window.is_some() {
+                        Delivery::Reading
+                    } else {
+                        Delivery::Writing
+                    };
+                }
+                Buffer::Retired(r) if r.source == source => return Delivery::Retiring,
+                Buffer::Ready(r) if r.source == source => return Delivery::Ready,
+                Buffer::Failed(r) if r.source == source => return Delivery::Failed,
+                _ => {}
+            }
+        }
+        if self.contains(source) {
+            Delivery::Recorded
+        } else {
+            Delivery::Missing
+        }
     }
     /// Release expired deliveries, but never recycle a kernel-owned buffer.
     pub fn advance_to(&mut self, tick: u64) {

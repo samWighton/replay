@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use replay_app::schedule::{Bus, Output, Schedule, Switcher};
 use replay_engine::{
-    residency::{MAX_FRAMES, READS, Request, SLOTS, WRITES},
+    residency::{Delivery, MAX_FRAMES, READS, Request, SLOTS, WRITES},
     ring::Ring,
     store::Store,
 };
@@ -238,6 +238,19 @@ fn bus_name(bus: Bus) -> &'static str {
         Bus::Preview => "preview",
     }
 }
+
+fn miss_reason(state: Delivery, withheld: bool) -> &'static str {
+    match state {
+        Delivery::Missing => "not_recorded",
+        Delivery::Writing => "write_pending",
+        Delivery::Recorded => "not_dispatched",
+        Delivery::Reading => "read_pending",
+        Delivery::Retiring => "retiring",
+        Delivery::Failed if withheld => "withheld",
+        Delivery::Failed => "read_failed",
+        Delivery::Ready => unreachable!("ready frame reported as missed"),
+    }
+}
 fn event(
     s: &Schedule,
     camera: usize,
@@ -247,6 +260,8 @@ fn event(
     detail: i64,
 ) -> Event {
     Event {
+        offset_us: None,
+        reason: None,
         io_us: None,
         previous_due: None,
         camera: Some(camera),
@@ -295,6 +310,8 @@ impl Driver {
                 &status,
                 |bus, camera, c, kind| {
                     self.log.record(Event {
+                        offset_us: None,
+                        reason: None,
                         io_us: None,
                         previous_due: None,
                         camera: Some(camera),
@@ -444,7 +461,9 @@ impl Driver {
                 }
             };
             writer.publish(target, frame)?;
-            let lag = now().saturating_sub(target);
+            let offset = replay_mxl::publication_offset_us(target)?;
+            self.metrics.offset[bus as usize].observe(offset);
+            let lag = offset / 20_000;
             self.late_outputs += u64::from(lag > 0);
             let schedule = &self.schedules[camera];
             let mut row = event(
@@ -456,6 +475,13 @@ impl Driver {
                 lag.try_into()?,
             );
             row.bus = Some(bus_name(bus));
+            row.offset_us = Some(offset);
+            if let Output::Miss { source } = out {
+                row.reason = Some(miss_reason(
+                    schedule.storage.delivery(source),
+                    self.withhold == Some(source),
+                ));
+            }
             if out == Output::Black {
                 row.camera = None
             }

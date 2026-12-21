@@ -55,13 +55,23 @@ fn check_metrics(path: &Path) -> Result<()> {
                 .as_u64()
                 .is_some_and(|n| (2..=24).contains(&n))
     );
-    for key in ["reads", "writes", "capture", "publish"] {
+    for key in [
+        "reads",
+        "writes",
+        "capture",
+        "publish",
+        "programme_offset",
+        "preview_offset",
+    ] {
         let row = &m[key];
         ensure!(row["samples"].as_u64().is_some_and(|n| n >= 100));
         let p50 = row["p50_le_us"].as_u64().context("no median")?;
         let p99 = row["p99_le_us"].as_u64().context("no p99")?;
         let max = row["max_us"].as_u64().context("no maximum")?;
         ensure!(p50 <= p99 && p99 <= max);
+        if key.ends_with("_offset") {
+            ensure!(max < 20_000)
+        }
     }
     Ok(())
 }
@@ -168,6 +178,10 @@ fn check_log(path: &Path, copies: usize, missing: bool) -> Result<()> {
     ensure!(misses.len() == expected_misses);
     for (i, miss) in misses.iter().enumerate() {
         ensure!(miss["source"] == 11 && miss["tick"] == 110 + 11 * copies + i);
+        ensure!(
+            miss["reason"] == "withheld"
+                && miss["offset_us"].as_u64().is_some_and(|us| us < 20_000)
+        );
     }
     let reads = rows.iter().filter(|r| r["kind"] == "read").count();
     ensure!(

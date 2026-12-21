@@ -43,15 +43,30 @@ pub fn now() -> u64 {
     unsafe { replay_now() }
 }
 
-/// Time remaining until a 50 Hz boundary, on the same TAI clock as now().
-pub fn until(index: u64) -> Result<Duration> {
+fn boundary(index: u64) -> Result<(u64, u64)> {
     let target = index
         .checked_mul(20_000_000)
         .context("MXL timestamp overflow")?;
     // SAFETY: the SDK clock accessor has no parameters or endpoint lifetime.
     let ns = unsafe { mxlGetTime() };
     ensure!(ns != 0 && ns != u64::MAX, "MXL clock unavailable");
+    Ok((target, ns))
+}
+
+/// Time remaining until a 50 Hz boundary, on the same TAI clock as now().
+pub fn until(index: u64) -> Result<Duration> {
+    let (target, ns) = boundary(index)?;
     Ok(Duration::from_nanos(target.saturating_sub(ns)))
+}
+
+/// Elapsed TAI microseconds since an output tick, rounded down so a
+/// publication just inside its period never counts as a late frame.
+pub fn publication_offset_us(index: u64) -> Result<u64> {
+    let (target, ns) = boundary(index)?;
+    Ok(ns
+        .checked_sub(target)
+        .context("MXL clock moved before publication boundary")?
+        / 1000)
 }
 
 fn check(rc: i32) -> Result<()> {

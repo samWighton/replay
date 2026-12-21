@@ -2,6 +2,49 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn take_and_retime_preserve_queues_when_rejected() {
+    let mut switch = Switcher::new(5);
+    for i in 1..=MAX_CLIPS {
+        switch
+            .cut(
+                Bus::Preview,
+                Cut {
+                    at: i as u64,
+                    camera: 0,
+                },
+                0,
+            )
+            .unwrap();
+    }
+    let first = Cut { at: 1, camera: 0 };
+    let original = switch.cuts(Bus::Preview).collect::<Vec<_>>();
+    assert_eq!(switch.take(0), Err("cut queue full"));
+    assert!(switch.cuts(Bus::Programme).next().is_none());
+    assert!(switch.revise(Bus::Preview, first, Some(2), 0).is_err());
+    assert!(
+        switch
+            .revise(Bus::Preview, Cut { camera: 1, ..first }, None, 0)
+            .is_err()
+    );
+    assert!(switch.cuts(Bus::Preview).eq(original));
+    switch.revise(Bus::Preview, first, Some(25), 0).unwrap();
+    assert_eq!(switch.cuts(Bus::Preview).last().unwrap().at, 25);
+    switch
+        .revise(Bus::Preview, Cut { at: 25, ..first }, None, 0)
+        .unwrap();
+    switch.take(0).unwrap();
+    assert_eq!(
+        switch.cuts(Bus::Programme).next(),
+        Some(Cut { at: 0, camera: 1 })
+    );
+    assert_eq!(
+        switch.cuts(Bus::Preview).next(),
+        Some(Cut { at: 0, camera: 0 })
+    );
+    assert!(switch.take(0).is_err());
+}
+
+#[test]
 fn full_cut_queue_accepts_revisions_without_disturbing_other_ticks() {
     let mut switch = Switcher::new(4);
     for i in (0..MAX_CLIPS).rev() {

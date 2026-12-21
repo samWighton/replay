@@ -217,6 +217,17 @@ misses. The underlying selection continues to follow cuts during the replay,
 so the output returns to the current delayed picture when the replay ends.
 `timeline` shows the inserted clips; `routes` shows the underlying feed.
 
+| Command | Delayed camera selection |
+|---|---|
+| `take SESSION` | Exchange programme and preview on the next unpublished tick. |
+| `move-cut SESSION BUS SOURCE_UUID OLD_AT NEW_AT` | Retime a pending cut to a free tick. |
+| `uncut SESSION BUS SOURCE_UUID AT` | Remove a matching pending cut. |
+
+`BUS` is `programme` or `preview`. A take updates both queues together.
+If either queue is full or already has a cut on that tick, the take fails
+without changing either selection. Takes exchange camera selections only;
+scheduled replay clips stay on their original buses.
+
 Both angles are continuously retrieved, even while off air. Budget roughly
 553 MB/s each for reads and writes, plus replay reads. Delay must be at
 least two ticks. Each camera reserves the delay in frames plus four write

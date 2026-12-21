@@ -44,6 +44,8 @@ enum Command {
     Roll(Bus, u64, u64),
     Timeline(Bus),
     Cut(Bus, Cut),
+    Revise(Bus, Cut, Option<u64>),
+    Take,
     Routes(Bus),
     Available(usize, u64),
     Cancel(Bus, usize, u64),
@@ -75,6 +77,13 @@ fn clip(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Clip, &'static
     })
 }
 
+fn cut(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Cut, &'static str> {
+    Ok(Cut {
+        camera: camera(parts.next())?,
+        at: tick(parts.next())?,
+    })
+}
+
 fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     if bytes.len() > MAX {
         return Err("command too large");
@@ -85,6 +94,7 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
     let cmd = match parts.next() {
         Some("status") => Command::Status,
         Some("stop") => Command::Stop,
+        Some("take") => Command::Take,
         Some("available") => Command::Available(
             camera(parts.next())?,
             parts
@@ -93,20 +103,26 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
                 .transpose()?
                 .unwrap_or(0),
         ),
-        Some(op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes")) => {
+        Some(
+            op @ ("roll" | "timeline" | "cancel" | "replace" | "cut" | "routes" | "uncut"
+            | "move-cut"),
+        ) => {
             let bus = match parts.next() {
                 Some("programme") => Bus::Programme,
                 Some("preview") => Bus::Preview,
                 _ => return Err("unknown output"),
             };
             match op {
-                "cut" => Command::Cut(
-                    bus,
-                    Cut {
-                        camera: camera(parts.next())?,
-                        at: tick(parts.next())?,
-                    },
-                ),
+                "uncut" | "move-cut" => {
+                    let old = cut(&mut parts)?;
+                    let new = if op == "move-cut" {
+                        Some(tick(parts.next())?)
+                    } else {
+                        None
+                    };
+                    Command::Revise(bus, old, new)
+                }
+                "cut" => Command::Cut(bus, cut(&mut parts)?),
                 "routes" => Command::Routes(bus),
                 "replace" => Command::Replace(
                     bus,
@@ -297,6 +313,14 @@ pub fn service(
         let mut response = [0; RESPONSE];
         let mut stop = false;
         let result = parse(&packet[..n]).and_then(|cmd| match cmd {
+            Command::Revise(bus, old, new) => {
+                switcher.revise(bus, old, new, status.next)?;
+                Ok("accepted")
+            }
+            Command::Take => {
+                switcher.take(status.next)?;
+                Ok("accepted")
+            }
             Command::Cut(bus, cut) => {
                 switcher.cut(bus, cut, status.next)?;
                 Ok("accepted")
@@ -370,7 +394,9 @@ fn apply_edit(
                 },
             );
         }
-        Command::Status
+        Command::Revise(_, _, _)
+        | Command::Take
+        | Command::Status
         | Command::Stop
         | Command::Timeline(_)
         | Command::Available(_, _)

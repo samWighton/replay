@@ -14,6 +14,9 @@ use std::{
 const USAGE: &str = "usage:
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
+  replay uncut /dev/shm/SESSION programme|preview SOURCE_UUID AT
+  replay move-cut /dev/shm/SESSION programme|preview SOURCE_UUID OLD_AT NEW_AT
+  replay take /dev/shm/SESSION
   replay routes /dev/shm/SESSION programme|preview
   replay status|stop /dev/shm/SESSION
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
@@ -128,7 +131,9 @@ fn main() -> Result<()> {
             println!("{result}");
             Ok(())
         }
-        ("roll" | "cancel" | "cut", [_, _, _])
+        ("take", [])
+        | ("move-cut", [_, _, _, _])
+        | ("roll" | "cancel" | "cut" | "uncut", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
         | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])
             if !matches!(rest.len(), 5 | 7) || rest.last().is_some_and(|opt| opt == "--half") =>

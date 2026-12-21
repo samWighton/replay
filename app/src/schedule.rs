@@ -428,6 +428,7 @@ pub struct Cut {
 
 /// Each bus has an underlying delayed camera selection. A scheduled clip
 /// overrides it for its own duration, including any missed frames.
+#[derive(Clone)]
 pub struct Switcher {
     selected: [usize; 2],
     pending: [[Option<Cut>; MAX_CLIPS]; 2],
@@ -474,6 +475,63 @@ impl Switcher {
             entries[i..].rotate_right(1);
         }
         entries[i] = Some(cut);
+        Ok(())
+    }
+
+    /// Remove a specific pending selection, or retime it without overwriting
+    /// a neighbouring decision. The source is part of the precondition.
+    pub fn revise(
+        &mut self,
+        bus: Bus,
+        old: Cut,
+        new: Option<u64>,
+        next: u64,
+    ) -> Result<(), &'static str> {
+        if self.delay == 0 {
+            return Err("requires delayed mode");
+        }
+        if old.at < next {
+            return Err("cut already aired");
+        }
+        let mut proposal = self.clone();
+        let entries = &mut proposal.pending[bus as usize];
+        let i = entries
+            .iter()
+            .position(|entry| *entry == Some(old))
+            .ok_or("no matching pending cut")?;
+        entries[i] = None;
+        entries[i..].rotate_left(1);
+        if let Some(at) = new {
+            if proposal.cuts(bus).any(|c| c.at == at) {
+                return Err("another cut occupies that tick");
+            }
+            proposal.cut(bus, Cut { at, ..old }, next)?;
+        }
+        *self = proposal;
+        Ok(())
+    }
+
+    /// Exchange the current underlying programme and preview selections
+    /// on the next output tick. Clip inserts are independent of routing.
+    pub fn take(&mut self, next: u64) -> Result<(), &'static str> {
+        let mut proposal = self.clone();
+        for (bus, other) in [
+            (Bus::Programme, Bus::Preview),
+            (Bus::Preview, Bus::Programme),
+        ] {
+            if self.cuts(bus).any(|cut| cut.at == next) {
+                return Err("another cut occupies that tick");
+            }
+            proposal.cut(
+                bus,
+                Cut {
+                    at: next,
+                    camera: self.selected(other),
+                },
+                next,
+            )?;
+        }
+        *self = proposal;
         Ok(())
     }
 

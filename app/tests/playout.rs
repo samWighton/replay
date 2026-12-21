@@ -328,15 +328,29 @@ fn book_cut(path: &Path) -> Result<()> {
 fn route_cameras(path: &Path) -> Result<()> {
     const B: &str = "508e5b21-824c-4eda-9601-84be40958302";
     for args in [
-        ["programme", SOURCE, "56"],
-        ["programme", B, "30"],
-        ["preview", SOURCE, "35"],
+        ["programme", B, "56"],
+        ["programme", SOURCE, "33"],
+        ["preview", B, "35"],
+        ["preview", SOURCE, "70"],
     ] {
         ensure!(command("cut", path).args(args).status()?.success());
     }
+    ensure!(
+        command("uncut", path)
+            .args(["preview", SOURCE, "70"])
+            .status()?
+            .success()
+    );
+    ensure!(
+        command("move-cut", path)
+            .args(["programme", SOURCE, "33", "30"])
+            .status()?
+            .success()
+    );
     let routes = command("routes", path).arg("programme").output()?;
     let view: Value = serde_json::from_slice(&routes.stdout)?;
     ensure!(view["pending"][0]["at"] == 30 && view["pending"][1]["at"] == 56);
+    ensure!(command("take", path).status()?.success());
     Ok(())
 }
 
@@ -380,7 +394,7 @@ fn delayed() -> Result<()> {
         }
         let live = tick.checked_sub(12).map(|t| epoch + t);
         let expected = match tick {
-            30..50 => live.map(|t| t ^ (1 << 63)),
+            12..30 | 62.. => live.map(|t| t ^ (1 << 63)),
             50..62 => Some(epoch + 4 + (tick - 50) / 2),
             _ => live,
         };
@@ -390,7 +404,7 @@ fn delayed() -> Result<()> {
         preview.read(epoch + tick, &mut frame, 250)?;
         replay_app::fixture::verify(
             &frame,
-            live.map(|t| if tick < 35 { t ^ (1 << 63) } else { t }),
+            live.map(|t| if tick >= 35 { t ^ (1 << 63) } else { t }),
         )
         .with_context(|| format!("preview {tick}"))?;
     }

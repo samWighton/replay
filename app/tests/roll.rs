@@ -11,6 +11,90 @@ fn recorded(frames: usize) -> Schedule {
 }
 
 #[test]
+fn live_speed_changes_keep_source_order_and_independent_preview() {
+    let mut pair = [recorded(16), recorded(16)];
+    let shot = Clip {
+        at: 0,
+        start: 2,
+        end: 8,
+        speed: Speed::Normal,
+    };
+    pair[0].book(shot).unwrap();
+    pair[0].book_on(Bus::Preview, shot).unwrap();
+    let expected = [2, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 7];
+    for (tick, want) in expected.into_iter().enumerate() {
+        if tick == 1 {
+            let (_, suffix) =
+                Schedule::retime(&mut pair, Bus::Programme, 0, 0, 2, Speed::Quarter, 17).unwrap();
+            assert_eq!((suffix.start, suffix.finish()), (4, Some(18)));
+        }
+        if tick == 10 {
+            let (_, suffix) =
+                Schedule::retime(&mut pair, Bus::Programme, 0, 2, 10, Speed::Half, 17).unwrap();
+            assert_eq!((suffix.start, suffix.finish()), (6, Some(14)));
+        }
+        for _ in 0..READS {
+            let Some(r) = pair[0].storage.prefetch() else {
+                break;
+            };
+            pair[0].storage.complete(r.buffer, true);
+        }
+        assert!(matches!(pair[0].output(),Output::Frame{source,..} if source==want));
+        let preview = pair[0].on(Bus::Preview);
+        if tick < 6 {
+            assert!(matches!(preview,Output::Frame{source,..} if source==tick as u64+2));
+        } else {
+            assert_eq!(preview, Output::Black)
+        }
+        for s in &mut pair {
+            s.advance();
+            s.storage.assert_consistent();
+        }
+    }
+    assert_eq!(pair[0].output(), Output::Black);
+    assert_eq!(pair[0].storage.occupancy().ready, 0);
+}
+
+#[test]
+fn retime_rejects_overlap_phase_and_clock_overflow_without_losing_delivery() {
+    let shot = Clip {
+        at: 0,
+        start: 0,
+        end: 6,
+        speed: Speed::Half,
+    };
+    for later_camera in [0, 1] {
+        let mut pair = [recorded(16), recorded(16)];
+        pair[0].book(shot).unwrap();
+        let later = Clip {
+            at: 14,
+            start: 7,
+            end: 8,
+            speed: Speed::Normal,
+        };
+        pair[later_camera].book(later).unwrap();
+        let pending = pair[0].storage.prefetch().unwrap();
+        let bus = Bus::Programme;
+        for (cut, speed, last) in [
+            (4, Speed::Quarter, 100),
+            (3, Speed::Normal, 100),
+            (4, Speed::Normal, 6),
+            (4, Speed::Half, 100),
+            (12, Speed::Normal, 100),
+        ] {
+            assert!(Schedule::retime(&mut pair, bus, 0, 0, cut, speed, last).is_err());
+            assert_eq!(pair[0].timeline(bus).next(), Some(shot));
+            assert_eq!(pair[0].storage.outstanding(pending.buffer), Some(pending));
+        }
+        let (_, suffix) = Schedule::retime(&mut pair, bus, 0, 0, 4, Speed::Normal, 7).unwrap();
+        assert_eq!(suffix.finish(), Some(8));
+        assert_eq!(pair[later_camera].timeline(bus).last(), Some(later));
+        pair[0].storage.complete(pending.buffer, true);
+        assert_eq!(pair[0].storage.ready(0), Some(pending.buffer));
+    }
+}
+
+#[test]
 fn angle_at_next_uses_only_the_incoming_suffix_and_expires_the_outgoing_head() {
     let mut pair = [recorded(16), Schedule::dual(16)];
     let bus = Bus::Programme;

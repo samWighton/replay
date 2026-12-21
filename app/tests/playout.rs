@@ -532,6 +532,26 @@ fn delayed() -> Result<()> {
     engine.finish(3)
 }
 
+fn slow_highlight(path: &Path, highlight: u64) -> Result<()> {
+    let reply = command("speed", path)
+        .args(["programme", SOURCE, "80", "86", "quarter"])
+        .output()?;
+    ensure!(
+        reply.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reply.stderr)
+    );
+    let suffix: Value = serde_json::from_slice(&reply.stdout)?;
+    ensure!(
+        suffix["start"] == highlight + 3
+            && suffix["end"] == highlight + 6
+            && suffix["at"] == 86
+            && suffix["speed"] == "quarter",
+        "{suffix}"
+    );
+    Ok(())
+}
+
 fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
     use replay_mxl::{BYTES, Reader, now};
     let domain = path.join("domain");
@@ -561,6 +581,9 @@ fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
         if tick == 65 {
             insert_highlight(path, highlight)?;
         }
+        if tick == 81 {
+            slow_highlight(path, highlight)?;
+        }
         if tick == 84 {
             let reply = command("clear", path).arg("preview").output()?;
             let cleared: Value = serde_json::from_slice(&reply.stdout)?;
@@ -568,11 +591,9 @@ fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
             ensure!(cleared["removed"] == 1 && (84..92).contains(&preview_end));
         }
         let live = tick.checked_sub(12).map(|t| epoch + t);
-        let replay = (80..92)
-            .contains(&tick)
-            .then(|| epoch + highlight + (tick - 80) / 2);
         let expected = match tick {
-            80..92 => replay,
+            80..86 => Some(epoch + highlight + (tick - 80) / 2),
+            86..98 => Some(epoch + highlight + 3 + (tick - 86) / 4),
             12..30 | 60.. => live.map(|t| t ^ (1 << 63)),
             50..60 => Some(epoch + 4 + (tick - 50) / 2),
             _ => live,
@@ -583,9 +604,9 @@ fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
         preview.read(epoch + tick, &mut frame, 250)?;
         replay_app::fixture::verify(
             &frame,
-            replay
-                .filter(|_| tick < preview_end)
-                .map(|_| epoch + highlight + (tick - 80) / 4)
+            (80..preview_end)
+                .contains(&tick)
+                .then(|| epoch + highlight + (tick - 80) / 4)
                 .or(live)
                 .map(|t| if tick >= 35 { t ^ (1 << 63) } else { t }),
         )

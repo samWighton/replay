@@ -107,6 +107,7 @@ enum Command {
     Cancel(Bus, usize, u64),
     Trim(Bus, usize, u64, u64),
     Angle(Bus, usize, u64, u64),
+    Speed(Bus, usize, u64, u64, Speed),
     Stop,
 }
 
@@ -147,6 +148,9 @@ impl Command {
                 .finish()
                 .and_then(|end| end.checked_sub(1))
             }
+            // A speed edit depends on the existing shot. Schedule::retime
+            // checks its computed end against the clock before commit.
+            Self::Speed(..) => return Ok(()),
             // Other edits either preserve existing outer bounds or derive
             // their output tick from the live clock, not a supplied time.
             _ => return Ok(()),
@@ -228,6 +232,15 @@ fn source_command(
     }
 }
 
+fn named_speed(name: Option<&str>) -> Result<Speed, &'static str> {
+    match name {
+        Some("normal") => Ok(Speed::Normal),
+        Some("half") => Ok(Speed::Half),
+        Some("quarter") => Ok(Speed::Quarter),
+        _ => Err("expected normal, half or quarter"),
+    }
+}
+
 fn sequence(
     bus: Bus,
     parts: &mut std::str::SplitAsciiWhitespace<'_>,
@@ -247,12 +260,7 @@ fn sequence(
             start: tick(parts.next())?,
             end: tick(parts.next())?,
             at,
-            speed: match parts.next() {
-                Some("normal") => Speed::Normal,
-                Some("half") => Speed::Half,
-                Some("quarter") => Speed::Quarter,
-                _ => return Err("expected normal, half or quarter"),
-            },
+            speed: named_speed(parts.next())?,
         };
         at = clip.finish().ok_or("invalid sequence timing")?;
         *shot = (camera(Some(id))?, clip);
@@ -359,14 +367,14 @@ fn bus_command(
             clip(parts)?,
         ),
         "timeline" => Command::Timeline(bus),
-        "trim" | "angle" => {
+        "trim" | "angle" | "speed" => {
             let from = camera(parts.next())?;
             let at = tick(parts.next())?;
             let end = tick(parts.next())?;
-            if op == "trim" {
-                Command::Trim(bus, from, at, end)
-            } else {
-                Command::Angle(bus, from, at, end)
+            match op {
+                "trim" => Command::Trim(bus, from, at, end),
+                "angle" => Command::Angle(bus, from, at, end),
+                _ => Command::Speed(bus, from, at, end, named_speed(parts.next())?),
             }
         }
         "cancel" => Command::Cancel(bus, camera(parts.next())?, tick(parts.next())?),
@@ -709,6 +717,16 @@ fn clear<'a>(
     json(response, &Cleared { at, removed })
 }
 
+fn route(cmd: Command, switcher: &mut Switcher, next: u64) -> Result<&'static str, &'static str> {
+    match cmd {
+        Command::Revise(bus, old, new) => switcher.revise(bus, old, new, next)?,
+        Command::Take => switcher.take(next)?,
+        Command::Cut(bus, cut) => switcher.cut(bus, cut, next)?,
+        _ => unreachable!("not a route change"),
+    }
+    Ok("accepted")
+}
+
 pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
@@ -748,17 +766,18 @@ pub fn service(
                 }
                 Command::Mark(frames, ttl) => mark(schedules, frames, ttl, &mut response),
                 Command::Holds(camera) => holds(schedules, camera, &mut response),
-                Command::Revise(bus, old, new) => {
-                    switcher.revise(bus, old, new, status.next)?;
-                    Ok("accepted")
+                Command::Revise(..) | Command::Take | Command::Cut(..) => {
+                    route(cmd, switcher, status.next)
                 }
-                Command::Take => {
-                    switcher.take(status.next)?;
-                    Ok("accepted")
-                }
-                Command::Cut(bus, cut) => {
-                    switcher.cut(bus, cut, status.next)?;
-                    Ok("accepted")
+                Command::Speed(bus, camera, at, cut, speed) => {
+                    let last = replay_mxl::MAX_CLOCK_INDEX
+                        .checked_sub(status.epoch)
+                        .ok_or("invalid epoch")?;
+                    let (left, right) =
+                        Schedule::retime(schedules, bus, camera, at, cut, speed, last)?;
+                    edited(bus, camera, left, "trimmed");
+                    edited(bus, camera, right, accepted(speed));
+                    json(&mut response, &entry(camera, right))
                 }
                 Command::Routes(bus) => routes(switcher, bus, status.next, &mut response),
                 Command::Common(start) => common(schedules, start, status, &mut response),
@@ -863,6 +882,7 @@ fn apply_edit(
             edited(bus, camera, clip, accepted(clip.speed));
         }
         Command::Metrics
+        | Command::Speed(..)
         | Command::Clear(_)
         | Command::Inspect(_)
         | Command::Instant(_, _, _, _)
@@ -1291,6 +1311,7 @@ mod tests {
             "move-cut programme A 4 6",
             "trim programme B 1 4",
             "angle programme B 1 4",
+            "speed programme B 1 4 quarter",
             "cancel preview A 5",
         ] {
             let text = command.replace('A', SOURCE).replace('B', SOURCE_B);

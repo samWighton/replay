@@ -76,6 +76,25 @@ impl Clip {
             .checked_add(tick.checked_sub(self.at)? / self.speed.ticks_per_grain())
             .filter(|&s| s < self.end)
     }
+
+    fn split(self, cut: u64) -> Result<(Self, Self), &'static str> {
+        if cut <= self.at || cut >= exclusive_end(self) {
+            return Err("cut must be inside the shot");
+        }
+        let boundary = self.boundary(cut)?;
+        let left = Self {
+            end: boundary,
+            ..self
+        };
+        let right = Self {
+            start: boundary,
+            at: cut,
+            ..self
+        };
+        assert_eq!(left.finish(), Some(cut));
+        assert_eq!(right.finish(), self.finish());
+        Ok((left, right))
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -558,21 +577,7 @@ impl Schedule {
         let index = bus as usize;
         let mut first = schedules[from].clips;
         let old = first[index].remove(at)?;
-        if cut <= at || cut >= exclusive_end(old) {
-            return Err("cut must be inside the shot");
-        }
-        let boundary = old.boundary(cut)?;
-        let left = Clip {
-            end: boundary,
-            ..old
-        };
-        let right = Clip {
-            start: boundary,
-            at: cut,
-            ..old
-        };
-        assert_eq!(left.finish(), Some(cut));
-        assert_eq!(right.finish(), old.finish());
+        let (left, right) = old.split(cut)?;
         schedules[to].validate(right)?;
         if schedules[to].conflicts(bus, right) {
             return Err("output overlap");
@@ -583,6 +588,54 @@ impl Schedule {
         let mut second = schedules[to].clips;
         second[index].insert(right)?;
         Self::apply_pair(schedules, from, first, second)?;
+        Ok((left, right))
+    }
+
+    /// Change speed from a whole Grain boundary. The source out point
+    /// stays fixed; only the output end moves, never neighbouring shots.
+    pub fn retime(
+        schedules: &mut [Self],
+        bus: Bus,
+        camera: usize,
+        at: u64,
+        cut: u64,
+        speed: Speed,
+        last_tick: u64,
+    ) -> Result<(Clip, Clip), &'static str> {
+        if camera >= schedules.len() || bus as usize >= schedules.len() {
+            return Err("requires --dual");
+        }
+        let next = schedules[camera].next;
+        if cut < next {
+            return Err("cut already aired");
+        }
+        let mut proposal = schedules[camera].clips;
+        let timeline = &mut proposal[bus as usize];
+        let old = timeline.remove(at)?;
+        if speed == old.speed {
+            return Err("speed unchanged");
+        }
+        let (left, mut right) = old.split(cut)?;
+        right.speed = speed;
+        let end = right.finish().ok_or("presentation overflow")?;
+        if end - 1 > last_tick {
+            return Err("invalid output timestamp");
+        }
+        // Only the extension can conflict. The original shot's remaining
+        // source range is already protected, including across a live edit.
+        let previous_end = exclusive_end(old);
+        if end > previous_end
+            && schedules
+                .iter()
+                .any(|s| s.timeline(bus).any(|c| c.at >= previous_end && c.at < end))
+        {
+            return Err("output overlap");
+        }
+        if cut > next {
+            timeline.insert(left)?
+        }
+        timeline.insert(right)?;
+        schedules[camera].apply(proposal)?;
         Ok((left, right))
     }
 

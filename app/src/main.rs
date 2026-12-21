@@ -39,6 +39,7 @@ const USAGE: &str = "usage:
   replay clear /dev/shm/SESSION programme|preview
   replay trim /dev/shm/SESSION programme|preview SOURCE_UUID AT UNTIL
   replay angle /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT
+  replay speed /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT normal|half|quarter
   replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]
   replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
@@ -164,6 +165,7 @@ fn main() -> Result<()> {
         | ("inspect" | "common", [] | [_])
         | ("routes" | "clear", [_])
         | ("mark", [_, _])
+        | ("speed", [_, _, _, _, _])
         | ("instant", [_, _, _] | [_, _, _, _]) => {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result.starts_with('{'), "{result}");

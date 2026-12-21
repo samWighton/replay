@@ -402,6 +402,25 @@ rejection (including an already started shot or insufficient capacity)
 preserves the original shot. Successful replacements log `replaced` or
 `replaced_half` or `replaced_quarter`. Use `timeline` to check the result.
 
+### Changing speed inside a replay
+
+`replay speed SESSION BUS SOURCE_UUID AT CUT normal|half|quarter` changes
+speed at output tick `CUT` within a running or upcoming shot. For example:
+
+```sh
+"$bin" play "$session" "$a" 100 120 300
+"$bin" speed "$session" programme "$a" 300 310 quarter
+"$bin" speed "$session" programme "$a" 310 330 normal
+```
+
+Source ticks 100–109 play normally, 110–114 play four times each, and
+115–119 play normally. Programme returns to the underlying feed or black at
+335. Each edit returns the new suffix as JSON; use its `at` for the next
+edit. A cut must be inside the named shot, at or after `next`, and between
+whole Grains. A faster ending leaves any gap open. Later bookings never
+move: a slower ending that overlaps one on either camera rejects the edit.
+Splitting ahead of `next` requires a free timeline slot.
+
 ### Changing angle inside a replay
 
 `replay angle SESSION BUS SOURCE_UUID AT CUT` splits an existing shot at
@@ -677,12 +696,13 @@ the file size because the tests exercise repeated eviction and reuse.
 | `external` | 160 | 3 deliberately absent camera B pictures |
 
 The external case runs two producers in another local MXL domain, checks
-recovery following a gap, plays a recorded B insert on programme and confirms
+recovery following a gap, switches a running insert from B to A and confirms
 that the producer's last Grain remains readable after replay exits.
 
 The delayed test covers a take, queued angle changes, an early trim and
 return to the underlying feed. It then plays a marked interval after disk
-wrap at half speed on programme and quarter speed on preview. These short
+wrap, slowing programme from half to quarter speed while clearing the
+independent preview insert. These short
 runs check correctness, not sustained throughput.
 
 ## Endurance experiment

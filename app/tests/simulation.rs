@@ -526,26 +526,41 @@ impl PausePlan {
         }
     }
 
-    fn edit(&self, pair: &mut [Schedule; 2], pictures: &mut Pictures, t: u64) {
+    fn edit(
+        &self,
+        pair: &mut [Schedule; 2],
+        pictures: &mut Pictures,
+        t: u64,
+        media: &mut CameraMedia,
+    ) {
+        if !(self.cut..=self.cut + 2).contains(&t) {
+            return;
+        }
+        let pending = media.issue(&mut pair[self.camera]);
         let bus = Bus::Programme;
+        let last = t / 64 * 64 + 63;
+        let original = self.resume - 3;
         if t == self.cut {
-            let duration = self.resume - t;
-            let (_, _, suffix) = Schedule::pause(
-                pair,
-                bus,
-                self.camera,
-                self.at,
-                t,
-                duration,
-                t / 64 * 64 + 63,
-            )
-            .unwrap();
-            assert_eq!(suffix.unwrap().at, self.resume);
+            let (_, _, suffix) =
+                Schedule::pause(pair, bus, self.camera, self.at, t, original - t, last).unwrap();
+            assert_eq!(suffix.unwrap().at, original);
+            pictures.push_front(pictures[0]);
+        } else if t == self.cut + 1 {
+            let extend = |s: &mut [Schedule], end| {
+                Schedule::extend_pause(s, bus, self.camera, self.cut, original, self.resume, end)
+            };
+            // The model's expanded suffix determines the exact last legal tick.
+            let finish = t + pictures.len() as u64 + 3;
+            assert!(extend(pair, finish - 2).is_err());
+            let (_, moved) = extend(pair, finish - 1).unwrap();
+            assert_eq!(moved.finish(), Some(finish));
+            assert!(finish <= last + 1);
+            assert!(extend(pair, last).is_err());
             let frozen = pictures[0];
-            for _ in 0..4 {
+            for _ in 0..3 {
                 pictures.push_front(frozen);
             }
-        } else if t == self.cut + 1 {
+        } else {
             let new = self.resume - 2;
             assert!(
                 Schedule::resume(pair, bus, self.camera, self.cut, self.resume + 1, new).is_err()
@@ -558,6 +573,7 @@ impl PausePlan {
                 }
             }
         }
+        media.complete(&mut pair[self.camera], pending);
     }
 }
 
@@ -596,6 +612,7 @@ fn check_delayed_output(
 struct CameraMedia {
     disk: [Option<u64>; 32],
     buffers: [Option<u64>; SLOTS],
+    discarded: usize,
 }
 
 impl CameraMedia {
@@ -612,7 +629,7 @@ impl CameraMedia {
         }
     }
 
-    fn deliver(&mut self, s: &mut Schedule) {
+    fn issue(&self, s: &mut Schedule) -> [Option<Request>; READS] {
         let mut pending = [None; READS];
         for slot in &mut pending {
             let Some(read) = s.storage.prefetch() else {
@@ -621,12 +638,38 @@ impl CameraMedia {
             assert_eq!(self.disk[read.disk], Some(read.source));
             *slot = Some(read);
         }
+        pending
+    }
+
+    fn complete(&mut self, s: &mut Schedule, pending: [Option<Request>; READS]) {
         for read in pending.into_iter().rev().flatten() {
-            assert_eq!(s.storage.outstanding(read.buffer), Some(read));
+            // A revision may update the window but never the issued transfer.
+            let owned = s.storage.outstanding(read.buffer).unwrap();
+            assert_eq!(
+                owned,
+                Request {
+                    window: owned.window,
+                    ..read
+                }
+            );
+            assert_eq!(self.disk[read.disk], Some(read.source));
             self.buffers[read.buffer] = self.disk[read.disk];
             s.storage.complete(read.buffer, true);
+            if s.storage.ready(read.source) != Some(read.buffer) {
+                self.discarded += 1;
+            }
         }
         s.storage.assert_consistent();
+    }
+
+    fn deliver(&mut self, s: &mut Schedule) {
+        let pending = self.issue(s);
+        for &read in pending.iter().flatten() {
+            assert_eq!(s.storage.outstanding(read.buffer), Some(read));
+        }
+        let before = self.discarded;
+        self.complete(s, pending);
+        assert_eq!(self.discarded, before);
     }
 }
 
@@ -770,7 +813,7 @@ fn delayed_edits_against_expanded_picture_identities() {
             if lag != 0 {
                 edit_running_highlight(&mut pair, &mut expected, t)
             } else if let Some(plan) = &pause {
-                plan.edit(&mut pair, &mut expected[0], t);
+                plan.edit(&mut pair, &mut expected[0], t, &mut media[plan.camera]);
             }
             planned.step(&mut switch, &mut rng, t, &mut routes);
             for (s, camera) in pair.iter_mut().zip(&mut media) {
@@ -800,6 +843,7 @@ fn delayed_edits_against_expanded_picture_identities() {
         }
         assert!(expected.iter().all(VecDeque::is_empty));
         assert_eq!(misses > 0, lag != 0);
+        assert_eq!(media.iter().any(|m| m.discarded > 0), lag == 0);
     }
 }
 

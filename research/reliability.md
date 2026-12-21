@@ -103,8 +103,12 @@ unpublished tick, moving it past the single cut and cancelling it (768
 blocks each). An independent table checks both underlying selections even during
 inserts. Random immediate cuts and takes fill the second half of each block.
 Zero-lag runs derive a pause point from the expanded pictures in the
-second programme shot, hold its second Grain for four extra ticks and
-reject a stale resume request. In alternating rounds they resume two
+second programme shot and hold its second Grain for one extra tick.
+Each of 381 pauses then extends by three ticks, rejecting a clock
+limit one tick too short and a stale retry. The simulator issues reads
+before these edits, verifies physical slot and buffer ownership through
+the revision and checks that retired completions really occur at every
+tested zero-lag delay. In alternating rounds they resume two
 ticks early. Every delivered picture is checked through the return to
 the delayed feed, including when the original mark has expired.
 Lagged runs also omit different pictures on A and B, change the preview

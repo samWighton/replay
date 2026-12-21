@@ -35,13 +35,22 @@ impl Session {
         self.anchor.join("domain")
     }
 
-    fn create(path: &Path) -> Result<Self> {
+    fn validate_path(path: &Path) -> Result<()> {
         let root = Path::new("/dev/shm");
         let name = path.file_name().context("missing session name")?;
         ensure!(
             path.as_os_str() == root.join(name).as_os_str(),
             "use a fresh /dev/shm/NAME directory"
         );
+        // The server binds through a short /proc descriptor alias, but
+        // clients must be able to address the full public socket path.
+        std::os::unix::net::SocketAddr::from_pathname(path.join("control"))
+            .context("session path too long for the control socket")?;
+        Ok(())
+    }
+
+    fn create(path: &Path) -> Result<Self> {
+        Self::validate_path(path)?;
         use std::os::unix::fs::MetadataExt;
         let new = match fs::DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => true,
@@ -77,6 +86,18 @@ impl Session {
         })
     }
 
+    fn has_socket(path: &Path) -> io::Result<bool> {
+        use std::os::unix::fs::FileTypeExt;
+        match path.join("control").symlink_metadata() {
+            Ok(meta) if meta.file_type().is_socket() => Ok(true),
+            Ok(_) => Err(io::Error::other(
+                "expected a socket at session control path",
+            )),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     fn prepare(path: &Path, new: bool, check_space: impl FnOnce() -> Result<()>) -> Result<()> {
         let marker = path.join(".replay-session-v1");
         if new {
@@ -88,6 +109,7 @@ impl Session {
                     .is_ok_and(|m| m.is_file() && m.len() == 0),
                 "not a replay session"
             );
+            Self::has_socket(path)?;
             // remove_dir_all does not follow symlinks, including a dangling
             // domain link. Never reclaim until the session marker is valid.
             if let Err(e) = fs::remove_dir_all(path.join("domain"))
@@ -97,11 +119,8 @@ impl Session {
             }
         }
         check_space()?;
-        if !new
-            && let Err(e) = fs::remove_file(path.join("control"))
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            return Err(e.into());
+        if !new && Self::has_socket(path)? {
+            fs::remove_file(path.join("control"))?;
         }
         fs::create_dir(path.join("domain"))?;
         Ok(())
@@ -137,7 +156,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.anchor.join("control"));
+        if Self::has_socket(&self.anchor).unwrap_or(false) {
+            let _ = fs::remove_file(self.anchor.join("control"));
+        }
         if let Err(e) = fs::remove_dir_all(self.domain()) {
             eprintln!("MXL domain cleanup: {e}");
         }
@@ -456,6 +477,7 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
 }
 
 pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
+    Session::validate_path(session)?;
     let config = Config::parse(session, options)?;
     let (dual, delay) = (config.dual, config.delay);
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
@@ -983,6 +1005,38 @@ mod session_tests {
         assert_eq!(row["seq"], 0);
         assert_eq!(row["epoch"], 123);
         assert_eq!(fs::metadata(spare)?.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn public_control_path_must_fit_even_when_descriptor_alias_is_short() {
+        let root = Path::new("/dev/shm");
+        // Linux sun_path has 108 bytes including the terminating NUL.
+        assert!(Session::validate_path(&root.join("a".repeat(90))).is_ok());
+        assert!(Session::validate_path(&root.join("a".repeat(91))).is_err());
+        assert!(Session::validate_path(&root.join("é".repeat(46))).is_err());
+    }
+
+    #[test]
+    fn restart_rejects_non_socket_control_before_reclaiming_the_domain() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        fs::File::create_new(path.join(".replay-session-v1"))?;
+        let control = path.join("control");
+        let domain = path.join("domain");
+        fs::create_dir(&domain)?;
+        fs::write(domain.join("old"), b"grain")?;
+        fs::write(&control, b"preserve")?;
+        assert!(Session::prepare(path, false, || Ok(())).is_err());
+        assert_eq!(fs::read(&control)?, b"preserve");
+        fs::remove_file(&control)?;
+        symlink(domain.join("old"), &control)?;
+        assert!(Session::prepare(path, false, || Ok(())).is_err());
+        assert_eq!(fs::read(&control)?, b"grain");
+        fs::remove_file(&control)?;
+        drop(UnixDatagram::bind(&control)?);
+        Session::prepare(path, false, || Ok(()))?;
+        assert!(!control.try_exists()? && !domain.join("old").try_exists()?);
         Ok(())
     }
 

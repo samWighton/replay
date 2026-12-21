@@ -49,6 +49,10 @@ capture lag or a failed control socket bind. Replay replaces both segments
 when starting the new logger; an unexpected symlink or directory at either
 segment path stops startup before either old segment is removed.
 Use the literal `/dev/shm/NAME` path without a trailing slash or symlink.
+`NAME` must fit in 90 bytes so clients can address the full Linux socket
+path. Replay checks this before opening inputs or allocating storage.
+Restart accepts a stale `control` socket but rejects a regular file or
+symlink at that path before reclaiming the old domain.
 Startup and cleanup use the locked directory descriptor. The engine opens
 telemetry segments relative to that descriptor and uses `/proc/self/fd` for
 the socket and MXL domain. Replacing the public session name after locking

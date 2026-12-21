@@ -135,9 +135,38 @@ enum Command {
     Release(usize, Hold),
     Cancel(Bus, usize, u64),
     Trim(Bus, usize, u64, u64),
-    Angle(Bus, usize, u64, u64),
-    Timing(Bus, usize, u64, u64, TimingEdit),
+    Angle(Bus, usize, u64, SplitAt),
+    Timing(Bus, usize, u64, SplitAt, TimingEdit),
     Stop,
+}
+
+#[derive(Debug, PartialEq)]
+enum SplitAt {
+    Exact(u64),
+    Next,
+}
+
+impl SplitAt {
+    fn resolve(
+        self,
+        schedules: &[Schedule],
+        bus: Bus,
+        camera: usize,
+        at: u64,
+    ) -> Result<u64, &'static str> {
+        match self {
+            Self::Exact(tick) => Ok(tick),
+            Self::Next => {
+                let s = schedules.get(camera).ok_or("requires --dual")?;
+                let clip = s
+                    .timeline(bus)
+                    .find(|c| c.at == at && at <= s.next())
+                    .ok_or("no matching current shot")?;
+                clip.next_split(s.next())
+                    .ok_or("no remaining split in current shot")
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -520,24 +549,21 @@ fn bus_command(
         "trim" | "angle" | "speed" | "pause" | "resume" => {
             let from = camera(parts.next())?;
             let at = tick(parts.next())?;
-            let end = tick(parts.next())?;
-            match op {
-                "trim" => Command::Trim(bus, from, at, end),
-                "angle" => Command::Angle(bus, from, at, end),
-                "pause" => {
-                    Command::Timing(bus, from, at, end, TimingEdit::Pause(tick(parts.next())?))
-                }
-                "resume" => {
-                    Command::Timing(bus, from, at, end, TimingEdit::Resume(tick(parts.next())?))
-                }
-                _ => Command::Timing(
-                    bus,
-                    from,
-                    at,
-                    end,
-                    TimingEdit::Speed(named_speed(parts.next())?),
-                ),
+            let value = parts.next();
+            if op == "trim" {
+                return Ok(Command::Trim(bus, from, at, tick(value)?));
             }
+            let end = match value {
+                Some("next") if op != "resume" => SplitAt::Next,
+                _ => SplitAt::Exact(tick(value)?),
+            };
+            let edit = match op {
+                "angle" => return Ok(Command::Angle(bus, from, at, end)),
+                "pause" => TimingEdit::Pause(tick(parts.next())?),
+                "resume" => TimingEdit::Resume(tick(parts.next())?),
+                _ => TimingEdit::Speed(named_speed(parts.next())?),
+            };
+            Command::Timing(bus, from, at, end, edit)
         }
         "cancel" => Command::Cancel(bus, camera(parts.next())?, tick(parts.next())?),
         "roll" => Command::Roll(bus, tick(parts.next())?, tick(parts.next())?),
@@ -1153,6 +1179,7 @@ pub fn service(
                 | Command::Take(_)
                 | Command::Cut(..) => route(cmd, switcher, status.next),
                 Command::Timing(bus, camera, at, cut, edit) => {
+                    let cut = cut.resolve(schedules, bus, camera, at)?;
                     let changes = edit.apply(schedules, bus, camera, at, cut, status.epoch)?;
                     let reply = report_timing(bus, camera, cut, changes, &mut edited);
                     json(&mut response, &reply)
@@ -1256,6 +1283,7 @@ fn apply_edit(
         Command::Hold(camera, h) => camera_mut(schedules, camera)?.hold(h)?,
         Command::Release(camera, h) => camera_mut(schedules, camera)?.storage.release(h)?,
         Command::Angle(bus, from, at, cut) => {
+            let cut = cut.resolve(schedules, bus, from, at)?;
             let (left, right) = Schedule::angle(schedules, bus, from, at, cut)?;
             edited(bus, from, left, "trimmed");
             edited(bus, 1 - from, right, accepted(right.speed));
@@ -2132,6 +2160,55 @@ mod tests {
             assert_eq!(single["pending"].as_array().unwrap().len(), MAX_CLIPS);
             assert_eq!(single["pending"][0]["source"], incoming);
             assert_eq!(single["pending"][1]["source"], selected);
+        }
+    }
+
+    #[test]
+    fn next_split_resolves_at_dispatch_and_never_moves_to_a_different_shot() {
+        let mut pair = [Schedule::dual(16), Schedule::dual(16)];
+        for s in &mut pair {
+            for source in 0..3 {
+                let w = s.storage.capture(source).unwrap();
+                s.storage.complete(w.buffer, true);
+            }
+        }
+        let bus = Bus::Programme;
+        pair[0]
+            .book(Clip {
+                start: 0,
+                end: 3,
+                at: 1,
+                speed: Speed::Quarter,
+            })
+            .unwrap();
+        let angle = || parse(format!("angle programme {SOURCE} 1 next").as_bytes()).unwrap();
+        let apply = |pair: &mut [Schedule; 2], cmd| {
+            apply_edit(cmd, pair, &mut |_, _, _, _| {}, &mut |_, _, _| {})
+        };
+        let pending = angle();
+        assert!(apply(&mut pair, angle()).is_err());
+        for s in &mut pair {
+            for _ in 0..6 {
+                s.advance();
+            }
+        }
+        apply(&mut pair, pending).unwrap();
+        assert_eq!(pair[0].timeline(bus).next().unwrap().finish(), Some(9));
+        assert_eq!(pair[1].timeline(bus).next().unwrap().at, 9);
+        assert!(apply(&mut pair, angle()).is_err());
+        for op in ["pause", "speed"] {
+            let arg = if op == "pause" { "8" } else { "half" };
+            let text = format!("{op} programme {SOURCE} 1 next {arg}");
+            assert!(matches!(
+                parse(text.as_bytes()),
+                Ok(Command::Timing(_, _, _, SplitAt::Next, _))
+            ));
+        }
+        for text in [
+            format!("trim programme {SOURCE} 1 next"),
+            format!("resume programme {SOURCE} 1 next 6"),
+        ] {
+            assert!(parse(text.as_bytes()).is_err());
         }
     }
 

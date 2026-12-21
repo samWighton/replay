@@ -425,6 +425,14 @@ at any interior tick for an angle change. Inspect a future tick to allow
 time to send an edit. The command still checks footage, capacity and
 whether the requested tick has already aired.
 
+For `angle`, `speed` and `pause`, pass the literal `next` instead of a
+numeric `CUT` to resolve that boundary when the command arrives. For
+example, `replay speed SESSION programme "$a" 101 next half` received
+at tick 106 of a quarter-speed shot starting at 101 changes speed at 109.
+The named shot must be current and have an interior split left. Replay
+does not jump to a later booking. Use a numeric cut to plan ahead and
+allow extra read time when switching cameras.
+
 `return_point` looks past all adjacent inserts on that bus. It reports
 the first uncovered tick `at`, `remaining_ticks` from the inspected tick,
 the absolute `output_grain` and the delayed `source` selected at return

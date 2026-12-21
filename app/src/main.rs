@@ -50,9 +50,9 @@ const USAGE: &str = "usage:
   replay clear /dev/shm/SESSION programme|preview
   replay clear-current /dev/shm/SESSION programme|preview EXPECTED_RETURN
   replay trim /dev/shm/SESSION programme|preview SOURCE_UUID AT UNTIL
-  replay angle /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT
-  replay speed /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT normal|half|quarter
-  replay pause /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT DURATION
+  replay angle /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT|next
+  replay speed /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT|next normal|half|quarter
+  replay pause /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT|next DURATION
   replay resume /dev/shm/SESSION programme|preview SOURCE_UUID FREEZE_AT OLD_RESUME NEW_RESUME
   replay freeze /dev/shm/SESSION programme|preview SOURCE_UUID SOURCE_TICK AT DURATION
   replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]

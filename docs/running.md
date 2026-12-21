@@ -1042,6 +1042,14 @@ writes; `recorded` and `write_errors` count completions independently.
 Completions can arrive out of order or after their submissions rotate
 out, so subtracting these totals does not give the outstanding write count.
 
+`reads[0]` and `reads[1]` count retained storage read submissions (`queued`)
+and completions (`ready`, `discarded`, `errors`) independently for A and B.
+Repeated fetches of one Grain count separately. `discarded` means a successful
+read was no longer needed when it completed, for example after a replay edit.
+`first_error` identifies the first retained read failure by `seq`, source tick
+and OS error `code` (−1 if unavailable), or is null. Check each bus's `miss`
+count separately to see whether pictures were missed.
+
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
 by `seq` within each session. Every row includes the session `epoch`, even
 after the `start` event rotates out. For a `present` or `miss` event,

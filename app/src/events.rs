@@ -92,6 +92,51 @@ struct Record<'a> {
     bus: Option<&'a str>,
     reason: Option<MissReason>,
     due: u64,
+    detail: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+struct ReadError {
+    seq: u64,
+    source: u64,
+    code: i64,
+}
+
+#[derive(Default, serde::Serialize)]
+struct Reads {
+    queued: u64,
+    ready: u64,
+    discarded: u64,
+    errors: u64,
+    first_error: Option<ReadError>,
+}
+
+impl Reads {
+    fn observe(reads: &mut [Self; 2], row: &Record<'_>) -> Result<()> {
+        if !matches!(row.kind, "read" | "ready" | "discarded" | "read_error") {
+            return Ok(());
+        }
+        let camera = row.camera.context("missing read camera")?;
+        let stats = reads.get_mut(camera).context("invalid read camera")?;
+        let source = row.source.context("missing read source")?;
+        // A Grain can be fetched repeatedly for disjoint delivery windows.
+        // Count transfers rather than deduplicating by source or deadline.
+        match row.kind {
+            "read" => stats.queued += 1,
+            "ready" => stats.ready += 1,
+            "discarded" => stats.discarded += 1,
+            "read_error" => {
+                stats.errors += 1;
+                stats.first_error.get_or_insert(ReadError {
+                    seq: row.seq,
+                    source,
+                    code: row.detail.context("missing read error code")?,
+                });
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default, serde::Serialize)]
@@ -221,6 +266,7 @@ struct Summary {
     last_reported_drops: Option<u64>,
     partial_tails: usize,
     inputs: [Capture; 2],
+    reads: [Reads; 2],
     programme: Output,
     preview: Output,
 }
@@ -240,6 +286,7 @@ fn summarize(segments: &[Segment; 2]) -> Result<Summary> {
             }
             report.last_reported_drops = Some(row.dropped);
             Capture::observe(&mut report.inputs, &row)?;
+            Reads::observe(&mut report.reads, &row)?;
             if matches!(row.kind, "present" | "black" | "miss") {
                 match row.bus {
                     Some("programme") => report.programme.observe(&row)?,
@@ -261,6 +308,41 @@ pub fn summary(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_summary_counts_repeated_fetches_and_retired_completions() -> Result<()> {
+        use crate::telemetry::{Event, Log};
+        let dir = tempfile::tempdir()?;
+        let mut log = Log::new(&File::open(dir.path())?, 123)?;
+        for (camera, source, kind, detail) in [
+            (1, 9, "ready", 0), // submission already rotated out
+            (0, 8, "read", 0),
+            (0, 8, "discarded", 0),
+            (0, 8, "read", 0),
+            (1, 7, "read_error", 5),
+            (0, 8, "ready", 0),
+            (1, 6, "read_error", -1),
+        ] {
+            log.record(Event {
+                camera: Some(camera),
+                source,
+                kind,
+                detail,
+                ..Event::default()
+            });
+        }
+        log.finish()?;
+        let report = summarize(&snapshot(dir.path(), Some(123))?)?;
+        let [a, b] = report.reads;
+        assert_eq!((a.queued, a.ready, a.discarded, a.errors), (2, 1, 1, 0));
+        assert!(a.first_error.is_none());
+        assert_eq!((b.queued, b.ready, b.discarded, b.errors), (0, 1, 0, 2));
+        let first = b.first_error.unwrap();
+        assert_eq!((first.seq, first.source, first.code), (4, 7, 5));
+        assert_eq!(report.programme.miss + report.preview.miss, 0);
+        assert!(report.inputs.iter().all(|i| i.first_source.is_none()));
+        Ok(())
+    }
 
     #[test]
     fn capture_summary_keeps_reordered_completions_out_of_gap_runs() -> Result<()> {

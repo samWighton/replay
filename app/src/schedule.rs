@@ -504,10 +504,31 @@ impl Schedule {
         schedules: &mut [Self],
         bus: Bus,
     ) -> Result<impl Iterator<Item = (usize, Clip)> + use<>, &'static str> {
+        Self::clear_inserts(schedules, bus, None)
+    }
+
+    /// With an expected return tick, interrupt only the contiguous block
+    /// covering `next`. Validate both cameras before changing either plan.
+    pub fn clear_inserts(
+        schedules: &mut [Self],
+        bus: Bus,
+        expected_return: Option<u64>,
+    ) -> Result<impl Iterator<Item = (usize, Clip)> + use<>, &'static str> {
         assert!((1..=2).contains(&schedules.len()));
         let index = bus as usize;
         if index >= schedules.len() {
             return Err("requires --dual");
+        }
+        let next = schedules[0].next;
+        if let Some(end) = expected_return {
+            let current = schedules
+                .iter()
+                .filter_map(|s| s.clips[index].0[0])
+                .find(|c| c.at <= next)
+                .ok_or("no current insert")?;
+            if Self::block_finish(schedules, bus, current) != end {
+                return Err("replay return tick changed");
+            }
         }
         let empty = Timeline([None; MAX_CLIPS], None);
         let mut removed = [empty; 2];
@@ -515,7 +536,14 @@ impl Schedule {
         for (camera, s) in schedules.iter().enumerate() {
             assert_eq!(s.next, schedules[0].next);
             proposed[camera] = s.clips;
-            removed[camera] = std::mem::replace(&mut proposed[camera][index], empty);
+            let line = &mut proposed[camera][index];
+            let count = line.0.partition_point(|slot| {
+                slot.is_some_and(|c| c.at < expected_return.unwrap_or(u64::MAX))
+            });
+            removed[camera].0[..count].copy_from_slice(&line.0[..count]);
+            line.0.copy_within(count.., 0);
+            line.0[MAX_CLIPS - count..].fill(None);
+            line.1 = None;
         }
         if schedules.len() == 1 {
             schedules[0].apply(proposed[0])?;

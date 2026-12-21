@@ -388,6 +388,44 @@ fn angle_capacity_rejection_preserves_the_outgoing_read() {
 }
 
 #[test]
+fn clear_current_checks_return_and_keeps_bookings_beyond_the_first_gap() {
+    let mut pair = [recorded(24), recorded(24)];
+    let bus = Bus::Programme;
+    let a = Clip {
+        start: 3,
+        end: 4,
+        at: 1,
+        speed: Speed::Quarter,
+    };
+    let b = Clip::freeze(4, 5, 3).unwrap();
+    let c = Clip::freeze(5, 8, 2).unwrap();
+    let later = Clip::freeze(7, 11, 2).unwrap();
+    let last = Clip::freeze(8, 13, 1).unwrap();
+    Schedule::sequence(&mut pair, bus, &[(0, a), (1, b), (0, c)]).unwrap();
+    Schedule::sequence(&mut pair, bus, &[(1, later), (0, last)]).unwrap();
+    assert!(Schedule::clear_inserts(&mut pair, bus, Some(10)).is_err());
+    for expected in [None, Some(3)] {
+        assert_eq!(play(&mut pair[0], bus), expected);
+        assert_eq!(play(&mut pair[1], bus), None);
+    }
+    for stale in [5, 8, 14] {
+        assert!(Schedule::clear_inserts(&mut pair, bus, Some(stale)).is_err());
+        assert!(pair[0].timeline(bus).eq([a, c, last]));
+        assert!(pair[1].timeline(bus).eq([b, later]));
+    }
+    let removed = Schedule::clear_inserts(&mut pair, bus, Some(10)).unwrap();
+    assert!(removed.eq([(0, a), (0, c), (1, b)]));
+    assert!(Schedule::clear_inserts(&mut pair, bus, Some(10)).is_err());
+    for tick in 2..15 {
+        assert_eq!(play(&mut pair[0], bus), (tick == 13).then_some(8));
+        assert_eq!(
+            play(&mut pair[1], bus),
+            (11..13).contains(&tick).then_some(7)
+        );
+    }
+}
+
+#[test]
 fn clear_interrupts_repeats_and_retires_only_unshared_delivery() {
     let mut pair = [recorded(16), recorded(16)];
     let a = Clip {

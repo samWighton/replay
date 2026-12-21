@@ -43,6 +43,7 @@ const USAGE: &str = "usage:
   replay timeline /dev/shm/SESSION programme|preview
   replay cancel /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay clear /dev/shm/SESSION programme|preview
+  replay clear-current /dev/shm/SESSION programme|preview EXPECTED_RETURN
   replay trim /dev/shm/SESSION programme|preview SOURCE_UUID AT UNTIL
   replay angle /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT
   replay speed /dev/shm/SESSION programme|preview SOURCE_UUID AT CUT normal|half|quarter
@@ -201,6 +202,7 @@ fn main() -> Result<()> {
         | ("inspect" | "common", [] | [_])
         | ("routes", [] | [_])
         | ("clear", [_])
+        | ("clear-current", [_, _])
         | ("mark", [_, _])
         | ("mark-range", [_, _, _])
         | ("speed" | "pause" | "resume", [_, _, _, _, _])

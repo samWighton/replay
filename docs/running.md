@@ -407,6 +407,21 @@ The other bus, pending camera cuts and explicit holds stay in place.
 Each removed booking produces a `cleared` event with its original start
 tick in `due` and the interruption tick in `tick`.
 
+Use `replay clear-current SESSION BUS EXPECTED_RETURN` to interrupt only
+the current contiguous block and keep bookings after the first gap. Supply
+the `return_point.at` from `inspect` for that bus. For example:
+
+```sh
+view=$("$bin" inspect "$session") &&
+  end=$(jq -er .programme.return_point.at <<<"$view") &&
+  REPLAY_EXPECT_EPOCH=$(jq -er .epoch <<<"$view") "$bin" clear-current "$session" programme "$end"
+```
+
+If there is no insert at the next unpublished tick or the block now ends
+at a different tick, the command rejects without removing any shots.
+The guard checks the return time, so edits within that block that preserve
+its end do not prevent interruption.
+
 ### Booking a sequence
 
 `replay sequence SESSION BUS AT SOURCE_UUID START END SPEED [...]` books

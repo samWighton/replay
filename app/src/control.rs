@@ -112,7 +112,7 @@ enum Command {
     Status,
     Metrics,
     Inspect(Option<u64>),
-    Clear(Bus),
+    Clear(Bus, Option<u64>),
     Play(Bus, usize, Clip),
     Instant(Bus, usize, InstantSource, Speed),
     Sequence(Bus, [(usize, Clip); SHOTS], usize),
@@ -424,7 +424,6 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
                 .then(|| tick(parts.next()))
                 .transpose()?,
         ),
-        Some("clear") => Command::Clear(bus_name(parts.next())?),
         Some(op @ ("promote" | "promote-range")) => Command::Promote(
             tick(parts.next())?,
             tick(parts.next())?,
@@ -499,6 +498,8 @@ fn bus_command(
             clip(parts)?,
         ),
         "timeline" => Command::Timeline(bus),
+        "clear" => Command::Clear(bus, None),
+        "clear-current" => Command::Clear(bus, Some(tick(parts.next())?)),
         "trim" | "angle" | "speed" | "pause" | "resume" => {
             let from = camera(parts.next())?;
             let at = tick(parts.next())?;
@@ -1018,12 +1019,13 @@ struct Cleared {
 fn clear<'a>(
     schedules: &mut [Schedule],
     bus: Bus,
+    expected_return: Option<u64>,
     edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
     let at = schedules[0].next();
     let mut removed = 0;
-    for (camera, clip) in Schedule::clear(schedules, bus)? {
+    for (camera, clip) in Schedule::clear_inserts(schedules, bus, expected_return)? {
         edited(bus, camera, clip, "cleared");
         removed += 1;
     }
@@ -1069,7 +1071,7 @@ pub fn service(
         let result =
             parse_request(&packet[..n], status.epoch, status.next).and_then(|cmd| match cmd {
                 Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
-                Command::Clear(bus) => clear(schedules, bus, &mut edited, &mut response),
+                Command::Clear(bus, end) => clear(schedules, bus, end, &mut edited, &mut response),
                 Command::Instant(bus, camera, source, speed) => {
                     let clip = source.book(schedules, bus, camera, speed)?;
                     edited(bus, camera, clip, accepted(speed));
@@ -1216,7 +1218,7 @@ fn apply_edit(
         }
         Command::Metrics
         | Command::Timing(..)
-        | Command::Clear(_)
+        | Command::Clear(..)
         | Command::Inspect(_)
         | Command::Instant(_, _, _, _)
         | Command::Mark(_)
@@ -1978,6 +1980,7 @@ mod tests {
             "metrics",
             "inspect 20",
             "clear preview",
+            "clear-current preview 42",
             "take",
             "take 15",
             "mark 3 20",

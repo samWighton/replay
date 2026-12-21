@@ -282,8 +282,9 @@ automatically. The list is a snapshot; the clock keeps running.
 
 `replay cancel SESSION programme|preview SOURCE_UUID AT` removes a clip
 that has not started. Use the UUID and `at` from the current timeline.
-Later clips keep their positions, leaving a black gap which can be filled
-with a new booking. Cancellation and rebooking are separate commands.
+Later clips keep their positions. The gap shows the underlying delayed
+feed in delayed mode and black otherwise. Cancellation and rebooking are
+separate commands.
 Shared footage remains protected for the other clips that still need it.
 Programme timeline operations also work in single-camera mode.
 

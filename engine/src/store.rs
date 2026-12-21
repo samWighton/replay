@@ -15,6 +15,12 @@ pub struct Store {
 }
 
 impl Store {
+    /// Snapshot the same ordinary-user space budget enforced by recording.
+    /// No lock, directory creation or temporary allocation is required.
+    pub fn available_bytes(root: &Path) -> Result<u64> {
+        Ok(available_space(&open_directory(root)?)?)
+    }
+
     /// `capacity` and `reserve` are byte counts for one recording filesystem.
     pub fn open(
         root: &Path,
@@ -31,13 +37,12 @@ impl Store {
         let allocation = u64::try_from(bytes)?;
         ensure!(allocation <= capacity, "ring exceeds recording capacity");
         ensure!(reserve > 0, "a positive free-space reserve is required");
+        let required = reserve
+            .checked_add(allocation)
+            .context("ring plus reserve overflows byte count")?;
 
         fs::create_dir_all(root)?;
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(root)
-            .with_context(|| format!("open recording directory {}", root.display()))?;
+        let directory = open_directory(root)?;
         directory
             .try_lock()
             .with_context(|| format!("lock recording directory {}", root.display()))?;
@@ -58,9 +63,6 @@ impl Store {
         // SAFETY: openat returned a new owned descriptor.
         let ring = unsafe { File::from_raw_fd(fd) };
         disable_btrfs_cow(&ring).context("configure recording file")?;
-        let required = reserve
-            .checked_add(allocation)
-            .context("ring plus reserve overflows byte count")?;
         require_space(&ring, required).context("insufficient space for ring plus reserve")?;
         // Require real filesystem preallocation, never a sparse set_len fallback.
         if unsafe { libc::fallocate64(fd, 0, 0, bytes) } != 0 {
@@ -92,15 +94,40 @@ impl Store {
     }
 }
 
-fn require_space(file: &File, required: u64) -> io::Result<()> {
+fn open_directory(root: &Path) -> Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)
+        .with_context(|| format!("open recording directory {}", root.display()))
+}
+
+fn available_space(file: &File) -> io::Result<u64> {
     // SAFETY: zero is valid for these integer fields; fstatvfs fills the struct.
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatvfs(file.as_raw_fd(), &mut stats) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // Use blocks available to ordinary users, excluding filesystem reserves.
-    let available = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
-    if available < u128::from(required) {
+    checked_available(&stats)
+}
+
+fn checked_available(stats: &libc::statvfs) -> io::Result<u64> {
+    if stats.f_flag & libc::ST_RDONLY != 0 {
+        return Err(io::Error::from_raw_os_error(libc::EROFS));
+    }
+    // Do not mistake a wrapped negative block count for ample headroom.
+    // Only ordinary-user blocks can contribute to the recording reserve.
+    if stats.f_frsize == 0 || stats.f_bavail > stats.f_blocks {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    stats
+        .f_bavail
+        .checked_mul(stats.f_frsize)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+fn require_space(file: &File, required: u64) -> io::Result<()> {
+    if available_space(file)? < required {
         return Err(io::Error::from_raw_os_error(libc::ENOSPC));
     }
     Ok(())
@@ -134,6 +161,31 @@ fn disable_btrfs_cow(file: &File) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn space_checks_reject_read_only_and_impossible_reports() {
+        // SAFETY: integer-only statvfs; model an ordinary-user block reserve.
+        let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+        stats.f_blocks = 100;
+        stats.f_bfree = 80;
+        stats.f_bavail = 60;
+        stats.f_frsize = 4096;
+        assert_eq!(checked_available(&stats).unwrap(), 60 * 4096);
+        stats.f_flag = libc::ST_RDONLY;
+        assert_eq!(
+            checked_available(&stats).unwrap_err().raw_os_error(),
+            Some(libc::EROFS)
+        );
+        stats.f_flag = 0;
+        stats.f_bavail = u64::MAX;
+        stats.f_frsize = 1;
+        assert!(checked_available(&stats).is_err());
+        stats.f_blocks = u64::MAX;
+        stats.f_frsize = 4096;
+        assert!(checked_available(&stats).is_err());
+        stats.f_frsize = 0;
+        assert!(checked_available(&stats).is_err());
+    }
 
     #[test]
     fn rejects_invalid_budgets_before_opening() {

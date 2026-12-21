@@ -339,15 +339,8 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
     let (dual, delay, rest) = Config::layout(options)?;
     ensure!(rest.is_empty(), "{}", crate::USAGE);
     let layout = StoragePlan::configured(1 + usize::from(dual), delay)?;
-    use rustix::fs::{Mode, OFlags, open};
-    let directory = open(
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .context("plan requires an existing recording directory")?;
-    let stats = rustix::fs::fstatvfs(&directory)?;
-    let available_bytes = u64::try_from(u128::from(stats.f_bavail) * u128::from(stats.f_frsize))?;
+    let available_bytes = Store::available_bytes(root)
+        .context("plan requires an existing directory on a writable filesystem")?;
     let shortfall_bytes = layout.required_bytes.saturating_sub(available_bytes);
     println!(
         "{}",

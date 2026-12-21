@@ -641,6 +641,9 @@ or starting media. It uses the same frame, cap, delay and reserve checks as
 `layout.protection_per_camera` is 51 frames (80 slots minus 25 delay and
 four writes). A space shortage returns JSON with `shortfall_bytes` and a
 nonzero exit status. Invalid settings fail before checking free space.
+Planning and recording use the same count of blocks available to ordinary
+users. Both reject read-only mounts, impossible block counts and byte-count
+overflow. Recording repeats this check after allocation and during capture.
 The check is a snapshot: `run` still verifies preallocation, filesystem
 support, actual remaining reserve and input configuration separately.
 

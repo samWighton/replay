@@ -133,7 +133,7 @@ pub const INSTANT_LEAD: u64 = 3;
 
 /// Packed, chronologically sorted prefix. Copying a proposal has fixed cost.
 #[derive(Clone, Copy)]
-struct Timeline([Option<Clip>; MAX_CLIPS]);
+struct Timeline([Option<Clip>; MAX_CLIPS], Option<Clip>);
 
 impl Timeline {
     fn iter(&self) -> impl Iterator<Item = Clip> + '_ {
@@ -163,9 +163,32 @@ impl Timeline {
     }
 
     fn expire(&mut self, next: u64) {
+        // Keep only the mapping at the current cut. It owns no storage and
+        // consumes no booking slot, but the incoming tick is still editable.
+        self.1 = None;
         if self.0[0].is_some_and(|c| exclusive_end(c) <= next) {
-            self.0[0] = None;
+            self.1 = self.0[0].take();
             self.0.rotate_left(1);
+        }
+    }
+
+    fn outgoing(&self, tick: u64) -> Option<Clip> {
+        self.iter()
+            .chain(self.1)
+            .find(|c| exclusive_end(*c) == tick)
+    }
+
+    fn revise_outgoing(&mut self, clip: Clip, next: u64) -> Result<(), &'static str> {
+        if self.1.is_some_and(|c| c.at == clip.at) {
+            self.1 = None;
+        } else {
+            self.remove(clip.at)?;
+        }
+        if exclusive_end(clip) == next {
+            self.1 = Some(clip);
+            Ok(())
+        } else {
+            self.insert(clip)
         }
     }
 }
@@ -187,7 +210,7 @@ impl Schedule {
             next: 0,
             capture_lag: 0,
             storage: Residency::new(frames),
-            clips: [Timeline([None; MAX_CLIPS]); 2],
+            clips: [Timeline([None; MAX_CLIPS], None); 2],
             lookahead: READS as u64,
             plan: Vec::with_capacity(MAX_FRAMES),
             delay: 0,
@@ -409,7 +432,7 @@ impl Schedule {
         if index >= schedules.len() {
             return Err("requires --dual");
         }
-        let empty = Timeline([None; MAX_CLIPS]);
+        let empty = Timeline([None; MAX_CLIPS], None);
         let mut removed = [empty; 2];
         let mut proposed = [[empty; 2]; 2];
         for (camera, s) in schedules.iter().enumerate() {
@@ -749,27 +772,22 @@ impl Schedule {
             return Err("cut already aired");
         }
         let index = bus as usize;
-        let locate = |outgoing: bool| {
-            schedules
-                .iter()
-                .enumerate()
-                .find_map(|(camera, s)| {
-                    s.clips[index]
-                        .iter()
-                        .enumerate()
-                        .find(|(_, c)| {
-                            if outgoing {
-                                exclusive_end(*c) == old
-                            } else {
-                                c.at == old
-                            }
-                        })
-                        .map(|(slot, c)| (camera, slot, c))
-                })
-                .ok_or("no adjacent cut at that tick")
-        };
-        let (from, i, mut left) = locate(true)?;
-        let (to, j, mut right) = locate(false)?;
+        let (from, mut left) = schedules
+            .iter()
+            .enumerate()
+            .find_map(|(camera, s)| s.clips[index].outgoing(old).map(|c| (camera, c)))
+            .ok_or("no adjacent cut at that tick")?;
+        let (to, j, mut right) = schedules
+            .iter()
+            .enumerate()
+            .find_map(|(camera, s)| {
+                s.clips[index]
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| c.at == old)
+                    .map(|(slot, c)| (camera, slot, c))
+            })
+            .ok_or("no adjacent cut at that tick")?;
         let finish = exclusive_end(right);
         if new <= left.at || new >= finish {
             return Err("cut must leave both clips nonempty");
@@ -792,15 +810,12 @@ impl Schedule {
         assert_eq!(left.finish(), Some(new));
         assert_eq!(right.finish(), Some(finish));
         let mut first = schedules[from].clips;
-        first[index].0[i] = Some(left);
         if from == to {
             first[index].0[j] = Some(right);
-            // A roll to the next unpublished tick retires the outgoing clip
-            // immediately. The incoming clip must be visible before advance().
-            first[index].expire(schedules[from].next);
+            first[index].revise_outgoing(left, schedules[from].next)?;
             return schedules[from].apply(first);
         }
-        first[index].expire(schedules[from].next);
+        first[index].revise_outgoing(left, schedules[from].next)?;
         let mut second = schedules[to].clips;
         second[index].0[j] = Some(right);
         Self::apply_pair(schedules, from, first, second)

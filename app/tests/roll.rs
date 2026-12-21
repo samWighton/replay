@@ -514,6 +514,39 @@ fn rolling_to_next_unpublished_tick_does_not_leave_an_expired_head() {
 }
 
 #[test]
+fn roll_at_first_unpublished_tick_restores_only_the_recorded_extension() {
+    let bus = Bus::Programme;
+    for incoming in [0, 1] {
+        let mut pair = [recorded(32), recorded(32)];
+        for (camera, start, at) in [(0, 0, 0), (incoming, 20, 5)] {
+            pair[camera]
+                .book(Clip {
+                    start,
+                    end: start + 5,
+                    at,
+                    speed: Speed::Normal,
+                })
+                .unwrap();
+        }
+        for source in 0..5 {
+            assert_eq!(play(&mut pair[0], bus), Some(source));
+            assert_eq!(play(&mut pair[1], bus), None);
+        }
+        assert_eq!(pair[0].timeline(bus).count(), usize::from(incoming == 0));
+        Schedule::roll(&mut pair, bus, 5, 7).unwrap();
+        Schedule::roll(&mut pair, bus, 7, 5).unwrap();
+        Schedule::roll(&mut pair, bus, 5, 7).unwrap();
+        for source in [5, 6, 22, 23, 24] {
+            let active = if source < 7 { 0 } else { incoming };
+            assert_eq!(play(&mut pair[active], bus), Some(source));
+            assert_eq!(play(&mut pair[1 - active], bus), None);
+            assert!(Schedule::roll(&mut pair, bus, 5, 8).is_err());
+        }
+        assert!(pair.iter().all(|s| s.timeline(bus).count() == 0));
+    }
+}
+
+#[test]
 fn roll_same_camera_between_unrelated_source_ranges() {
     let mut one = [recorded(32)];
     for (start, at) in [(20, 5), (0, 0), (10, 10)] {

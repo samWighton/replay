@@ -405,15 +405,18 @@ fn route_cameras(path: &Path) -> Result<()> {
 }
 
 fn insert_highlight(path: &Path, start: u64) -> Result<()> {
-    for (op, source) in [("play", SOURCE), ("preview", SECOND)] {
+    for (op, source, length, speed) in [
+        ("play", SOURCE, 6, "--half"),
+        ("preview", SECOND, 3, "--quarter"),
+    ] {
         ensure!(
             command(op, path)
                 .args([
                     source,
                     &start.to_string(),
-                    &(start + 6).to_string(),
+                    &(start + length).to_string(),
                     "80",
-                    "--half"
+                    speed
                 ])
                 .status()?
                 .success()
@@ -491,6 +494,7 @@ fn delayed() -> Result<()> {
         replay_app::fixture::verify(
             &frame,
             replay
+                .map(|_| epoch + highlight + (tick - 80) / 4)
                 .or(live)
                 .map(|t| if tick >= 35 { t ^ (1 << 63) } else { t }),
         )

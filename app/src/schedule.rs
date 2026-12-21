@@ -25,6 +25,7 @@ const _: () = assert!(INSERT_TICKS >= 2);
 pub enum Speed {
     Normal,
     Half,
+    Quarter,
 }
 
 impl Speed {
@@ -32,6 +33,7 @@ impl Speed {
         match self {
             Self::Normal => 1,
             Self::Half => 2,
+            Self::Quarter => 4,
         }
     }
 }

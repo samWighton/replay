@@ -24,13 +24,13 @@ const USAGE: &str = "usage:
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
   replay mark /dev/shm/SESSION FRAMES TTL
   replay holds /dev/shm/SESSION SOURCE_UUID
-  replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half]
-  replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half [...]
+  replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
+  replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half|quarter [...]
   replay roll /dev/shm/SESSION programme|preview OLD_CUT NEW_CUT
   replay timeline /dev/shm/SESSION programme|preview
   replay cancel /dev/shm/SESSION programme|preview SOURCE_UUID AT
-  replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half]
-  replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half]] [--camera-b] [--preview]
+  replay replace /dev/shm/SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]
+  replay verify /dev/shm/SESSION FIRST LIMIT [START END AT [MISSING_SOURCE_TICK] [--half|--quarter]] [--camera-b] [--preview]
 Times are 50 Hz ticks from the session epoch. Endpoints are exclusive.";
 
 fn verify(session: &Path, args: &[String]) -> Result<()> {
@@ -44,6 +44,7 @@ fn verify(session: &Path, args: &[String]) -> Result<()> {
     };
     let (args, repeat) = match args {
         [rest @ .., flag] if flag == "--half" && rest.len() >= 5 => (rest, 2u64),
+        [rest @ .., flag] if flag == "--quarter" && rest.len() >= 5 => (rest, 4u64),
         _ => (args, 1),
     };
     ensure!(matches!(args.len(), 2 | 5 | 6), "{USAGE}");
@@ -142,7 +143,10 @@ fn main() -> Result<()> {
         | ("roll" | "cancel" | "cut" | "uncut", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
         | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])
-            if !matches!(rest.len(), 5 | 7) || rest.last().is_some_and(|opt| opt == "--half") =>
+            if !matches!(rest.len(), 5 | 7)
+                || rest
+                    .last()
+                    .is_some_and(|opt| matches!(opt.as_str(), "--half" | "--quarter")) =>
         {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;
             ensure!(result == "accepted", "schedule rejected: {result}");

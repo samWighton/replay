@@ -3,10 +3,42 @@ use replay_engine::residency::{READS, Request, SLOTS, WRITES};
 use std::collections::VecDeque;
 
 #[test]
+fn fourth_tick_can_use_one_late_read_without_extending_the_clip() {
+    let mut s = Schedule::new(8);
+    let w = s.storage.capture(0).unwrap();
+    s.storage.complete(w.buffer, true);
+    s.book(Clip {
+        start: 0,
+        end: 1,
+        at: 0,
+        speed: Speed::Quarter,
+    })
+    .unwrap();
+    let read = s.storage.prefetch().unwrap();
+    for _ in 0..3 {
+        assert_eq!(s.output(), Output::Miss { source: 0 });
+        s.advance();
+        assert!(s.storage.prefetch().is_none());
+    }
+    s.storage.complete(read.buffer, true);
+    assert_eq!(
+        s.output(),
+        Output::Frame {
+            source: 0,
+            buffer: read.buffer
+        }
+    );
+    s.advance();
+    assert_eq!(s.output(), Output::Black);
+    assert!(s.storage.ready(0).is_none());
+}
+
+#[test]
 fn independent_outputs_survive_mid_clip_subscription_updates() {
     use replay_app::schedule::Bus;
-    for (speed_a, a) in [(Speed::Normal, 1), (Speed::Half, 2)] {
-        for (speed_b, b) in [(Speed::Normal, 1), (Speed::Half, 2)] {
+    let speeds = [(Speed::Normal, 1), (Speed::Half, 2), (Speed::Quarter, 4)];
+    for (speed_a, a) in speeds {
+        for (speed_b, b) in speeds {
             for offset in 0..12 {
                 let mut s = Schedule::dual(20);
                 for source in 0..16 {
@@ -21,7 +53,7 @@ fn independent_outputs_survive_mid_clip_subscription_updates() {
                 })
                 .unwrap();
                 let mut contents = [None; SLOTS];
-                for tick in 0..45 {
+                for tick in 0..66 {
                     if tick == offset + 1 {
                         s.book_on(
                             Bus::Preview,
@@ -75,7 +107,7 @@ struct Sim {
     // The earliest use of a continuous residency interval can be in the
     // past. Keep it for dispatch ordering until a new snapshot or a gap.
     deadlines: std::collections::BTreeMap<u64, u64>,
-    repeats: std::collections::BTreeSet<u64>,
+    repeats: std::collections::BTreeMap<u64, u64>,
     ends: Vec<u64>,
     tick: u64,
     evicted: u64,
@@ -176,7 +208,11 @@ impl Sim {
 
     fn book(&mut self, start: u64, end: u64, at: u64, speed: Speed) -> bool {
         let length = end.saturating_sub(start);
-        let copies = if speed == Speed::Half { 2 } else { 1 };
+        let copies = match speed {
+            Speed::Normal => 1,
+            Speed::Half => 2,
+            Speed::Quarter => 4,
+        };
         let valid = self.ends.len() < replay_app::schedule::MAX_CLIPS
             && (1..=(self.disk.len() - WRITES) as u64).contains(&length)
             && at >= self.tick
@@ -213,14 +249,15 @@ impl Sim {
             self.programme.extend((at..).zip(frames));
             self.programme.make_contiguous().sort_unstable();
             self.deadlines.clear();
-            if speed == Speed::Half {
+            for i in 0..length {
+                let first = at + i * copies;
                 self.repeats
-                    .extend((at..at + length * 2).skip(1).step_by(2));
+                    .extend((1..copies).map(|offset| (first + offset, first)));
             }
-            if self.repeats.contains(&self.tick) {
+            if let Some(&first) = self.repeats.get(&self.tick) {
                 let &(due, source) = self.programme.front().unwrap();
                 assert_eq!(due, self.tick);
-                self.deadlines.insert(source, due - 1);
+                self.deadlines.insert(source, first);
             }
             self.ends.push(at + length * copies);
             for r in self
@@ -440,11 +477,7 @@ fn simulate(seed: u64, size: usize, ticks: u64) {
                 1 => source.saturating_sub(1),
                 _ => source + rng.pick(READS + 4) as u64,
             };
-            let speed = if rng.pick(2) == 0 {
-                Speed::Half
-            } else {
-                Speed::Normal
-            };
+            let speed = [Speed::Half, Speed::Normal, Speed::Quarter][rng.pick(3)];
             accepted += usize::from(sim.book(start, end, at, speed));
         }
         sim.prefetch();

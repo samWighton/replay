@@ -79,6 +79,7 @@ fn clip(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Clip, &'static
         speed: match parts.next() {
             None => Speed::Normal,
             Some("--half") => Speed::Half,
+            Some("--quarter") => Speed::Quarter,
             Some(_) => return Err("unsupported playback speed"),
         },
     })
@@ -144,7 +145,8 @@ fn sequence(
             speed: match parts.next() {
                 Some("normal") => Speed::Normal,
                 Some("half") => Speed::Half,
-                _ => return Err("expected normal or half"),
+                Some("quarter") => Speed::Quarter,
+                _ => return Err("expected normal, half or quarter"),
             },
         };
         at = clip.finish().ok_or("invalid sequence timing")?;
@@ -345,6 +347,7 @@ fn timeline<'a>(
                 speed: match clip.speed {
                     Speed::Normal => "normal",
                     Speed::Half => "half",
+                    Speed::Quarter => "quarter",
                 },
             };
             n += 1;
@@ -466,6 +469,7 @@ fn accepted(speed: Speed) -> &'static str {
     match speed {
         Speed::Normal => "accepted",
         Speed::Half => "accepted_half",
+        Speed::Quarter => "accepted_quarter",
     }
 }
 
@@ -500,6 +504,7 @@ fn apply_edit(
                 match clip.speed {
                     Speed::Normal => "replaced",
                     Speed::Half => "replaced_half",
+                    Speed::Quarter => "replaced_quarter",
                 },
             );
         }

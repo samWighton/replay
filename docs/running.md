@@ -185,7 +185,7 @@ Programme timeline operations also work in single-camera mode.
 
 `replay sequence SESSION BUS AT SOURCE_UUID START END SPEED [...]` books
 one to four contiguous shots. Repeat the final four arguments for each
-angle. Specify `normal` or `half` for each shot. For example:
+angle. Specify `normal`, `half` or `quarter` for each shot. For example:
 
 ```sh
 "$bin" sequence "$session" programme 300 "$a" 100 110 normal "$b" 110 120 half
@@ -197,7 +197,7 @@ whole sequence is rejected. Accepted shots are individually editable.
 
 ### Replacing a clip in place
 
-`replay replace SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half]`
+`replay replace SESSION programme|preview OLD_SOURCE NEW_SOURCE START END AT [--half|--quarter]`
 substitutes a clip without releasing the original booking first. `AT` and
 `OLD_SOURCE` identify the existing shot. `START` and `END` are the new
 source range. Both cameras may be the same. The new clip must occupy
@@ -213,7 +213,7 @@ from B repeated twice, assuming those frames are recorded:
 Both storage plans must pass admission before the edit takes effect. A
 rejection (including an already started shot or insufficient capacity)
 preserves the original shot. Successful replacements log `replaced` or
-`replaced_half`. Use `timeline` to check the result.
+`replaced_half` or `replaced_quarter`. Use `timeline` to check the result.
 
 ### Rolling an upcoming cut
 
@@ -226,7 +226,8 @@ sequence and each camera's source-time mapping stay fixed.
 
 The named cut must still exist. Neither tick can have aired, both clips
 must remain nonempty, and the extension must still be recorded. At half
-speed, move the cut by whole pairs of ticks. Both storage plans are checked
+speed, move the cut by whole pairs of ticks. If either shot is at quarter
+speed, move it by a multiple of four ticks. Both storage plans are checked
 before either is committed. A rejection leaves the original cut and its
 buffer reservations intact. A successful `roll` event records `bus`,
 `previous_due` and `due` in the session log.
@@ -310,13 +311,14 @@ frames displace newer recordings. The budget applies to one engine's recording
 file; the filesystem reserve is a check, not a quota. The engine holds an
 exclusive lock on its recording directory.
 
-`play SESSION SOURCE START END AT [--half]` books a fully recorded range `[START, END)`.
+`play SESSION SOURCE START END AT [--half|--quarter]` books a fully recorded range `[START, END)`.
 It reserves selected frames against eviction and leaves four slots per camera
 for ongoing capture. The engine
 reads up to eight programme frames ahead into registered buffers; playout uses
-the ready buffer directly for publication to MXL. Half speed repeats each frame
-twice, without interpolation. The read buffer expires after the **last** use:
-if a read completes between the two ticks, only the first tick is black.
+the ready buffer directly for publication to MXL. Half speed shows each frame
+twice and quarter speed four times, without interpolation. `preview` and
+`verify` accept the same speed flags. The read buffer expires after the
+**last** use: if a read completes between ticks, only the missed ticks are black.
 In-flight storage stays protected until the actual I/O
 completion.
 
@@ -381,7 +383,7 @@ its black replacement went out on time.
 
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
 by `seq`. Each is limited to 4 MiB. `elapsed_us` is measured on the producer's
-monotonic clock. `accepted` and `accepted_half` mark the two playback rates.
+monotonic clock. `accepted`, `accepted_half` and `accepted_quarter` mark playback rates.
 For `read` and `ready`, `due` is the first planned use of that source frame.
 For `present` and `miss`, it is the individual output tick. `tick` is the
 next programme tick at event time. `discarded` records successful reads whose

@@ -186,12 +186,46 @@ impl Residency {
     }
 
     pub fn release(&mut self, h: Hold) -> Result<(), &'static str> {
-        let i = self
-            .holds
-            .iter()
-            .position(|&item| item == h)
-            .ok_or("no matching hold")?;
-        self.holds.remove(i);
+        self.revise_hold(None, h, None)
+    }
+
+    /// Renew or release an exact hold across one or two Flows. An extension
+    /// changes no protected ranges, so it needs neither read slots nor
+    /// additional disk budget, even when both hold tables are full.
+    pub fn revise_hold(
+        &mut self,
+        other: Option<&mut Self>,
+        old: Hold,
+        until: Option<u64>,
+    ) -> Result<(), &'static str> {
+        if until.is_some_and(|t| t <= old.until) {
+            return Err("expected a later expiry");
+        }
+        let locate = |store: &Self| {
+            if until.is_some_and(|t| store.holds.contains(&Hold { until: t, ..old })) {
+                return Err("another hold has that expiry");
+            }
+            store
+                .holds
+                .iter()
+                .position(|&h| h == old)
+                .ok_or("no matching hold")
+        };
+        let commit = |store: &mut Self, i: usize| {
+            assert_eq!(store.holds[i], old);
+            if let Some(t) = until {
+                store.holds[i].until = t;
+            } else {
+                store.holds.remove(i);
+            }
+        };
+        let first = locate(self)?;
+        if let Some(second) = other {
+            assert_eq!(self.next, second.next);
+            let i = locate(second)?;
+            commit(second, i);
+        }
+        commit(self, first);
         Ok(())
     }
 

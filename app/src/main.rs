@@ -24,6 +24,8 @@ const USAGE: &str = "usage:
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
   replay mark /dev/shm/SESSION FRAMES TTL
+  replay renew /dev/shm/SESSION START END UNTIL NEW_UNTIL
+  replay unmark /dev/shm/SESSION START END UNTIL
   replay holds /dev/shm/SESSION SOURCE_UUID
   replay instant /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
@@ -162,8 +164,8 @@ fn main() -> Result<()> {
         }
         ("take", [])
         | ("sequence", [_, _, _, _, _, _, ..])
-        | ("move-cut" | "hold" | "release" | "trim" | "angle", [_, _, _, _])
-        | ("roll" | "cancel" | "cut" | "uncut" | "promote", [_, _, _])
+        | ("move-cut" | "hold" | "release" | "trim" | "angle" | "renew", [_, _, _, _])
+        | ("roll" | "cancel" | "cut" | "uncut" | "promote" | "unmark", [_, _, _])
         | ("play" | "preview", [_, _, _, _] | [_, _, _, _, _])
         | ("replace", [_, _, _, _, _, _] | [_, _, _, _, _, _, _])
             if !matches!(rest.len(), 5 | 7)

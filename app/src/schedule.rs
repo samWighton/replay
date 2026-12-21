@@ -278,6 +278,18 @@ impl Schedule {
         Ok(h)
     }
 
+    pub fn revise_mark(
+        schedules: &mut [Self],
+        old: Hold,
+        until: Option<u64>,
+    ) -> Result<(), &'static str> {
+        match schedules {
+            [a] => a.storage.revise_hold(None, old, until),
+            [a, b] => a.storage.revise_hold(Some(&mut b.storage), old, until),
+            _ => unreachable!("one or two cameras"),
+        }
+    }
+
     // Reserve the full sliding delay even if it currently overlaps a hold
     // or an insert. Union the fixed ranges so held clips can still be aired.
     fn check_delay_budget(&self, proposed: &[Timeline; 2]) -> Result<(), &'static str> {

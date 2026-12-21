@@ -98,6 +98,7 @@ enum Command {
     Available(usize, u64),
     Holds(usize),
     Mark(u64, u64),
+    ReviseMark(Hold, Option<u64>),
     Hold(usize, Hold),
     Release(usize, Hold),
     Cancel(Bus, usize, u64),
@@ -143,6 +144,14 @@ fn cut(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Cut, &'static s
     })
 }
 
+fn hold_args(parts: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Hold, &'static str> {
+    Ok(Hold {
+        start: tick(parts.next())?,
+        end: tick(parts.next())?,
+        until: tick(parts.next())?,
+    })
+}
+
 fn source_command(
     op: &str,
     parts: &mut std::str::SplitAsciiWhitespace<'_>,
@@ -159,11 +168,7 @@ fn source_command(
         )),
         "holds" => Ok(Command::Holds(camera)),
         "hold" | "release" => {
-            let h = Hold {
-                start: tick(parts.next())?,
-                end: tick(parts.next())?,
-                until: tick(parts.next())?,
-            };
+            let h = hold_args(parts)?;
             Ok(if op == "hold" {
                 Command::Hold(camera, h)
             } else {
@@ -238,6 +243,8 @@ fn parse(bytes: &[u8]) -> Result<Command, &'static str> {
             tick(parts.next())?,
         ),
         Some("mark") => Command::Mark(tick(parts.next())?, tick(parts.next())?),
+        Some("renew") => Command::ReviseMark(hold_args(&mut parts)?, Some(tick(parts.next())?)),
+        Some("unmark") => Command::ReviseMark(hold_args(&mut parts)?, None),
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
         Some("play") => Command::Play(Bus::Programme, camera(parts.next())?, clip(&mut parts)?),
         Some("preview") => Command::Play(Bus::Preview, camera(parts.next())?, clip(&mut parts)?),
@@ -707,6 +714,7 @@ fn apply_edit(
                 edited(bus, camera, clip, accepted(clip.speed));
             }
         }
+        Command::ReviseMark(h, until) => Schedule::revise_mark(schedules, h, until)?,
         Command::Hold(camera, h) | Command::Release(camera, h) => {
             let s = schedules.get_mut(camera).ok_or("requires --dual")?;
             if matches!(cmd, Command::Hold(..)) {
@@ -997,6 +1005,8 @@ mod tests {
             "clear preview",
             "take",
             "mark 3 20",
+            "renew 1 4 20 40",
+            "unmark 1 4 40",
             "promote 1 20 60",
             "timeline preview",
             "routes programme",

@@ -91,6 +91,21 @@ the earlier of the cameras' newest committed frames. A gap in that range,
 an edge more than four ticks behind capture, or insufficient space on either
 camera rejects the whole mark. The TTL starts at the next unpublished tick.
 
+Use the exact `start`, `end` and `until` from that reply to extend or
+release the highlight on **all** cameras together:
+
+```sh
+"$bin" renew "$session" 100 110 3100 6100
+"$bin" unmark "$session" 100 110 6100
+```
+
+`renew` takes a later **absolute** expiry tick, not a TTL. It works even
+with full hold tables. A missing or stale triple on any camera, or an
+existing hold with the proposed triple, rejects the entire edit. Matching
+per-camera holds count as a mark; there is no separate mark ID. `unmark`
+removes only the matching protection. Booked inserts and other overlapping
+holds continue to protect the pictures they require.
+
 `replay hold SESSION SOURCE_UUID START END UNTIL` protects the recorded
 range `[START, END)` from eviction until session tick `UNTIL` (exclusive).
 It does not read pictures or reserve an output. For example, to save 10

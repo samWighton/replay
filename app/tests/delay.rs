@@ -2,6 +2,55 @@ use replay_app::schedule::{Bus, Clip, Cut, MAX_CLIPS, Output, Schedule, Speed, S
 use replay_engine::residency::READS;
 
 #[test]
+fn renew_full_mark_tables_rejects_collisions_and_stale_releases_atomically() {
+    use replay_engine::residency::{Hold, MAX_HOLDS};
+    let mut pair = [Schedule::dual(12), Schedule::dual(12)];
+    for s in &mut pair {
+        let w = s.storage.capture(0).unwrap();
+        s.storage.complete(w.buffer, true);
+        s.advance();
+    }
+    let original = Schedule::mark(&mut pair, 1, 4).unwrap();
+    for (camera, s) in pair.iter_mut().enumerate() {
+        for i in 1..MAX_HOLDS {
+            s.hold(Hold {
+                until: 10 + (camera * MAX_HOLDS + i) as u64,
+                ..original
+            })
+            .unwrap();
+        }
+    }
+    let collision = pair[1].storage.holds()[1].until;
+    for invalid in [0, original.until, collision] {
+        assert!(Schedule::revise_mark(&mut pair, original, Some(invalid)).is_err());
+        assert!(pair.iter().all(|s| s.storage.holds().contains(&original)));
+    }
+    let extended = Hold {
+        until: 100,
+        ..original
+    };
+    Schedule::revise_mark(&mut pair, original, Some(extended.until)).unwrap();
+    assert!(Schedule::revise_mark(&mut pair, original, None).is_err());
+    for s in &mut pair {
+        assert_eq!(s.storage.holds().len(), MAX_HOLDS);
+        for _ in 1..99 {
+            s.advance()
+        }
+        assert_eq!(s.storage.holds(), [extended]);
+        assert_eq!(s.storage.occupancy().protected, 1);
+    }
+    pair[1].storage.release(extended).unwrap();
+    assert!(Schedule::revise_mark(&mut pair, extended, None).is_err());
+    assert_eq!(pair[0].storage.holds(), [extended]);
+    pair[1].hold(extended).unwrap();
+    Schedule::revise_mark(&mut pair, extended, None).unwrap();
+    for s in &pair {
+        assert_eq!(s.storage.occupancy().evictable, 1);
+        s.storage.assert_consistent();
+    }
+}
+
+#[test]
 fn recent_edits_allow_configured_lag_but_reject_a_stalled_producer() {
     let mut pair = [0, 1].map(|_| Schedule::dual(16).with_capture_lag(6));
     for tick in 0u64..16 {

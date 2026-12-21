@@ -1,9 +1,9 @@
 //! Shared-memory MXL endpoints for 1920x1080 progressive v210 at 50 fps.
 
 use anyhow::{Context, Result, ensure};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
-    ffi::{CString, c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
     path::Path,
     ptr::null_mut,
     time::{Duration, Instant},
@@ -88,6 +88,21 @@ fn check(rc: i32) -> Result<()> {
     }
 }
 
+fn video_definition(flow: &str) -> Value {
+    json!({
+        "id": flow, "label": flow, "description": "Replay video", "parents": [],
+        "tags": {"urn:x-nmos:tag:grouphint/v1.0": [format!("{flow}:Video")]},
+        "format": "urn:x-nmos:format:video", "media_type": "video/v210",
+        "grain_rate": {"numerator": 50, "denominator": 1}, "colorspace": "BT709",
+        "frame_width": 1920, "frame_height": 1080, "interlace_mode": "progressive",
+        "components": [
+            {"name":"Y","width":1920,"height":1080,"bit_depth":10},
+            {"name":"Cb","width":960,"height":1080,"bit_depth":10},
+            {"name":"Cr","width":960,"height":1080,"bit_depth":10}
+        ]
+    })
+}
+
 impl Endpoint {
     fn open(domain: &Path, flow: &str, publish: bool) -> Result<Self> {
         let path = CString::new(domain.as_os_str().as_encoded_bytes())?;
@@ -104,21 +119,7 @@ impl Endpoint {
                     );
                 }
             }
-            CString::new(
-                json!({
-                    "id": flow, "label": flow, "description": "Replay video", "parents": [],
-                    "tags": {"urn:x-nmos:tag:grouphint/v1.0": [format!("{flow}:Video")]},
-                    "format": "urn:x-nmos:format:video", "media_type": "video/v210",
-                    "grain_rate": {"numerator": 50, "denominator": 1}, "colorspace": "BT709",
-                    "frame_width": 1920, "frame_height": 1080, "interlace_mode": "progressive",
-                    "components": [
-                        {"name":"Y","width":1920,"height":1080,"bit_depth":10},
-                        {"name":"Cb","width":960,"height":1080,"bit_depth":10},
-                        {"name":"Cr","width":960,"height":1080,"bit_depth":10}
-                    ]
-                })
-                .to_string(),
-            )?
+            CString::new(video_definition(flow).to_string())?
         } else {
             CString::new(flow)?
         };
@@ -144,13 +145,29 @@ impl Drop for Endpoint {
 pub struct Writer(Endpoint);
 pub struct Reader(Endpoint);
 
-fn validate_video(flow: &str, definition: &[u8]) -> Result<()> {
-    let data: serde_json::Value = serde_json::from_slice(definition)?;
+fn validate_video(flow: &str, buffer: &[u8], size: usize) -> Result<()> {
+    let definition = buffer.get(..size).context("invalid MXL definition size")?;
+    let definition =
+        CStr::from_bytes_with_nul(definition).context("invalid MXL definition terminator")?;
+    let data: Value = serde_json::from_slice(definition.to_bytes())?;
     ensure!(
         data["id"] == flow
             && data["format"] == "urn:x-nmos:format:video"
             && data["media_type"] == "video/v210",
         "expected a v210 video Flow with the requested ID"
+    );
+    // MXL normalizes the rate in the native config and defaults an omitted denominator to 1.
+    let rate = &data["grain_rate"];
+    let numerator = rate["numerator"]
+        .as_i64()
+        .context("expected integer grain_rate numerator")?;
+    let denominator = rate
+        .get("denominator")
+        .map_or(Some(1), Value::as_i64)
+        .context("expected integer grain_rate denominator")?;
+    ensure!(
+        denominator > 0 && denominator.checked_mul(50) == Some(numerator),
+        "expected 50 Hz grain_rate"
     );
     ensure!(
         data["frame_width"] == 1920
@@ -158,6 +175,13 @@ fn validate_video(flow: &str, definition: &[u8]) -> Result<()> {
             && data["interlace_mode"] == "progressive"
             && data["colorspace"] == "BT709",
         "expected progressive 1920x1080 BT.709"
+    );
+    // NMOS defaults to SDR and v210 defaults to narrow range. Explicit nulls are invalid.
+    ensure!(
+        data.get("transfer_characteristic")
+            .is_none_or(|v| v == "SDR")
+            && data.get("component_range").is_none_or(|v| v == "NARROW"),
+        "expected narrow-range SDR video"
     );
     let components = data["components"]
         .as_array()
@@ -195,11 +219,12 @@ impl Reader {
     pub fn history(&self) -> u64 {
         self.0.history
     }
-    /// Open an existing video flow by UUID.
+    /// Open an existing narrow-range BT.709 SDR video flow by UUID.
+    /// The definition must specify 50 Hz. Omitted transfer and range default to SDR and NARROW.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
         let ep = Endpoint::open(domain, flow, false)?;
         let id = CString::new(flow)?;
-        let mut definition = [0u8; 16 * 1024];
+        let mut definition = [0xff; 16 * 1024];
         let mut size = definition.len();
         // SAFETY: the instance and NUL-terminated ID outlive the call;
         // the SDK receives the precise writable bound including the NUL.
@@ -212,11 +237,7 @@ impl Reader {
             )
         })
         .context("read MXL Flow definition (16 KiB maximum)")?;
-        ensure!(
-            (1..=definition.len()).contains(&size) && definition[size - 1] == 0,
-            "invalid MXL definition size"
-        );
-        validate_video(flow, &definition[..size - 1])?;
+        validate_video(flow, &definition, size)?;
         Ok(Self(ep))
     }
 
@@ -271,6 +292,91 @@ mod tests {
     use super::*;
 
     const FLOW: &str = "bcb14d25-01ed-4522-bb9a-e3b3f4367501";
+
+    fn validate(data: &Value) -> Result<()> {
+        let bytes = CString::new(data.to_string())?;
+        let buffer = bytes.as_bytes_with_nul();
+        validate_video(FLOW, buffer, buffer.len())
+    }
+
+    #[test]
+    fn video_definition_accepts_sdk_defaults_and_equivalent_rates() -> Result<()> {
+        let mut data = video_definition(FLOW);
+        validate(&data)?;
+        data["grain_rate"] = json!({"numerator": 50});
+        validate(&data)?;
+        data["grain_rate"] = json!({"numerator": 50000, "denominator": 1000});
+        data["transfer_characteristic"] = json!("SDR");
+        data["component_range"] = json!("NARROW");
+        data["components"].as_array_mut().unwrap().reverse();
+        validate(&data)
+    }
+
+    #[test]
+    fn video_definition_requires_an_exact_positive_50_hz_rate() {
+        let mut data = video_definition(FLOW);
+        data.as_object_mut().unwrap().remove("grain_rate");
+        assert!(validate(&data).is_err());
+        for rate in [
+            json!(null),
+            json!(50),
+            json!({"denominator": 1}),
+            json!({"numerator": "50"}),
+            json!({"numerator": 50.5}),
+            json!({"numerator": 50, "denominator": null}),
+            json!({"numerator": 0, "denominator": 0}),
+            json!({"numerator": -50, "denominator": -1}),
+            json!({"numerator": 50, "denominator": 2}),
+            json!({"numerator": 50000, "denominator": 1001}),
+            json!({"numerator": 50, "denominator": i64::MAX}),
+        ] {
+            data["grain_rate"] = rate;
+            assert!(validate(&data).is_err(), "accepted {}", data["grain_rate"]);
+        }
+    }
+
+    #[test]
+    fn video_definition_rejects_incompatible_color_and_layout() {
+        for (path, value) in [
+            ("/id", json!("other")),
+            ("/media_type", json!("video/v210a")),
+            ("/frame_height", json!(540)),
+            ("/interlace_mode", json!("interlaced_tff")),
+            ("/colorspace", json!("BT2020")),
+            ("/components/1/name", json!("Cr")),
+            ("/components/2/width", json!(1920)),
+            ("/components/0/bit_depth", json!(8)),
+            ("/transfer_characteristic", json!("PQ")),
+            ("/transfer_characteristic", json!("HLG")),
+            ("/transfer_characteristic", json!(null)),
+            ("/component_range", json!("FULL")),
+            ("/component_range", json!(null)),
+        ] {
+            let mut data = video_definition(FLOW);
+            data["transfer_characteristic"] = json!("SDR");
+            data["component_range"] = json!("NARROW");
+            *data.pointer_mut(path).unwrap() = value;
+            assert!(validate(&data).is_err(), "accepted {path}");
+        }
+    }
+
+    #[test]
+    fn video_definition_checks_sdk_size_and_terminator() -> Result<()> {
+        let mut buffer = video_definition(FLOW).to_string().into_bytes();
+        buffer.resize(16 * 1024 - 1, b' ');
+        buffer.push(0);
+        validate_video(FLOW, &buffer, buffer.len())?;
+        for size in [0, 1, buffer.len() - 1, buffer.len() + 1, usize::MAX] {
+            assert!(
+                validate_video(FLOW, &buffer, size).is_err(),
+                "accepted size {size}"
+            );
+        }
+        let middle = buffer.len() / 2;
+        buffer[middle] = 0;
+        assert!(validate_video(FLOW, &buffer, buffer.len()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn exact_reads_reject_gaps_and_recycled_slots() -> Result<()> {

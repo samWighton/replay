@@ -26,10 +26,12 @@ int replay_open(Endpoint *ep, const char *domain, const char *flow, bool publish
         if (!rc) rc = mxlFlowReaderGetConfigInfo(ep->reader, &config);
     }
     if (rc) return rc;
+    // Packed v210 has one plane. All remaining plane strides must be zero.
+    const uint32_t strides[MXL_MAX_PLANES_PER_GRAIN] = {5120};
     if (config.common.format != MXL_DATA_FORMAT_VIDEO ||
         config.common.payloadLocation != MXL_PAYLOAD_LOCATION_HOST_MEMORY ||
         config.common.grainRate.numerator != 50 || config.common.grainRate.denominator != 1 ||
-        config.discrete.sliceSizes[0] != 5120 || config.discrete.sliceSizes[1] != 0 ||
+        memcmp(config.discrete.sliceSizes, strides, sizeof(strides)) != 0 ||
         config.discrete.grainCount < 2 || (publish && config.discrete.grainCount > 17)) return -2;
     ep->history = config.discrete.grainCount;
     return 0;
@@ -59,7 +61,7 @@ int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t le
 }
 
 static bool complete(const mxlGrainInfo *g, uint64_t index, size_t len) {
-    return g->index == index && !(g->flags & MXL_GRAIN_FLAG_INVALID) &&
+    return g->size == sizeof(*g) && g->index == index && !(g->flags & MXL_GRAIN_FLAG_INVALID) &&
            g->grainSize == len && g->totalSlices == 1080 && g->validSlices == g->totalSlices;
 }
 

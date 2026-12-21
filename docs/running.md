@@ -481,6 +481,12 @@ gap, compare `alternate.delivery` before scheduling a cut at `at`. A
 `recorded` picture still needs a read; only `ready` is in memory for
 delivery. Inspection never switches cameras automatically.
 
+When `alternate` is present, `return_point.cut_blocked_by` is null if
+`return-cut` would succeed now. Otherwise it gives the rejection reason,
+including an occupied tick or full cut queue. Even when inspecting a future
+tick this checks the **current** replay block. The check reserves no slot;
+the command checks again when it arrives.
+
 To switch at the current replay's return, use `replay return-cut SESSION
 BUS ALTERNATE_SOURCE_UUID EXPECTED_RETURN` with `return_point.alternate.source`
 and `return_point.at`. For example, `replay return-cut SESSION preview "$a" 140`

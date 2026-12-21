@@ -911,6 +911,8 @@ struct ReturnPoint {
     feed: Option<GrainView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     alternate: Option<GrainView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut_blocked_by: Option<Option<&'static str>>,
 }
 
 impl ReturnPoint {
@@ -943,6 +945,15 @@ impl ReturnPoint {
             source: route.map(|d| [SOURCE, SOURCE_B][d.camera]),
             feed: feed.map(|d| grain_view(schedules, status, d)),
             alternate: alternate.map(|d| grain_view(schedules, status, d)),
+            // Run the actual admission checks, including queue capacity,
+            // on the fixed-size routing table without reserving a cut.
+            cut_blocked_by: alternate.map(|d| {
+                let cut = Cut {
+                    camera: d.camera,
+                    at,
+                };
+                switcher.clone().return_cut(schedules, bus, cut).err()
+            }),
         }
     }
 }
@@ -2158,6 +2169,65 @@ mod tests {
     }
 
     #[test]
+    fn return_cut_preview_tracks_actual_admission_without_consuming_queue_slots() {
+        let (mut pair, mut status) = lagged_preview_with_gaps();
+        let bus = Bus::Preview;
+        let mut switcher = Switcher::new(6);
+        let check =
+            |s: &Switcher, schedules: &[Schedule], status: &Status, expected: Option<&str>| {
+                let mut response = [0; RESPONSE];
+                let text = inspect(schedules, s, status, None, &mut response).unwrap();
+                let view: serde_json::Value = serde_json::from_str(text).unwrap();
+                let point = &view["preview"]["return_point"];
+                assert_eq!(
+                    point.get("cut_blocked_by"),
+                    Some(&serde_json::json!(expected))
+                );
+            };
+        check(
+            &switcher,
+            &pair,
+            &status,
+            Some("alternate return grain not available"),
+        );
+        for n in 7..=8 {
+            for s in &mut pair {
+                s.advance();
+                let w = s.storage.capture(n).unwrap();
+                s.storage.complete(w.buffer, true);
+            }
+            status.next += 1;
+        }
+        check(&switcher, &pair, &status, None);
+        assert_eq!(switcher.cuts(bus).count(), 0);
+        let cut = Cut { camera: 0, at: 14 };
+        switcher.return_cut(&pair, bus, cut).unwrap();
+        check(
+            &switcher,
+            &pair,
+            &status,
+            Some("another cut occupies that tick"),
+        );
+        switcher.revise(bus, cut, None, status.next).unwrap();
+        for i in 0..MAX_CLIPS {
+            switcher
+                .cut(
+                    bus,
+                    Cut {
+                        camera: 1,
+                        at: 20 + i as u64,
+                    },
+                    status.next,
+                )
+                .unwrap();
+        }
+        let before = switcher.cuts(bus).collect::<Vec<_>>();
+        check(&switcher, &pair, &status, Some("cut queue full"));
+        assert_eq!(switcher.return_cut(&pair, bus, cut), Err("cut queue full"));
+        assert!(switcher.cuts(bus).eq(before));
+    }
+
+    #[test]
     fn guarded_return_requires_current_block_and_available_alternate() {
         let (mut pair, _) = lagged_preview_with_gaps();
         let mut switcher = Switcher::new(6);
@@ -2240,6 +2310,7 @@ mod tests {
                     programme["return_point"],
                     serde_json::json!({
                         "at":25, "remaining_ticks":25-tick, "output_grain":125, "source":SOURCE_B,
+                        "cut_blocked_by":"no current replay",
                         "feed":{"source":SOURCE_B,"flow":CAMERA_B,"source_tick":19,"grain":119,
                             "delivery":"missing","capture_pending":true},
                         "alternate":{"source":SOURCE,"flow":CAMERA,"source_tick":19,"grain":119,

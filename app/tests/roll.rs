@@ -388,6 +388,38 @@ fn angle_capacity_rejection_preserves_the_outgoing_read() {
 }
 
 #[test]
+fn next_split_matches_first_accepted_angle_cut_for_each_cadence() {
+    for speed in [
+        Speed::Normal,
+        Speed::Half,
+        Speed::Quarter,
+        Clip::freeze(0, 0, 5).unwrap().speed,
+    ] {
+        let clip = Clip {
+            at: 7,
+            start: 1,
+            end: if matches!(speed, Speed::Freeze(_)) {
+                2
+            } else {
+                5
+            },
+            speed,
+        };
+        let finish = clip.finish().unwrap();
+        for from in clip.at - 1..=finish {
+            let mut pair = [recorded(24), recorded(24)];
+            pair[0].book(clip).unwrap();
+            let accepted = (from..=finish)
+                .find(|&cut| Schedule::angle(&mut pair, Bus::Programme, 0, clip.at, cut).is_ok());
+            assert_eq!(clip.next_split(from), accepted, "{speed:?} from {from}");
+        }
+    }
+    let last = Clip::freeze(0, u64::MAX - 1, 1).unwrap();
+    assert_eq!(last.next_split(u64::MAX - 1), None);
+    assert_eq!(last.next_split(u64::MAX), None);
+}
+
+#[test]
 fn clear_current_checks_return_and_keeps_bookings_beyond_the_first_gap() {
     let mut pair = [recorded(24), recorded(24)];
     let bus = Bus::Programme;

@@ -417,6 +417,14 @@ at the inspected tick. It gives the same Source, Flow, timing and delivery
 fields, including any queued camera changes hidden by the insert. It is
 null for underlying black and omitted when no insert is active.
 
+During an insert, `next_split` gives the first interior cut tick at or
+after the inspected tick. It is null if no cut remains in that shot.
+For example, a quarter-speed shot starting at 101 can split at 105, 109,
+and so on, but never at its start or exclusive finish. A freeze can split
+at any interior tick for an angle change. Inspect a future tick to allow
+time to send an edit. The command still checks footage, capacity and
+whether the requested tick has already aired.
+
 `return_point` looks past all adjacent inserts on that bus. It reports
 the first uncovered tick `at`, `remaining_ticks` from the inspected tick,
 the absolute `output_grain` and the delayed `source` selected at return

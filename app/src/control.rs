@@ -843,6 +843,8 @@ struct Picture {
     grain: GrainView,
     insert: Option<Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    next_split: Option<Option<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     underlying: Option<Option<GrainView>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     return_point: Option<ReturnPoint>,
@@ -906,6 +908,7 @@ fn inspect<'a>(
         Some(Picture {
             grain: view(d),
             insert: d.insert.map(|c| entry(d.camera, c)),
+            next_split: d.insert.map(|clip| clip.next_split(tick)),
             underlying: d.insert.map(|_| switcher.underlying(bus, tick).map(view)),
             return_point: d.insert.map(|clip| {
                 let at = Schedule::block_finish(schedules, bus, clip);
@@ -1977,8 +1980,10 @@ mod tests {
             let programme = &view["programme"];
             if tick == 25 {
                 assert!(programme.get("return_point").is_none());
+                assert!(programme.get("next_split").is_none());
                 assert_eq!(programme["source"], SOURCE_B);
             } else {
+                assert_eq!(programme["next_split"], if tick == 15 { 16 } else { tick });
                 assert_eq!(programme["underlying"]["source"], SOURCE);
                 assert_eq!(
                     programme["return_point"],
@@ -2065,9 +2070,16 @@ mod tests {
         assert!(after["programme"]["insert"].is_null());
         assert!(after["programme"].get("underlying").is_none());
         let before = query(Some(12)).unwrap();
+        assert_eq!(before["programme"]["next_split"], 14);
+        assert_eq!(query(Some(13)).unwrap()["programme"]["next_split"], 14);
+        assert_eq!(query(Some(14)).unwrap()["programme"]["next_split"], 14);
         assert_eq!(before["programme"]["underlying"]["source"], SOURCE);
         assert_eq!(before["programme"]["underlying"]["grain"], 106);
         let during = query(Some(15)).unwrap();
+        assert_eq!(
+            during["programme"].get("next_split"),
+            Some(&serde_json::Value::Null)
+        );
         assert_eq!(during["epoch"], 100);
         assert_eq!(during["programme"]["insert"]["finish"], 16);
         assert_eq!(during["programme"]["source"], SOURCE);

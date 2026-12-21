@@ -116,6 +116,21 @@ impl Clip {
         Ok(clip)
     }
 
+    /// Earliest interior cut at or after `from` that preserves cadence.
+    /// Both pieces must be nonempty. Stills can be split at any tick.
+    pub fn next_split(self, from: u64) -> Option<u64> {
+        let step = match self.speed {
+            Speed::Freeze(_) => 1,
+            speed => speed.ticks_per_grain(),
+        };
+        let offset = from
+            .saturating_sub(self.at)
+            .max(1)
+            .checked_next_multiple_of(step)?;
+        let cut = self.at.checked_add(offset)?;
+        (cut < self.finish()?).then_some(cut)
+    }
+
     fn split(self, cut: u64) -> Result<(Self, Self), &'static str> {
         if cut <= self.at || cut >= exclusive_end(self) {
             return Err("cut must be inside the shot");

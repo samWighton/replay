@@ -11,6 +11,52 @@ fn recorded(frames: usize) -> Schedule {
 }
 
 #[test]
+fn trimmed_tail_keeps_kernel_ownership_and_shared_preview_delivery() {
+    let mut s = recorded(12);
+    let clip = Clip {
+        start: 0,
+        end: 4,
+        at: 0,
+        speed: Speed::Normal,
+    };
+    s.book(clip).unwrap();
+    s.book_on(
+        Bus::Preview,
+        Clip {
+            start: 2,
+            end: 3,
+            at: 2,
+            ..clip
+        },
+    )
+    .unwrap();
+    let reads: [_; 4] = std::array::from_fn(|_| s.storage.prefetch().unwrap());
+    assert_eq!(reads.map(|r| r.source), [0, 1, 2, 3]);
+    s.trim(Bus::Programme, 0, 2).unwrap();
+    assert_eq!(s.storage.inflight(), 4);
+    assert_eq!(s.storage.occupancy().retired, 1);
+    s.storage.assert_consistent();
+    for read in reads.into_iter().rev() {
+        s.storage.complete(read.buffer, true);
+        s.storage.assert_consistent();
+    }
+    assert_eq!(s.storage.ready(3), None);
+    assert_eq!(s.storage.ready(2), Some(reads[2].buffer));
+    s.advance();
+    s.advance();
+    assert_eq!(s.output(), Output::Black);
+    assert_eq!(
+        s.on(Bus::Preview),
+        Output::Frame {
+            source: 2,
+            buffer: reads[2].buffer
+        }
+    );
+    s.advance();
+    assert_eq!(s.storage.occupancy().ready, 0);
+}
+
+#[test]
 fn trimming_a_running_shot_respects_repeat_phase_and_does_not_shift_following_clips() {
     let mut s = recorded(16);
     let clip = Clip {

@@ -42,6 +42,11 @@ Sixteen overlapping holds protect one Grain. Duplicate requests still
 succeed at capacity, the first expiry frees one hold slot, and the last
 expiry makes that Grain eligible for the next eviction.
 
+The in-flight trim regression starts four reads and shortens programme
+while preview still needs one of the removed pictures. It returns the
+completions in reverse order, auditing ownership after each. Only the
+unshared tail is discarded.
+
 `Residency::assert_consistent` audits both sides of disk and buffer ownership
 at each simulated presentation and at clean driver shutdown. It independently
 counts pending transfers and recorded Grains, checks source uniqueness,

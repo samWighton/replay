@@ -1,12 +1,22 @@
 //! Guarded, Preview-only transport. Only the CLI constructs owned strings.
 use super::{
-    EXPECT_EPOCH, SOURCE, SOURCE_B, accepted, camera, hold_args, json, report_timing, speed, tick,
+    CueTrace, EXPECT_EPOCH, SOURCE, SOURCE_B, accepted, camera, hold_args, json, report_timing,
+    speed, tick,
 };
 use replay_app::schedule::{Bus, Clip, Cue, MIN_CUE_TICKS, Schedule, Speed, Switcher};
 use replay_engine::residency::Hold;
 use serde::Serialize;
 
 const LIMIT: u64 = 1500;
+
+impl From<Cue> for CueTrace {
+    fn from(cue: Cue) -> Self {
+        Self {
+            id: cue.id,
+            end: cue.end,
+        }
+    }
+}
 
 pub(super) fn limit(schedules: &[Schedule], switcher: &Switcher) -> Option<u64> {
     (schedules.len() == 2 && switcher.delay() != 0).then_some(LIMIT)
@@ -92,7 +102,7 @@ impl Transport {
         schedules: &mut [Schedule],
         epoch: u64,
         preview: &crate::metrics::OutputHealth,
-        edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
+        edited: &mut impl FnMut(Bus, usize, Clip, &'static str, Option<CueTrace>),
         response: &'a mut [u8],
     ) -> Result<&'a str, &'static str> {
         let last = replay_mxl::MAX_CLOCK_INDEX
@@ -101,7 +111,13 @@ impl Transport {
         match self {
             Self::Park(camera, mark, ticks, range) => {
                 let cue = Schedule::cue_range(schedules, camera, mark, range, ticks, last)?;
-                edited(Bus::Preview, camera, cue.still, accepted(cue.still.speed));
+                edited(
+                    Bus::Preview,
+                    camera,
+                    cue.still,
+                    accepted(cue.still.speed),
+                    Some(cue.into()),
+                );
                 json(response, &Receipt::new(schedules, cue))
             }
             Self::Play(id, speed) => {
@@ -123,7 +139,9 @@ impl Transport {
                     cue.camera,
                     moving.at,
                     (still, moving, None),
-                    edited,
+                    &mut |bus, camera, clip, kind| {
+                        edited(bus, camera, clip, kind, Some(cue.into()))
+                    },
                 );
                 json(response, &reply)
             }
@@ -133,7 +151,13 @@ impl Transport {
                 let cue = Schedule::active_cue(schedules).ok_or("stale preview cue")?;
                 let receipt = Receipt::new(schedules, cue);
                 Schedule::cancel_cue(schedules, id)?;
-                edited(Bus::Preview, cue.camera, cue.still, "cancelled");
+                edited(
+                    Bus::Preview,
+                    cue.camera,
+                    cue.still,
+                    "cancelled",
+                    Some(cue.into()),
+                );
                 json(response, &receipt)
             }
         }

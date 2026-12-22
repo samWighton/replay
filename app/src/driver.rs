@@ -740,16 +740,7 @@ fn event(
     detail: i64,
 ) -> Event {
     Event {
-        origin: None,
-        evicted_source: None,
-        offset_us: None,
-        reason: None,
-        capture_gap: None,
-        io_us: None,
-        previous_due: None,
-        finish: None,
         camera: Some(camera),
-        bus: None,
         kind,
         tick: s.next(),
         source,
@@ -757,6 +748,7 @@ fn event(
         stored: s.storage.stored(),
         inflight: s.storage.inflight(),
         detail,
+        ..Event::default()
     }
 }
 
@@ -799,8 +791,9 @@ impl Driver {
             &mut self.schedules,
             &mut self.switcher,
             status,
-            |bus, camera, c, kind| {
+            |bus, camera, c, kind, cue| {
                 self.log.record(Event {
+                    cue,
                     camera: Some(camera),
                     bus: Some(bus_name(bus)),
                     kind,

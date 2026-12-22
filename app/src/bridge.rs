@@ -243,7 +243,7 @@ mod tests {
                 &mut schedules,
                 &mut switcher,
                 &status,
-                |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                |bus, _, _, _, _| assert_eq!(bus, Bus::Preview),
                 |_, _, _| unreachable!(),
                 &mut metrics,
             )? {
@@ -286,7 +286,7 @@ mod tests {
                 &mut schedules,
                 &mut switcher,
                 &status,
-                |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                |bus, _, _, _, _| assert_eq!(bus, Bus::Preview),
                 |_, _, _| unreachable!(),
                 &mut metrics,
             )? {
@@ -348,7 +348,7 @@ mod tests {
                         &mut schedules,
                         &mut switcher,
                         &status,
-                        |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                        |bus, _, _, _, _| assert_eq!(bus, Bus::Preview),
                         |_, _, _| unreachable!(),
                         &mut metrics,
                     )? {

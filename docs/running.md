@@ -1383,7 +1383,7 @@ an accepted edit. `full_turns` counts turns consuming all four datagram
 slots. `max_turn_us` measures the longest nonempty control batch completed
 before the query. Commands are limited to 512 bytes; replies to 8 KiB.
 Individual terminal I/O events also carry `io_us` in the JSONL log.
-The telemetry worker serializes into a fixed 640-byte buffer including the
+The telemetry worker serializes into a fixed 704-byte buffer including the
 newline. Oversized rows count as dropped and never enter either segment.
 
 `status` reports occupancy, eviction count, missed frames, late MXL commits,
@@ -1478,6 +1478,14 @@ identifies the requested input Grain. Each segment is limited to 4 MiB.
 monotonic clock. `accepted`, `accepted_half` and `accepted_quarter` mark playback rates.
 `accepted_freeze` records a still. Clip edits include `finish`, the exclusive
 output end, so a freeze's duration is `finish - due` even after a trim.
+For the dedicated Preview transport, `cue.id` identifies the cue within
+the session epoch and `[source, cue.end)` is the selected input range,
+even on a still whose clip covers only one source frame. `accepted_freeze`
+with `cue` records Park. Cancel records `cancelled`; Roll records `trimmed`
+for the shortened still and `accepted_half` or `accepted_quarter` for the
+moving clip. These are committed schedule edits, not proof of publication
+or of which desk initiated them. Ordinary freeze commands and older logs
+omit `cue`. See the [rehearsal trace](rehearsal.md#trace-a-parked-cue).
 For `read` and `ready`, `due` is the first planned use of that source frame.
 For `present` and `miss`, it is the individual output tick. `tick` is the
 next programme tick at event time. `discarded` records successful reads whose

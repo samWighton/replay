@@ -1701,12 +1701,20 @@ fn schedule_command<'a>(
     }
 }
 
+/// Transport edits refer to a selection even when the actual clip is a
+/// one-frame freeze. The clip start is also the selected In.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CueTrace {
+    pub id: u64,
+    pub end: u64,
+}
+
 pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
     switcher: &mut Switcher,
     status: &Status,
-    mut edited: impl FnMut(Bus, usize, Clip, &'static str),
+    mut edited: impl FnMut(Bus, usize, Clip, &'static str, Option<CueTrace>),
     mut rolled: impl FnMut(Bus, u64, u64),
     metrics: &mut crate::metrics::Metrics,
 ) -> Result<bool> {
@@ -1761,7 +1769,7 @@ pub fn service(
                     schedules,
                     switcher,
                     status,
-                    &mut edited,
+                    &mut |bus, camera, clip, kind| edited(bus, camera, clip, kind, None),
                     &mut rolled,
                     &mut response,
                 ),
@@ -2106,13 +2114,14 @@ mod tests {
         dir: &Path,
         metrics: &mut crate::metrics::Metrics,
     ) -> Result<impl FnMut(&mut [Schedule], &str) -> Result<String>> {
-        let mut send = desk_client_with_edits(dir, |bus, _, _, _| assert_eq!(bus, Bus::Preview))?;
+        let mut send =
+            desk_client_with_edits(dir, |bus, _, _, _, _| assert_eq!(bus, Bus::Preview))?;
         Ok(move |pair: &mut [Schedule], message: &str| send(pair, message, metrics))
     }
 
     fn desk_client_with_edits(
         dir: &Path,
-        mut edited: impl FnMut(Bus, usize, Clip, &'static str),
+        mut edited: impl FnMut(Bus, usize, Clip, &'static str, Option<CueTrace>),
     ) -> Result<impl FnMut(&mut [Schedule], &str, &mut crate::metrics::Metrics) -> Result<String>>
     {
         let server = listen(dir)?;
@@ -2330,9 +2339,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut metrics = crate::metrics::Metrics::default();
         let mut edits = Vec::new();
-        let mut send = desk_client_with_edits(dir.path(), |bus, camera, clip, kind| {
+        let mut send = desk_client_with_edits(dir.path(), |bus, camera, clip, kind, trace| {
             assert_eq!((bus, camera), (Bus::Preview, 1));
-            edits.push((kind, clip));
+            edits.push((kind, clip, trace.unwrap()));
         })?;
         let mut request = |pair: &mut [Schedule; 2], msg: &str| send(pair, msg, &mut metrics);
         let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
@@ -2361,12 +2370,10 @@ mod tests {
         );
         let cancelled = parse(request(&mut pair, "@42 before 55 cancel-cue 1")?)?;
         assert_eq!(cancelled, active["preview_cue"]);
-        assert!(
-            parse(request(&mut pair, "monitor")?)?
-                .get("preview_cue")
-                .is_none()
-        );
-        assert_eq!(parse(request(&mut pair, &park)?)?["id"], 2);
+        let cleared = parse(request(&mut pair, "monitor")?)?;
+        assert!(cleared.get("preview_cue").is_none());
+        let trimmed = parse(request(&mut pair, &format!("{park} 12 18"))?)?;
+        assert_eq!(trimmed["id"], 2);
         buffer_parked_picture(&mut pair);
         assert_eq!(
             request(&mut pair, "@42 before 55 cancel-cue 1")?,
@@ -2381,7 +2388,7 @@ mod tests {
         assert_eq!(
             moving,
             serde_json::json!({
-                "source":SOURCE_B,"start":10,"end":20,"at":40,"finish":80,"speed":"quarter"
+                "source":SOURCE_B,"start":12,"end":18,"at":40,"finish":64,"speed":"quarter"
             })
         );
         let monitor = parse(send(&mut pair, "monitor", &mut metrics)?)?;
@@ -2409,7 +2416,7 @@ mod tests {
         use replay_app::schedule::Output;
         let dir = tempfile::tempdir()?;
         let mut metrics = crate::metrics::Metrics::default();
-        let mut send = desk_client_with_edits(dir.path(), |_, _, _, kind| {
+        let mut send = desk_client_with_edits(dir.path(), |_, _, _, kind, _| {
             assert_eq!(kind, "accepted_freeze");
         })?;
         let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
@@ -2477,23 +2484,30 @@ mod tests {
         advance_desk(pair, 1);
     }
 
-    fn assert_cue_edits(edits: &[(&str, Clip)]) {
+    fn assert_cue_edits(edits: &[(&str, Clip, CueTrace)]) {
         let first = Clip::freeze(10, 33, 67).unwrap();
+        let full = CueTrace { id: 1, end: 20 };
+        let selected = CueTrace { id: 2, end: 18 };
         assert_eq!(
             edits,
             [
-                ("accepted_freeze", first),
-                ("cancelled", first),
-                ("accepted_freeze", Clip::freeze(10, 36, 64).unwrap()),
-                ("trimmed", Clip::freeze(10, 36, 4).unwrap()),
+                ("accepted_freeze", first, full),
+                ("cancelled", first, full),
+                (
+                    "accepted_freeze",
+                    Clip::freeze(12, 36, 64).unwrap(),
+                    selected
+                ),
+                ("trimmed", Clip::freeze(12, 36, 4).unwrap(), selected),
                 (
                     "accepted_quarter",
                     Clip {
-                        start: 10,
-                        end: 20,
+                        start: 12,
+                        end: 18,
                         at: 40,
                         speed: Speed::Quarter
-                    }
+                    },
+                    selected
                 ),
             ]
         );
@@ -2819,7 +2833,7 @@ mod tests {
             &mut schedules,
             &mut Switcher::new(0),
             &status,
-            |_, _, _, _| panic!(),
+            |_, _, _, _, _| panic!(),
             |_, _, _| panic!(),
             &mut metrics
         )?);
@@ -2872,7 +2886,7 @@ mod tests {
                 &mut schedules,
                 &mut switch,
                 &Status::default(),
-                |_, _, _, _| panic!(),
+                |_, _, _, _, _| panic!(),
                 |_, _, _| panic!(),
                 metrics,
             )

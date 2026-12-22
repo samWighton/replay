@@ -135,3 +135,20 @@ Camera indices are zero-based (A = 0, B = 1). Check `first_problem` for
 a late publication or black substitution. A cancelled still can also
 produce a return. These logs rotate; see [retention limits](running.md)
 before interpreting a missing event.
+
+### Trace a parked cue
+
+After shutdown, use the original epoch and the cue number from the desk
+receipt or unknown-outcome warning. For example, for cue 2:
+
+```sh
+REPLAY_EXPECT_EPOCH="${epoch:?missing original epoch}" "$bin" events "$session" |
+  jq -c 'select(.cue.id == 2) | {seq,tick,kind,camera,source,end:.cue.end,due,finish,dropped}'
+```
+
+Look for `accepted_freeze`, then `cancelled` or a shortened still
+(`trimmed`) followed by the accepted moving clip. The latter's `due`
+and `finish` are the booked output interval. Compare those ticks with
+Preview `present` and `miss` rows to see what was published. A cue can
+expire without either a Roll or a Cancel. Missing rows cannot establish
+that an edit failed, and another desk may have controlled the same cue.

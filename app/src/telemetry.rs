@@ -11,10 +11,12 @@ use serde::Serialize;
 const QUEUE_SIZE: usize = 1024;
 pub const SEGMENTS: [&str; 2] = ["events.jsonl", "events.jsonl.1"];
 pub const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
-pub const ROW_BYTES: usize = 640;
+pub const ROW_BYTES: usize = 704;
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cue: Option<crate::control::CueTrace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::metrics::Origin>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -235,6 +237,10 @@ mod tests {
             elapsed_us: u64::MAX,
             dropped: u64::MAX,
             event: Event {
+                cue: Some(crate::control::CueTrace {
+                    id: u64::MAX,
+                    end: u64::MAX,
+                }),
                 origin: Some(crate::metrics::Origin::Return),
                 kind: "replaced_quarter",
                 evicted_source: Some(u64::MAX),
@@ -256,10 +262,10 @@ mod tests {
         };
         let bytes = encode(&row, &mut scratch).unwrap();
         assert!(bytes.ends_with(b"\n"));
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["io_us"],
-            u64::MAX
-        );
+        let full: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(full["io_us"], u64::MAX);
+        assert_eq!(full["cue"]["id"], u64::MAX);
+        assert_eq!(full["cue"]["end"], u64::MAX);
         row.event.kind = concat!(
             "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
@@ -267,10 +273,9 @@ mod tests {
         assert!(encode(&row, &mut scratch).is_none());
         row.event = Event::default();
         let short = encode(&row, &mut scratch).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(short).unwrap()["kind"],
-            ""
-        );
+        let next: serde_json::Value = serde_json::from_slice(short).unwrap();
+        assert_eq!(next["kind"], "");
+        assert!(next.get("cue").is_none());
     }
 
     #[test]

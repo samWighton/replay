@@ -1375,7 +1375,7 @@ an accepted edit. `full_turns` counts turns consuming all four datagram
 slots. `max_turn_us` measures the longest nonempty control batch completed
 before the query. Commands are limited to 512 bytes; replies to 8 KiB.
 Individual terminal I/O events also carry `io_us` in the JSONL log.
-The telemetry worker serializes into a fixed 608-byte buffer including the
+The telemetry worker serializes into a fixed 640-byte buffer including the
 newline. Oversized rows count as dropped and never enter either segment.
 
 `status` reports occupancy, eviction count, missed frames, late MXL commits,
@@ -1415,6 +1415,16 @@ not a count of missing pictures. All three are null without complete rows.
 The summary rejects a decreasing counter, including across segment rotation.
 Queue drops can occur before sequence assignment, so these counts are
 not additive. A rotated log covers only the retained portion of a session.
+
+Each output row records `origin`: `insert` (including parked stills),
+`return` (the first output after a contiguous insert block), or `base`
+(ordinary feed or scheduled black). The `boundaries` summary per bus
+counts insert ticks, returns, late returns (offset ≥ 20,000 µs), scheduled
+black returns and missed returns. Late can overlap either black or miss.
+`last_return` and `first_problem` (first late or missed return) include
+the exact tick, camera and source tick where applicable, offset and any
+miss cause. Older logs contribute `unclassified_ticks`; no boundary is
+inferred from a camera change or missing telemetry.
 
 Each bus's `cameras` array splits `present` and `miss` counts by camera A
 and B. Intentional black belongs to neither camera. For `not_recorded`

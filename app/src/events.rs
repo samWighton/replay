@@ -1,5 +1,5 @@
 //! Read the two retained segments after playout has stopped.
-use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason, Runs};
+use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason, Origin, Runs};
 use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES, SEGMENTS};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};
@@ -92,6 +92,8 @@ struct Record<'a> {
     seq: u64,
     dropped: u64,
     kind: &'a str,
+    origin: Option<Origin>,
+    offset_us: Option<u64>,
     camera: Option<usize>,
     source: Option<u64>,
     evicted_source: Option<u64>,
@@ -247,7 +249,72 @@ impl Capture {
 }
 
 #[derive(Default, serde::Serialize)]
+struct Boundaries {
+    unclassified_ticks: u64,
+    insert_ticks: u64,
+    returns: u64,
+    late_returns: u64,
+    black_returns: u64,
+    missed_returns: u64,
+    last_return: Option<Boundary>,
+    first_problem: Option<Boundary>,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+struct Boundary {
+    tick: u64,
+    camera: Option<usize>,
+    source: Option<u64>,
+    kind: &'static str,
+    offset_us: u64,
+    reason: Option<MissReason>,
+    capture_gap: Option<Gap>,
+}
+
+impl Boundaries {
+    fn observe(&mut self, row: &Record<'_>) -> Result<()> {
+        match row.origin {
+            None => self.unclassified_ticks += 1,
+            Some(Origin::Insert) => self.insert_ticks += 1,
+            Some(Origin::Base) => (),
+            Some(Origin::Return) => {
+                let offset_us = row.offset_us.context("missing return publication offset")?;
+                let kind = match row.kind {
+                    "black" => "black",
+                    "miss" => "miss",
+                    "present" => "present",
+                    _ => anyhow::bail!("invalid return publication"),
+                };
+                let boundary = Boundary {
+                    tick: row.due,
+                    camera: row.camera,
+                    source: if kind == "black" {
+                        None
+                    } else {
+                        Some(row.source.context("missing return source")?)
+                    },
+                    kind,
+                    offset_us,
+                    reason: row.reason,
+                    capture_gap: row.capture_gap,
+                };
+                self.returns += 1;
+                self.late_returns += u64::from(offset_us >= 20_000);
+                self.black_returns += u64::from(kind == "black");
+                self.missed_returns += u64::from(kind == "miss");
+                self.last_return = Some(boundary);
+                if offset_us >= 20_000 || kind == "miss" {
+                    self.first_problem.get_or_insert(boundary);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default, serde::Serialize)]
 struct Output {
+    boundaries: Boundaries,
     cameras: [CameraOutput; 2],
     first_tick: Option<u64>,
     last_tick: Option<u64>,
@@ -280,6 +347,7 @@ impl Output {
         self.runs.observe(row.due, row.kind == "miss");
         self.first_tick.get_or_insert(row.due);
         self.last_tick = Some(row.due);
+        self.boundaries.observe(row)?;
         match row.kind {
             "present" => {
                 self.cameras[camera()?].present += 1;
@@ -478,6 +546,51 @@ mod tests {
                 assert!(summarize(&snapshot(dir.path(), None)?).is_err());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn returns_are_explicit_even_after_rotation_or_a_missing_output_row() -> Result<()> {
+        use crate::telemetry::{Event, Log};
+        let dir = tempfile::tempdir()?;
+        let mut log = Log::new(&File::open(dir.path())?, 123)?;
+        for (due, kind, origin, offset) in [
+            (11, "black", Some(Origin::Return), 0),
+            (12, "present", Some(Origin::Insert), 80),
+            (14, "miss", Some(Origin::Return), 19_999),
+            (15, "present", Some(Origin::Base), 50),
+            (16, "present", None, 20_000),
+            (19, "present", Some(Origin::Return), 20_000),
+        ] {
+            log.record(Event {
+                bus: Some("preview"),
+                due,
+                kind,
+                origin,
+                offset_us: Some(offset),
+                camera: (kind != "black").then_some(1),
+                source: due - 10,
+                reason: (kind == "miss").then_some(MissReason::NotRecorded),
+                capture_gap: (kind == "miss").then_some(Gap::Input),
+                ..Event::default()
+            });
+        }
+        log.finish()?;
+        let report = summarize(&snapshot(dir.path(), Some(123))?)?;
+        let b = report.preview.boundaries;
+        assert_eq!((b.unclassified_ticks, b.insert_ticks, b.returns), (1, 1, 3));
+        assert_eq!(
+            (b.late_returns, b.black_returns, b.missed_returns),
+            (1, 1, 1)
+        );
+        let first = b.first_problem.unwrap();
+        assert_eq!((first.tick, first.capture_gap), (14, Some(Gap::Input)));
+        let last = b.last_return.unwrap();
+        assert_eq!(
+            (last.tick, last.camera, last.source),
+            (19, Some(1), Some(9))
+        );
+        assert_eq!(report.programme.boundaries.returns, 0);
         Ok(())
     }
 

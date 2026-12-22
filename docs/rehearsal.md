@@ -116,3 +116,17 @@ After confirming the identity and that the rehearsal can end:
 ```sh
 REPLAY_EXPECT_EPOCH="${epoch:?missing original epoch}" "$bin" stop "$session"
 ```
+
+After the recorder exits, inspect the retained publications before
+reusing the session path:
+
+```sh
+REPLAY_EXPECT_EPOCH="${epoch:?missing original epoch}" "$bin" events "$session" --summary |
+  jq '{epoch, partial_tails, reported_drop_increase, programme: .programme.boundaries, preview: .preview.boundaries}'
+```
+
+Compare Preview's `last_return` to the OUT tick and destination you saw.
+Camera indices are zero-based (A = 0, B = 1). Check `first_problem` for
+a late publication or black substitution. A cancelled still can also
+produce a return. These logs rotate; see [retention limits](running.md)
+before interpreting a missing event.

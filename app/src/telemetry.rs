@@ -11,10 +11,12 @@ use serde::Serialize;
 const QUEUE_SIZE: usize = 1024;
 pub const SEGMENTS: [&str; 2] = ["events.jsonl", "events.jsonl.1"];
 pub const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
-pub const ROW_BYTES: usize = 608;
+pub const ROW_BYTES: usize = 640;
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::metrics::Origin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evicted_source: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,6 +235,7 @@ mod tests {
             elapsed_us: u64::MAX,
             dropped: u64::MAX,
             event: Event {
+                origin: Some(crate::metrics::Origin::Return),
                 kind: "replaced_quarter",
                 evicted_source: Some(u64::MAX),
                 finish: Some(u64::MAX),

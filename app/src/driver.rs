@@ -740,6 +740,7 @@ fn event(
     detail: i64,
 ) -> Event {
     Event {
+        origin: None,
         evicted_source: None,
         offset_us: None,
         reason: None,
@@ -1025,7 +1026,7 @@ impl Driver {
                     (reason, row.capture_gap)
                 },
             );
-            self.metrics.outputs[bus as usize].origin(inserted);
+            row.origin = Some(self.metrics.outputs[bus as usize].origin(inserted));
             if out == Output::Black {
                 row.camera = None
             }

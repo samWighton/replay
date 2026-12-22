@@ -266,6 +266,14 @@ enum PublishedPicture {
     Miss,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Base,
+    Insert,
+    Return,
+}
+
 #[derive(Clone, Copy, Serialize)]
 struct Publication {
     tick: u64,
@@ -361,13 +369,18 @@ impl OutputHealth {
 
     /// Record the exact first publication after a contiguous insert block.
     /// Keep it across later feed samples until another block starts.
-    pub fn origin(&mut self, inserted: bool) {
-        if inserted {
+    pub fn origin(&mut self, inserted: bool) -> Origin {
+        let origin = if inserted {
             self.last_return = None;
+            Origin::Insert
         } else if self.inserted {
             self.last_return = self.latest;
-        }
+            Origin::Return
+        } else {
+            Origin::Base
+        };
         self.inserted = inserted;
+        origin
     }
 
     pub fn publish(
@@ -618,7 +631,15 @@ mod tests {
                 }
             };
             output.publish(t, 1, picture, tick == 6, |_| (MissReason::ReadFailed, None));
-            output.origin(inserted);
+            let origin = output.origin(inserted);
+            assert_eq!(
+                origin,
+                match tick {
+                    0 | 4 => Origin::Base,
+                    3 | 6 => Origin::Return,
+                    _ => Origin::Insert,
+                }
+            );
             let report = serde_json::to_value(output.report()).unwrap();
             match tick {
                 3 | 4 => assert_eq!(

@@ -147,6 +147,8 @@ the length and playback speed first. With a matching server:
    **Awaiting proxy** means the publication was reported but the Preview
    picture did not arrive. Wait for the picture, check it, then press
    **Space** again. No Roll is queued while the picture is missing.
+   Note the cue number on the booking receipt for a
+   [post-session publication check](rehearsal.md#trace-a-parked-cue).
    **Esc** cancels the cue. Expiry returns to the underlying
    feed without rolling. Cancelling does not release the shared mark.
 
@@ -336,3 +338,10 @@ the picture socket while B is parked. The drill expects one failed sample,
 checks the same cue over the independent Preview connection, then reconnects
 and verifies advancing pictures before issuing Roll once. Unexpected link
 failures still fail the drill.
+
+For an independent check of the full transport drill, set
+`REPLAY_TEST_TRACE=1` on the **Linux stepped fixture**. At shutdown it
+checks the retained Cancel rows for cues 1 and 3, the selected B range,
+each repeated picture and the explicit return for cue 2. It uses temporary
+shared-memory log segments and synthetic zero offsets, not measured timing.
+Leave this unset for a partial drill or a read-only check.

@@ -1015,7 +1015,8 @@ impl Transport {
                     Playback::Half
                 },
             }
-            .receipt(reply, guard),
+            .receipt(reply, guard)
+            .map(|booking| format!("Cue {} · {booking}", cue.id)),
             Self::Cancel(cue) => {
                 let r: Parked = serde_json::from_slice(reply).ok()?;
                 (r.id == cue.id

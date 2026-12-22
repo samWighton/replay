@@ -731,6 +731,31 @@ fn bus_name(bus: Bus) -> &'static str {
     }
 }
 
+pub(crate) fn edit_event(
+    status: &Status,
+    inflight: usize,
+    bus: Bus,
+    camera: usize,
+    clip: replay_app::schedule::Clip,
+    kind: &'static str,
+    cue: Option<control::CueTrace>,
+) -> Event {
+    Event {
+        cue,
+        camera: Some(camera),
+        bus: Some(bus_name(bus)),
+        kind,
+        tick: status.next,
+        source: clip.start,
+        due: clip.at,
+        finish: clip.finish(),
+        detail: clip.end.try_into().expect("recorded session tick"),
+        stored: status.stored,
+        inflight,
+        ..Event::default()
+    }
+}
+
 fn event(
     s: &Schedule,
     camera: usize,
@@ -791,21 +816,9 @@ impl Driver {
             &mut self.schedules,
             &mut self.switcher,
             status,
-            |bus, camera, c, kind, cue| {
-                self.log.record(Event {
-                    cue,
-                    camera: Some(camera),
-                    bus: Some(bus_name(bus)),
-                    kind,
-                    tick,
-                    source: c.start,
-                    due: c.at,
-                    finish: c.finish(),
-                    detail: c.end.try_into().expect("recorded session tick"),
-                    stored: status.stored,
-                    inflight,
-                    ..Event::default()
-                });
+            |bus, camera, clip, kind, cue| {
+                self.log
+                    .record(edit_event(status, inflight, bus, camera, clip, kind, cue));
             },
             |bus, old, new| {
                 self.log.record(Event {

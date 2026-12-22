@@ -184,6 +184,38 @@ pub fn cue(path: &Path, id: u64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, feature = "bridge"))]
+pub(crate) fn verify_drill(path: &Path, epoch: u64) -> Result<()> {
+    let segments = snapshot(path, Some(epoch))?;
+    for id in [1, 3] {
+        let cancelled = trace(&segments, id)?;
+        ensure!(
+            cancelled.roll.is_none()
+                && cancelled
+                    .edits
+                    .last()
+                    .is_some_and(|e| e.kind == "cancelled"),
+            "expected cancelled cue {id}"
+        );
+    }
+    let booked = trace(&segments, 2)?;
+    let run = booked.roll.as_ref().context("missing Roll")?;
+    ensure!(
+        booked.selection
+            == Some(Selection {
+                camera: 1,
+                start: 12,
+                end: 18
+            })
+            && booked.edits.len() == 3
+            && run.matched == 6 * run.repeats
+            && run.first_return == Some(run.finish),
+        "incomplete stepped Roll trace"
+    );
+    eprintln!("Stepped cue trace: {}", serde_json::to_string(&booked)?);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

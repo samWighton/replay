@@ -269,6 +269,9 @@ mod tests {
         // The request completing a batch can still be copying both Grains
         // while the next pair is published. Leave room for that overlap.
         let (mut writers, mut status, mut schedules, mut metrics) = fixture(path, 80_000_000)?;
+        let trace = std::env::var_os("REPLAY_TEST_TRACE")
+            .map(|_| crate::telemetry::Log::new(&std::fs::File::open(path)?, status.epoch))
+            .transpose()?;
         let server = control::listen(path)?;
         server.set_nonblocking(false)?;
         server.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -286,10 +289,22 @@ mod tests {
                 &mut schedules,
                 &mut switcher,
                 &status,
-                |bus, _, _, _, _| assert_eq!(bus, Bus::Preview),
+                |bus, camera, clip, kind, cue| {
+                    assert_eq!(bus, Bus::Preview);
+                    if let Some(log) = &trace {
+                        log.record(crate::driver::edit_event(
+                            &status, 0, bus, camera, clip, kind, cue,
+                        ));
+                    }
+                },
                 |_, _, _| unreachable!(),
                 &mut metrics,
             )? {
+                if let Some(mut log) = trace {
+                    log.finish()?;
+                    ensure!(log.dropped() == 0, "dropped stepped telemetry");
+                    crate::events::verify_drill(path, status.epoch)?;
+                }
                 return Ok(());
             }
             ensure!(
@@ -302,25 +317,15 @@ mod tests {
                     s.storage.complete(read.buffer, true);
                 }
             }
-            for (bus, writer) in Bus::ALL.into_iter().zip(&mut writers) {
-                let (camera, output, inserted) = switcher.select_with_origin(&schedules, bus);
-                let Output::Frame { source, .. } = output else {
-                    anyhow::bail!("missing {bus:?} fixture frame at {}", status.next);
-                };
-                if bus == Bus::Programme {
-                    assert_eq!((camera, source), (0, status.next - 10));
-                }
-                replay_app::fixture::generate(&mut frame, source + 1000 * camera as u64);
-                writer.publish(status.epoch + status.next, &frame)?;
-                metrics.outputs[bus as usize].publish(
-                    status.next,
-                    camera,
-                    output,
-                    false,
-                    |_| unreachable!(),
-                );
-                metrics.outputs[bus as usize].origin(inserted);
-            }
+            publish_step(
+                &status,
+                &mut switcher,
+                &schedules,
+                &mut writers,
+                &mut frame,
+                &mut metrics,
+                trace.as_ref(),
+            )?;
             for s in &mut schedules {
                 s.advance();
                 let write = s.storage.capture(status.next).unwrap();
@@ -329,6 +334,52 @@ mod tests {
             status.next += 1;
         }
         anyhow::bail!("fixture request budget reached")
+    }
+
+    fn publish_step(
+        status: &control::Status,
+        switcher: &mut Switcher,
+        schedules: &[Schedule],
+        writers: &mut [replay_mxl::Writer],
+        frame: &mut [u8],
+        metrics: &mut crate::metrics::Metrics,
+        trace: Option<&crate::telemetry::Log>,
+    ) -> Result<()> {
+        for (bus, writer) in Bus::ALL.into_iter().zip(writers) {
+            let (camera, output, inserted) = switcher.select_with_origin(schedules, bus);
+            let Output::Frame { source, .. } = output else {
+                anyhow::bail!("missing {bus:?} fixture frame at {}", status.next);
+            };
+            if bus == Bus::Programme {
+                assert_eq!((camera, source), (0, status.next - 10));
+            }
+            replay_app::fixture::generate(frame, source + 1000 * camera as u64);
+            writer.publish(status.epoch + status.next, frame)?;
+            metrics.outputs[bus as usize].publish(
+                status.next,
+                camera,
+                output,
+                false,
+                |_| unreachable!(),
+            );
+            let origin = metrics.outputs[bus as usize].origin(inserted);
+            if bus == Bus::Preview
+                && let Some(log) = trace
+            {
+                log.record(crate::telemetry::Event {
+                    kind: "present",
+                    bus: Some("preview"),
+                    camera: Some(camera),
+                    source,
+                    tick: status.next,
+                    due: status.next,
+                    origin: Some(origin),
+                    offset_us: Some(0),
+                    ..Default::default()
+                });
+            }
+        }
+        Ok(())
     }
 
     #[test]

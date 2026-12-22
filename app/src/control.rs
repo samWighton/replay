@@ -229,6 +229,7 @@ enum MarkRequest {
     Recent(u64, u64),
     Feed(u64, u64),
     Exact(Hold),
+    GuardedFeed(Hold),
     Trim(Hold, u64, u64),
 }
 
@@ -539,6 +540,20 @@ fn parse_packet(
                 Promotion::Range
             },
         ),
+        // The bridge forwards the original packet. Keep the short guard
+        // on exact marks so the recorder can enforce its own feed boundary.
+        Some("mark-range") if guarded => {
+            let h = hold_args(&mut parts)?;
+            if h.start >= h.end
+                || h.end - h.start > 100
+                || h.end > next
+                || h.until <= next
+                || h.until - next > 3000
+            {
+                return Err("invalid guarded feed mark");
+            }
+            Command::Mark(MarkRequest::GuardedFeed(h))
+        }
         Some(op @ ("mark" | "mark-feed" | "mark-range" | "trim-mark")) => {
             mark_command(op, &mut parts)?
         }
@@ -1272,7 +1287,7 @@ struct MonitorCamera {
     capture: Option<crate::metrics::CaptureSummary>,
 }
 #[derive(Serialize)]
-struct Monitor {
+struct Monitor<'a> {
     inspection: Inspection,
     programme_output: crate::metrics::BusReport,
     preview_output: Option<crate::metrics::BusReport>,
@@ -1283,6 +1298,8 @@ struct Monitor {
     preview_cue: Option<cue::Receipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_mark: Option<[u64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_marks: Option<&'a [[u64; 3]]>,
     next_programme: Option<Queued>,
     next_preview: Option<Queued>,
     programme_cut: Option<Route>,
@@ -1294,6 +1311,45 @@ struct Monitor {
     late_outputs: u64,
     dropped: u64,
 }
+
+impl Monitor<'_> {
+    fn encode(mut self, response: &mut [u8]) -> Result<&str, &'static str> {
+        // Full-width session ticks plus both escaped grades can leave too
+        // little space for all holds. Don't allocate a serde error on overflow
+        // or expose a partial list as the complete set of shared marks.
+        struct Bounded<'a> {
+            bytes: &'a mut [u8],
+            len: usize,
+        }
+        impl io::Write for Bounded<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let end = self.len + buf.len();
+                if let Some(dst) = self.bytes.get_mut(self.len..end) {
+                    dst.copy_from_slice(buf);
+                }
+                self.len = end;
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut out = Bounded {
+            bytes: response,
+            len: 0,
+        };
+        loop {
+            out.len = 0;
+            serde_json::to_writer(&mut out, &self).map_err(|_| "invalid monitor")?;
+            if out.len <= out.bytes.len() {
+                return Ok(std::str::from_utf8(&out.bytes[..out.len]).expect("JSON is UTF-8"));
+            }
+            self.shared_marks.take().ok_or("response too large")?;
+        }
+    }
+}
+
 fn monitor<'a>(
     schedules: &[Schedule],
     switcher: &Switcher,
@@ -1329,30 +1385,33 @@ fn monitor<'a>(
             }
         })
     });
-    json(
-        response,
-        &Monitor {
-            inspection: inspection(schedules, switcher, status, None)?,
-            programme_output: outputs[0].report(),
-            preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
-            instant_lead: replay_app::schedule::INSTANT_LEAD,
-            cue_limit: cue::limit(schedules, switcher),
-            preview_cue: Schedule::active_cue(schedules).map(|c| cue::Receipt::new(schedules, c)),
-            latest_mark: Schedule::shared_marks(schedules)
-                .max_by_key(|h| (h.end, h.start, h.until))
-                .map(|h| [h.start, h.end, h.until]),
-            next_programme: queued(schedules, Bus::Programme, status.next),
-            next_preview: queued(schedules, Bus::Preview, status.next),
-            programme_cut: next_cut(Bus::Programme),
-            preview_cut: next_cut(Bus::Preview),
-            delay: switcher.delay(),
-            inputs,
-            misses: status.misses,
-            capture_gaps: status.capture_gaps,
-            late_outputs: status.late_outputs,
-            dropped: status.dropped,
-        },
-    )
+    let mut rows = [[0; 3]; MAX_HOLDS];
+    let shared: &[_] = shared_mark_rows(schedules, &mut rows);
+    let cue_limit = cue::limit(schedules, switcher);
+    Monitor {
+        inspection: inspection(schedules, switcher, status, None)?,
+        programme_output: outputs[0].report(),
+        preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
+        instant_lead: replay_app::schedule::INSTANT_LEAD,
+        cue_limit,
+        preview_cue: Schedule::active_cue(schedules).map(|c| cue::Receipt::new(schedules, c)),
+        latest_mark: shared
+            .iter()
+            .copied()
+            .max_by_key(|&[start, end, until]| (end, start, until)),
+        shared_marks: cue_limit.map(|_| shared),
+        next_programme: queued(schedules, Bus::Programme, status.next),
+        next_preview: queued(schedules, Bus::Preview, status.next),
+        programme_cut: next_cut(Bus::Programme),
+        preview_cut: next_cut(Bus::Preview),
+        delay: switcher.delay(),
+        inputs,
+        misses: status.misses,
+        capture_gaps: status.capture_gaps,
+        late_outputs: status.late_outputs,
+        dropped: status.dropped,
+    }
+    .encode(response)
 }
 
 fn timeline<'a>(
@@ -1425,6 +1484,18 @@ fn mark_budget<'a>(
     }
 }
 
+fn shared_mark_rows<'a>(
+    schedules: &[Schedule],
+    rows: &'a mut [[u64; 3]; MAX_HOLDS],
+) -> &'a mut [[u64; 3]] {
+    let mut len = 0;
+    for h in Schedule::shared_marks(schedules) {
+        rows[len] = [h.start, h.end, h.until];
+        len += 1;
+    }
+    &mut rows[..len]
+}
+
 fn marks<'a>(
     schedules: &[Schedule],
     status: &Status,
@@ -1439,16 +1510,12 @@ fn marks<'a>(
         budgets: &'a [MarkBudget<'a>],
     }
     let mut rows = [[0; 3]; MAX_HOLDS];
-    let mut len = 0;
-    for h in Schedule::shared_marks(schedules) {
-        rows[len] = [h.start, h.end, h.until];
-        len += 1;
-    }
-    rows[..len].sort_unstable_by_key(|&[start, end, until]| (until, start, end));
+    let rows = shared_mark_rows(schedules, &mut rows);
+    rows.sort_unstable_by_key(|&[start, end, until]| (until, start, end));
     let mut gains = [[0; MAX_HOLDS]; 2];
     let mut budgets = [MarkBudget::default(), MarkBudget::default()];
     for (i, (s, gain)) in schedules.iter().zip(&mut gains).enumerate() {
-        budgets[i] = mark_budget(s, i, &rows[..len], gain);
+        budgets[i] = mark_budget(s, i, rows, gain);
     }
     json(
         response,
@@ -1456,7 +1523,7 @@ fn marks<'a>(
             epoch: status.epoch,
             next: status.next,
             cameras: schedules.len(),
-            marks: &rows[..len],
+            marks: rows,
             budgets: &budgets[..schedules.len()],
         },
     )
@@ -1479,6 +1546,12 @@ fn mark<'a>(
         MarkRequest::Recent(frames, ttl) => Schedule::mark(schedules, frames, ttl)?,
         MarkRequest::Feed(frames, ttl) => Schedule::mark_feed(schedules, frames, ttl)?,
         MarkRequest::Exact(h) => Schedule::mark_range(schedules, h)?,
+        MarkRequest::GuardedFeed(h) => {
+            if h.end > Schedule::feed_end(schedules)? {
+                return Err("mark extends beyond elapsed feed");
+            }
+            Schedule::mark_range(schedules, h)?
+        }
         MarkRequest::Trim(old, start, end) => Schedule::trim_mark(schedules, old, start..end)?,
     };
     json(
@@ -1818,16 +1891,8 @@ pub fn expected_epoch() -> Result<Option<u64>> {
 #[cfg(feature = "bridge")]
 pub fn preview_request(command: &str, epoch: u64, next: u64) -> Result<(), &'static str> {
     match parse_packet(command.as_bytes(), epoch, next, true)? {
-        Command::Mark(MarkRequest::Exact(h))
-            if h.start < h.end
-                && h.end - h.start <= 100
-                && h.end <= next
-                && h.until > next
-                && h.until - next <= 3000 =>
-        {
-            Ok(())
-        }
-        Command::Cue(_)
+        Command::Mark(MarkRequest::GuardedFeed(_))
+        | Command::Cue(_)
         | Command::Instant(Bus::Preview, _, InstantSource::Feed(_) | InstantSource::Marked(_), _)
         | Command::DoubleFeed(Bus::Preview, ..)
         | Command::ReturnCut(Bus::Preview, _)
@@ -1967,7 +2032,7 @@ mod tests {
     fn desk_client(
         dir: &Path,
         metrics: &mut crate::metrics::Metrics,
-    ) -> Result<impl FnMut(&mut [Schedule; 2], &str) -> Result<String>> {
+    ) -> Result<impl FnMut(&mut [Schedule], &str) -> Result<String>> {
         desk_client_with_edits(dir, metrics, |bus, _, _, _| assert_eq!(bus, Bus::Preview))
     }
 
@@ -1975,7 +2040,7 @@ mod tests {
         dir: &Path,
         metrics: &mut crate::metrics::Metrics,
         mut edited: impl FnMut(Bus, usize, Clip, &'static str),
-    ) -> Result<impl FnMut(&mut [Schedule; 2], &str) -> Result<String>> {
+    ) -> Result<impl FnMut(&mut [Schedule], &str) -> Result<String>> {
         let server = listen(dir)?;
         let name = format!(
             "replay-desk-test-{}-{:?}",
@@ -1987,7 +2052,7 @@ mod tests {
         client.set_nonblocking(true)?;
         let mut switcher = Switcher::new(10);
         Ok(
-            move |pair: &mut [Schedule; 2], message: &str| -> Result<String> {
+            move |pair: &mut [Schedule], message: &str| -> Result<String> {
                 client.send(message.as_bytes())?;
                 let status = Status {
                     epoch: 42,
@@ -2019,6 +2084,75 @@ mod tests {
                 s.advance();
             }
         }
+    }
+
+    #[test]
+    fn guarded_marks_require_elapsed_dual_feed_but_local_ranges_do_not() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        let mark = "@42 before 55 mark-range 10 20 100";
+        assert_eq!(request(&mut pair[..1], mark)?, "requires delayed mode");
+        assert_eq!(
+            request(&mut pair, "@42 before 55 mark-range 10 21 100")?,
+            "mark extends beyond elapsed feed"
+        );
+        assert!(pair.iter().all(|s| s.storage.holds().is_empty()));
+        assert!(request(&mut pair, mark)?.starts_with('{'));
+        assert!(request(&mut pair, "@42 before 55 mark-range 0 20 100")?.starts_with('{'));
+        assert_eq!(
+            request(&mut pair, &format!("hold {SOURCE} 1 20 101"))?,
+            "accepted"
+        );
+        let view: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        assert_eq!(view["latest_mark"], serde_json::json!([10, 20, 100]));
+        assert_eq!(
+            view["shared_marks"],
+            serde_json::json!([[10, 20, 100], [0, 20, 100]])
+        );
+
+        let mut direct = [0, 1].map(|_| Schedule::dual(64));
+        advance_desk(&mut direct, 30);
+        assert_eq!(request(&mut direct, mark)?, "requires delayed mode");
+        assert!(direct.iter().all(|s| s.storage.holds().is_empty()));
+        assert!(request(&mut direct[..1], "@42 mark-range 10 30 5000")?.starts_with('{'));
+        assert!(request(&mut pair, "mark-range 20 30 5000")?.starts_with('{'));
+        Ok(())
+    }
+
+    #[test]
+    fn stale_block_edits_cannot_target_a_replacement_cue_with_the_same_return() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        pair[0]
+            .book_on(Bus::Preview, Clip::freeze(10, 30, 8).unwrap())
+            .unwrap();
+        let clear = "@42 before 38 clear-current preview 38";
+        assert!(request(&mut pair, clear)?.starts_with('{'));
+        request(&mut pair, "@42 before 38 mark-range 10 20 38")?;
+        request(
+            &mut pair,
+            &format!("@42 before 38 cue-preview {SOURCE_B} 10 20 38 1500"),
+        )?;
+        advance_desk(&mut pair, 4);
+        let cue = Schedule::active_cue(&pair).unwrap();
+        assert_eq!(cue.still.finish(), Some(38));
+        let reroute = format!("@42 before 38 return-cut preview {SOURCE} 38");
+        for command in [clear, &reroute] {
+            assert_eq!(request(&mut pair, command)?, "preview cued; use cancel-cue");
+        }
+        let monitor: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        assert!(monitor["preview_cut"].is_null());
+        assert_eq!(Schedule::active_cue(&pair), Some(cue));
+        assert_eq!(pair[1].timeline(Bus::Preview).next(), Some(cue.still));
+        assert!(request(&mut pair, "@42 before 38 cancel-cue 1")?.starts_with('{'));
+        assert!(pair[1].timeline(Bus::Preview).next().is_none());
+        Ok(())
     }
 
     #[test]
@@ -3026,20 +3160,28 @@ mod tests {
         // now with a parked booking and shared mark in the same datagram.
         pair[1].cancel(Bus::Preview, 14).unwrap();
         pair[0].trim(Bus::Preview, 10, 13).unwrap();
-        let mark = Schedule::mark_range(
-            &mut pair,
-            Hold {
-                start: 2,
-                end: 4,
-                until: u64::MAX,
-            },
-        )
-        .unwrap();
+        let mark = Hold {
+            start: 2,
+            end: 4,
+            until: u64::MAX,
+        };
+        for i in 0..MAX_HOLDS {
+            let until = u64::MAX - i as u64;
+            Schedule::mark_range(&mut pair, Hold { until, ..mark }).unwrap();
+        }
         Schedule::cue_preview(&mut pair, 1, mark, 9, u64::MAX).unwrap();
         let text = monitor(&pair, &switcher, &status, &outputs, &mut response).unwrap();
-        let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        let short = text.len() - 1;
+        let mut view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(view["shared_marks"].as_array().unwrap().len(), MAX_HOLDS);
         assert_eq!(view["preview_cue"]["finish"], 22);
         assert_eq!(view["next_preview"]["at"], 13);
+        view.as_object_mut().unwrap().remove("shared_marks");
+        let reduced = monitor(&pair, &switcher, &status, &outputs, &mut response[..short]).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(reduced).unwrap(),
+            view
+        );
     }
 
     #[test]
@@ -3139,6 +3281,7 @@ mod tests {
         if example.get("cue_limit").is_none() {
             example["cue_limit"] = serde_json::json!(1500);
         }
+        example["shared_marks"] = serde_json::json!([]);
         assert_eq!(view, example, "desk snapshot no longer matches monitor");
         assert_eq!(view["inspection"]["tick"], 10);
         assert_eq!(view["inspection"]["preview"]["flow"], CAMERA);

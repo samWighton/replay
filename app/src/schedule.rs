@@ -5,7 +5,7 @@ use replay_engine::residency::{Hold, MAX_HOLDS};
 use replay_engine::residency::{MAX_FRAMES, READS, Requirement, Residency, WRITES, Window};
 
 mod park;
-pub use park::Cue;
+pub use park::{Cue, MIN_CUE_TICKS};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Bus {
@@ -718,6 +718,7 @@ impl Schedule {
             if Self::block_finish(schedules, bus, current) != end {
                 return Err("replay return tick changed");
             }
+            Self::check_block_edit(schedules, bus, end)?;
         }
         let empty = Timeline([None; MAX_CLIPS], None);
         let mut removed = [empty; 2];
@@ -1454,6 +1455,7 @@ impl Switcher {
         if Schedule::block_finish(schedules, bus, current) != cut.at {
             return Err("replay return changed");
         }
+        Schedule::check_block_edit(schedules, bus, cut.at)?;
         if self.cuts(bus).any(|c| c.at == cut.at) {
             return Err("another cut occupies that tick");
         }

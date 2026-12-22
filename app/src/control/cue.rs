@@ -2,7 +2,7 @@
 use super::{
     EXPECT_EPOCH, SOURCE, SOURCE_B, accepted, camera, hold_args, json, report_timing, speed, tick,
 };
-use replay_app::schedule::{Bus, Clip, Cue, INSTANT_LEAD, Schedule, Speed, Switcher};
+use replay_app::schedule::{Bus, Clip, Cue, MIN_CUE_TICKS, Schedule, Speed, Switcher};
 use replay_engine::residency::Hold;
 use serde::Serialize;
 
@@ -62,8 +62,8 @@ impl Transport {
                 if mark.start >= mark.end {
                     return Err("invalid mark");
                 }
-                if !(INSTANT_LEAD + 1..=LIMIT).contains(&ticks) {
-                    return Err("expected 4 to 1500 parked ticks");
+                if !(MIN_CUE_TICKS..=LIMIT).contains(&ticks) {
+                    return Err("expected 5 to 1500 parked ticks");
                 }
                 Ok(Self::Park(camera, mark, ticks))
             }
@@ -176,6 +176,7 @@ mod tests {
             ("cue-preview", format!("{SOURCE} 1 2 80 1501")),
             ("cue-preview", format!("{CAMERA} 1 2 80 50")),
             ("cue-preview", format!("{SOURCE} 1 2 80 0")),
+            ("cue-preview", format!("{SOURCE} 1 2 80 4")),
             ("play-cue", "1".into()),
             ("play-cue", "1 --normal".into()),
             ("cancel-cue", "1 extra".into()),
@@ -244,6 +245,7 @@ mod tests {
             let view: serde_json::Value = serde_json::from_str(reply).unwrap();
             assert!(view.get("cue_limit").is_none());
             assert!(view.get("preview_cue").is_none());
+            assert!(view.get("shared_marks").is_none());
         }
     }
 }

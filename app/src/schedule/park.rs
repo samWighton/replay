@@ -1,5 +1,9 @@
 use super::{Bus, Clip, Hold, INSTANT_LEAD, Schedule, Speed, exclusive_end};
 
+// Publish once before the desk can call Play, then leave the retrieval
+// lead and one tick inside the exclusive end for the moving shot.
+pub const MIN_CUE_TICKS: u64 = INSTANT_LEAD + 2;
+
 /// One pending or parked Preview insert. IDs are unique within a session;
 /// control must also match the session epoch. The still's end is exclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +21,19 @@ impl Schedule {
         let cue = schedules.iter().find_map(|s| s.cue)?;
         (schedules.len() == 2 && Self::shared_marks(schedules).any(|h| h == cue.mark))
             .then_some(cue)
+    }
+
+    pub(super) fn check_block_edit(
+        schedules: &[Self],
+        bus: Bus,
+        end: u64,
+    ) -> Result<(), &'static str> {
+        // The caller matched the block covering next. A pending cue can
+        // already be part of it, but a later, separate cue is unrelated.
+        if bus == Bus::Preview && Self::active_cue(schedules).is_some_and(|c| c.still.at < end) {
+            return Err("preview cued; use cancel-cue");
+        }
+        Ok(())
     }
 
     /// Park for at most `ticks` from the first scheduled picture, capped by
@@ -43,7 +60,7 @@ impl Schedule {
             .checked_add(INSTANT_LEAD)
             .ok_or("presentation overflow")?;
         let duration = ticks.min(mark.until.saturating_sub(at));
-        if duration <= INSTANT_LEAD {
+        if duration < MIN_CUE_TICKS {
             return Err("cue too short to play");
         }
         let still = Clip::freeze(mark.start, at, duration)?;
@@ -182,6 +199,57 @@ mod tests {
         advance(&mut pair, 12);
         Schedule::mark_range(&mut pair, MARK).unwrap();
         pair
+    }
+
+    #[test]
+    fn minimum_park_leaves_one_play_opportunity_after_publication() {
+        for capped in [false, true] {
+            let mut pair = marked();
+            if capped {
+                advance(&mut pair, 15);
+            }
+            let requested = if capped { 1500 } else { 4 };
+            assert_eq!(
+                Schedule::cue_preview(&mut pair, 0, MARK, requested, LAST),
+                Err("cue too short to play")
+            );
+            assert!(pair[0].timeline(Bus::Preview).next().is_none());
+            let mark = if capped {
+                Schedule::mark_range(&mut pair, Hold { until: 23, ..MARK }).unwrap()
+            } else {
+                MARK
+            };
+            let ticks = if capped { 1500 } else { 5 };
+            let cue = Schedule::cue_preview(&mut pair, 0, mark, ticks, LAST).unwrap();
+            assert_eq!(cue.still.finish(), Some(cue.still.at + 5));
+            advance(&mut pair, cue.still.at);
+            assert!(matches!(
+                pair[0].on(Bus::Preview),
+                Output::Frame { source: 1, .. }
+            ));
+            advance(&mut pair, cue.still.at + 1);
+            let moving = Schedule::play_cue(&mut pair, cue.id, Speed::Half, LAST).unwrap();
+            assert_eq!(moving.at + 1, exclusive_end(cue.still));
+        }
+    }
+
+    #[test]
+    fn guarded_clear_protects_adjacent_pending_cue_but_allows_separate_blocks() {
+        for (bus, ticks, protected) in [
+            (Bus::Preview, 3, true),
+            (Bus::Preview, 2, false),
+            (Bus::Programme, 3, false),
+        ] {
+            let mut pair = marked();
+            let current = Clip::freeze(2, 12, ticks).unwrap();
+            pair[0].book_on(bus, current).unwrap();
+            let cue = Schedule::cue_preview(&mut pair, 1, MARK, 6, LAST).unwrap();
+            let end = Schedule::block_finish(&pair, bus, current);
+            let result = Schedule::clear_inserts(&mut pair, bus, Some(end));
+            assert_eq!(result.is_err(), protected);
+            assert_eq!(pair[0].timeline(bus).next(), protected.then_some(current));
+            assert_eq!(Schedule::active_cue(&pair), Some(cue));
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use replay_processing::{
     v210::{PROXY_HEIGHT, PROXY_WIDTH},
 };
 use std::{
-    io::{Cursor, Write},
+    io::{self, Cursor, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -86,15 +86,73 @@ impl Progress {
     }
 }
 
-struct Link {
-    child: Child,
+const CONNECT: Duration = Duration::from_secs(10);
+const EXCHANGE: Duration = Duration::from_secs(2);
+
+// Drop the socket before killing and reaping SSH. Scripted peers need no child.
+struct Link<C = Ssh> {
     stream: UnixStream,
+    _child: C,
 }
 
-impl Drop for Link {
+struct Ssh(Child);
+
+impl Drop for Ssh {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+// Socket timeouts are per syscall. Charge every short read/write, including
+// read_exact's retries, to the same deadline across the whole batch.
+struct Transaction<'a> {
+    stream: &'a UnixStream,
+    end: Instant,
+    now: &'a dyn Fn() -> Instant,
+}
+
+impl Transaction<'_> {
+    fn remaining(&self) -> io::Result<Duration> {
+        self.end
+            .checked_duration_since((self.now)())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+
+    fn reply(&mut self) -> Result<Packet> {
+        let packet = Packet::read(&mut *self).context("SSH bridge reply")?;
+        // The last read may have returned after the deadline.
+        self.remaining().context("SSH bridge reply")?;
+        Ok(packet)
+    }
+}
+
+fn socket_error(error: io::Error) -> io::Error {
+    // Unix reports an expired socket timeout as EAGAIN/EWOULDBLOCK.
+    if error.kind() == io::ErrorKind::WouldBlock {
+        io::ErrorKind::TimedOut.into()
+    } else {
+        error
+    }
+}
+
+impl Read for Transaction<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buf).map_err(socket_error)
+    }
+}
+
+impl Write for Transaction<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream
+            .set_write_timeout(Some(self.remaining()?.min(EXCHANGE)))?;
+        self.stream.write(buf).map_err(socket_error)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
     }
 }
 
@@ -139,8 +197,6 @@ impl Remote {
 
     fn open(&self, mode: &str) -> Result<Link> {
         let (stream, peer) = UnixStream::pair()?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let child = Command::new("ssh")
             .args([
                 "-T",
@@ -161,20 +217,32 @@ impl Remote {
             .stdout(Stdio::from(OwnedFd::from(peer)))
             .spawn()
             .context("start ssh")?;
-        Ok(Link { child, stream })
+        Ok(Link {
+            stream,
+            _child: Ssh(child),
+        })
     }
 
     fn request(&self, channel: &Mutex<Option<Link>>, mode: &str, request: &[u8]) -> Result<Packet> {
-        Ok(self.batch(channel, mode, &[request])?.pop().unwrap())
+        Ok(
+            Self::batch(channel, mode, &[request], || self.open(mode), &Instant::now)?
+                .pop()
+                .unwrap(),
+        )
     }
 
-    fn batch(
-        &self,
-        channel: &Mutex<Option<Link>>,
+    fn batch<C>(
+        channel: &Mutex<Option<Link<C>>>,
         mode: &str,
         requests: &[&[u8]],
+        open: impl FnOnce() -> Result<Link<C>>,
+        now: &dyn Fn() -> Instant,
     ) -> Result<Vec<Packet>> {
-        ensure!((1..=4).contains(&requests.len()), "invalid batch size");
+        let start = now();
+        ensure!(
+            requests.len() == 1 || (mode == "review" && (2..=4).contains(&requests.len())),
+            "invalid batch size"
+        );
         let mut lines = Vec::new();
         for request in requests {
             ensure!(
@@ -184,29 +252,35 @@ impl Remote {
             lines.extend_from_slice(request);
             lines.push(b'\n');
         }
+        // Don't queue a time-sensitive request behind another exchange.
         let mut slot = channel
-            .lock()
+            .try_lock()
             .map_err(|_| anyhow::anyhow!("bridge channel unavailable"))?;
-        let mut link = match slot.take() {
-            Some(link) => link,
-            None => self.open(mode)?,
+        let (link, budget) = match slot.take() {
+            Some(link) => (link, EXCHANGE),
+            None => (open()?, CONNECT),
         };
-        link.stream.write_all(&lines)?;
+        let mut tx = Transaction {
+            stream: &link.stream,
+            end: start + budget,
+            now,
+        };
+        tx.write_all(&lines).context("SSH bridge request")?;
         let mut packets = Vec::with_capacity(requests.len());
         for _ in requests {
-            packets.push(Packet::read(&mut link.stream).context("SSH bridge reply")?);
+            let packet = tx.reply()?;
+            ensure!(
+                mode != "preview" || packet.images.iter().all(Vec::is_empty),
+                "unexpected control payload"
+            );
+            packets.push(packet);
         }
-        link.stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         *slot = Some(link);
         Ok(packets)
     }
 
     pub fn control(&self, request: &[u8]) -> Result<Vec<u8>> {
         let packet = self.request(&self.control, "preview", request)?;
-        ensure!(
-            packet.images.iter().all(Vec::is_empty),
-            "unexpected control payload"
-        );
         Ok(packet.report)
     }
 
@@ -219,16 +293,26 @@ impl Remote {
     }
 
     pub fn review_batch(&self, lines: &[String]) -> Result<Vec<Packet>> {
-        self.batch(
+        Self::batch(
             &self.pictures,
             "review",
             &lines.iter().map(|s| s.as_bytes()).collect::<Vec<_>>(),
+            || self.open("review"),
+            &Instant::now,
         )
     }
 
     pub fn still(&self) -> Result<Snapshot> {
-        let mut link = self.open("still")?;
-        pictures(Packet::read(&mut link.stream)?)
+        let end = Instant::now() + CONNECT;
+        let link = self.open("still")?;
+        pictures(
+            Transaction {
+                stream: &link.stream,
+                end,
+                now: &Instant::now,
+            }
+            .reply()?,
+        )
     }
 }
 
@@ -281,6 +365,9 @@ pub fn export(s: &Snapshot) -> Result<()> {
     );
     compare::png_strip(&images)
 }
+
+#[cfg(test)]
+mod transport_tests;
 
 #[cfg(test)]
 mod tests {

@@ -460,6 +460,8 @@ pub struct Controls {
     refresh: bool,
     uncertain: bool,
     link: Link,
+    probe_generation: u64,
+    rendered: Vec<(&'static str, Action, Guard)>,
     message: String,
     epoch: Option<u64>,
     recipe: Recipe,
@@ -479,6 +481,7 @@ enum Link {
 impl Controls {
     pub(super) fn close_menu(&mut self) {
         self.menu = None;
+        self.rendered.clear();
     }
     pub fn new(path: Endpoint) -> Self {
         Self {
@@ -488,6 +491,8 @@ impl Controls {
                 Link::Local
             },
             uncertain: false,
+            probe_generation: 0,
+            rendered: Vec::with_capacity(6),
             refresh: false,
             path,
             generation: 0,
@@ -504,6 +509,7 @@ impl Controls {
         if let Some(s) = snapshot {
             self.refresh = false;
             if self.epoch.is_some_and(|epoch| epoch != s.inspection.epoch) {
+                self.invalidate_link();
                 self.uncertain = false;
                 self.message = "Session changed".into();
                 self.recipe = Recipe::default();
@@ -519,7 +525,46 @@ impl Controls {
                 self.menu = None;
             }
         } else {
-            self.menu = None;
+            self.invalidate_link();
+        }
+    }
+
+    fn invalidate_link(&mut self) {
+        self.close_menu();
+        self.probe_generation += 1;
+        if self.path.remote.is_some() {
+            self.link = Link::Probing;
+        }
+    }
+
+    fn probe(&self) -> Option<(u64, u64)> {
+        if self.pending || self.linked() {
+            return None;
+        }
+        Some((self.probe_generation, self.epoch?))
+    }
+
+    fn complete_probe(&mut self, probe: (u64, u64), result: anyhow::Result<u64>) {
+        if self.probe() != Some(probe) {
+            return;
+        }
+        self.link = match result {
+            Ok(epoch) if epoch == probe.1 => Link::Connected(epoch),
+            Ok(_) => Link::Lost("Session changed".into()),
+            Err(e) => Link::Lost(format!("{e:#}")),
+        };
+    }
+
+    /// Bind keys to the same sampled action as a click. A newer report can
+    /// veto the command, but cannot retarget it before the next render.
+    pub(super) fn bind_keys(&mut self, s: Option<&Snapshot>) {
+        self.rendered.clear();
+        if let Some(s) = s {
+            for key in ["m", "a", "b", "end", "space", "escape"] {
+                if let Some((action, guard)) = self.shortcut(key, s) {
+                    self.rendered.push((key, action, guard));
+                }
+            }
         }
     }
 
@@ -615,6 +660,7 @@ impl Controls {
         result: anyhow::Result<Vec<u8>>,
     ) {
         self.pending = false;
+        self.rendered.clear();
         self.generation += 1;
         if let Err(e) = &result
             && self.path.remote.is_some()
@@ -780,6 +826,7 @@ impl Controls {
                                 {
                                     c.pinned = None;
                                 }
+                                c.rendered.clear();
                                 c.menu = menu;
                                 c.recipe = next;
                                 cx.notify();
@@ -925,7 +972,8 @@ impl Desk {
             cx.notify();
             return true;
         }
-        let Some((action, guard)) = c.shortcut(key, s) else {
+        let Some((_, action, guard)) = c.rendered.iter().find(|(k, _, _)| *k == key).cloned()
+        else {
             return false;
         };
         self.preview(action, s.inspection.epoch, guard, cx);
@@ -979,6 +1027,7 @@ impl Desk {
             return;
         };
         let path = c.path.clone();
+        c.rendered.clear();
         c.pending = true;
         c.generation += 1;
         c.message = "Waiting for reply…".into();
@@ -1002,13 +1051,11 @@ impl Desk {
         cx.spawn(async move |this, cx| {
             loop {
                 let Ok(probe) = this.read_with(cx, |desk, _| {
-                    desk.controls
-                        .as_ref()
-                        .is_some_and(|c| !c.pending && !c.linked())
+                    desk.controls.as_ref().and_then(Controls::probe)
                 }) else {
                     break;
                 };
-                if probe {
+                if let Some(probe) = probe {
                     let path = endpoint.clone();
                     let result = cx
                         .background_executor()
@@ -1017,10 +1064,7 @@ impl Desk {
                     if this
                         .update(cx, |desk, cx| {
                             if let Some(c) = &mut desk.controls {
-                                c.link = match result {
-                                    Ok(epoch) => Link::Connected(epoch),
-                                    Err(e) => Link::Lost(format!("{e:#}")),
-                                };
+                                c.complete_probe(probe, result);
                                 cx.notify();
                             }
                         })
@@ -1054,7 +1098,17 @@ mod tests {
         let mut c = Controls::new(path);
         c.observe(Some(&s));
         assert!(!c.enabled());
-        c.link = Link::Connected(epoch);
+        let first = c.probe().unwrap();
+        c.observe(None);
+        c.observe(Some(&s));
+        c.complete_probe(first, Ok(epoch));
+        assert!(!c.enabled());
+        c.complete_probe(c.probe().unwrap(), Ok(epoch));
+        assert!(c.enabled());
+        c.observe(None);
+        c.observe(Some(&s));
+        assert!(!c.enabled());
+        c.complete_probe(c.probe().unwrap(), Ok(epoch));
         assert!(c.enabled());
         let action = Action::Clear {
             end: s.inspection.tick + 25,
@@ -1064,13 +1118,17 @@ mod tests {
         c.finish(epoch, &action, guard, Err(anyhow::anyhow!("lost receipt")));
         assert!(matches!(c.link, Link::Lost(_)));
         assert!(c.uncertain && !c.enabled());
-        c.link = Link::Connected(epoch);
+        c.observe(None);
         c.observe(Some(&s));
+        c.complete_probe(c.probe().unwrap(), Ok(epoch));
         assert!(!c.enabled());
+        c.observe(None);
+        let old = c.probe().unwrap();
         s.inspection.epoch += 1;
         c.observe(Some(&s));
+        c.complete_probe(old, Ok(epoch + 1));
         assert!(!c.enabled() && !c.uncertain);
-        c.link = Link::Connected(epoch + 1);
+        c.complete_probe(c.probe().unwrap(), Ok(epoch + 1));
         assert!(c.enabled());
         c.finish(epoch, &action, guard, Ok(b"command expired".to_vec()));
         assert_eq!(c.message, "Session changed");

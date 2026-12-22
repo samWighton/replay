@@ -203,8 +203,14 @@ mod tests {
         );
         let reply = json!({"source":source,"start":10,"end":20,"at":38,"finish":58,"speed":"half"});
         assert!(play.receipt(reply.to_string().as_bytes(), guard).is_some());
+        c.bind_keys(Some(&s));
         parked.id = 6;
         s.preview_cue = Some(parked.clone());
+        c.observe(Some(&s));
+        assert_eq!(c.rendered.len(), 2);
+        assert!(c.rendered.iter().all(|(_, a, _)| !a.available(&s)));
+        c.close_menu();
+        assert!(c.rendered.is_empty());
         assert!(!play.available(&s) && !cancel.available(&s));
         parked.ready = false;
         s.preview_cue = Some(parked.clone());

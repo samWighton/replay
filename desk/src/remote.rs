@@ -18,6 +18,7 @@ use std::{
 /// A responsive SSH channel can still be serving a stopped media clock.
 #[derive(Default)]
 pub struct Progress {
+    network: bool,
     last: Option<(u64, u64, Instant)>,
     notified: bool,
     confirmed: bool,
@@ -25,6 +26,12 @@ pub struct Progress {
 }
 
 impl Progress {
+    pub fn new(network: bool) -> Self {
+        Self {
+            network,
+            ..Default::default()
+        }
+    }
     const LIMIT: Duration = Duration::from_millis(500);
 
     /// Age starts before the request, not when a delayed reply is decoded.
@@ -67,7 +74,11 @@ impl Progress {
                 "Checking picture clock".into()
             };
         }
-        "Remote desk   ·   Receiving".into()
+        if self.network {
+            "Remote desk   ·   Receiving".into()
+        } else {
+            "Local desk   ·   Receiving".into()
+        }
     }
 
     pub fn stale(&self) -> bool {

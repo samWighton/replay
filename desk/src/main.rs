@@ -596,7 +596,16 @@ impl Desk {
                     cx.notify();
                     return;
                 }
-                Err(_) => progress.failed(),
+                Err(_) => {
+                    progress.failed();
+                    if self.state.is_ok() {
+                        if let Some(c) = &mut self.controls {
+                            c.observe(None);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                }
                 Ok(_) => {}
             }
         }
@@ -961,6 +970,14 @@ impl Snapshot {
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stale = self.remote.as_ref().is_some_and(remote::Progress::stale);
+        if let Some(c) = &mut self.controls {
+            c.bind_keys(
+                self.state
+                    .as_ref()
+                    .ok()
+                    .filter(|_| self.role == Role::Replay && !stale),
+            );
+        }
         let root = div()
             .id("desk")
             .track_focus(&self.focus)
@@ -1006,6 +1023,7 @@ impl Render for Desk {
                     .child(match self.role {
                         Role::Replay => s.operator(stale),
                         Role::Director => s.director(stale),
+                        Role::Engineering if stale => s.operator(true),
                         Role::Engineering => s.view(),
                     }),
             ),
@@ -1157,8 +1175,8 @@ fn main() -> Result<()> {
                             controls: None,
                         };
                     }
-                    let remote = session.remote.as_ref().map(|_| remote::Progress::default());
-                    if remote.is_some() {
+                    let remote = Some(remote::Progress::new(session.remote.is_some()));
+                    {
                         cx.spawn(async move |this, cx| {
                             loop {
                                 Timer::after(Duration::from_millis(100)).await;

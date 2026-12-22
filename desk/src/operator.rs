@@ -104,6 +104,9 @@ impl Snapshot {
             if let Some(report) = report {
                 card = card.child(report.screen(292.));
             }
+            if stale {
+                card = card.child(stale_banner());
+            }
             card = card.child(
                 self.bus_timing(index, picture.as_ref(), next.as_ref(), stale)
                     .view(true),
@@ -281,6 +284,9 @@ impl Snapshot {
             if let Some(report) = report {
                 card = card.child(report.monitor(250.));
             }
+            if stale {
+                card = card.child(stale_banner());
+            }
             card = card.child(
                 self.bus_timing(index, picture.as_ref(), queued.as_ref(), stale)
                     .view(false),
@@ -323,6 +329,15 @@ impl Snapshot {
             .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Epoch {}    ·    Tick {}    ·    Sampled server timing    ·    Switcher tally unavailable",i.epoch,i.tick)))
             .when(warn,|row|row.child(div().text_color(rgb(AMBER)).child(format!("Session: {} misses   ·   {} capture gaps   ·   {} late outputs   ·   {} telemetry drops",self.misses,self.capture_gaps,self.late_outputs,self.dropped))))
     }
+}
+
+fn stale_banner() -> gpui::Div {
+    div()
+        .bg(rgb(AMBER))
+        .text_color(rgb(0x0e151e))
+        .px_2()
+        .py_1()
+        .child("LAST RECEIVED   ·   Clock unconfirmed")
 }
 
 #[cfg(test)]

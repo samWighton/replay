@@ -19,6 +19,9 @@ use std::{
 #[derive(Deserialize)]
 struct Snapshot {
     inspection: Inspection,
+    instant_lead: Option<u64>,
+    next_programme: Option<Queued>,
+    next_preview: Option<Queued>,
     #[serde(default)]
     delay: u64,
     inputs: [Option<Input>; 2],
@@ -26,6 +29,14 @@ struct Snapshot {
     capture_gaps: u64,
     late_outputs: u64,
     dropped: u64,
+}
+
+#[derive(Deserialize)]
+struct Queued {
+    source: String,
+    at: u64,
+    finish: u64,
+    speed: String,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +220,12 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
     ensure!(s.inputs[0].is_some(), "missing primary input");
     let i = &s.inspection;
+    for shot in [&s.next_programme, &s.next_preview].into_iter().flatten() {
+        ensure!(
+            shot.at > i.tick && shot.finish > shot.at && s.camera(&shot.source) != "?",
+            "inconsistent queued shot"
+        );
+    }
     for input in s.inputs.iter().flatten() {
         if let Some([start, end]) = input.feed_range {
             ensure!(
@@ -291,8 +308,23 @@ impl Snapshot {
         }
     }
 
-    fn bus(&self, title: &str, colour: u32, picture: Option<&Picture>) -> gpui::Div {
-        let card = panel(title.into(), colour);
+    fn bus(
+        &self,
+        title: &str,
+        colour: u32,
+        picture: Option<&Picture>,
+        queued: Option<&Queued>,
+    ) -> gpui::Div {
+        let mut card = panel(title.into(), colour);
+        if let Some(shot) = queued {
+            card = card.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                "Next: {} {} at {}   ·   in {} ticks",
+                self.camera(&shot.source),
+                shot.speed,
+                shot.at,
+                shot.at - self.inspection.tick
+            )));
+        }
         let Some(p) = picture else {
             return card.child("Scheduled black");
         };
@@ -352,13 +384,19 @@ impl Snapshot {
 
     fn view(&self) -> gpui::Div {
         let s = &self.inspection;
-        let mut buses =
-            div()
-                .flex()
-                .gap_3()
-                .child(self.bus("PROGRAMME", AMBER, s.programme.as_ref()));
+        let mut buses = div().flex().gap_3().child(self.bus(
+            "PROGRAMME",
+            AMBER,
+            s.programme.as_ref(),
+            self.next_programme.as_ref(),
+        ));
         if self.inputs[1].is_some() {
-            buses = buses.child(self.bus("PREVIEW", MINT, s.preview.as_ref()));
+            buses = buses.child(self.bus(
+                "PREVIEW",
+                MINT,
+                s.preview.as_ref(),
+                self.next_preview.as_ref(),
+            ));
         }
         let mut storage = div().flex().gap_3();
         for input in self.inputs.iter().flatten() {

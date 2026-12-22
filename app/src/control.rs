@@ -1096,6 +1096,20 @@ fn inspection(
     })
 }
 
+/// First future shot across both angles. A shot starting on `next`
+/// already belongs to the inspected picture, not the queue.
+fn queued(schedules: &[Schedule], bus: Bus, next: u64) -> Option<Entry> {
+    schedules
+        .iter()
+        .enumerate()
+        .filter_map(|(camera, s)| {
+            s.timeline(bus)
+                .find(|clip| clip.at > next)
+                .map(|clip| entry(camera, clip))
+        })
+        .min_by_key(|shot| shot.at)
+}
+
 fn monitor<'a>(
     schedules: &[Schedule],
     switcher: &Switcher,
@@ -1115,6 +1129,9 @@ fn monitor<'a>(
     #[derive(Serialize)]
     struct Monitor {
         inspection: Inspection,
+        instant_lead: u64,
+        next_programme: Option<Entry>,
+        next_preview: Option<Entry>,
         delay: usize,
         inputs: [Option<Camera>; 2],
         misses: u64,
@@ -1140,6 +1157,9 @@ fn monitor<'a>(
         response,
         &Monitor {
             inspection: inspection(schedules, switcher, status, None)?,
+            instant_lead: replay_app::schedule::INSTANT_LEAD,
+            next_programme: queued(schedules, Bus::Programme, status.next),
+            next_preview: queued(schedules, Bus::Preview, status.next),
             delay: switcher.delay(),
             inputs,
             misses: status.misses,
@@ -1686,6 +1706,7 @@ mod tests {
             let status = Status {
                 epoch: 42,
                 next: pair[0].next(),
+                input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
                 ..Default::default()
             };
             assert!(!service(
@@ -1719,7 +1740,13 @@ mod tests {
                 "source":SOURCE_B,"start":10,"end":20,"at":33,"finish":53,"speed":"half"
             })
         );
+        let queued: serde_json::Value = serde_json::from_str(&request(&mut schedules, "monitor")?)?;
+        assert_eq!(queued["next_preview"], receipt);
+        assert!(queued["next_programme"].is_null());
         advance(&mut schedules, 3);
+        let active: serde_json::Value = serde_json::from_str(&request(&mut schedules, "monitor")?)?;
+        assert!(active["next_preview"].is_null());
+        assert_eq!(active["inspection"]["preview"]["insert"], receipt);
         assert_eq!(
             request(&mut schedules, "@42 before 33 clear-current preview 53")?,
             "command expired"

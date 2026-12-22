@@ -8,6 +8,40 @@ use std::path::PathBuf;
 const VALID_TICKS: u64 = 25;
 const FRAMES: u64 = 10;
 
+#[derive(Clone, Copy)]
+struct Guard {
+    tick: u64,
+    expiry: u64,
+    lead: u64,
+    delay: u64,
+}
+
+impl Guard {
+    fn for_action(s: &Snapshot, action: &Action) -> Option<Self> {
+        let tick = s.inspection.tick;
+        let mut expiry = tick.checked_add(VALID_TICKS)?;
+        let lead = s.instant_lead?;
+        match action {
+            Action::Cue { quarter, .. } => {
+                let length = FRAMES * if *quarter { 4 } else { 2 };
+                let span = lead.checked_add(length)?;
+                tick.checked_add(span)?;
+                if let Some(next) = &s.next_preview {
+                    // Finishing exactly on the next shot's start is legal.
+                    expiry = expiry.min(next.at.checked_sub(span)?.checked_add(1)?);
+                }
+            }
+            Action::Clear { end } => expiry = expiry.min(*end),
+        }
+        (tick < expiry).then_some(Self {
+            tick,
+            expiry,
+            lead,
+            delay: s.delay,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
     Cue { source: String, quarter: bool },
@@ -35,8 +69,8 @@ impl Action {
         }
     }
 
-    fn command(&self, epoch: u64, tick: u64) -> Option<String> {
-        let expiry = tick.checked_add(VALID_TICKS)?;
+    fn command(&self, epoch: u64, guard: Guard) -> Option<String> {
+        let Guard { tick, expiry, .. } = guard;
         let body = match self {
             Self::Cue { source, quarter } => {
                 if source.len() != 36 || !source.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -52,7 +86,7 @@ impl Action {
         Some(format!("@{epoch} before {expiry} {body}"))
     }
 
-    fn receipt(&self, reply: &[u8], tick: u64) -> Option<String> {
+    fn receipt(&self, reply: &[u8], guard: Guard) -> Option<String> {
         #[derive(Deserialize)]
         struct Booking {
             source: String,
@@ -67,7 +101,7 @@ impl Action {
             at: u64,
             removed: usize,
         }
-        let valid = tick..tick.checked_add(VALID_TICKS)?;
+        let valid = guard.tick..guard.expiry;
         match self {
             Self::Cue { source, quarter } => {
                 let b: Booking = serde_json::from_slice(reply).ok()?;
@@ -76,8 +110,10 @@ impl Action {
                 } else {
                     ("half", 2)
                 };
+                let accepted = b.at.checked_sub(guard.lead)?;
                 (b.source == *source
-                    && valid.contains(&b.at.checked_sub(3)?)
+                    && valid.contains(&accepted)
+                    && accepted.checked_sub(guard.delay) == Some(b.end)
                     && b.speed == speed
                     && b.end.checked_sub(b.start) == Some(FRAMES)
                     && b.finish.checked_sub(b.at) == Some(FRAMES * span))
@@ -132,7 +168,10 @@ impl Controls {
             }
             let epoch = s.inspection.epoch;
             let tick = s.inspection.tick;
-            let button = |label: &'static str, action: Action| {
+            if s.instant_lead.is_none() {
+                return row.child("Session does not advertise cue timing");
+            }
+            let button = |label: &'static str, action: Action, guard: Guard| {
                 div()
                     .id(label)
                     .rounded_md()
@@ -143,7 +182,7 @@ impl Controls {
                     .hover(|style| style.bg(rgb(0x34606a)))
                     .child(label)
                     .on_click(cx.listener(move |desk, _, _, cx| {
-                        desk.preview(action.clone(), epoch, tick, cx)
+                        desk.preview(action.clone(), epoch, guard, cx)
                     }))
             };
             if let Some(r) = s
@@ -152,7 +191,10 @@ impl Controls {
                 .as_ref()
                 .and_then(|p| p.return_point.as_ref())
             {
-                row = row.child(button("End current replay", Action::Clear { end: r.at }));
+                let action = Action::Clear { end: r.at };
+                if let Some(guard) = Guard::for_action(s, &action) {
+                    row = row.child(button("End current replay", action, guard));
+                }
             } else if tick >= s.delay.saturating_add(FRAMES) {
                 row = row.child(format!("Last {FRAMES} feed frames"));
                 for (input, labels) in s
@@ -170,13 +212,20 @@ impl Controls {
                         continue;
                     }
                     for (label, quarter) in labels.into_iter().zip([false, true]) {
-                        row = row.child(button(
-                            label,
-                            Action::Cue {
-                                source: input.source.clone(),
-                                quarter,
-                            },
-                        ));
+                        let action = Action::Cue {
+                            source: input.source.clone(),
+                            quarter,
+                        };
+                        if let Some(guard) = Guard::for_action(s, &action) {
+                            row = row.child(button(label, action, guard));
+                        } else {
+                            row = row.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("{label} busy")),
+                            );
+                        }
                     }
                 }
             } else {
@@ -193,7 +242,7 @@ impl Controls {
 }
 
 impl Desk {
-    fn preview(&mut self, action: Action, epoch: u64, tick: u64, cx: &mut Context<Self>) {
+    fn preview(&mut self, action: Action, epoch: u64, mut guard: Guard, cx: &mut Context<Self>) {
         let (Some(c), Ok(snapshot)) = (&mut self.controls, &self.state) else {
             return;
         };
@@ -205,7 +254,14 @@ impl Desk {
         {
             return;
         }
-        let Some(command) = action.command(epoch, tick) else {
+        let Some(latest) = Guard::for_action(snapshot, &action) else {
+            return;
+        };
+        guard.expiry = guard.expiry.min(latest.expiry);
+        if latest.tick >= guard.expiry || guard.lead != latest.lead || guard.delay != latest.delay {
+            return;
+        }
+        let Some(command) = action.command(epoch, guard) else {
             return;
         };
         let path = c.path.clone();
@@ -224,7 +280,7 @@ impl Desk {
                 })
                 .await;
             let message = match result {
-                Ok(reply) => action.receipt(&reply, tick).unwrap_or_else(|| {
+                Ok(reply) => action.receipt(&reply, guard).unwrap_or_else(|| {
                     if !reply.is_empty()
                         && reply.len() <= 128
                         && reply.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
@@ -276,19 +332,53 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_shots_shorten_the_command_window_per_speed() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        s.inspection.preview = None;
+        let source = s.inputs[0].as_ref().unwrap().source.clone();
+        let cue = |quarter| Action::Cue {
+            source: source.clone(),
+            quarter,
+        };
+        s.next_preview = Some(crate::Queued {
+            source: source.clone(),
+            at: 33,
+            finish: 60,
+            speed: "normal".into(),
+        });
+        assert_eq!(Guard::for_action(&s, &cue(false)).unwrap().expiry, 11);
+        assert!(Guard::for_action(&s, &cue(true)).is_none());
+        s.inspection.tick += 1;
+        assert!(Guard::for_action(&s, &cue(false)).is_none());
+        s.next_preview.as_mut().unwrap().at = 54;
+        assert_eq!(Guard::for_action(&s, &cue(true)).unwrap().expiry, 12);
+        assert_eq!(Guard::for_action(&s, &cue(false)).unwrap().expiry, 32);
+    }
+
+    #[test]
     fn only_accept_a_matching_preview_booking_from_the_guarded_window() {
         let source = "ed180445-195c-4205-a442-f69c93ab277e";
         let cue = Action::Cue {
             source: source.into(),
             quarter: true,
         };
+        let guard = Guard {
+            tick: 100,
+            expiry: 125,
+            lead: 3,
+            delay: 25,
+        };
         assert_eq!(
-            cue.command(42, 100).unwrap(),
+            cue.command(42, guard).unwrap(),
             format!("@42 before 125 instant-feed preview {source} 10 --quarter")
         );
         let mut booking =
             json!({"source":source,"speed":"quarter","start":65,"end":75,"at":103,"finish":143});
-        assert!(cue.receipt(booking.to_string().as_bytes(), 100).is_some());
+        assert!(cue.receipt(booking.to_string().as_bytes(), guard).is_some());
+        assert!(
+            cue.receipt(booking.to_string().as_bytes(), Guard { delay: 24, ..guard })
+                .is_none()
+        );
         for (key, wrong) in [
             ("source", json!("B")),
             ("speed", json!("half")),
@@ -297,14 +387,24 @@ mod tests {
         ] {
             let previous = booking[key].take();
             booking[key] = wrong;
-            assert!(cue.receipt(booking.to_string().as_bytes(), 100).is_none());
+            assert!(cue.receipt(booking.to_string().as_bytes(), guard).is_none());
             booking[key] = previous;
         }
-        assert!(cue.receipt(booking.to_string().as_bytes(), 75).is_none());
-        assert!(cue.receipt(b"accepted", 100).is_none());
+        assert!(
+            cue.receipt(
+                booking.to_string().as_bytes(),
+                Guard {
+                    tick: 75,
+                    expiry: 100,
+                    ..guard
+                }
+            )
+            .is_none()
+        );
+        assert!(cue.receipt(b"accepted", guard).is_none());
         let clear = Action::Clear { end: 110 };
-        assert!(clear.command(42, 110).is_none());
-        assert!(clear.receipt(br#"{"at":110,"removed":1}"#, 100).is_none());
-        assert!(clear.receipt(br#"{"at":109,"removed":1}"#, 100).is_some());
+        assert!(clear.command(42, Guard { tick: 110, ..guard }).is_none());
+        assert!(clear.receipt(br#"{"at":110,"removed":1}"#, guard).is_none());
+        assert!(clear.receipt(br#"{"at":109,"removed":1}"#, guard).is_some());
     }
 }

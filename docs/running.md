@@ -186,9 +186,17 @@ with the return tick seen on screen. Later separate bookings survive.
 Neither action edits programme. Counters and the monitor describe sampled
 state; a booking receipt is not proof of successful playout.
 
+`next_programme` and `next_preview` in `monitor` show the earliest
+future insert on each bus across both cameras. A shot starting now is
+in `inspection` instead. The desk marks a speed busy if its ten frames
+would overlap the next preview shot after the advertised `instant_lead`.
+For instance, at tick 10 with a three-tick lead and a booking at 33,
+half speed fits exactly `[13,33)` while quarter speed does not.
+
 The wire prefix `@EPOCH before TICK` adds an exclusive session-tick
-deadline to the existing epoch guard. The desk sets it 25 ticks after
-the displayed snapshot. The engine rejects late commands before any edit.
+deadline to the existing epoch guard. The desk allows at most 25 ticks
+after the displayed snapshot, shortening that window to fit before the
+next booking or current replay return. The engine rejects late commands before any edit.
 This is a tick guard, not a wall-clock timeout. The desk allows one edit
 at a time, queries a fresh snapshot afterwards, and never retries an edit.
 If the outcome is unknown, check `replay timeline SESSION preview` or

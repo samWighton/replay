@@ -65,6 +65,9 @@
     }
   },
   "delay": 6,
+  "instant_lead": 3,
+  "next_programme": null,
+  "next_preview": null,
   "inputs": [
     {
       "source": "ed180445-195c-4205-a442-f69c93ab277e",

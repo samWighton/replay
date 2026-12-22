@@ -160,7 +160,8 @@ impl Transaction<'_> {
     fn reply(&mut self) -> Result<Packet> {
         let packet = Packet::read(&mut *self).context("SSH bridge reply")?;
         // The last read may have returned after the deadline.
-        self.remaining().context("SSH bridge reply")?;
+        self.remaining()
+            .context("SSH bridge reply completed after deadline")?;
         Ok(packet)
     }
 }

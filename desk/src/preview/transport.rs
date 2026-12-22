@@ -119,6 +119,9 @@ mod tests {
             }
             parked = sample()?;
         }
+        if std::env::var_os("REPLAY_TEST_INTERRUPT").is_some() {
+            parked = recover_parked(&remote, &parked)?;
+        }
         let reply = press(&mut c, &parked, "space")?;
         let booking: serde_json::Value = serde_json::from_slice(&reply)?;
         let at = booking["at"].as_u64().unwrap();
@@ -127,11 +130,16 @@ mod tests {
         let finish = at + 6 * scale;
         assert_eq!(booking["finish"], finish);
         let mut seen = 0;
+        let mut last = parked.inspection.tick - 1;
         for _ in 0..110 {
-            let s = sample()?;
+            let s = sample().with_context(|| format!(
+                "watching B at 1/{scale} speed [{at},{finish}), saw {seen}/{} ticks, last output {last}",
+                6 * scale
+            ))?;
             assert!(s.preview_cue.is_none());
             assert_eq!(s.latest_mark, Some([10, 20, 3030]));
             let tick = s.inspection.tick - 1;
+            last = tick;
             let published = s.preview_output.as_ref().unwrap().published_input();
             if tick >= finish {
                 assert_eq!(published, Some((1, tick - 10)));
@@ -172,6 +180,46 @@ mod tests {
             }
         }
         anyhow::bail!("no scheduled return")
+    }
+
+    // Break only the picture socket. The next read must fail, not silently
+    // reconnect. A fresh monitor checks the surviving link before any edit.
+    fn recover_parked(
+        remote: &crate::remote::Remote,
+        before: &Snapshot,
+    ) -> anyhow::Result<Snapshot> {
+        let cue = before.preview_cue.as_ref().unwrap();
+        assert!(cue.waiting(before).is_none());
+        remote.interrupt_pictures()?;
+        let failure = remote
+            .sample()
+            .err()
+            .context("picture interruption went unnoticed")?;
+        assert!(format!("{failure:#}").contains("existing pictures SSH link"));
+        let monitor = crate::decode(&remote.control(b"monitor")?)?;
+        before.check_run(&monitor)?;
+        assert_eq!(monitor.preview_cue.as_ref(), Some(cue));
+        let first = remote
+            .sample()
+            .context("reattaching pictures while parked")?;
+        before.check_run(&first)?;
+        assert_eq!(first.preview_cue.as_ref(), Some(cue));
+        assert!(first.inspection.tick >= before.inspection.tick);
+        for _ in 0..4 {
+            let next = remote.sample().context("confirming recovered clock")?;
+            first.check_run(&next)?;
+            assert_eq!(next.preview_cue.as_ref(), Some(cue));
+            assert!(cue.waiting(&next).is_none());
+            assert!(next.programme_output.as_ref().unwrap().proxy.is_some());
+            if next.inspection.tick > first.inspection.tick {
+                eprintln!(
+                    "Pictures recovered on parked cue {}: {} → {}",
+                    cue.id, first.inspection.tick, next.inspection.tick
+                );
+                return Ok(next);
+            }
+        }
+        anyhow::bail!("no clock advance after picture reconnect")
     }
 
     fn issue(

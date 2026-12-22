@@ -313,3 +313,8 @@ scheduling without measuring frame rate or storage throughput.
 For a second drill on a fresh fixture, set `REPLAY_TEST_QUARTER=1`
 on the client test command. It switches speed while parked and verifies
 all 24 output ticks of the six-frame selection at quarter speed.
+Optionally add `REPLAY_TEST_INTERRUPT=1` to the client command to close
+the picture socket while B is parked. The drill expects one failed sample,
+checks the same cue over the independent Preview connection, then reconnects
+and verifies advancing pictures before issuing Roll once. Unexpected link
+failures still fail the drill.

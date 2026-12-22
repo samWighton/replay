@@ -3,6 +3,18 @@ use std::{cell::Cell, net::Shutdown};
 
 const EDIT: &[u8] = b"@100 before 55 clear-current preview 53";
 
+impl Remote {
+    pub(crate) fn interrupt_pictures(&self) -> Result<()> {
+        let channel = self.pictures.lock().unwrap();
+        channel
+            .as_ref()
+            .context("pictures not connected")?
+            .stream
+            .shutdown(Shutdown::Both)?;
+        Ok(())
+    }
+}
+
 fn reply(report: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
     Packet {

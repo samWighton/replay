@@ -1,6 +1,6 @@
 //! Bounded framing shared by the headless bridge and the native desk.
 //! One reply per request. Empty image slots explicitly mean unavailable.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
@@ -94,21 +94,30 @@ impl Packet {
 
     pub fn read(mut input: impl Read) -> Result<Self> {
         let mut word = [0; 4];
-        input.read_exact(&mut word)?;
+        input
+            .read_exact(&mut word)
+            .context("reading bridge header")?;
         ensure!(&word == MAGIC, "unexpected bridge version");
         let mut field = |max| -> Result<Vec<u8>> {
-            input.read_exact(&mut word)?;
+            input
+                .read_exact(&mut word)
+                .context("reading field length")?;
             let len = usize::try_from(u32::from_be_bytes(word))?;
             ensure!(len <= max, "oversized bridge field");
             let mut bytes = vec![0; len];
-            input.read_exact(&mut bytes)?;
+            input
+                .read_exact(&mut bytes)
+                .with_context(|| format!("reading {len}-byte payload"))?;
             Ok(bytes)
         };
-        let report = field(MAX_REPORT)?;
+        let report = field(MAX_REPORT).context("bridge report")?;
         ensure!(!report.is_empty(), "missing bridge reply");
         Ok(Self {
             report,
-            images: [field(MAX_JPEG)?, field(MAX_JPEG)?],
+            images: [
+                field(MAX_JPEG).context("first image slot")?,
+                field(MAX_JPEG).context("second image slot")?,
+            ],
         })
     }
 }
@@ -125,7 +134,14 @@ mod tests {
         let mut wire = vec![];
         packet.write(&mut wire)?;
         for i in 0..wire.len() {
-            assert!(Packet::read(&wire[..i]).is_err());
+            let error = Packet::read(&wire[..i]).err().expect("truncated packet");
+            let slot = match i {
+                0..4 => "reading bridge header",
+                4..15 => "bridge report",
+                15..22 => "first image slot",
+                _ => "second image slot",
+            };
+            assert_eq!(error.to_string(), slot);
         }
         packet.write(&mut wire)?;
         let mut input = wire.as_slice();

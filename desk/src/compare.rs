@@ -12,9 +12,28 @@ use replay_processing::{
 };
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
+#[derive(Clone, Copy)]
+pub enum Panel {
+    Picture,
+    Waveform,
+    Vectorscope,
+}
+
+impl Panel {
+    pub fn parse(flag: &std::ffi::OsStr) -> Option<Self> {
+        match flag.to_str()? {
+            "--png" => Some(Self::Picture),
+            "--waveform" => Some(Self::Waveform),
+            "--vectorscope" => Some(Self::Vectorscope),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Still {
     pixels: Arc<RenderImage>,
     waveform: Arc<RenderImage>,
+    vectorscope: Arc<RenderImage>,
     levels: String,
     excursions: String,
     warn: bool,
@@ -61,6 +80,7 @@ impl Still {
         Ok(Self {
             pixels: image(v210::thumbnail)?,
             waveform: image(v210::waveform)?,
+            vectorscope: image(v210::vectorscope)?,
             levels,
             excursions,
             warn: sdi != 0 || declared.is_some_and(|(_, n)| n != 0),
@@ -89,6 +109,13 @@ impl Still {
             .child("Y′ waveform   ·   64–940   ·   amber outside")
             .child(
                 img(self.waveform.clone())
+                    .w_full()
+                    .h(px(180.))
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+            .child("Cb →   Cr ↑   ·   75% targets   ·   amber outside 64–960")
+            .child(
+                img(self.vectorscope.clone())
                     .w_full()
                     .h(px(180.))
                     .object_fit(gpui::ObjectFit::Contain),
@@ -256,9 +283,9 @@ impl Render for Comparison {
 }
 
 /// Export the two actual desk images, without a display or window chrome.
-pub fn export(clf: &Path, frame: &Path, waveform: bool) -> Result<()> {
+pub fn export(clf: &Path, frame: &Path, panel: Panel) -> Result<()> {
     let pair = Comparison::load(clf, frame)?;
-    png(&pair.original, Some(&pair.graded), waveform)?;
+    png(&pair.original, Some(&pair.graded), panel)?;
     eprintln!(
         "Input: {}  {}\nOutput: {}  {}",
         pair.original.levels, pair.original.excursions, pair.graded.levels, pair.graded.excursions
@@ -266,15 +293,13 @@ pub fn export(clf: &Path, frame: &Path, waveform: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn png(first: &Still, second: Option<&Still>, waveform: bool) -> Result<()> {
+pub(crate) fn png(first: &Still, second: Option<&Still>, panel: Panel) -> Result<()> {
     let images: Vec<_> = std::iter::once(first)
         .chain(second)
-        .map(|still| {
-            if waveform {
-                &still.waveform
-            } else {
-                &still.pixels
-            }
+        .map(|still| match panel {
+            Panel::Waveform => &still.waveform,
+            Panel::Vectorscope => &still.vectorscope,
+            Panel::Picture => &still.pixels,
         })
         .collect();
     png_strip(&images)

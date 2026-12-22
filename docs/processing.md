@@ -51,6 +51,7 @@ raw file against the same picture processed through the LUT:
 target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210
 target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210 --png > /tmp/opencode/comparison.png
 target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210 --waveform > /tmp/opencode/scope.png
+target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210 --vectorscope > /tmp/opencode/chroma.png
 ```
 
 The original is on the left. `--png` exports the same two 320×180
@@ -67,6 +68,15 @@ with guides at 64 and 940. Brighter green means more samples on a
 logarithmic scale. Amber means at least one sample outside 64–940,
 even when it shares a display bin with nominal samples. This is a
 narrow-range guide independent of the LUT's selected clipping mode.
+
+`--vectorscope` plots all 1,036,800 co-sited Cb/Cr pairs per picture.
+Cb increases to the right and Cr upwards, with equal scale on both axes.
+Neutral `(512,512)` sits at the crosshair. The six coloured boxes mark
+75% BT.709 colour bars. Green brightness indicates sample density on a
+logarithmic scale. Amber marks any pair with either code outside 64–960,
+even if other samples in the display bin are nominal. The monochrome
+output should collapse to the centre; a colour cast shifts the neutral
+cluster. The boxes are references, not gamut boundaries.
 
 ### Correct a known colour cast through MXL
 

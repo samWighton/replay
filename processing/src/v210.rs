@@ -218,6 +218,71 @@ pub fn waveform(src: &[u8], dst: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+// Equal axis scale, exact neutral at (160,90), positive Cr up.
+fn vector_xy(cb: u16, cr: u16) -> (usize, usize) {
+    let bin = |code: u16| (usize::from(code) * 176 + 512) / 1024;
+    (72 + bin(cb), 178 - bin(cr))
+}
+
+/// Plot all co-sited Cb/Cr pairs without interpolating or converting to RGB.
+pub fn vectorscope(src: &[u8], dst: &mut [u8]) -> Result<()> {
+    ensure!(
+        src.len() == FRAME_BYTES && dst.len() == PROXY_BYTES,
+        "expected v210 frame and 320×180 BGRA destination"
+    );
+    let pixels = dst.as_chunks_mut::<4>().0;
+    pixels.fill([30, 21, 14, 255]);
+    let (cx, cy) = vector_xy(512, 512);
+    for code in 0..=1023 {
+        let (x, y) = vector_xy(code, code);
+        pixels[cy * PROXY_WIDTH + x] = [90, 72, 60, 255];
+        pixels[y * PROXY_WIDTH + cx] = [90, 72, 60, 255];
+    }
+    // BT.709 narrow 75% R, G, B, C, M, Y targets, in BGRA display order.
+    for (cb, cr, colour) in [
+        (435, 848, [77, 77, 230, 255]),
+        (253, 207, [89, 210, 70, 255]),
+        (848, 481, [255, 135, 85, 255]),
+        (589, 176, [230, 210, 75, 255]),
+        (771, 817, [220, 75, 220, 255]),
+        (176, 543, [70, 220, 230, 255]),
+    ] {
+        let (x, y) = vector_xy(cb, cr);
+        for i in 0..=6 {
+            for j in [0, 6] {
+                pixels[(y - 3 + i) * PROXY_WIDTH + x - 3 + j] = colour;
+                pixels[(y - 3 + j) * PROXY_WIDTH + x - 3 + i] = colour;
+            }
+        }
+    }
+    let mut hits = vec![0u32; pixels.len()];
+    let mut cb = 0;
+    let [_, (lo, hi)] = Clipping::NarrowClip.limits();
+    samples(src, |_, component, code| match component {
+        1 => cb = code,
+        2 => {
+            let (x, y) = vector_xy(cb, code);
+            let bin = &mut hits[y * PROXY_WIDTH + x];
+            // Preserve a single excursion even when sharing a bin.
+            if !(lo..=hi).contains(&cb) || !(lo..=hi).contains(&code) {
+                *bin = u32::MAX;
+            } else {
+                *bin = bin.saturating_add(1);
+            }
+        }
+        _ => {}
+    });
+    for (pixel, count) in pixels.iter_mut().zip(hits) {
+        if count == u32::MAX {
+            *pixel = [67, 161, 255, 255];
+        } else if count > 0 {
+            let intensity = 80 + 9 * u8::try_from(count.ilog2())?;
+            *pixel = [intensity - intensity / 4, intensity, intensity / 3, 255];
+        }
+    }
+    Ok(())
+}
+
 pub fn extrema(src: &[u8]) -> Result<[(u16, u16); 3]> {
     Ok(levels(src)?.extrema())
 }
@@ -383,6 +448,31 @@ impl Transform {
 mod tests {
     use super::*;
     use crate::{Cube, POINTS};
+
+    #[test]
+    fn vectorscope_pairs_chroma_across_words_and_keeps_single_excursions() {
+        let mut frame = vec![0; FRAME_BYTES];
+        black(&mut frame).unwrap();
+        let mut row = [0.; WIDTH * 2];
+        unpack(&frame[..ROW_BYTES], &mut row);
+        for (pair, (cb, cr)) in row.as_chunks_mut::<4>().0.iter_mut().zip([
+            (960., 512.),
+            (961., 512.),
+            (512., 848.),
+            (435., 176.),
+        ]) {
+            pair[0] = cb;
+            pair[2] = cr;
+        }
+        pack(&row, &mut frame[..ROW_BYTES], &Clipping::NoClip);
+        let mut out = vec![0; PROXY_BYTES];
+        vectorscope(&frame, &mut out).unwrap();
+        let pixel = |x: usize, y: usize| out.as_chunks::<4>().0[y * PROXY_WIDTH + x];
+        assert_eq!(pixel(160, 90), [189, 251, 83, 255]);
+        assert_eq!(pixel(237, 90), [67, 161, 255, 255]);
+        assert_eq!(pixel(160, 32), [60, 80, 26, 255]);
+        assert_eq!(pixel(147, 148), [60, 80, 26, 255]);
+    }
 
     #[test]
     fn arithmetic_overflow_is_a_processing_fault_not_a_clipped_picture() {

@@ -867,15 +867,15 @@ fn main() -> Result<()> {
     }
     if let [flag, path, mode] = args.as_slice()
         && flag == "--snapshot"
-        && (mode == "--png" || mode == "--waveform")
+        && let Some(panel) = compare::Panel::parse(mode)
     {
-        return saved::export(path.as_ref(), mode == "--waveform");
+        return saved::export(path.as_ref(), panel);
     }
     if let [flag, clf, frame, mode] = args.as_slice()
         && flag == "--compare"
-        && (mode == "--png" || mode == "--waveform")
+        && let Some(panel) = compare::Panel::parse(mode)
     {
-        return compare::export(clf.as_ref(), frame.as_ref(), mode == "--waveform");
+        return compare::export(clf.as_ref(), frame.as_ref(), panel);
     }
     if let [flag, clf, frame] = args.as_slice()
         && flag == "--compare"
@@ -893,7 +893,7 @@ fn main() -> Result<()> {
             Some(preview::Controls::new(path.into())),
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png|--waveform] | --compare FILE.clf FRAME.v210 [--png|--waveform] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
     Application::new().run(move |cx: &mut App| {

@@ -212,6 +212,7 @@ replay snapshot "$session" > /tmp/opencode/last.rpl
 target/debug/replay-desk --snapshot /tmp/opencode/last.rpl
 target/debug/replay-desk --snapshot /tmp/opencode/last.rpl --png > /tmp/opencode/last.png
 target/debug/replay-desk --snapshot /tmp/opencode/last.rpl --waveform > /tmp/opencode/last-scope.png
+target/debug/replay-desk --snapshot /tmp/opencode/last.rpl --vectorscope > /tmp/opencode/last-chroma.png
 ```
 
 The CLI reads the last published programme and, in dual mode, preview

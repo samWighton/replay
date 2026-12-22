@@ -98,7 +98,7 @@ pub fn open(path: &Path) -> Result<Snapshot> {
     }
 }
 
-pub fn export(path: &Path, waveform: bool) -> Result<()> {
+pub fn export(path: &Path, panel: compare::Panel) -> Result<()> {
     let snapshot = open(path)?;
     let a = snapshot
         .programme_output
@@ -114,7 +114,7 @@ pub fn export(path: &Path, waveform: bool) -> Result<()> {
             eprintln!("{bus}: {n} component samples outside declared {mode}");
         }
     }
-    compare::png(a, b, waveform)
+    compare::png(a, b, panel)
 }
 
 #[cfg(test)]

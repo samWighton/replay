@@ -10,7 +10,7 @@ pub use recipe::run;
 
 const PANEL: u32 = 0x172331;
 const BLUE: u32 = 0x87caff;
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 9] = [
     "HQ arrival",
     "Output delay",
     "Render ahead",
@@ -19,16 +19,18 @@ const FIELDS: [&str; 8] = [
     "Edit",
     "Edit notice",
     "Read time",
+    "Render time",
 ];
-const HELP: [&str; 8] = [
+const HELP: [&str; 9] = [
     "Time from capture to recorded HQ. Proxy delivery runs independently.",
     "Time from capture to transmission. More delay allows later HQ arrivals.",
     "Maximum prepared lead. Each extra frame costs 5.53 MB per output.",
     "Render starts per second under load. Output stays at 50 fps.",
     "Two worker stalls start 25 frames apart. Prepared pictures cover the gap.",
     "Switch camera or change the grade. Click the chart to place the edit.",
-    "Allow the read time plus one frame to render and one for handoff.",
+    "Allow read and render time plus one frame for handoff.",
     "Each read occupies one of eight slots per camera until consumed.",
+    "Time for one picture. Capacity sets how often new pictures can start.",
 ];
 
 struct Lab {
@@ -100,13 +102,14 @@ fn adjust(s: &mut Scenario, field: usize, up: bool) {
                     .into_iter()
                     .rev()
                     .find(|&n| n < s.capacity_fps)
-                    .unwrap_or(16)
+                    .unwrap_or(s.capacity_fps.min(16))
             };
         }
         4 => s.stall = step(s.stall, 1, 0, 25),
         5 => s.change = if up { Change::Grade } else { Change::Angle },
         6 => s.notice = step(s.notice, 1, 0, 60),
         7 => s.read_ticks = step(s.read_ticks, 1, 1, 16),
+        8 => s.render_ticks = step(s.render_ticks, 1, 1, 16),
         _ => unreachable!(),
     }
 }
@@ -117,6 +120,7 @@ fn value(s: Scenario, field: usize) -> String {
         1 => format!("{} s", s.delay_seconds),
         2 => format!("{} frames", s.ahead),
         3 => format!("{} fps", s.capacity_fps),
+        4 if s.stall == 0 => "None".into(),
         4 => format!("2 × {} fr", s.stall),
         5 => match s.change {
             Change::Angle => "A → B",
@@ -125,6 +129,7 @@ fn value(s: Scenario, field: usize) -> String {
         .into(),
         6 => format!("{} frames", s.notice),
         7 => format!("{} ms", u16::from(s.read_ticks) * 20),
+        8 => format!("{} ms", u16::from(s.render_ticks) * 20),
         _ => unreachable!(),
     }
 }
@@ -141,7 +146,7 @@ impl Lab {
     fn allow_read(&mut self) {
         self.field = 6;
         self.replace(Scenario {
-            notice: self.draft.read_ticks + 2,
+            notice: self.draft.minimum_notice(),
             ..self.draft
         });
     }
@@ -164,7 +169,7 @@ impl Lab {
             }
             return;
         }
-        if event.keystroke.key == "enter" && self.draft.notice < self.draft.read_ticks + 2 {
+        if event.keystroke.key == "enter" && self.draft.notice < self.draft.minimum_notice() {
             self.allow_read();
             cx.notify();
             return;
@@ -295,7 +300,8 @@ fn results(s: Scenario, model: &Model, cx: &Context<Lab>) -> gpui::Div {
             .iter()
             .filter(|f| f.resident.is_none())
             .count();
-        let advice = if u16::from(s.delay_seconds) * 50 < s.arrival + u16::from(s.read_ticks) + 2 {
+        let advice = if u16::from(s.delay_seconds) * 50 < s.arrival + u16::from(s.minimum_notice())
+        {
             "HQ arrives too late. Increase output delay."
         } else if unavailable > 0 && s.read_ticks > 8 {
             "Read time exceeds the 8-slot budget. Try ≤160 ms."
@@ -369,7 +375,7 @@ impl Render for Lab {
         let s = self.draft;
         let report = match &self.model {
             Some(model) => results(s, model, cx),
-            None if s.notice >= s.read_ticks + 2 => {
+            None if s.notice >= s.minimum_notice() => {
                 text("Model capacity exceeded. Reset the scenario.", AMBER)
             }
             None => div()
@@ -380,14 +386,15 @@ impl Render for Lab {
                 .gap_2()
                 .child(text("Edit too late", AMBER).text_2xl())
                 .child(format!(
-                    "{} frames needed: {} read + 1 render + 1 handoff",
-                    s.read_ticks + 2,
-                    s.read_ticks
+                    "{} frames needed: {} read + {} render + 1 handoff",
+                    s.minimum_notice(),
+                    s.read_ticks,
+                    s.render_ticks
                 ))
                 .child(text("No revised output simulated.", MUTED))
                 .child(
                     text(
-                        format!("Enter · Set notice to {} frames", s.read_ticks + 2),
+                        format!("Enter · Set notice to {} frames", s.minimum_notice()),
                         MINT,
                     )
                     .id("allow-read")
@@ -420,7 +427,7 @@ impl Render for Lab {
 
 fn open(draft: Scenario) -> anyhow::Result<()> {
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(940.), px(660.)), cx);
+        let bounds = Bounds::centered(None, size(px(940.), px(704.)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()

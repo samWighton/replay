@@ -42,6 +42,8 @@ pub struct Scenario {
     pub arrival: u16,
     /// Fixed dispatch-to-completion latency in session ticks.
     pub read_ticks: u8,
+    /// Elapsed ticks from accepting a picture to returning its result.
+    pub render_ticks: u8,
 }
 
 impl Default for Scenario {
@@ -56,6 +58,7 @@ impl Default for Scenario {
             stall: 12,
             arrival: 50,
             read_ticks: 1,
+            render_ticks: 1,
         }
     }
 }
@@ -78,12 +81,19 @@ pub struct Report {
 }
 
 impl Scenario {
+    pub fn minimum_notice(self) -> u8 {
+        self.read_ticks
+            .saturating_add(self.render_ticks)
+            .saturating_add(1)
+    }
+
     pub fn validate(self) -> Result<(), Refusal> {
         if !(10..=30).contains(&self.delay_seconds)
             || self.ahead > 50
             || !(1..=100).contains(&self.capacity_fps)
             || self.stall > 25
             || !(1..=16).contains(&self.read_ticks)
+            || !(1..=16).contains(&self.render_ticks)
             || self.at >= FRAMES
             || self.notice > 60
             || self.arrival > 1500
@@ -111,7 +121,7 @@ impl Scenario {
     fn budget(self) -> Budget {
         Budget {
             read: self.read_ticks.into(),
-            process: 1,
+            process: self.render_ticks.into(),
             publish: 1,
             eager: self.ahead.into(),
         }
@@ -139,11 +149,11 @@ impl Scenario {
         })
     }
 
-    /// Rendering takes one tick. Starts take independent ownership so that
+    /// Starts take independent ownership so that
     /// read buffers can be released before the next dispatch.
     pub fn run(self) -> Result<Report, Refusal> {
         self.validate()?;
-        if self.notice < self.read_ticks + 2 {
+        if self.notice < self.minimum_notice() {
             return Err(Refusal::Late);
         }
         let mut frames = (0..FRAMES)
@@ -156,8 +166,13 @@ impl Scenario {
         let mut peak_ready = 0;
         // Payloads are frame indices here. Limit actual live results, not
         // just their reported count. The index survives worker ownership.
-        let mut pool = Pool::new(std::iter::repeat_n(0usize, usize::from(self.ahead) + 1));
-        let mut workers: [Option<Lease<usize>>; 2] = [None, None];
+        let latency = usize::from(self.render_ticks);
+        let mut pool = Pool::new(std::iter::repeat_n(
+            0usize,
+            usize::from(self.ahead) + latency,
+        ));
+        let mut pipeline: Vec<[Option<Lease<usize>>; 2]> =
+            (0..latency).map(|_| [None, None]).collect();
         let mut inputs = Inputs::new();
         let begin = edit.min(frames[0].plan.earliest);
         // Anchor the fractional service phase to session tick zero. An
@@ -177,6 +192,7 @@ impl Scenario {
             if tick == edit || tick == begin {
                 inputs.revise(&frames, tick)?;
             }
+            let workers = &mut pipeline[usize::try_from(tick).unwrap() % latency];
             for job in workers.iter_mut().filter_map(Option::take) {
                 assert!(pool.complete(job, true).is_ok());
             }
@@ -185,7 +201,9 @@ impl Scenario {
                 let frame = &mut frames[index];
                 if let Some(&result) = pool.handoff(frame.plan) {
                     assert_eq!(result, index);
-                    frame.finished = frame.started.map(|start| start + 1);
+                    frame.finished = frame
+                        .started
+                        .map(|start| start + u64::from(self.render_ticks));
                 }
             }
             peak_ready = peak_ready.max(pool.ready());
@@ -221,14 +239,16 @@ fn dispatch(
     let mut started = 0;
     for (index, frame) in frames.iter_mut().enumerate() {
         let plan = frame.plan;
-        if plan.render_by <= tick || frame.started.is_some() || !inputs.ready(plan.production) {
+        if plan.delivery < tick || frame.started.is_some() || !inputs.ready(plan.production) {
             continue;
         }
         frame.resident.get_or_insert(tick);
         if let Some(worker) = workers.get_mut(started) {
-            let mut job = pool
-                .start(plan, plan.production)
-                .map_err(|_| Refusal::Budget)?;
+            let mut job = match pool.start(plan, plan.production) {
+                Ok(job) => job,
+                Err(crate::renders::Blocked::Full) => continue,
+                Err(_) => return Err(Refusal::Budget),
+            };
             *job.pixels_mut() = index;
             frame.started = Some(tick);
             *worker = Some(job);

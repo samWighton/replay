@@ -14,10 +14,10 @@ pub fn run(args: &[OsString]) -> Result<()> {
         [] => Scenario::default(),
         [code] => code
             .to_str()
-            .context("expected a DMFP1 code")?
+            .context("expected a pipeline code")?
             .parse::<Scenario>()
             .map_err(anyhow::Error::msg)?,
-        _ => bail!("usage: replay-desk --pipeline [DMFP1:…] [--json]"),
+        _ => bail!("usage: replay-desk --pipeline [RECIPE] [--json]"),
     };
     if export {
         println!("{}", evidence(draft)?);
@@ -33,7 +33,7 @@ fn evidence(s: Scenario) -> Result<Value> {
         Err(Refusal::Late) => {
             return Ok(json!({
                 "offline": true, "recipe": s.to_string(), "status": "edit_too_late",
-                "minimum_notice": s.read_ticks + 2
+                "minimum_notice": s.minimum_notice()
             }));
         }
         Err(error) => bail!("cannot simulate: {error:?}"),

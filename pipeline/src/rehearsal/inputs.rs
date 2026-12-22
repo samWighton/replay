@@ -85,8 +85,11 @@ impl Inputs {
         }
         for frame in frames {
             let p = frame.plan;
-            if frame.started.is_none() && p.expiry > tick {
-                self.cameras[camera(p.production)].plan.push(p.demand());
+            if frame.started.is_none() && p.delivery >= tick {
+                // Fixed service time: a late start cannot catch up.
+                let mut demand = p.demand();
+                demand.window.expiry = p.delivery + 1;
+                self.cameras[camera(p.production)].plan.push(demand);
             }
         }
         let [a, b] = &mut self.cameras;

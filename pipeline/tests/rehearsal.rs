@@ -54,6 +54,29 @@ fn spare_capacity_rebuilds_lead_between_stalls_without_speeding_up_output() {
 }
 
 #[test]
+fn pipelined_latency_changes_notice_without_reducing_throughput() {
+    let s: Scenario = "DMFP2:10:50:1:20:50:0:grade:100:6:4".parse().unwrap();
+    assert_eq!(s.to_string(), "DMFP2:10:50:1:20:50:0:grade:100:6:4");
+    assert_eq!(s.minimum_notice(), 6);
+    assert_eq!(
+        Scenario { notice: 5, ..s }.run().unwrap_err(),
+        Refusal::Late
+    );
+    let r = s.run().unwrap();
+    assert_eq!(r.misses, 0);
+    assert!(r.invalidated >= 16);
+    assert_eq!(r.frames[CUT].started, Some(595));
+    assert_eq!(r.frames[CUT].finished, Some(599));
+    for (i, f) in r.frames.iter().enumerate() {
+        assert_eq!(f.finished.unwrap() - f.started.unwrap(), 4);
+        assert_eq!(f.plan.decision.revision, u64::from(i >= CUT));
+    }
+    let late = Scenario { arrival: 495, ..s }.run().unwrap();
+    assert_eq!(late.misses, FRAMES);
+    assert!(late.frames.iter().all(|f| f.started.is_none()));
+}
+
+#[test]
 fn changing_notice_before_any_read_cannot_shift_render_capacity() {
     let early = Scenario {
         at: 0,

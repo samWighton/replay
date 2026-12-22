@@ -8,9 +8,14 @@ impl fmt::Display for Scenario {
             Change::Angle => "cut",
             Change::Grade => "grade",
         };
+        let version = if self.render_ticks == 1 {
+            "DMFP1"
+        } else {
+            "DMFP2"
+        };
         write!(
             f,
-            "DMFP1:{}:{}:{}:{}:{}:{}:{edit}:{}:{}",
+            "{version}:{}:{}:{}:{}:{}:{}:{edit}:{}:{}",
             self.delay_seconds,
             self.arrival,
             self.read_ticks,
@@ -19,7 +24,11 @@ impl fmt::Display for Scenario {
             self.stall,
             self.at,
             self.notice
-        )
+        )?;
+        if self.render_ticks != 1 {
+            write!(f, ":{}", self.render_ticks)?;
+        }
+        Ok(())
     }
 }
 
@@ -28,13 +37,15 @@ impl FromStr for Scenario {
 
     fn from_str(code: &str) -> Result<Self, Self::Err> {
         if code.len() > 96 || !code.is_ascii() {
-            return Err("Expected a short DMFP1 code");
+            return Err("Expected a short pipeline code");
         }
         let code = code.trim();
         let mut parts = code.split(':');
-        if parts.next() != Some("DMFP1") {
-            return Err("Expected a DMFP1 pipeline code");
-        }
+        let extended = match parts.next() {
+            Some("DMFP1") => false,
+            Some("DMFP2") => true,
+            _ => return Err("Expected a DMFP1 or DMFP2 pipeline code"),
+        };
         let mut next = || parts.next().ok_or("Missing pipeline field");
         let scenario = Self {
             delay_seconds: next()?.parse().map_err(|_| "Invalid delay")?,
@@ -50,6 +61,11 @@ impl FromStr for Scenario {
             },
             at: next()?.parse().map_err(|_| "Invalid edit frame")?,
             notice: next()?.parse().map_err(|_| "Invalid notice")?,
+            render_ticks: if extended {
+                next()?.parse().map_err(|_| "Invalid render time")?
+            } else {
+                1
+            },
         };
         scenario
             .validate()

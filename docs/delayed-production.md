@@ -143,10 +143,20 @@ not threads. The 16, 57 and 84 fps choices approximate the
 [measured serial, four- and eight-worker means](../research/frame-cost.md)
 for one 33³ correction. They are scenarios, not calibration. A fractional
 accumulator distributes starts over 50 ticks; stalls earn no credit and
-unused whole starts expire. All starts still take one tick in this model.
-It does not recreate measured latency tails or the dependencies of a
-single multi-threaded grade. In particular, a 16 fps service can take
-several ticks per individual picture and miss even more deadlines.
+unused whole starts expire. **Render time** sets latency independently of
+throughput. A processor can accept a new picture every 20 ms but take
+80 ms to return each one if it overlaps four pictures. Interruptions stop
+new starts; already accepted work completes on its original clock. This
+is a fixed-latency model, not a reconstruction of measured latency tails.
+
+For render times above one tick, `DMFP2` appends the render duration in
+ticks to the `DMFP1` fields. Try `DMFP2:10:50:1:20:50:0:grade:100:5:4`.
+Five ticks of notice is too late. Press Enter for six: dispatch at 594,
+start at 595, finish at 599, present at 600. All 200 pictures meet handoff,
+but the grade change consumes the prepared lead. The private result pool
+has `lead + render duration` slots. At 20 + 4 this is 132.7 MB of v210
+payload per output including work in progress; the chart's 110.6 MB counts
+only ready results. Cancelled jobs keep their slots until completion.
 
 ## Reproduce the scheduling experiment
 

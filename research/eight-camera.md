@@ -31,9 +31,12 @@ Multi-AZ orchestration does not change that. Replay currently uses a
   two independent outputs adds 552.96 MB/s; reading all eight continuously
   instead adds another 2.21184 GB/s. Count physical reads, not UI tiles.
 * 10/20/30 seconds of eight-camera history cost 22.12/44.24/66.36 GB.
-  At the current 1,800-slot limit, 79.63 GB buys 36 seconds, **not**
-  a match archive. At 30 seconds, only 296 slots per camera remain after
-  four capture slots, before other reservations. An hour writes 7.963 TB
+  A proposed 1,800 slots **per camera** costs 79.63 GB and buys 36 seconds,
+  **not** a match archive. At 30 seconds, only 296 slots per camera remain
+  after four capture slots, before other reservations. The original dual
+  recorder (`0dd94ff`) caps the whole file at 1,800 slots, only 900 per
+  camera (17.92 s maximum delay even with the byte cap raised). The scheduling
+  benchmark and desk model do not override recorder admission. An hour writes 7.963 TB
   even when overwriting; price drive endurance separately from capacity.
 * Eight × 12 registered buffers = 530,841,600 B, above the 256 MiB
   per-ring limit. Four independent two-camera pools fit individually;

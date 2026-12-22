@@ -111,6 +111,7 @@ testable. The same scheduling code runs against real I/O and a
 deterministic simulator. Internal assertions stay enabled in release builds.
 
 - [Reliability research: contracts, property tests and fault simulation](research/reliability.md)
+- [Hitless replay design: protection boundaries, remote control and server loss](research/redundancy.md)
 - [JPEG XL benchmark for future compressed storage](research/compression.md)
 
 Licensed under [Apache 2.0](LICENSE).

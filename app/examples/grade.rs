@@ -1,6 +1,6 @@
 //! Independent MXL colour function. The raw relay and grade share source
 //! time. A missing Grain stays missing; neither output is a playout bus.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use replay_app::shm::{Budget, external_domain};
 use replay_mxl::{BYTES, FlowId, MAX_CLOCK_INDEX, Reader, Writer, now, until};
 use replay_processing::{
@@ -9,6 +9,7 @@ use replay_processing::{
 };
 use std::{
     fs::File,
+    io::{Read, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -63,10 +64,74 @@ fn select(clock: u64, lag: u64, next: u64) -> Result<(u64, u64)> {
     Ok((index, index - next))
 }
 
+fn fresh_id() -> Result<FlowId> {
+    FlowId::parse(std::fs::read_to_string("/proc/sys/kernel/random/uuid")?.trim())
+}
+
+fn fixture_domains() -> Result<(tempfile::TempDir, tempfile::TempDir)> {
+    let input = tempfile::tempdir_in("/dev/shm")?;
+    let output = tempfile::tempdir_in("/dev/shm")?;
+    Budget::practice(&File::open(input.path())?)?.check()?;
+    for dir in [&input, &output] {
+        std::fs::write(
+            dir.path().join("options.json"),
+            r#"{"urn:x-mxl:option:history_duration/v1.0":80000000}"#,
+        )?;
+    }
+    Ok((input, output))
+}
+
+// Exercise the same MXL function at a fixed index, independent of wall time.
+// The only picture sent to stdout comes from the downstream grade reader.
+fn still(transform: Transform, mut src: impl Read, mut dst: impl Write) -> Result<()> {
+    let mut raw = vec![0; BYTES];
+    src.read_exact(&mut raw)
+        .context("expected one 1080p v210 picture")?;
+    let (input, output) = fixture_domains()?;
+    let parent = fresh_id()?;
+    let flow = fresh_id()?;
+    let mut camera = Writer::new(input.path(), parent.text())?;
+    let reader = Reader::new(input.path(), parent.text())?;
+    let mut grade = Grade::new(reader, output.path(), flow, transform)?;
+    let mut original = Reader::new(output.path(), parent.text())?;
+    let mut corrected = Reader::new(output.path(), flow.text())?;
+    let mut got = vec![0; BYTES];
+    let index = 100;
+    camera.publish(index, &raw)?;
+    ensure!(grade.step(index)?, "input Grain missing");
+    ensure!(
+        original.try_read(index, &mut got)? && got == raw,
+        "relay mismatch"
+    );
+    ensure!(corrected.try_read(index, &mut got)?, "graded Grain missing");
+    dst.write_all(&got)?;
+    dst.flush()?;
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "kind":"grade_still","grain":index,"original":parent,"graded":flow,
+            "process_list":grade.transform.id,"relay_verified":true,
+            "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
+        })
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [mode, file] = args.as_slice()
+        && mode == "--still"
+    {
+        return still(
+            clf::load(Path::new(file))?,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        );
+    }
     let [domain, parent, file, lag] = args.as_slice() else {
-        anyhow::bail!("usage: grade INPUT_DOMAIN INPUT_FLOW FILE.clf INPUT_LAG");
+        anyhow::bail!(
+            "usage: grade INPUT_DOMAIN INPUT_FLOW FILE.clf INPUT_LAG | grade --still FILE.clf < input.v210 > output.v210"
+        );
     };
     let transform = clf::load(Path::new(file))?;
     let parent = FlowId::parse(parent)?;
@@ -76,7 +141,7 @@ fn main() -> Result<()> {
         (1..input.history()).contains(&lag),
         "lag must be positive and below input history"
     );
-    let flow = FlowId::parse(std::fs::read_to_string("/proc/sys/kernel/random/uuid")?.trim())?;
+    let flow = fresh_id()?;
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let out = tempfile::Builder::new()
         .prefix("replay-grade-")
@@ -130,15 +195,7 @@ mod tests {
 
     #[test]
     fn separate_readers_observe_same_instant_and_gap_without_rewriting_parent() -> Result<()> {
-        let input = tempfile::tempdir_in("/dev/shm")?;
-        let output = tempfile::tempdir_in("/dev/shm")?;
-        Budget::practice(&File::open(input.path())?)?.check()?;
-        for dir in [&input, &output] {
-            std::fs::write(
-                dir.path().join("options.json"),
-                r#"{"urn:x-mxl:option:history_duration/v1.0":80000000}"#,
-            )?;
-        }
+        let (input, output) = fixture_domains()?;
         let a = "a5696e53-ea10-4f31-b427-6b13ec12bc7c";
         let b = "dad2bb46-4d21-4e82-82ef-5ba40d81f051";
         let mut camera = Writer::new(input.path(), a)?;

@@ -1,61 +1,18 @@
 //! Generate the same fixed BT.709 monochrome demonstration transform each run.
+mod lut33;
 use std::io::{self, Write};
 
 fn main() -> io::Result<()> {
     generate(io::BufWriter::new(io::stdout().lock()))
 }
 
-fn generate(mut out: impl Write) -> io::Result<()> {
-    writeln!(
+fn generate(out: impl Write) -> io::Result<()> {
+    lut33::write(
         out,
-        r#"<ProcessList xmlns="http://www.smpte-ra.org/ns/2136-1/2024"
-  xmlns:b="http://www.smpte-ra.org/ns/2136-10/2026"
-  id="urn:uuid:0c7f59a3-d106-4c83-9912-d9771b5d92cb">
-  <Description language="en">Replay BT.709 monochrome demonstration</Description>
-  <Info>
-    <Profile>http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT33</Profile>"#
-    )?;
-    for side in ["Input", "Output"] {
-        writeln!(
-            out,
-            r#"    <b:{side}Characteristics>
-      <b:ColorPrimaries>ColorPrimaries_ITU709</b:ColorPrimaries>
-      <b:TransferCharacteristic>TransferCharacteristic_ITU709</b:TransferCharacteristic>
-      <b:CodingEquations>CodingEquations_ITU709</b:CodingEquations>
-    </b:{side}Characteristics>"#
-        )?;
-    }
-    writeln!(
-        out,
-        r#"    <b:OutputVideoSignalClipping>sdiClip</b:OutputVideoSignalClipping>
-  </Info>
-  <Range inBitDepth="32f" outBitDepth="32f" style="noClamp">
-    <minInValue>0.000000</minInValue><maxInValue>1.000000</maxInValue>
-    <minOutValue>0.06256109481915934</minOutValue><maxOutValue>0.91886608015640270</maxOutValue>
-  </Range>
-  <LUT3D interpolation="tetrahedral" inBitDepth="32f" outBitDepth="32f">
-    <Array dim="33 33 33 3">"#
-    )?;
-    for r in 0..=32 {
-        for g in 0..=32 {
-            for b in 0..=32 {
-                let y =
-                    (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 32.;
-                writeln!(out, "{y:.8} {y:.8} {y:.8}")?;
-            }
-        }
-    }
-    writeln!(
-        out,
-        r#"    </Array>
-  </LUT3D>
-  <Range inBitDepth="32f" outBitDepth="32f" style="noClamp">
-    <minInValue>0.06256109481915934</minInValue><maxInValue>0.91886608015640270</maxInValue>
-    <minOutValue>0.000000</minOutValue><maxOutValue>1.000000</maxOutValue>
-  </Range>
-</ProcessList>"#
-    )?;
-    out.flush()
+        "0c7f59a3-d106-4c83-9912-d9771b5d92cb",
+        "monochrome demonstration",
+        |[r, g, b]| [0.2126 * r + 0.7152 * g + 0.0722 * b; 3],
+    )
 }
 
 #[cfg(test)]

@@ -38,6 +38,34 @@ should read 512–512. Each thumbnail pixel averages a 6×6 block and maps
 studio black and white to display black and white. Use the extrema to
 check headroom and footroom that the thumbnails cannot show.
 
+### Correct a known colour cast through MXL
+
+Start with one narrow BT.709 v210 picture. The `balance` example makes two
+distinct LUT33 ProcessLists. The first simulates a warm camera by scaling
+R′, G′ and B′ about code 64 by 1.08, 1.00 and 0.82. The second applies
+the reciprocal gains. These are fixed code-space corrections for this
+specific mismatch, not automatic white balance.
+
+```sh
+cargo build --offline --locked --release -p replay-processing --example balance
+cargo build --offline --locked --release -p replay-app --example grade
+target/release/examples/balance cast > /tmp/opencode/cast.clf
+target/release/examples/balance correct > /tmp/opencode/correct.clf
+target/release/replay-lut /tmp/opencode/cast.clf < input.v210 > /tmp/opencode/warm.v210
+target/release/examples/grade --still /tmp/opencode/correct.clf < /tmp/opencode/warm.v210 > /tmp/opencode/corrected.v210
+target/release/replay-lut /tmp/opencode/correct.clf < /tmp/opencode/warm.v210 | cmp - /tmp/opencode/corrected.v210
+target/debug/replay-desk --compare /tmp/opencode/correct.clf /tmp/opencode/warm.v210 --png > /tmp/opencode/balance.png
+```
+
+`--still` creates two temporary MXL domains in `/dev/shm` with four-Grain
+histories. It publishes the warm picture at fixed index 100, runs the same
+relay and grade as the live example, verifies the unchanged relay byte for
+byte, and writes the downstream graded reader's picture to stdout. The JSON
+receipt on stderr identifies the two Flows and ProcessList. No recorder or
+running camera is needed. `cmp` checks the MXL result against direct
+processing. Comparing against the pre-cast input instead can show differences
+from rounding, clipping and repeated 4:2:2 chroma filtering.
+
 ### Processing limits
 
 Supported: `Live_Broadcast_LUT33`, BT.709 primaries, transfer and coding

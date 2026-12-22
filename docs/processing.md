@@ -111,6 +111,25 @@ Means include unchanged samples. Padding bits are ignored. Check both
 the mean and the maximum: even when the average chroma error falls below
 one code value, sharp edges can still differ after repeated filtering.
 
+### Locate correction differences
+
+```sh
+target/debug/replay-desk --diff input.v210 /tmp/opencode/pair.v210
+target/debug/replay-desk --diff input.v210 /tmp/opencode/pair.v210 --png > /tmp/opencode/difference.png
+```
+
+Left to right: reference, candidate, peak absolute difference across all
+components in each 6×6 block. Dark means unchanged, blue 1, teal 2–4,
+amber 5–16 and red 17 or more code values. One changed sample is enough
+to colour a block. Use pictures from the same source instant: this tool
+compares the first frame of each file without temporal alignment.
+
+`--png` writes the comparison strip and sends the `replay-lut diff`
+report to stderr. `peak_xy` in that report and in `grade --pair` gives
+the first location of each maximum, or null for an unchanged component.
+Coordinates start at (0, 0) in the upper left of the full 1920×1080
+picture. Chroma positions use the co-sited even luma column.
+
 ### Try both optional LUT1D stages
 
 The `tone` example uses a shared nine-point contrast curve before the

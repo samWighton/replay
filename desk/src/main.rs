@@ -657,6 +657,12 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, reference, candidate, rest @ ..] = args.as_slice()
+        && flag == "--diff"
+        && (rest.is_empty() || matches!(rest,[mode] if mode=="--png"))
+    {
+        return compare::diff(reference.as_ref(), candidate.as_ref(), !rest.is_empty());
+    }
     if let [flag, path, mode] = args.as_slice()
         && flag == "--snapshot"
         && (mode == "--png" || mode == "--waveform")
@@ -685,7 +691,7 @@ fn main() -> Result<()> {
             Some(preview::Controls::new(path.into())),
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png|--waveform] | --compare FILE.clf FRAME.v210 [--png|--waveform]"
+            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png|--waveform] | --compare FILE.clf FRAME.v210 [--png|--waveform] | --diff REFERENCE.v210 CANDIDATE.v210 [--png]"
         ),
     };
     Application::new().run(move |cx: &mut App| {

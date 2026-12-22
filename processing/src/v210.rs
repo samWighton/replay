@@ -73,11 +73,39 @@ fn samples(src: &[u8], mut visit: impl FnMut(usize, usize, u16)) {
 
 /// Absolute differences of co-located 10-bit samples, excluding word padding.
 pub fn difference(reference: &[u8], candidate: &[u8]) -> Result<serde_json::Value> {
+    Ok(compare_samples(reference, candidate, None)?.report())
+}
+
+const SAMPLE_COUNTS: [u32; 3] = [2_073_600, 1_036_800, 1_036_800];
+
+pub struct Differences {
+    pub maximum: [u16; 3],
+    pub peak_xy: [Option<[usize; 2]>; 3],
+    pub mean: [f64; 3],
+    pub changed: [u32; 3],
+    pub over_one: [u32; 3],
+}
+
+impl Differences {
+    pub fn report(&self) -> serde_json::Value {
+        serde_json::json!({"components":["Y","Cb","Cr"],"samples":SAMPLE_COUNTS,
+            "changed":self.changed,"over_one":self.over_one,"max_abs":self.maximum,
+            "peak_xy":self.peak_xy,"mean_abs":self.mean})
+    }
+}
+
+/// Optional per-6×6-block peak map. Co-sited chroma uses even luma x.
+fn compare_samples(
+    reference: &[u8],
+    candidate: &[u8],
+    mut peaks: Option<&mut [u16]>,
+) -> Result<Differences> {
     ensure!(
         reference.len() == FRAME_BYTES && candidate.len() == FRAME_BYTES,
         "expected two 1080p v210 frames"
     );
     let mut maximum = [0u16; 3];
+    let mut peak_xy = [None; 3];
     let mut total = [0u32; 3];
     let mut changed = [0u32; 3];
     let mut over_one = [0u32; 3];
@@ -91,18 +119,50 @@ pub fn difference(reference: &[u8], candidate: &[u8]) -> Result<serde_json::Valu
         for (i, (x, y)) in unpack_word(a).into_iter().zip(unpack_word(b)).enumerate() {
             let c = COMPONENTS[(3 * n + i) % 4];
             let delta = x.abs_diff(y);
-            maximum[c] = maximum[c].max(delta);
+            if delta > maximum[c] {
+                maximum[c] = delta;
+                let index = 3 * n + i;
+                let x = (index % (WIDTH * 2)) / 4 * 2 + usize::from(index % 4 == 3);
+                peak_xy[c] = Some([x, index / (WIDTH * 2)]);
+            }
+            if let Some(map) = &mut peaks {
+                let block = n / 4;
+                let cell = &mut map[block / (6 * PROXY_WIDTH) * PROXY_WIDTH + block % PROXY_WIDTH];
+                *cell = (*cell).max(delta);
+            }
             total[c] += u32::from(delta);
             changed[c] += u32::from(delta != 0);
             over_one[c] += u32::from(delta > 1);
         }
     }
-    let counts = [2_073_600u32, 1_036_800, 1_036_800];
-    let mean: [f64; 3] = std::array::from_fn(|i| f64::from(total[i]) / f64::from(counts[i]));
-    Ok(
-        serde_json::json!({"components":["Y","Cb","Cr"],"samples":counts,
-        "changed":changed,"over_one":over_one,"max_abs":maximum,"mean_abs":mean}),
-    )
+    let mean = std::array::from_fn(|i| f64::from(total[i]) / f64::from(SAMPLE_COUNTS[i]));
+    Ok(Differences {
+        maximum,
+        peak_xy,
+        mean,
+        changed,
+        over_one,
+    })
+}
+
+/// Opaque BGRA. Preserve isolated errors instead of averaging them away.
+pub fn difference_map(reference: &[u8], candidate: &[u8], dst: &mut [u8]) -> Result<Differences> {
+    ensure!(
+        dst.len() == PROXY_BYTES,
+        "expected 320×180 BGRA destination"
+    );
+    let mut peaks = vec![0u16; PROXY_WIDTH * PROXY_HEIGHT];
+    let result = compare_samples(reference, candidate, Some(&mut peaks))?;
+    for (pixel, peak) in dst.as_chunks_mut::<4>().0.iter_mut().zip(peaks) {
+        *pixel = match peak {
+            0 => [30, 21, 14, 255],
+            1 => [117, 81, 48, 255],
+            2..=4 => [173, 192, 67, 255],
+            5..=16 => [67, 172, 255, 255],
+            _ => [97, 86, 250, 255],
+        };
+    }
+    Ok(result)
 }
 
 pub fn levels(src: &[u8]) -> Result<Levels> {
@@ -329,6 +389,20 @@ mod tests {
         assert_eq!(d["changed"], serde_json::json!([6, 3, 3]));
         assert_eq!(d["over_one"], serde_json::json!([6, 2, 3]));
         assert_eq!(d["max_abs"], serde_json::json!([12, 9, 11]));
+        assert_eq!(
+            d["peak_xy"],
+            serde_json::json!([[1919, 1079], [1918, 1079], [1918, 1079]])
+        );
+        let mut map = vec![0; PROXY_BYTES];
+        assert_eq!(
+            difference_map(&reference, &other, &mut map)
+                .unwrap()
+                .report(),
+            d
+        );
+        let (last, rest) = map.as_chunks::<4>().0.split_last().unwrap();
+        assert_eq!(last, &[67, 172, 255, 255]);
+        assert!(rest.iter().all(|p| *p == [30, 21, 14, 255]));
         assert_eq!(d["mean_abs"][0], 42. / 2_073_600.);
         assert!(difference(&reference, &other[1..]).is_err());
     }

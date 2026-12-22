@@ -20,16 +20,19 @@ pub(crate) struct Still {
     outside_sdi: bool,
 }
 
+fn image_from_bgra(bgra: Vec<u8>) -> Result<Arc<RenderImage>> {
+    // RenderImage expects BGRA bytes even though image calls this RGBA.
+    let image = RgbaImage::from_raw(PROXY_WIDTH.try_into()?, PROXY_HEIGHT.try_into()?, bgra)
+        .context("invalid monitor image")?;
+    Ok(Arc::new(RenderImage::new(vec![Frame::new(image)])))
+}
+
 impl Still {
     pub(crate) fn new(frame: &[u8]) -> Result<Self> {
         let image = |render: fn(&[u8], &mut [u8]) -> Result<()>| -> Result<Arc<RenderImage>> {
             let mut bgra = vec![0; PROXY_BYTES];
             render(frame, &mut bgra)?;
-            // RenderImage expects BGRA bytes even though image calls this RGBA.
-            let image =
-                RgbaImage::from_raw(PROXY_WIDTH.try_into()?, PROXY_HEIGHT.try_into()?, bgra)
-                    .context("invalid monitor image")?;
-            Ok(Arc::new(RenderImage::new(vec![Frame::new(image)])))
+            image_from_bgra(bgra)
         };
         let stats = v210::levels(frame)?;
         let [(y0, y1), (u0, u1), (v0, v1)] = stats.extrema();
@@ -119,15 +122,21 @@ struct Comparison {
     original: Still,
     graded: Still,
     description: String,
+    residual: Option<(Arc<RenderImage>, v210::Differences)>,
+}
+
+fn read_picture(path: &Path) -> Result<Vec<u8>> {
+    let mut src = vec![0; FRAME_BYTES];
+    File::open(path)?
+        .read_exact(&mut src)
+        .context("expected at least one 1920×1080 v210 picture")?;
+    Ok(src)
 }
 
 impl Comparison {
     fn load(clf_path: &Path, frame_path: &Path) -> Result<Self> {
         let transform = clf::load(clf_path)?;
-        let mut src = vec![0; FRAME_BYTES];
-        File::open(frame_path)?
-            .read_exact(&mut src)
-            .context("expected at least one 1920×1080 v210 picture")?;
+        let src = read_picture(frame_path)?;
         let mut dst = vec![0; FRAME_BYTES];
         transform.frame(&src, &mut dst)?;
         let [before, after] = transform
@@ -146,6 +155,7 @@ impl Comparison {
         Ok(Self {
             original: Still::new(&src)?,
             graded: Still::new(&dst)?,
+            residual: None,
             description: format!(
                 "{}   /   {chain}   /   {:?}{warning}",
                 transform.id, transform.clipping
@@ -156,7 +166,65 @@ impl Comparison {
 
 impl Render for Comparison {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(rgb(0x0e151e)).text_color(rgb(0xebf1f8)).flex().flex_col().p_6().gap_5()
+        let root = div()
+            .id("picture-review")
+            .size_full()
+            .overflow_y_scroll()
+            .bg(rgb(0x0e151e))
+            .text_color(rgb(0xebf1f8))
+            .flex()
+            .flex_col()
+            .p_6()
+            .gap_5();
+        if let Some((map, stats)) = &self.residual {
+            let mut panel =
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap_3()
+                    .child("PEAK CHANGE   /   6×6 blocks")
+                    .child(
+                        img(map.clone())
+                            .w_full()
+                            .h(px(220.))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                    .child(div().text_sm().child(
+                        "Dark 0   ·   Blue 1   ·   Teal 2–4   ·   Amber 5–16   ·   Red 17+",
+                    ));
+            for (i, label) in ["Y′", "Cb", "Cr"].into_iter().enumerate() {
+                let peak = stats.peak_xy[i].map_or_else(
+                    || "unchanged".into(),
+                    |[x, y]| format!("peak {} at ({x}, {y})", stats.maximum[i]),
+                );
+                panel = panel
+                    .child(format!(
+                        "{label}   ·   mean {:.3}   ·   {peak}",
+                        stats.mean[i]
+                    ))
+                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                        "{} samples changed by more than 1",
+                        stats.over_one[i]
+                    )));
+            }
+            return root
+                .child(
+                    div()
+                        .text_xl()
+                        .child("DMF   /   REPLAY      •      Picture differences   /   OFFLINE"),
+                )
+                .child(self.description.clone())
+                .child(
+                    div()
+                        .flex()
+                        .gap_4()
+                        .child(self.original.view("REFERENCE", AMBER))
+                        .child(self.graded.view("CANDIDATE", MINT))
+                        .child(panel),
+                );
+        }
+        root
             .child(div().text_xl().child("DMF   /   REPLAY      •      LUT33 comparison   /   OFFLINE"))
             .child(self.description.clone())
             .child(div().flex().gap_4()
@@ -178,16 +246,25 @@ pub fn export(clf: &Path, frame: &Path, waveform: bool) -> Result<()> {
 }
 
 pub(crate) fn png(first: &Still, second: Option<&Still>, waveform: bool) -> Result<()> {
-    let count = 1 + usize::from(second.is_some());
-    let mut pixels = Vec::with_capacity(count * PROXY_BYTES);
-    for y in 0..PROXY_HEIGHT {
-        let start = y * PROXY_WIDTH * 4;
-        for still in std::iter::once(first).chain(second) {
-            let source = if waveform {
+    let images: Vec<_> = std::iter::once(first)
+        .chain(second)
+        .map(|still| {
+            if waveform {
                 &still.waveform
             } else {
                 &still.pixels
-            };
+            }
+        })
+        .collect();
+    png_strip(&images)
+}
+
+fn png_strip(images: &[&Arc<RenderImage>]) -> Result<()> {
+    let count = images.len();
+    let mut pixels = Vec::with_capacity(count * PROXY_BYTES);
+    for y in 0..PROXY_HEIGHT {
+        let start = y * PROXY_WIDTH * 4;
+        for source in images {
             let image = source.as_bytes(0).context("missing image")?;
             pixels.extend_from_slice(&image[start..start + PROXY_WIDTH * 4]);
         }
@@ -205,9 +282,36 @@ pub(crate) fn png(first: &Still, second: Option<&Still>, waveform: bool) -> Resu
 }
 
 pub fn open(clf: &Path, frame: &Path) -> Result<()> {
-    let comparison = Comparison::load(clf, frame)?;
+    show(Comparison::load(clf, frame)?)
+}
+
+pub fn diff(reference: &Path, candidate: &Path, export: bool) -> Result<()> {
+    let a = read_picture(reference)?;
+    let b = read_picture(candidate)?;
+    let mut bgra = vec![0; PROXY_BYTES];
+    let stats = v210::difference_map(&a, &b, &mut bgra)?;
+    let map = image_from_bgra(bgra)?;
+    let original = Still::new(&a)?;
+    let graded = Still::new(&b)?;
+    if export {
+        png_strip(&[&original.pixels, &graded.pixels, &map])?;
+        eprintln!("{}", stats.report());
+        return Ok(());
+    }
+    show(Comparison {
+        original,graded,residual:Some((map,stats)),
+        description:"Absolute differences in 10-bit codes   ·   Coordinates from top left, starting at (0, 0)".into()
+    })
+}
+
+fn show(comparison: Comparison) -> Result<()> {
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1120.), px(760.)), cx);
+        let width = if comparison.residual.is_some() {
+            1320.
+        } else {
+            1120.
+        };
+        let bounds = Bounds::centered(None, size(px(width), px(760.)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()

@@ -138,7 +138,7 @@ is absent from the query. It never skips a gap. `mark-feed` and
 Each page also reports pressure across the entire camera partition:
 `empty`, `writing`, `evictable` and `protected` sum to the disk slot count.
 `replay monitor SESSION` samples the next-tick `inspection`, session totals
-and `inputs` (Source, Flow and storage `pressure` per camera) together in
+and `inputs` (Source, Flow, `capture` and storage `pressure` per camera) together in
 one read-only control request. The second input is null in single mode.
 These are scheduled pictures, not confirmation of eventual publication.
 
@@ -156,6 +156,20 @@ path and displays the current epoch; errors replace the old view. Closing
 the window leaves the recorder running. For frame-by-frame evidence use
 `events` instead. The desktop crate has its own lockfile so headless builds
 do not depend on GPUI.
+
+To inspect the interface without running media, open the bundled monitor
+response from the scheduling tests:
+
+```sh
+target/debug/replay-desk --snapshot desk/monitor-example.json
+```
+
+The example shows a disk gap on programme and an input gap beneath the
+preview freeze. Both return candidates are still awaiting capture, not
+confirmed lost. The latest gap range is half-open; a zero consecutive count
+after a gap means capture resumed. Save your own with
+`replay monitor SESSION > snapshot.json`. Saved snapshots are labelled
+offline and never contact a control socket.
 
 `protected` is the sum of `held_only`, `demanded_only`, `held_and_demanded`
 and `io_only`. These count recorded disk slots once each. Demand includes

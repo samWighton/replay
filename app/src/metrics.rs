@@ -66,6 +66,18 @@ pub struct InputHealth {
 }
 
 impl InputHealth {
+    /// Only the newest run belongs in the frequent desk snapshot. A zero
+    /// streak distinguishes a historical gap from an ongoing one.
+    pub fn capture_summary(&self) -> CaptureSummary {
+        CaptureSummary {
+            recorded: self.recorded,
+            newest_recorded: self.newest_recorded,
+            gaps: self.gaps(),
+            consecutive_gaps: self.consecutive_gaps,
+            last_run: self.recent_gaps.0[0],
+        }
+    }
+
     pub fn gap_at(&self, source: u64) -> Option<Gap> {
         self.recent_gaps
             .0
@@ -113,6 +125,15 @@ impl InputHealth {
         self.recorded += 1;
         self.newest_recorded = Some(self.newest_recorded.map_or(source, |n| n.max(source)));
     }
+}
+
+#[derive(Serialize)]
+pub struct CaptureSummary {
+    recorded: u64,
+    newest_recorded: Option<u64>,
+    gaps: u64,
+    consecutive_gaps: u64,
+    last_run: Option<GapRun>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]

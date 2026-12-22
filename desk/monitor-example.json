@@ -1,0 +1,133 @@
+{
+  "inspection": {
+    "epoch": 100,
+    "next": 10,
+    "tick": 10,
+    "output_grain": 110,
+    "programme": {
+      "source": "ed180445-195c-4205-a442-f69c93ab277e",
+      "flow": "2ffe612f-e339-41a8-92cd-734eac0bca45",
+      "source_tick": 4,
+      "grain": 104,
+      "delivery": "missing",
+      "capture_pending": false,
+      "capture_gap": "disk",
+      "insert": null
+    },
+    "preview": {
+      "source": "ed180445-195c-4205-a442-f69c93ab277e",
+      "flow": "2ffe612f-e339-41a8-92cd-734eac0bca45",
+      "source_tick": 2,
+      "grain": 102,
+      "delivery": "recorded",
+      "insert": {
+        "duration": 4,
+        "source": "ed180445-195c-4205-a442-f69c93ab277e",
+        "start": 2,
+        "end": 3,
+        "at": 10,
+        "finish": 14,
+        "speed": "freeze"
+      },
+      "next_split": 11,
+      "underlying": {
+        "source": "508e5b21-824c-4eda-9601-84be40958302",
+        "flow": "3cb163ce-1bf7-4de4-9f72-43ab915da620",
+        "source_tick": 4,
+        "grain": 104,
+        "delivery": "missing",
+        "capture_pending": false,
+        "capture_gap": "input"
+      },
+      "return_point": {
+        "at": 14,
+        "remaining_ticks": 4,
+        "output_grain": 114,
+        "source": "508e5b21-824c-4eda-9601-84be40958302",
+        "feed": {
+          "source": "508e5b21-824c-4eda-9601-84be40958302",
+          "flow": "3cb163ce-1bf7-4de4-9f72-43ab915da620",
+          "source_tick": 8,
+          "grain": 108,
+          "delivery": "missing",
+          "capture_pending": true
+        },
+        "alternate": {
+          "source": "ed180445-195c-4205-a442-f69c93ab277e",
+          "flow": "2ffe612f-e339-41a8-92cd-734eac0bca45",
+          "source_tick": 8,
+          "grain": 108,
+          "delivery": "missing",
+          "capture_pending": true
+        },
+        "cut_blocked_by": "alternate return grain not available"
+      }
+    }
+  },
+  "inputs": [
+    {
+      "source": "ed180445-195c-4205-a442-f69c93ab277e",
+      "flow": "2ffe612f-e339-41a8-92cd-734eac0bca45",
+      "pressure": {
+        "empty": 26,
+        "writing": 0,
+        "evictable": 3,
+        "protected": 3,
+        "held_only": 0,
+        "demanded_only": 3,
+        "held_and_demanded": 0,
+        "io_only": 0,
+        "additional_frames": 21,
+        "reading": 0,
+        "ready": 0,
+        "retired": 0,
+        "failed": 0
+      },
+      "capture": {
+        "recorded": 6,
+        "newest_recorded": 6,
+        "gaps": 1,
+        "consecutive_gaps": 0,
+        "last_run": {
+          "start": 4,
+          "end": 5,
+          "cause": "disk"
+        }
+      }
+    },
+    {
+      "source": "508e5b21-824c-4eda-9601-84be40958302",
+      "flow": "3cb163ce-1bf7-4de4-9f72-43ab915da620",
+      "pressure": {
+        "empty": 26,
+        "writing": 0,
+        "evictable": 4,
+        "protected": 2,
+        "held_only": 0,
+        "demanded_only": 2,
+        "held_and_demanded": 0,
+        "io_only": 0,
+        "additional_frames": 22,
+        "reading": 0,
+        "ready": 0,
+        "retired": 0,
+        "failed": 0
+      },
+      "capture": {
+        "recorded": 6,
+        "newest_recorded": 6,
+        "gaps": 1,
+        "consecutive_gaps": 0,
+        "last_run": {
+          "start": 4,
+          "end": 5,
+          "cause": "input"
+        }
+      }
+    }
+  ],
+  "misses": 0,
+  "capture_gaps": 2,
+  "late_outputs": 0,
+  "dropped": 0
+}

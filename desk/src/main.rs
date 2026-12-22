@@ -6,6 +6,7 @@ use gpui::{
 };
 use serde::Deserialize;
 use std::{
+    io::Read,
     os::linux::net::SocketAddrExt,
     os::unix::net::{SocketAddr, UnixDatagram},
     path::{Path, PathBuf},
@@ -32,17 +33,47 @@ struct Inspection {
 
 #[derive(Deserialize)]
 struct Picture {
-    source: String,
-    source_tick: u64,
-    delivery: String,
-    capture_pending: Option<bool>,
+    #[serde(flatten)]
+    grain: Grain,
+    insert: Option<Insert>,
+    underlying: Option<Grain>,
     return_point: Option<Return>,
 }
 
 #[derive(Deserialize)]
+struct Insert {
+    speed: String,
+}
+
+#[derive(Deserialize)]
+struct Grain {
+    source: String,
+    source_tick: u64,
+    delivery: String,
+    capture_pending: Option<bool>,
+    capture_gap: Option<String>,
+}
+
+impl Grain {
+    fn state(&self) -> String {
+        if self.capture_pending == Some(true) {
+            "awaiting capture".into()
+        } else if let Some(cause) = &self.capture_gap {
+            format!("{} gap", cause.replace('_', " "))
+        } else {
+            self.delivery.clone()
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct Return {
+    at: u64,
     remaining_ticks: u64,
     source: Option<String>,
+    feed: Option<Grain>,
+    alternate: Option<Grain>,
+    output_grain: Option<u64>,
     cut_blocked_by: Option<String>,
 }
 
@@ -51,6 +82,43 @@ struct Input {
     source: String,
     flow: String,
     pressure: Pressure,
+    capture: Option<Capture>,
+}
+
+#[derive(Deserialize)]
+struct Capture {
+    recorded: u64,
+    newest_recorded: Option<u64>,
+    gaps: u64,
+    consecutive_gaps: u64,
+    last_run: Option<GapRun>,
+}
+
+#[derive(Deserialize)]
+struct GapRun {
+    start: u64,
+    end: u64,
+    cause: String,
+}
+
+impl Capture {
+    fn gap_line(&self) -> String {
+        let Some(run) = &self.last_run else {
+            return "No capture gaps".into();
+        };
+        let status = if self.consecutive_gaps > 0 {
+            format!("{} consecutive", self.consecutive_gaps)
+        } else {
+            "capture resumed".into()
+        };
+        format!(
+            "{} gaps  ·  {} [{}, {})  ·  {status}",
+            self.gaps,
+            run.cause.replace('_', " "),
+            run.start,
+            run.end
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -78,11 +146,40 @@ fn query(session: &Path, serial: u64) -> Result<Snapshot> {
     let mut buf = [0; 8193];
     let n = socket.recv(&mut buf)?;
     ensure!(n <= 8192, "oversized monitor reply");
-    Ok(serde_json::from_slice(&buf[..n])?)
+    decode(&buf[..n])
+}
+
+fn decode(bytes: &[u8]) -> Result<Snapshot> {
+    let s: Snapshot = serde_json::from_slice(bytes)?;
+    ensure!(s.inputs[0].is_some(), "missing primary input");
+    let i = &s.inspection;
+    for p in [i.programme.as_ref(), i.preview.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        ensure!(s.camera(&p.grain.source) != "?", "unmapped Source");
+        if let Some(r) = &p.return_point {
+            ensure!(
+                r.remaining_ticks > 0 && i.tick.checked_add(r.remaining_ticks) == Some(r.at),
+                "inconsistent return point"
+            );
+        }
+    }
+    Ok(s)
+}
+
+fn saved(path: &Path) -> Result<Snapshot> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(65537)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 65536, "snapshot exceeds 64 KiB");
+    decode(&bytes)
 }
 
 struct Desk {
     state: Result<Snapshot, String>,
+    offline: bool,
 }
 
 const AMBER: u32 = 0xffad72;
@@ -119,23 +216,47 @@ impl Snapshot {
         let Some(p) = picture else {
             return card.child("Scheduled black");
         };
-        let state = if p.capture_pending == Some(true) {
-            "awaiting capture"
-        } else {
-            &p.delivery
-        };
-        let card = card
+        let state = p.grain.state();
+        let mode = p.insert.as_ref().map_or("feed", |i| i.speed.as_str());
+        let mut card = card
             .child(div().text_2xl().child(format!(
                 "{}   /   source tick {}",
-                self.camera(&p.source),
-                p.source_tick
+                self.camera(&p.grain.source),
+                p.grain.source_tick
             )))
-            .child(format!("Delivery   ·   {state}"));
+            .child(format!("{mode}   ·   {state}"));
+        if let Some(feed) = &p.underlying {
+            card = card.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                "Under insert: {}  ·  tick {}  ·  {}",
+                self.camera(&feed.source),
+                feed.source_tick,
+                feed.state()
+            )));
+        }
         match &p.return_point {
-            None => card.child("Feed"),
+            None => card,
             Some(r) => {
+                if r.output_grain.is_none() {
+                    return card.child(
+                        div()
+                            .text_color(rgb(AMBER))
+                            .child("Return outside clock range"),
+                    );
+                }
                 let target = r.source.as_ref().map_or("black", |s| self.camera(s));
-                let card = card.child(format!("Return to {target} in {} ticks", r.remaining_ticks));
+                let mut card = card.child(format!(
+                    "Return to {target} at {}  ·  {} ticks left",
+                    r.at, r.remaining_ticks
+                ));
+                if let (Some(feed), Some(alt)) = (&r.feed, &r.alternate) {
+                    card = card.child(format!(
+                        "{}: {}   /   {}: {}",
+                        self.camera(&feed.source),
+                        feed.state(),
+                        self.camera(&alt.source),
+                        alt.state()
+                    ));
+                }
                 if let Some(reason) = &r.cut_blocked_by {
                     card.child(
                         div()
@@ -162,13 +283,26 @@ impl Snapshot {
         let mut storage = div().flex().gap_3();
         for input in self.inputs.iter().flatten() {
             let p = &input.pressure;
+            let mut card = panel(
+                format!("STORAGE   /   {}", self.camera(&input.source)),
+                MUTED,
+            )
+            .child(div().text_sm().child(input.flow.clone()));
+            if let Some(h) = &input.capture {
+                let latest = h
+                    .newest_recorded
+                    .map_or_else(|| "—".into(), |n| n.to_string());
+                card = card
+                    .child(format!("{} recorded   ·   newest {latest}", h.recorded))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(if h.consecutive_gaps > 0 { AMBER } else { MUTED }))
+                            .child(h.gap_line()),
+                    );
+            }
             storage = storage.child(
-                panel(
-                    format!("STORAGE   /   {}", self.camera(&input.source)),
-                    MUTED,
-                )
-                .child(div().text_sm().child(input.flow.clone()))
-                .child(format!(
+                card.child(format!(
                     "{} additional frames protectable",
                     p.additional_frames
                 ))
@@ -206,6 +340,8 @@ impl Snapshot {
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let root = div()
+            .id("monitor")
+            .overflow_y_scroll()
             .size_full()
             .bg(rgb(0x0e151e))
             .text_color(rgb(0xebf1f8))
@@ -213,11 +349,11 @@ impl Render for Desk {
             .flex_col()
             .gap_5()
             .p_6()
-            .child(
-                div()
-                    .text_xl()
-                    .child("DMF   /   REPLAY      •      Monitor"),
-            );
+            .child(div().text_xl().child(if self.offline {
+                "DMF   /   REPLAY      •      Saved snapshot   /   OFFLINE"
+            } else {
+                "DMF   /   REPLAY      •      Monitor"
+            }));
         match &self.state {
             Ok(s) => root.child(s.view()),
             Err(message) => root.child(div().text_color(rgb(AMBER)).child(message.clone())),
@@ -226,13 +362,14 @@ impl Render for Desk {
 }
 
 fn main() -> Result<()> {
-    let session = PathBuf::from(
-        std::env::args_os()
-            .nth(1)
-            .ok_or_else(|| anyhow::anyhow!("usage: replay-desk SESSION"))?,
-    );
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (session, snapshot) = match args.as_slice() {
+        [path] if path != "--snapshot" => (PathBuf::from(path), None),
+        [flag, path] if flag == "--snapshot" => (PathBuf::new(), Some(saved(path.as_ref())?)),
+        _ => anyhow::bail!("usage: replay-desk SESSION | replay-desk --snapshot FILE.json"),
+    };
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1000.), px(640.)), cx);
+        let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -246,6 +383,12 @@ fn main() -> Result<()> {
             },
             |_, cx| {
                 cx.new(|cx: &mut Context<Desk>| {
+                    if let Some(snapshot) = snapshot {
+                        return Desk {
+                            state: Ok(snapshot),
+                            offline: true,
+                        };
+                    }
                     cx.spawn(async move |this, cx| {
                         for serial in 0..u64::MAX {
                             let path = session.clone();
@@ -271,6 +414,7 @@ fn main() -> Result<()> {
                     .detach();
                     Desk {
                         state: Err("Connecting…".into()),
+                        offline: false,
                     }
                 })
             },
@@ -279,4 +423,33 @@ fn main() -> Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_monitor_distinguishes_capture_gaps_from_future_picture() -> Result<()> {
+        let s = decode(include_bytes!("../monitor-example.json"))?;
+        let i = &s.inspection;
+        assert_eq!(i.programme.as_ref().unwrap().grain.state(), "disk gap");
+        let preview = i.preview.as_ref().unwrap();
+        assert_eq!(preview.underlying.as_ref().unwrap().state(), "input gap");
+        let r = preview.return_point.as_ref().unwrap();
+        let feed = r.feed.as_ref().unwrap();
+        assert_eq!(s.camera(&feed.source), "B");
+        assert_eq!(feed.state(), "awaiting capture");
+        assert!(
+            s.inputs[0]
+                .as_ref()
+                .unwrap()
+                .capture
+                .as_ref()
+                .unwrap()
+                .gap_line()
+                .contains("resumed")
+        );
+        Ok(())
+    }
 }

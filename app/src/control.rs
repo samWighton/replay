@@ -1070,6 +1070,7 @@ fn monitor<'a>(
         source: &'static str,
         flow: FlowId,
         pressure: Pressure,
+        capture: Option<crate::metrics::CaptureSummary>,
     }
     #[derive(Serialize)]
     struct Monitor {
@@ -1085,6 +1086,7 @@ fn monitor<'a>(
             source: [SOURCE, SOURCE_B][i],
             flow: status.input_flows[i].expect("configured input"),
             pressure: s.into(),
+            capture: status.input_health[i].as_ref().map(|h| h.capture_summary()),
         })
     });
     json(
@@ -2147,15 +2149,27 @@ mod tests {
 
     #[test]
     fn monitor_connects_the_next_picture_to_its_storage_without_dispatching_reads() {
-        let (pair, status) = lagged_preview_with_gaps();
+        let (pair, mut status) = lagged_preview_with_gaps();
+        status.capture_gaps = 2;
         let before = pair.each_ref().map(|s| s.storage.occupancy());
         let mut response = [0; RESPONSE];
         let text = monitor(&pair, &Switcher::new(6), &status, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        let example: serde_json::Value =
+            serde_json::from_str(include_str!("../../desk/monitor-example.json")).unwrap();
+        assert_eq!(view, example, "desk snapshot no longer matches monitor");
         assert_eq!(view["inspection"]["tick"], 10);
         assert_eq!(view["inspection"]["preview"]["flow"], CAMERA);
         assert_eq!(view["inputs"][0]["flow"], CAMERA);
         assert_eq!(view["inputs"][1]["flow"], CAMERA_B);
+        assert_eq!(
+            view["inputs"][0]["capture"],
+            serde_json::json!({
+                "recorded":6,"newest_recorded":6,"gaps":1,"consecutive_gaps":0,
+                "last_run":{"start":4,"end":5,"cause":"disk"}
+            })
+        );
+        assert_eq!(view["inputs"][1]["capture"]["last_run"]["cause"], "input");
         assert_eq!(
             view["inputs"][0]["pressure"]["protected"],
             before[0].protected

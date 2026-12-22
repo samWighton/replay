@@ -195,6 +195,15 @@ between, even those not sampled by the desk. The original shared mark is
 unchanged. **J**, **Esc** or switching roles discards unconfirmed changes.
 No extra media request is sent when jogging.
 
+**Check the reverse while parked.** If the published cue matches your
+pinned selection and it contains paired samples, **J Compare A/B** opens
+a read-only comparison of that selection. Arrows move only the local
+cursor. Neither trimming nor transport is available here. **J** or **Esc**
+returns to the live controls; it does not cancel the still. Check the
+remaining Roll window there. The hold continues counting down. The desk
+leaves comparison automatically if the cue changes, rolls, expires or
+loses picture confirmation.
+
 After the recorder confirms a trimmed cue, this desk remembers that
 selection for the reverse angle. Once Preview is free, check the **Trim**
 range and press **A** or **B** to park the same moment again. **R** on

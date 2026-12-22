@@ -681,7 +681,7 @@ impl Desk {
                 if self
                     .reviewing
                     .as_ref()
-                    .is_some_and(|review| reset || c.review_mark(s) != Some(review.mark))
+                    .is_some_and(|review| reset || !review.current(c, s))
                 {
                     self.close_review(cx);
                 }

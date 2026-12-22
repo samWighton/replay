@@ -493,6 +493,56 @@ mod tests {
     }
 
     #[test]
+    fn parked_comparison_requires_visible_published_cue_and_exact_protected_trim() {
+        let (mut c, mut s) = session();
+        let parent = [10, 20, 3030];
+        s.latest_mark = Some(parent);
+        c.recipe.mode = Mode::Park;
+        c.pinned = Some(parent);
+        c.confirmed_trim = Some([12, 18]);
+        s.inspection.tick = 36;
+        let mut cue = Parked {
+            id: 7,
+            source: s.inputs[1].as_ref().unwrap().source.clone(),
+            start: 12,
+            end: 18,
+            until: 3030,
+            at: 33,
+            finish: 80,
+            ready: true,
+        };
+        s.preview_cue = Some(cue.clone());
+        c.bind_keys(Some(&s));
+        assert!(c.displayed_park(&s).is_none());
+        s.preview_output = Some(
+            serde_json::from_value(json!({
+                "latest":{"tick":35,"kind":"present","camera":1,"source":12,"late":false},
+                "misses":0,"consecutive_misses":0,"late":0
+            }))
+            .unwrap(),
+        );
+        c.bind_keys(Some(&s));
+        assert_eq!(c.displayed_park(&s), Some((parent, 7)));
+        cue.id = 8;
+        s.preview_cue = Some(cue.clone());
+        assert!(c.displayed_park(&s).is_none());
+        c.bind_keys(Some(&s));
+        assert_eq!(c.displayed_park(&s), Some((parent, 8)));
+        c.close_menu();
+        assert!(c.displayed_park(&s).is_none());
+        assert_eq!(c.parked_review(&s), Some((parent, 8)));
+        s.preview_output.as_mut().unwrap().proxy_missing = true;
+        assert!(c.parked_review(&s).is_none());
+        s.preview_output.as_mut().unwrap().proxy_missing = false;
+        cue.end = 19;
+        s.preview_cue = Some(cue);
+        assert!(c.parked_review(&s).is_none());
+        s.preview_cue = None;
+        assert!(c.parked_review(&s).is_none());
+        assert_eq!(c.trim(&s), Some([12, 18]));
+    }
+
+    #[test]
     fn next_mark_duration_does_not_resize_or_displace_the_reverse_angle() {
         let (mut c, mut s) = session();
         let parent = [10, 20, 3030];
@@ -798,6 +848,10 @@ pub(crate) struct Parked {
 }
 
 impl Parked {
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     pub(crate) fn identity(&self, s: &Snapshot) -> String {
         format!(
             "cue {} · {} [{}, {})",
@@ -815,7 +869,7 @@ impl Parked {
         })
     }
 
-    fn mark(&self) -> [u64; 3] {
+    pub(super) fn mark(&self) -> [u64; 3] {
         [self.start, self.end, self.until]
     }
     pub(crate) fn validate(&self, s: &Snapshot) -> Result<()> {
@@ -847,7 +901,7 @@ impl Parked {
                             .is_some_and(|input| input.source == self.source)
                 })
     }
-    fn waiting(&self, s: &Snapshot) -> Option<&'static str> {
+    pub(super) fn waiting(&self, s: &Snapshot) -> Option<&'static str> {
         if s.inspection.tick < self.at {
             Some("Scheduled")
         } else if !self.ready {

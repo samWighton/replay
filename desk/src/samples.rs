@@ -122,6 +122,12 @@ impl Samples {
         self.pinned.as_ref().filter(|p| p.mark == mark)
     }
 
+    pub(crate) fn has_selection(&self, mark: [u64; 3], trim: Option<[u64; 2]>) -> bool {
+        let [a, b] = trim.unwrap_or([mark[0], mark[1]]);
+        self.retained(mark)
+            .is_some_and(|p| p.pairs.iter().any(|pair| (a..b).contains(&pair.tick)))
+    }
+
     pub(crate) fn comparison_hint(&self, mark: [u64; 3]) -> String {
         let n = self
             .retained(mark)
@@ -151,6 +157,7 @@ impl Samples {
         let [start, end, _] = mark;
         Some(Review {
             mark,
+            parked: None,
             range: [start, end],
             initial: [start, end],
             displayed: None,
@@ -163,6 +170,7 @@ impl Samples {
 
 pub(crate) struct Review {
     pub(crate) mark: [u64; 3],
+    parked: Option<u64>,
     range: [u64; 2],
     initial: [u64; 2],
     displayed: Option<u64>,
@@ -225,6 +233,24 @@ impl Coverage {
 }
 
 impl Review {
+    pub(crate) fn current(&self, c: &crate::preview::Controls, s: &Snapshot) -> bool {
+        match self.parked {
+            Some(id) => c.parked_review(s) == Some((self.mark, id)),
+            None => c.review_mark(s) == Some(self.mark),
+        }
+    }
+
+    fn standby(mut self, id: u64, trim: Option<[u64; 2]>) -> Option<Self> {
+        self.parked = Some(id);
+        if let Some([a, b]) = trim {
+            self.range = [a, b];
+            self.initial = self.range;
+            self.pairs.retain(|p| (a..b).contains(&p.tick));
+            self.index = self.pairs.len().checked_sub(1)?;
+        }
+        Some(self)
+    }
+
     fn coverage(&self) -> Coverage {
         let [start, end] = self.range;
         let frames = end - start;
@@ -251,7 +277,7 @@ impl Review {
     }
 
     pub(crate) fn can_cue(&self) -> bool {
-        self.warning.is_none()
+        self.parked.is_none() && self.warning.is_none()
     }
 
     pub(crate) fn present(&mut self) {
@@ -260,6 +286,9 @@ impl Review {
 
     // O names the final included frame; transport always uses [in,out).
     fn edit(&mut self, key: &str) {
+        if self.parked.is_some() {
+            return;
+        }
         if key == "r" {
             self.range = [self.mark[0], self.mark[1]];
             self.warning = None;
@@ -284,9 +313,29 @@ impl Review {
         cx: &Context<Desk>,
     ) -> gpui::Div {
         let [start, end] = self.range;
-        let cue = controls
-            .map(|c| c.review_label(self.selection()))
-            .unwrap_or_else(|| "Cue unavailable".into());
+        let until = crate::operator::seconds(self.mark[2].saturating_sub(s.inspection.tick));
+        let (selection, evidence) = match (self.parked, &s.preview_cue) {
+            (Some(id), Some(cue)) => (
+                format!("Cue {id} · {} · Read only", cue.label(s)),
+                format!(
+                    "{}   ·   Mark protection ends in {until}",
+                    cue.roll_window(s).0
+                ),
+            ),
+            _ => {
+                let cue = controls
+                    .map(|c| c.review_label(self.selection()))
+                    .unwrap_or_else(|| "Cue unavailable".into());
+                (
+                    format!(
+                        "{cue}   ·   In {start}   ·   Out {}   ·   {} source",
+                        end - 1,
+                        crate::operator::seconds(end - start)
+                    ),
+                    format!("Matched samples only. Protection ends in {until}."),
+                )
+            }
+        };
         let ticket = controls.map(|c| c.interaction);
         let exit = cx.listener(move |desk, _: &gpui::ClickEvent, _, cx| {
             if desk.role == crate::Role::Replay
@@ -305,7 +354,6 @@ impl Review {
         } else {
             "Esc · Back to returns"
         };
-        let until = self.mark[2];
         let mut pair = div().flex().gap_3();
         for (name, image) in ["A", "B"].into_iter().zip(self.images()) {
             pair = pair.child(
@@ -327,11 +375,11 @@ impl Review {
         div().flex().flex_col().gap_3()
             .child(div().text_color(rgb(AMBER)).child(format!("MARK REVIEW   ·   Sample {} of {}   ·   Not live",self.index()+1,self.len())))
             .child(pair)
-            .child(div().text_color(rgb(MINT)).child(format!("{cue}   ·   In {start}   ·   Out {}   ·   {} source",end-1,crate::operator::seconds(coverage.frames))))
+            .child(div().text_color(rgb(MINT)).child(selection))
             .child(coverage.view(cursor))
-            .child(if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset"}else{"← / →   Browse samples"})
+            .child(if self.parked.is_some() {"← / →   Browse locally     ·     Return to live controls to roll or cancel"} else if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset"}else{"← / →   Browse samples"})
             .when_some(self.warning,|row,msg|row.child(div().text_color(rgb(AMBER)).child(msg)))
-            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Matched samples only. Protection ends in {}.",crate::operator::seconds(until.saturating_sub(s.inspection.tick)))))
+            .child(div().text_sm().text_color(rgb(MUTED)).child(evidence))
             .child(div().flex().flex_wrap().gap_2().items_center()
                 .child(div().id("exit-review").cursor_pointer().text_color(rgb(if trimmed{AMBER}else{MUTED})).child(back).on_click(exit))
                 .when(trimmed,|v|v.child(div().text_sm().text_color(rgb(MUTED)).child("Switching roles also discards changes."))))
@@ -381,7 +429,10 @@ impl Desk {
         if let Some(review) = &mut self.reviewing {
             match key {
                 "escape" | "j" => self.close_review(cx),
-                "i" | "o" | "r" if self.state.as_ref().is_ok_and(|s| s.cue_range) => {
+                "i" | "o" | "r"
+                    if review.parked.is_none()
+                        && self.state.as_ref().is_ok_and(|s| s.cue_range) =>
+                {
                     review.edit(key);
                     if let Some(c) = &mut self.controls {
                         c.close_menu();
@@ -397,7 +448,7 @@ impl Desk {
                         cx.notify();
                     }
                 }
-                "a" | "b" => return false,
+                "a" | "b" if review.can_cue() => return false,
                 _ => {}
             }
             return true;
@@ -413,6 +464,17 @@ impl Desk {
         let (Some(c), Ok(s)) = (&mut self.controls, &self.state) else {
             return false;
         };
+        if let Some((mark, id)) = c.displayed_park(s) {
+            self.reviewing = self
+                .samples
+                .review(mark)
+                .and_then(|r| r.standby(id, c.trim(s)));
+            if self.reviewing.is_some() {
+                c.close_menu();
+                cx.notify();
+            }
+            return true;
+        }
         let Some(mark) = c.displayed_mark(s) else {
             return false;
         };
@@ -475,6 +537,33 @@ mod tests {
         s.programme_output = Some(report(1, edge + 3, edge));
         s.preview_output = Some(report(0, edge + 3, edge));
         s
+    }
+
+    #[test]
+    fn standby_browses_only_the_parked_range_and_cannot_edit_or_recue() {
+        let mut samples = Samples::default();
+        for tick in [10, 12, 16, 18, 19] {
+            samples.observe(Some(&snapshot(tick)));
+        }
+        let mark = [10, 20, 3030];
+        samples.retain_mark(Some(mark));
+        let trim = Some([12, 18]);
+        assert!(samples.has_selection(mark, trim));
+        let mut standby = samples.review(mark).unwrap().standby(7, trim).unwrap();
+        assert_eq!((standby.tick(), standby.len()), (16, 2));
+        assert!(standby.step(false));
+        assert!(!standby.step(false));
+        assert_eq!(standby.tick(), 12);
+        standby.present();
+        for key in ["o", "r", "i"] {
+            standby.edit(key);
+            assert!(!standby.can_cue());
+            assert_eq!(standby.selection(), [12, 18]);
+        }
+        let absent = Some([13, 16]);
+        assert!(!samples.has_selection(mark, absent));
+        assert!(samples.review(mark).unwrap().standby(8, absent).is_none());
+        assert_eq!(samples.review(mark).unwrap().len(), 5);
     }
 
     #[test]

@@ -778,6 +778,27 @@ impl Controls {
         .then_some(mark)
     }
 
+    // Only inspect a published still for the exact pinned selection. A
+    // newer peer cue must not inherit a comparison opened for another ID.
+    pub(super) fn parked_review(&self, s: &Snapshot) -> Option<([u64; 3], u64)> {
+        let cue = s.preview_cue.as_ref()?;
+        let mark = self.pinned_mark(s)?;
+        let [a, b] = self.trim(s).unwrap_or([mark[0], mark[1]]);
+        (self.enabled() && cue.mark() == [a, b, mark[2]] && cue.waiting(s).is_none())
+            .then_some((mark, cue.id()))
+    }
+
+    pub(super) fn displayed_park(&self, s: &Snapshot) -> Option<([u64; 3], u64)> {
+        let park = self.parked_review(s)?;
+        self.rendered
+            .iter()
+            .any(|(_, action, _)| {
+                matches!(action, Action::Transport(Transport::Cancel(shown))
+                if Some(shown) == s.preview_cue.as_ref())
+            })
+            .then_some(park)
+    }
+
     pub(super) fn begin_review(&mut self, mark: [u64; 3]) {
         // Keep a peer's newly created mark from displacing the draft.
         // This pin belongs to the desk; it does not extend the shared hold.
@@ -1095,7 +1116,14 @@ impl Controls {
                     }))
             };
             if let Some(cue) = &s.preview_cue {
-                row = row.child(cue.label(s));
+                if self.path.remote.is_some()
+                    && let Some((mark, id)) = self.displayed_park(s)
+                    && samples.has_selection(mark, self.trim(s))
+                {
+                    row = row.child(format!("Cue {id} · J Compare A/B"));
+                } else {
+                    row = row.child(cue.label(s));
+                }
                 let play = cue.roll(self.recipe.quarter);
                 let cancel = Action::Transport(Transport::Cancel(cue.clone()));
                 let quarter = self.recipe.quarter;

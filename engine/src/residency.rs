@@ -482,19 +482,39 @@ impl Residency {
         Ok(())
     }
 
-    /// A cut changes two Flows together. Validate both in private scratch
-    /// space before releasing any delivery or changing either eviction policy.
+    /// Replace two subscriptions on the same session clock.
     pub fn replace_pair(
         a: &mut Self,
         first: &[Requirement],
         b: &mut Self,
         second: &[Requirement],
     ) -> Result<(), &'static str> {
-        assert_eq!(a.next, b.next, "flows must share a clock");
-        a.prepare(first, None)?;
-        b.prepare(second, None)?;
-        a.commit();
-        b.commit();
+        Self::replace_group(&mut [(a, first), (b, second)]).map_err(|(_, reason)| reason)
+    }
+
+    /// Atomic, local subscription update across distinct Flows. The caller
+    /// owns the slice; each store validates in its own preallocated scratch.
+    /// An error names the first failed entry (zero based). Neither existing
+    /// deliveries nor eviction protection change on any Flow on failure.
+    /// An empty group does nothing; an empty plan cancels that Flow's demand.
+    pub fn replace_group(
+        updates: &mut [(&mut Self, &[Requirement])],
+    ) -> Result<(), (usize, &'static str)> {
+        let Some((first, _)) = updates.first() else {
+            return Ok(());
+        };
+        let tick = first.next;
+        for (index, (store, plan)) in updates.iter_mut().enumerate() {
+            if store.next != tick {
+                return Err((index, "flows must share a clock"));
+            }
+            store
+                .prepare(plan, None)
+                .map_err(|reason| (index, reason))?;
+        }
+        for (store, _) in updates {
+            store.commit();
+        }
         Ok(())
     }
 

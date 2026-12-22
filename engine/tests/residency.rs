@@ -17,6 +17,56 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn last_flow_refusal_keeps_ready_and_inflight_owners_on_all_eight_flows() {
+    let mut stores: [_; 8] = std::array::from_fn(|_| {
+        let mut s = Residency::new(WRITES + 2);
+        record(&mut s, 0);
+        record(&mut s, 1);
+        s.replace(&[need(0, 0, Some(1), 5), need(1, 0, Some(2), 6)])
+            .unwrap();
+        let ready = s.prefetch().unwrap();
+        s.complete(ready.buffer, true);
+        s.prefetch().unwrap();
+        s
+    });
+    let over = [0, 1, 2].map(|n| need(n, 0, Some(4), 7));
+    let proposed = [need(1, 0, Some(3), 8)];
+    let mut entries = stores.each_mut().map(|s| (s, proposed.as_slice()));
+    entries[7].1 = &over;
+    assert_eq!(
+        Residency::replace_group(&mut entries),
+        Err((7, "no room for ingest"))
+    );
+    for store in &stores {
+        assert_eq!(store.ready(0), Some(WRITES));
+        assert_eq!(store.first_unready(), Some(need(1, 0, Some(2), 6)));
+        assert_eq!(store.occupancy().retired, 0);
+        store.assert_consistent();
+    }
+    stores[7].advance_to(1);
+    let mut entries = stores.each_mut().map(|s| (s, proposed.as_slice()));
+    assert_eq!(
+        Residency::replace_group(&mut entries),
+        Err((7, "flows must share a clock"))
+    );
+    for store in &mut stores {
+        store.advance_to(1);
+        assert!(store.ready(0).is_some());
+    }
+    let mut entries = stores.each_mut().map(|s| (s, proposed.as_slice()));
+    entries[0].1 = &[];
+    Residency::replace_group(&mut entries).unwrap();
+    for (index, store) in stores.iter_mut().enumerate() {
+        assert_eq!(store.ready(0), None);
+        assert_eq!(store.occupancy().retired, usize::from(index == 0));
+        store.complete(WRITES + 1, true);
+        store.advance_to(7);
+        assert_eq!(store.ready(1).is_some(), index != 0);
+        store.assert_consistent();
+    }
+}
+
+#[test]
 fn ready_prefix_stops_at_a_pending_grain_and_shrinks_on_expiry() {
     let mut s = Residency::new(12);
     for n in 10..13 {

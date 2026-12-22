@@ -39,10 +39,11 @@ mod tests {
         let host = std::env::var("REPLAY_TEST_HOST")?;
         let path = std::env::var("REPLAY_TEST_SESSION")?;
         anyhow::ensure!(path.starts_with("/dev/shm/replay-step-test-") && !path[9..].contains('/'));
-        let remote = crate::remote::Remote::new(&host, &path)?;
+        let remote = std::sync::Arc::new(crate::remote::Remote::new(&host, &path)?);
+        let lose_reply = std::env::var_os("REPLAY_TEST_LOST_ROLL").is_some();
         let mut c = Controls::new(Endpoint {
             path: path.clone().into(),
-            remote: None,
+            remote: lose_reply.then(|| remote.clone()),
         });
         let sample = || -> anyhow::Result<Snapshot> {
             let s = remote.sample()?;
@@ -76,6 +77,7 @@ mod tests {
                 assert!(action.available(s));
             }
             let cmd = action.command(s.inspection.epoch, guard).unwrap();
+            c.begin(&action, s);
             let reply = remote.control(cmd.as_bytes())?;
             eprintln!("{cmd}: {}", String::from_utf8_lossy(&reply));
             assert!(action.receipt(&reply, guard).is_some());
@@ -83,6 +85,10 @@ mod tests {
             Ok(reply)
         };
         let first = sample()?;
+        if lose_reply {
+            c.observe(Some(&first));
+            reconnect_preview(&mut c, &first)?;
+        }
         let reserved = first.next_preview.is_some();
         if reserved {
             assert_eq!(first.next_preview.as_ref().unwrap().at, 145);
@@ -131,13 +137,18 @@ mod tests {
         if std::env::var_os("REPLAY_TEST_INTERRUPT").is_some() {
             parked = recover_parked(&remote, &parked)?;
         }
-        let reply = press(&mut c, &parked, "space")?;
-        let booking: serde_json::Value = serde_json::from_slice(&reply)?;
-        let at = booking["at"].as_u64().unwrap();
-        assert_eq!(booking["start"], 12);
-        assert_eq!(booking["end"], 18);
+        let at = if lose_reply {
+            lose_roll(&mut c, &parked, scale)?
+        } else {
+            let reply = press(&mut c, &parked, "space")?;
+            let booking: serde_json::Value = serde_json::from_slice(&reply)?;
+            let at = booking["at"].as_u64().unwrap();
+            assert_eq!(booking["start"], 12);
+            assert_eq!(booking["end"], 18);
+            assert_eq!(booking["finish"], at + 6 * scale);
+            at
+        };
         let finish = at + 6 * scale;
-        assert_eq!(booking["finish"], finish);
         let mut seen = 0;
         let mut last = parked.inspection.tick - 1;
         for _ in 0..110 {
@@ -150,6 +161,23 @@ mod tests {
             let tick = s.inspection.tick - 1;
             last = tick;
             let published = s.preview_output.as_ref().unwrap().published_input();
+            if lose_reply {
+                c.observe(Some(&s));
+                c.bind_keys(Some(&s));
+                assert!(c.rendered.is_empty() && !c.enabled());
+                let expiry = c.uncertain.as_ref().unwrap().expiry;
+                let ticket = c.ack_ticket(Some(&s));
+                assert_eq!(ticket.is_some(), s.inspection.tick >= expiry);
+                if tick >= finish {
+                    let Some(ticket) = ticket else { continue };
+                    assert!(c.acknowledge(ticket, crate::Role::Replay, Some(&s)));
+                    assert!(c.rendered.is_empty());
+                    eprintln!(
+                        "Roll explicitly acknowledged at {} after deadline {expiry}",
+                        s.inspection.tick
+                    );
+                }
+            }
             if tick >= finish {
                 assert_eq!(published, Some((1, tick - 10)));
                 assert_eq!(
@@ -192,6 +220,46 @@ mod tests {
             }
         }
         anyhow::bail!("no scheduled return")
+    }
+
+    fn reconnect_preview(c: &mut Controls, picture: &Snapshot) -> Result<Snapshot> {
+        let probe = c.probe().context("expected read-only Preview probe")?;
+        let monitor = c.path.monitor()?;
+        picture.check_run(&monitor)?;
+        c.complete_probe(probe, Ok(monitor.inspection.epoch));
+        assert!(c.linked());
+        Ok(monitor)
+    }
+
+    fn lose_roll(c: &mut Controls, parked: &Snapshot, scale: u64) -> Result<u64> {
+        c.observe(Some(parked));
+        let (action, guard) = c.shortcut("space", parked).context("expected armed Roll")?;
+        let epoch = parked.inspection.epoch;
+        let command = action.command(epoch, guard).unwrap();
+        c.begin(&action, parked);
+        c.path.remote.as_ref().unwrap().lose_roll_reply(&command)?;
+        c.finish(
+            epoch,
+            &action,
+            guard,
+            Err(anyhow::anyhow!("intentional partial reply")),
+        );
+        assert!(!c.linked() && !c.enabled());
+        assert!(
+            c.message
+                .contains("Outcome unknown: Roll cue 2 · B [12, 18)")
+        );
+        eprintln!("{command}: {}", c.message);
+        // Inspect the schedule only as the fixture's picture oracle. The
+        // desk must stay latched even when every publication later matches.
+        let monitor = reconnect_preview(c, parked)?;
+        assert!(!c.enabled() && c.ack_ticket(Some(&monitor)).is_none());
+        let shot = monitor.next_preview.context("missing queued Roll")?;
+        assert_eq!(
+            (shot.start, shot.end, shot.finish - shot.at),
+            (12, 18, 6 * scale)
+        );
+        Ok(shot.at)
     }
 
     // Break only the picture socket. The next read must fail, not silently

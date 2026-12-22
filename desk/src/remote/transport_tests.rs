@@ -4,6 +4,27 @@ use std::{cell::Cell, net::Shutdown};
 const EDIT: &[u8] = b"@100 before 55 clear-current preview 53";
 
 impl Remote {
+    // A single byte proves the remote bridge started its reply. Cut the
+    // socket before a receipt can be decoded, without racing the write.
+    pub(crate) fn lose_roll_reply(&self, command: &str) -> Result<()> {
+        ensure!(command.contains(" play-cue 2 --") && !command.contains('\n'));
+        let link = self
+            .control
+            .lock()
+            .unwrap()
+            .take()
+            .context("no Preview link")?;
+        let mut tx = Transaction {
+            stream: &link.stream,
+            end: Instant::now() + EXCHANGE,
+            now: &Instant::now,
+        };
+        tx.write_all(format!("{command}\n").as_bytes())?;
+        tx.read_exact(&mut [0; 1])?;
+        link.stream.shutdown(Shutdown::Both)?;
+        Ok(())
+    }
+
     pub(crate) fn interrupt_pictures(&self) -> Result<()> {
         let channel = self.pictures.lock().unwrap();
         channel

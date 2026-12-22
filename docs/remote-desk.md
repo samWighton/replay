@@ -383,10 +383,20 @@ checks the same cue over the independent Preview connection, then reconnects
 and verifies advancing pictures before issuing Roll once. Unexpected link
 failures still fail the drill.
 
+For a lost Roll receipt drill, set `REPLAY_TEST_LOST_ROLL=1` on the
+**client**. It sends Roll once, reads only the first byte of the
+bridge reply, then closes that Preview connection. A read-only probe
+reconnects it. Even when the moving pictures match, controls must stay
+locked until the admission deadline has passed, fresh pictures have
+arrived and the test explicitly acknowledges the unknown outcome.
+The scheduled range is used only to verify the fixture's pictures.
+No edit is retried.
+
 For an independent check of the full transport drill, set
 `REPLAY_TEST_TRACE=1` on the **Linux stepped fixture**. At shutdown it
 checks the retained Cancel rows for cues 1 and 3, the selected B range,
-each repeated picture and the explicit return for cue 2. It uses temporary
+each repeated picture and the delayed B camera and source at the
+explicit return for cue 2. It uses temporary
 shared-memory log segments and synthetic zero offsets, not measured timing.
 Leave this unset for a partial drill or a read-only check.
 

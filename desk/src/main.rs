@@ -222,6 +222,7 @@ impl Capture {
 
 #[derive(Deserialize)]
 struct Pressure {
+    read_queue: Option<QueueCounts>,
     empty: usize,
     free_write_buffers: Option<usize>,
     oldest_evictable: Option<u64>,
@@ -275,6 +276,12 @@ impl Pressure {
             blocked,
         ))
     }
+}
+
+#[derive(Deserialize)]
+struct QueueCounts {
+    hard: usize,
+    best_effort: usize,
 }
 
 #[derive(Deserialize)]
@@ -662,6 +669,18 @@ impl Snapshot {
                 );
             }
             if let Some(read) = p.blocked_read.as_ref().or(p.next_prefetch.as_ref()) {
+                if let Some(q) = &p.read_queue {
+                    let short = p.free_read_buffers.is_some_and(|free| q.hard > free);
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(if short { AMBER } else { MUTED }))
+                            .child(format!(
+                                "Queued reads   ·   {} with deadlines   ·   {} best effort",
+                                q.hard, q.best_effort
+                            )),
+                    );
+                }
                 let blocked = p.blocked_read.is_some();
                 let label = if blocked {
                     "Waiting for read buffer"

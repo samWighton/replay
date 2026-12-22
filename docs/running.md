@@ -326,6 +326,13 @@ tick 4 but can still read tick 5 for deadline 11. A null `next_prefetch`
 means no read can be dispatched now, including when all read buffers are
 occupied. A null deadline on an eligible read means best effort.
 
+`read_queue.hard` and `read_queue.best_effort` count recorded Grains
+eligible for dispatch apart from read-buffer availability. Overlapping
+windows count once. Unlike `backlog`, the queue excludes missing, writing,
+in-flight and failed pictures and includes best-effort work. The desk
+highlights a hard queue larger than the current free pool. This indicates
+that some reads have to wait, not that they will miss their deadlines.
+
 `free_read_buffers` excludes reads still owned by the kernel, including
 cancelled reads, and ready or failed deliveries retained until expiry.
 When that count reaches zero, `blocked_read` appears only if a recorded

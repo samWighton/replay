@@ -51,6 +51,14 @@ pub struct Backlog {
     pub first: Option<Requirement>,
 }
 
+/// Recorded, open demand eligible for dispatch apart from buffer capacity.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct ReadQueue {
+    pub hard: usize,
+    pub best_effort: usize,
+    pub first: Option<Requirement>,
+}
+
 /// Deadline affects dispatch priority, never expiry.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Window {
@@ -613,26 +621,44 @@ impl Residency {
         self.buffers[buffer] = Buffer::Busy(req);
         Some((req, evicted))
     }
-    fn read_candidate(&self) -> Option<(usize, u64, Window)> {
+    fn read_candidates(&self) -> impl Iterator<Item = (usize, u64, Window)> + '_ {
         // Reading cells (including cancelled I/O) are never candidates.
-        self.disk
-            .iter()
-            .enumerate()
-            .filter_map(|(i, cell)| {
-                let Cell::Recorded(source) = *cell else {
-                    return None;
-                };
-                let window = lookup(&self.active, source)?;
-                if !window.contains(self.next)
-                    || self.buffers[WRITES..]
-                        .iter()
-                        .any(|b| matches!(b,Buffer::Ready(r)|Buffer::Failed(r) if r.source==source))
-                {
-                    return None;
-                }
-                Some((i, source, window))
-            })
-            .min_by_key(|&(_, source, w)| (w.deadline.unwrap_or(u64::MAX), w.expiry, source))
+        self.disk.iter().enumerate().filter_map(|(i, cell)| {
+            let Cell::Recorded(source) = *cell else {
+                return None;
+            };
+            let window = lookup(&self.active, source)?;
+            if !window.contains(self.next)
+                || self.buffers[WRITES..]
+                    .iter()
+                    .any(|b| matches!(b,Buffer::Ready(r)|Buffer::Failed(r) if r.source==source))
+            {
+                return None;
+            }
+            Some((i, source, window))
+        })
+    }
+
+    fn priority(&(_, source, w): &(usize, u64, Window)) -> (u64, u64, u64) {
+        (w.deadline.unwrap_or(u64::MAX), w.expiry, source)
+    }
+
+    pub fn read_queue(&self) -> ReadQueue {
+        let mut q = ReadQueue::default();
+        if !self.idle && !self.active.is_empty() {
+            q.first = self
+                .read_candidates()
+                .inspect(|(_, _, w)| {
+                    if w.deadline.is_some() {
+                        q.hard += 1;
+                    } else {
+                        q.best_effort += 1;
+                    }
+                })
+                .min_by_key(Self::priority)
+                .map(|(_, source, window)| Requirement { source, window });
+        }
+        q
     }
 
     /// Observe what prefetch could actually dispatch, without reserving a
@@ -648,7 +674,8 @@ impl Residency {
         if self.idle || self.active.is_empty() {
             return None;
         }
-        self.read_candidate()
+        self.read_candidates()
+            .min_by_key(Self::priority)
             .map(|(_, source, window)| Requirement { source, window })
     }
 
@@ -657,7 +684,8 @@ impl Residency {
             return None;
         }
         let buffer = self.free(WRITES..SLOTS)?;
-        let Some((disk, source, window)) = self.read_candidate() else {
+        let candidate = self.read_candidates().min_by_key(Self::priority);
+        let Some((disk, source, window)) = candidate else {
             self.idle = true;
             return None;
         };

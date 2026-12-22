@@ -815,7 +815,14 @@ struct NextRead {
 }
 
 #[derive(Serialize)]
+struct QueueCounts {
+    hard: usize,
+    best_effort: usize,
+}
+
+#[derive(Serialize)]
 struct Pressure {
+    read_queue: QueueCounts,
     empty: usize,
     free_write_buffers: usize,
     free_read_buffers: usize,
@@ -848,7 +855,8 @@ impl Pressure {
         let backlog = schedule.storage.backlog();
         let free_read_buffers = replay_engine::residency::READS
             - (used.reading + used.ready + used.retired + used.failed);
-        let read = schedule.storage.next_recorded_read().map(|req| NextRead {
+        let queue = schedule.storage.read_queue();
+        let read = queue.first.map(|req| NextRead {
             source_tick: req.source,
             deadline: req.window.deadline,
         });
@@ -858,6 +866,10 @@ impl Pressure {
             (None, read)
         };
         Self {
+            read_queue: QueueCounts {
+                hard: queue.hard,
+                best_effort: queue.best_effort,
+            },
             empty: used.empty,
             free_write_buffers: replay_engine::residency::WRITES - used.writing,
             oldest_evictable: used.oldest_evictable,

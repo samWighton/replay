@@ -71,6 +71,42 @@ fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
 }
 
 #[test]
+fn read_queue_excludes_missing_closed_and_already_dispatched_grains() {
+    let mut s = Residency::new(14);
+    for n in 0..5 {
+        record(&mut s, n);
+    }
+    let plan = [
+        need(0, 0, None, 9),
+        need(1, 0, Some(4), 7),
+        need(1, 0, Some(2), 5),
+        need(2, 0, Some(1), 6),
+        need(3, 3, Some(4), 8),
+        need(7, 0, Some(0), 6),
+    ];
+    s.replace(&plan).unwrap();
+    let check = |s: &Residency, hard, best, source| {
+        let q = s.read_queue();
+        assert_eq!(
+            (q.hard, q.best_effort, q.first.map(|r| r.source)),
+            (hard, best, source)
+        );
+        assert_eq!(q.first, s.next_recorded_read());
+    };
+    check(&s, 2, 1, Some(2));
+    let first = s.prefetch().unwrap();
+    check(&s, 1, 1, Some(1));
+    let second = s.prefetch().unwrap();
+    s.complete(first.buffer, false);
+    s.complete(second.buffer, true);
+    check(&s, 0, 1, Some(0));
+    s.advance_to(3);
+    check(&s, 1, 1, Some(3));
+    s.advance_to(9);
+    check(&s, 0, 0, None);
+}
+
+#[test]
 fn scheduled_releases_follow_revisions_and_exclude_unfinished_reads() {
     let mut s = Residency::new(12);
     let mut plan = [

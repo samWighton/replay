@@ -51,6 +51,23 @@ source-local stages before a cut; defer expensive angle-dependent composites
 until likely to survive. Deadline work precedes speculation. Stop speculative
 dispatch when a required read, proxy or output would lose its reservation.
 
+### What happens when eight storage buffers must serve 20 ticks of lead?
+
+The [handoff test](../pipeline/tests/handoff.rs) asks actual `Residency`
+for 32 consecutive Grains with 20 ticks of eager lead, a synthetic two-tick
+read and three ticks allowed for processing. Retaining each read until the
+original render deadline delivers the first eight 20 ticks early, then
+**only three ticks early** for the remaining 24. No disk slowdown is needed
+to lose 340 ms of safety margin: the consumer is tying up the buffers.
+
+When the sole consumer takes independent ownership immediately and revises
+its subscription to remove that demand, **all 32** arrive 20 ticks early.
+A separate disk hold preserves all originals through rolling overwrites;
+the first picture can still be fetched again for a later recut. These are
+simulated completion ticks, not NVMe measurements. A real processing function
+must budget its copy or actual consumption time. If buses share a Grain,
+remove only the finished consumer's demand and recompute the aggregate.
+
 The [private result pool](../pipeline/src/renders.rs) takes preallocated
 buffers from its caller. One pool belongs to one session and output.
 The rehearsal uses frame indices as payloads and `ahead + 1` slots (the

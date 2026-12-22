@@ -1,6 +1,110 @@
 use replay_engine::residency::{Requirement, Residency, Window};
 use replay_pipeline::{Budget, Decision, Pair, Refusal};
 
+fn held_sequence() -> (Residency, Vec<Requirement>) {
+    use replay_engine::residency::{Hold, WRITES};
+    let mut store = Residency::new(32 + WRITES);
+    let mut requirements = vec![];
+    for source in 100..132 {
+        let write = store.capture(source).unwrap();
+        store.complete(write.buffer, true);
+        let plan = Budget {
+            eager: 20,
+            ..BUDGET
+        }
+        .plan(
+            150,
+            A,
+            Decision {
+                timestamp: source,
+                presentation: source + 500,
+                ..CUT
+            },
+        )
+        .unwrap();
+        requirements.push(Requirement {
+            source,
+            window: Window {
+                earliest: plan.earliest,
+                deadline: Some(plan.delivery),
+                expiry: plan.expiry,
+            },
+        });
+    }
+    store
+        .hold(Hold {
+            start: 100,
+            end: 132,
+            until: 635,
+        })
+        .unwrap();
+    store.replace(&requirements).unwrap();
+    (store, requirements)
+}
+
+#[test]
+fn returning_consumed_inputs_preserves_eager_lead_and_disk_recut() {
+    use replay_engine::residency::READS;
+    // One consumer, one Grain per tick, two ticks from dispatch to CQE.
+    // The processing layer can drop a demand as soon as its private copy
+    // is independent. Disk protection must survive a later grade change.
+    let run = |release: bool| {
+        let (mut store, requirements) = held_sequence();
+        let mut pending = [None; 2];
+        let mut lead = Vec::new();
+        for tick in 574..=631 {
+            store.advance_to(tick);
+            let lane = usize::try_from(tick % 2).unwrap();
+            if let Some(buffer) = pending[lane].take() {
+                let read = store.complete(buffer, true);
+                assert_eq!(store.ready(read.source), Some(buffer));
+                lead.push(
+                    read.window
+                        .unwrap()
+                        .deadline
+                        .unwrap()
+                        .checked_sub(tick)
+                        .unwrap(),
+                );
+                if release {
+                    store.replace(&requirements[lead.len()..]).unwrap();
+                    assert!(store.ready(read.source).is_none());
+                }
+            }
+            pending[lane] = store.prefetch().map(|read| read.buffer);
+            // Continue rolling well beyond the available unprotected cells.
+            let capture = store.capture(tick).unwrap();
+            store.complete(capture.buffer, true);
+            store.assert_consistent();
+        }
+        assert!(store.recorded(100..132));
+        store
+            .replace(&[Requirement {
+                source: 100,
+                window: Window {
+                    earliest: 631,
+                    deadline: Some(633),
+                    expiry: 634,
+                },
+            }])
+            .unwrap();
+        let recut = store.prefetch().unwrap();
+        assert_eq!(recut.source, 100);
+        store.advance_to(633);
+        store.complete(recut.buffer, true);
+        assert_eq!(store.ready(100), Some(recut.buffer));
+        store.advance_to(635);
+        assert!(store.holds().is_empty());
+        store.assert_consistent();
+        lead
+    };
+    let retained = run(false);
+    assert_eq!(retained.len(), 32);
+    assert_eq!(&retained[..READS], &[20; READS]);
+    assert_eq!(&retained[READS..], &[3; 32 - READS]);
+    assert_eq!(run(true), vec![20; 32]);
+}
+
 const A: Pair = Pair {
     source: 1,
     proxy: 2,

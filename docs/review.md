@@ -17,7 +17,11 @@ original proxy resolution (requires matching dimensions).
 
 * Click or drag on the timeline. Use **← / →** for one frame,
   **Shift + ← / →** for ten, and **↓ / ↑** for fifty. Click a named
-  marker to jump to it. The range is clamped.
+  marker to jump to it. The range is clamped. Labels follow their frame
+  positions. Where labels overlap, click the count to open a chronological
+  list. Use **↑ / ↓** or **Home / End**, then **Enter** to seek, or
+  **Esc** to close. Each entry targets its original frame even when
+  several markers land on the same pixel.
 * Click either picture or press **1** or **2** to see the camera views at
   that frame. Jog or scrub while the picker is open to move all cameras
   in sync. Click a picture or use its number to select that camera at

@@ -11,6 +11,7 @@ mod tests {
         Endpoint,
         preview::{Controls, Field, Mode},
     };
+    use anyhow::Context;
     use serde_json::json;
 
     fn session() -> (Controls, Snapshot) {
@@ -181,7 +182,9 @@ mod tests {
         assert!(action.available(s));
         let guard = Guard::for_action(s, action).unwrap();
         let cmd = action.command(s.inspection.epoch, guard).unwrap();
-        let reply = desk.control(cmd.as_bytes())?;
+        let reply = desk
+            .control(cmd.as_bytes())
+            .with_context(|| format!("issuing {cmd}"))?;
         eprintln!("{cmd}: {}", String::from_utf8_lossy(&reply));
         assert!(action.receipt(&reply, guard).is_some());
         Ok(reply)
@@ -194,13 +197,19 @@ mod tests {
         second: &crate::remote::Remote,
         before: &Snapshot,
     ) -> anyhow::Result<()> {
+        let monitor = second
+            .control(b"monitor")
+            .context("second desk Preview check")?;
+        before.check_run(&crate::decode(&monitor)?)?;
         let replay = crate::preview::Recipe::default().action(before, 1).unwrap();
         let reply = issue(first, before, &replay)?;
         let booking: serde_json::Value = serde_json::from_slice(&reply)?;
         let end = booking["finish"].as_u64().unwrap();
         let mut raced = false;
         for _ in 0..110 {
-            let s = first.sample()?;
+            let s = first.sample().with_context(|| {
+                format!("first desk watching return at {end}, route changed: {raced}")
+            })?;
             let tick = s.inspection.tick - 1;
             assert!(s.next_programme.is_none());
             if tick >= end {
@@ -228,8 +237,10 @@ mod tests {
                 let stale = clear
                     .command(s.inspection.epoch, Guard::for_action(&s, &clear).unwrap())
                     .unwrap();
-                issue(second, &s, &alternate)?;
-                let reply = first.control(stale.as_bytes())?;
+                issue(second, &s, &alternate).context("second desk selecting return")?;
+                let reply = first
+                    .control(stale.as_bytes())
+                    .context("first desk attempting stale End")?;
                 eprintln!("{stale}: {}", String::from_utf8_lossy(&reply));
                 assert_eq!(reply, b"preview revision changed");
                 raced = true;

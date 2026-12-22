@@ -243,6 +243,9 @@ no longer resolves the uncertainty, check the server log before rebooking.
   view stale and disables editing. The desk releases superseded proxy
   textures. The SSH transaction budget is ten seconds on a new channel
   and two seconds on a reused one, including partial reads and writes.
+  An exchange failure identifies the channel, whether the link was new
+  or existing, and whether the request or reply failed. A Preview reply
+  timeout does not tell you whether the recorder accepted the edit.
   Closing the client leaves playout and accepted edits intact.
 * **Wire format:** requests are one ASCII line (up to 512 bytes before LF).
   Each reply starts with `RPL1`, then three fields: monitor JSON or control
@@ -295,7 +298,8 @@ before publication, cancels, cues `[12,18)` on B, waits for
 publication and rolls at half speed. It checks the original shared mark,
 every scheduled source tick through the return,
 both proxy slots and programme isolation. It cues the same trimmed moment
-on A without entering the edit points again, then cancels. A second client changes
+on A without entering the edit points again, then cancels. A second client
+checks recorder and camera identity over its own Preview link, then changes
 the return route of another replay. The first client's older End must
 be rejected even though the return tick still matches. The drill checks
 the replay continues and returns to the chosen feed. A third replay ends

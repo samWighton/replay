@@ -301,19 +301,31 @@ impl Remote {
         let mut slot = channel
             .try_lock()
             .map_err(|_| anyhow::anyhow!("bridge channel unavailable"))?;
-        let (link, budget) = match slot.take() {
-            Some(link) => (link, EXCHANGE),
-            None => (open()?, CONNECT),
+        let (link, budget, connection) = match slot.take() {
+            Some(link) => (link, EXCHANGE, "existing"),
+            None => (
+                open().with_context(|| format!("open {mode} SSH link"))?,
+                CONNECT,
+                "new",
+            ),
+        };
+        let context = || {
+            format!(
+                "{connection} {mode} SSH link ({}s deadline)",
+                budget.as_secs()
+            )
         };
         let mut tx = Transaction {
             stream: &link.stream,
             end: start + budget,
             now,
         };
-        tx.write_all(&lines).context("SSH bridge request")?;
+        tx.write_all(&lines)
+            .context("SSH bridge request")
+            .with_context(context)?;
         let mut packets = Vec::with_capacity(requests.len());
         for _ in requests {
-            let packet = tx.reply()?;
+            let packet = tx.reply().with_context(context)?;
             ensure!(
                 mode != "preview" || packet.images.iter().all(Vec::is_empty),
                 "unexpected control payload"

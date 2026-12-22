@@ -55,7 +55,11 @@ fn lost_or_truncated_edit_is_sent_once_and_only_a_new_probe_reconnects() {
             || panic!("must not reconnect to resend an edit"),
             &|| start,
         );
-        assert!(result.is_err());
+        let error = result.err().expect("truncated reply");
+        let detail = format!("{error:#}");
+        assert!(detail.contains("existing preview SSH link"));
+        assert!(detail.contains("SSH bridge reply"));
+        assert!(!detail.contains("clear-current"));
         assert!(channel.try_lock().unwrap().is_none());
         assert_eq!(sent(peer), [EDIT, b"\n"].concat());
 

@@ -17,6 +17,31 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn ready_prefix_stops_at_a_pending_grain_and_shrinks_on_expiry() {
+    let mut s = Residency::new(12);
+    for n in 10..13 {
+        record(&mut s, n);
+    }
+    s.replace(&[
+        need(10, 0, Some(1), 2),
+        need(11, 0, Some(2), 3),
+        need(12, 0, Some(3), 4),
+    ])
+    .unwrap();
+    let [a, b, c] = std::array::from_fn(|_| s.prefetch().unwrap());
+    s.complete(c.buffer, true);
+    assert_eq!(s.ready_prefix(10..13), 0);
+    s.complete(a.buffer, true);
+    assert_eq!(s.ready_prefix(10..13), 1);
+    s.complete(b.buffer, true);
+    assert_eq!(s.ready_prefix(10..12), 2);
+    assert_eq!(s.ready_prefix(10..u64::MAX), 3);
+    s.advance_to(2);
+    assert_eq!(s.ready_prefix(10..13), 0);
+    assert_eq!(s.ready_prefix(11..13), 2);
+}
+
+#[test]
 fn suffix_matches_sorted_coverage_during_sparse_writes_reads_and_wrap() {
     let mut s = Residency::new(12);
     let check = |s: &Residency| {

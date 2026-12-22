@@ -747,6 +747,17 @@ impl Residency {
             _ => None,
         })
     }
+    /// Count consecutive resident Grains from the start of a source range.
+    /// Each success needs a distinct read buffer, so even a very long
+    /// request stops after at most READS successes and one failed lookup.
+    pub fn ready_prefix(&self, range: Range<u64>) -> u64 {
+        let mut end = range.start;
+        while end < range.end && self.ready(end).is_some() {
+            end += 1;
+        }
+        end - range.start
+    }
+
     /// The earliest hard deadline in an open window without a ready
     /// delivery, even if the Grain has not arrived or a read already failed.
     /// This observes demand, not dispatch eligibility or an on-air miss.

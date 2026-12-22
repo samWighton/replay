@@ -50,9 +50,38 @@ struct Queued {
     start: u64,
     end: u64,
     first_delivery: Option<String>,
+    ready_grains: Option<u64>,
     at: u64,
     finish: u64,
     speed: String,
+}
+
+impl Queued {
+    fn buffered_ticks(&self) -> Result<Option<u64>> {
+        let Some(n) = self.ready_grains else {
+            return Ok(None);
+        };
+        let frames = self.end.saturating_sub(self.start);
+        let ticks = self.finish.saturating_sub(self.at);
+        let scale = match self.speed.as_str() {
+            "normal" => 1,
+            "half" => 2,
+            "quarter" => 4,
+            "freeze" if frames == 1 => ticks,
+            _ => anyhow::bail!("invalid queued playback"),
+        };
+        ensure!(
+            ticks > 0
+                && n <= frames
+                && frames.checked_mul(scale) == Some(ticks)
+                && self
+                    .first_delivery
+                    .as_deref()
+                    .is_some_and(|state| (state == "ready") == (n > 0)),
+            "inconsistent buffered shot"
+        );
+        Ok(Some(n * scale))
+    }
 }
 
 #[derive(Deserialize)]
@@ -443,6 +472,7 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
                 && s.camera(&shot.source) != "?",
             "inconsistent queued shot"
         );
+        shot.buffered_ticks()?;
     }
     for input in s.inputs.iter().flatten() {
         if let Some(h) = &input.capture {
@@ -582,8 +612,12 @@ impl Snapshot {
                     "recorded" | "reading" if shot.at - self.inspection.tick > 1 => MUTED,
                     _ => AMBER,
                 };
+                let buffer = match shot.buffered_ticks() {
+                    Ok(Some(n)) => format!("   ·   {n}/{} ticks buffered", shot.finish - shot.at),
+                    _ => String::new(),
+                };
                 card = card.child(div().text_sm().text_color(rgb(colour)).child(format!(
-                    "Source [{}, {})   ·   first Grain {state}",
+                    "Source [{}, {})   ·   first Grain {state}{buffer}",
                     shot.start, shot.end
                 )));
             }
@@ -987,6 +1021,27 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn buffered_duration_respects_repeats_and_rejects_contradictory_readiness() {
+        let mut shot: super::Queued = serde_json::from_value(serde_json::json!({
+            "source":"A","at":30,"finish":70,"speed":"quarter","start":4,"end":14,
+            "first_delivery":"ready","ready_grains":2
+        }))
+        .unwrap();
+        assert_eq!(shot.buffered_ticks().unwrap(), Some(8));
+        shot.ready_grains = Some(0);
+        assert!(shot.buffered_ticks().is_err());
+        shot.ready_grains = Some(11);
+        assert!(shot.buffered_ticks().is_err());
+        shot.speed = "freeze".into();
+        shot.ready_grains = Some(1);
+        assert!(shot.buffered_ticks().is_err());
+        shot.end = 5;
+        assert_eq!(shot.buffered_ticks().unwrap(), Some(40));
+        shot.ready_grains = None;
+        assert_eq!(shot.buffered_ticks().unwrap(), None);
+    }
+
     use super::*;
 
     #[test]

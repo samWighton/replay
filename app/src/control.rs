@@ -1202,6 +1202,7 @@ struct Queued {
     #[serde(flatten)]
     shot: Entry,
     first_delivery: &'static str,
+    ready_grains: u64,
 }
 
 /// First future shot across both angles. A shot starting on `next`
@@ -1219,6 +1220,7 @@ fn queued(schedules: &[Schedule], bus: Bus, next: u64) -> Option<Queued> {
     Some(Queued {
         shot: entry(camera, clip),
         first_delivery: delivery_name(schedules[camera].storage.delivery(clip.start)),
+        ready_grains: schedules[camera].storage.ready_prefix(clip.start..clip.end),
     })
 }
 
@@ -1934,6 +1936,13 @@ mod tests {
                 .remove("first_delivery"),
             Some(serde_json::json!("recorded"))
         );
+        assert_eq!(
+            queued["next_preview"]
+                .as_object_mut()
+                .unwrap()
+                .remove("ready_grains"),
+            Some(serde_json::json!(0))
+        );
         assert_eq!(queued["next_preview"], receipt);
         assert!(queued["next_programme"].is_null());
         advance_desk(&mut schedules, 3);
@@ -2012,6 +2021,7 @@ mod tests {
         assert_eq!(first(&pair), (SOURCE_B, "reading"));
         pair[1].storage.complete(read.buffer, true);
         assert_eq!(first(&pair), (SOURCE_B, "ready"));
+        assert_eq!(queued(&pair, Bus::Preview, 1).unwrap().ready_grains, 1);
         for s in &mut pair {
             s.advance();
             s.advance();
@@ -2133,6 +2143,7 @@ mod tests {
         );
         let mut expected = booked;
         expected["first_delivery"] = "recorded".into();
+        expected["ready_grains"] = 0.into();
         assert_eq!(view["next_preview"], expected);
         assert!(view["next_programme"].is_null());
         Ok(())

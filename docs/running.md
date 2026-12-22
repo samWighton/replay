@@ -324,7 +324,11 @@ future insert on each bus across both cameras. A shot starting now is
 in `inspection` instead. `first_delivery` is the current storage state of
 the Grain at `start` on that shot's camera. The desk shows the source
 interval and highlights an unready first Grain in amber one tick before
-the shot. A ready first Grain does not guarantee the rest of the shot.
+the shot. `ready_grains` counts the consecutive read buffers ready from
+`start`, stopping at the first hole even if later reads have completed.
+The desk converts that count to output ticks: two ready Grains cover
+eight ticks at quarter speed, and one covers an entire freeze. This is
+current buffer coverage, not a prediction of later reads or publication.
 The desk marks a speed busy if the selected length
 would overlap the next preview shot after the advertised `instant_lead`.
 For instance, with ten frames at tick 10, a three-tick lead and a booking at 33,

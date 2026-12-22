@@ -12,6 +12,10 @@ pub struct Report {
     last_miss: Option<Miss>,
     misses: u64,
     consecutive_misses: u64,
+    miss_runs: Option<u64>,
+    longest_miss: Option<u64>,
+    last_miss_range: Option<[u64; 2]>,
+    longest_miss_range: Option<[u64; 2]>,
     late: u64,
 }
 
@@ -41,7 +45,52 @@ struct Miss {
 }
 
 impl Report {
+    fn validate_runs(&self, next: u64) -> Result<()> {
+        let Some(count) = self.miss_runs else {
+            ensure!(
+                self.longest_miss.is_none()
+                    && self.last_miss_range.is_none()
+                    && self.longest_miss_range.is_none(),
+                "partial miss evidence"
+            );
+            return Ok(());
+        };
+        if count == 0 {
+            ensure!(
+                self.misses == 0
+                    && self.longest_miss == Some(0)
+                    && self.last_miss_range.is_none()
+                    && self.longest_miss_range.is_none(),
+                "unexpected miss evidence"
+            );
+            return Ok(());
+        }
+        let (Some([a, b]), Some([x, y])) = (self.last_miss_range, self.longest_miss_range) else {
+            anyhow::bail!("missing substitution interval")
+        };
+        ensure!(
+            a < b
+                && x < y
+                && y <= b
+                && ((x, y) == (a, b) || (count > 1 && y < a))
+                && b <= next
+                && self.last_miss.as_ref().is_some_and(|m| m.tick == b - 1),
+            "invalid substitution interval"
+        );
+        ensure!(
+            self.longest_miss == Some(y - x)
+                && b - a <= y - x
+                && count <= self.misses
+                && self.misses <= count.saturating_mul(y - x)
+                && y - x <= self.misses - (count - 1)
+                && self.consecutive_misses == if b == next { b - a } else { 0 },
+            "inconsistent substitution length"
+        );
+        Ok(())
+    }
+
     pub fn validate(&self, next: u64, cameras: usize) -> Result<()> {
+        self.validate_runs(next)?;
         ensure!(
             self.latest.as_ref().map(|p| p.tick) == next.checked_sub(1),
             "stale publication"
@@ -120,6 +169,18 @@ impl Report {
                 ["A", "B"][m.camera],
                 m.source
             ));
+            if let (Some(count), Some([a, b]), Some([x, y])) = (
+                self.miss_runs,
+                self.last_miss_range,
+                self.longest_miss_range,
+            ) {
+                row = row.child(format!(
+                    "Substitution runs: {count}   ·   latest [{a}, {b})"
+                ));
+                if (a, b) != (x, y) {
+                    row = row.child(format!("Longest [{x}, {y})   ·   {} ticks", y - x));
+                }
+            }
         }
         row
     }
@@ -127,6 +188,30 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovered_bus_keeps_last_and_longest_intervals_without_joining_them() {
+        let mut data: serde_json::Value =
+            serde_json::from_str(include_str!("../monitor-example.json")).unwrap();
+        let p = &mut data["programme_output"];
+        p["misses"] = 4.into();
+        p["miss_runs"] = 2.into();
+        p["longest_miss"] = 3.into();
+        p["last_miss"] =
+            serde_json::json!({"tick":8,"camera":0,"source":2,"reason":"read_pending"});
+        p["last_miss_range"] = serde_json::json!([8, 9]);
+        p["longest_miss_range"] = serde_json::json!([2, 5]);
+        let validate = |p: &serde_json::Value| {
+            serde_json::from_value::<super::Report>(p.clone())
+                .unwrap()
+                .validate(10, 2)
+        };
+        validate(p).unwrap();
+        for invalid in [[5, 8], [6, 9], [3, 5]] {
+            p["longest_miss_range"] = serde_json::json!(invalid);
+            assert!(validate(p).is_err());
+        }
+    }
+
     #[test]
     fn published_miss_is_distinct_from_next_freeze_and_stale_reports_fail_closed() {
         let mut data: serde_json::Value =

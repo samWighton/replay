@@ -173,6 +173,10 @@
     "latest": {"tick": 9, "kind": "present", "camera": 0, "source": 3, "late": false},
     "misses": 0,
     "consecutive_misses": 0,
+    "miss_runs": 0,
+    "longest_miss": 0,
+    "last_miss_range": null,
+    "longest_miss_range": null,
     "last_miss": null,
     "late": 0
   },
@@ -180,6 +184,10 @@
     "latest": {"tick": 9, "kind": "miss", "late": false},
     "misses": 1,
     "consecutive_misses": 1,
+    "miss_runs": 1,
+    "longest_miss": 1,
+    "last_miss_range": [9,10],
+    "longest_miss_range": [9,10],
     "last_miss": {"tick": 9, "camera": 1, "source": 3, "reason": "read_pending"},
     "late": 0
   },

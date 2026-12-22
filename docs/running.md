@@ -159,6 +159,11 @@ publication, then reports tick `inspection.tick - 1`, `late` and a `kind`:
 
 `consecutive_misses` resets on a frame or deliberate black. `last_miss`
 persists so a brief fault can still be diagnosed between desk updates.
+Each bus counts `miss_runs` and retains `last_miss_range` and
+`longest_miss_range` as half-open output tick intervals `[start, end)`.
+Both are null before the first miss. A change of camera or cause does
+not split a continuous run of substituted black. Equal longest runs keep
+the first interval. Multiply the interval length by 20 ms at 50 Hz.
 Successful local publication does not confirm downstream reception.
 
 On a Linux desktop with GPUI's native dependencies (including the
@@ -1280,7 +1285,9 @@ reports the first and last retained output ticks, `first_miss` and
 `unreported_ticks` between those endpoints. `reasons` uses the same miss
 categories as live metrics. `longest_miss` counts consecutive missed output
 ticks, including repeats of a single Grain. Runs can cross segment boundaries
-but stop at an unreported tick. A missing report does not
+but stop at an unreported tick. The same `miss_runs`, `last_miss_range`
+and `longest_miss_range` fields as the desk cover only retained evidence;
+`consecutive_misses` ends at the last retained output row. A missing report does not
 establish a missed picture. `sequence_gaps` counts absent sequence numbers
 inside the retained span, `partial_tails` counts skipped fragments, and
 `last_reported_drops` is the cumulative counter in the last complete row.

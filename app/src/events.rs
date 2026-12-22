@@ -1,5 +1,5 @@
 //! Read the two retained segments after playout has stopped.
-use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason};
+use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason, MissRuns};
 use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES, SEGMENTS};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};
@@ -265,9 +265,8 @@ struct Output {
     miss: u64,
     first_miss: Option<u64>,
     reasons: MissCounts,
-    longest_miss: u64,
-    #[serde(skip)]
-    consecutive_misses: u64,
+    #[serde(flatten)]
+    runs: MissRuns,
 }
 
 impl Output {
@@ -284,10 +283,9 @@ impl Output {
         if let Some(last) = self.last_tick {
             ensure!(row.due > last, "duplicate or unordered output tick");
             self.unreported_ticks += row.due - last - 1;
-            if row.due - last > 1 {
-                self.consecutive_misses = 0;
-            }
         }
+        ensure!(row.due < u64::MAX, "output tick overflow");
+        self.runs.observe(row.due, row.kind == "miss");
         self.first_tick.get_or_insert(row.due);
         self.last_tick = Some(row.due);
         match row.kind {
@@ -306,13 +304,9 @@ impl Output {
                 self.reasons.record(reason);
                 self.miss += 1;
                 self.first_miss.get_or_insert(row.due);
-                self.consecutive_misses += 1;
-                self.longest_miss = self.longest_miss.max(self.consecutive_misses);
-                return Ok(());
             }
             _ => unreachable!(),
         }
-        self.consecutive_misses = 0;
         Ok(())
     }
 }
@@ -595,7 +589,10 @@ mod tests {
             row(2, 41, "read_failed") + &row(3, 43, "not_recorded"),
         )?;
         let p = summarize(&snapshot(dir.path(), None)?)?.programme;
-        assert_eq!((p.miss, p.longest_miss, p.unreported_ticks), (3, 2, 1));
+        assert_eq!((p.miss, p.runs.longest_miss, p.unreported_ticks), (3, 2, 1));
+        assert_eq!(p.runs.last_miss_range, Some([43, 44]));
+        assert_eq!(p.runs.longest_miss_range, Some([40, 42]));
+        assert_eq!(p.runs.miss_runs, 2);
         let counts = serde_json::to_value(p.reasons)?;
         for reason in ["read_pending", "read_failed", "not_recorded"] {
             assert_eq!(counts[reason], 1);

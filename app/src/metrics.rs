@@ -254,9 +254,44 @@ struct Publication {
 pub struct BusReport {
     latest: Option<Publication>,
     misses: u64,
-    consecutive_misses: u64,
+    #[serde(flatten)]
+    runs: MissRuns,
     last_miss: Option<Miss>,
     late: u64,
+}
+
+/// Half-open output intervals. Adjacency is per bus, independent of
+/// the requested camera, Grain or miss reason.
+#[derive(Default, Clone, Copy, Serialize)]
+pub struct MissRuns {
+    pub consecutive_misses: u64,
+    pub longest_miss: u64,
+    pub miss_runs: u64,
+    pub last_miss_range: Option<[u64; 2]>,
+    pub longest_miss_range: Option<[u64; 2]>,
+}
+
+impl MissRuns {
+    pub fn observe(&mut self, tick: u64, missed: bool) {
+        if !missed {
+            self.consecutive_misses = 0;
+            return;
+        }
+        let start = match self.last_miss_range {
+            Some([start, end]) if self.consecutive_misses > 0 && end == tick => start,
+            _ => {
+                self.miss_runs += 1;
+                tick
+            }
+        };
+        let end = tick + 1;
+        self.last_miss_range = Some([start, end]);
+        self.consecutive_misses = end - start;
+        if self.consecutive_misses > self.longest_miss {
+            self.longest_miss = self.consecutive_misses;
+            self.longest_miss_range = self.last_miss_range;
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, Serialize)]
@@ -303,8 +338,8 @@ pub struct OutputHealth {
     pub late: u64,
     reasons: MissCounts,
     last_miss: Option<Miss>,
-    consecutive_misses: u64,
-    longest_miss: u64,
+    #[serde(flatten)]
+    runs: MissRuns,
 }
 
 impl OutputHealth {
@@ -312,7 +347,7 @@ impl OutputHealth {
         BusReport {
             latest: self.latest,
             misses: self.misses,
-            consecutive_misses: self.consecutive_misses,
+            runs: self.runs,
             last_miss: self.last_miss,
             late: self.late,
         }
@@ -339,6 +374,8 @@ impl OutputHealth {
         );
         assert_eq!(self.cameras[0].miss + self.cameras[1].miss, self.misses);
         self.late += u64::from(late);
+        self.runs
+            .observe(tick, matches!(output, Output::Miss { .. }));
         self.latest = Some(Publication {
             tick,
             late,
@@ -353,8 +390,6 @@ impl OutputHealth {
             Output::Frame { .. } => self.cameras[camera].present += 1,
             Output::Miss { source } => {
                 self.misses += 1;
-                self.consecutive_misses += 1;
-                self.longest_miss = self.longest_miss.max(self.consecutive_misses);
                 let (state, withheld, capture_gap) = delivery(source);
                 assert!(capture_gap.is_none() || state == Delivery::Missing);
                 let reason = match (state, withheld) {
@@ -379,7 +414,6 @@ impl OutputHealth {
                 return Some(reason);
             }
         }
-        self.consecutive_misses = 0;
         None
     }
 }
@@ -588,10 +622,20 @@ mod tests {
             (Delivery::Failed, true, None)
         });
         assert_eq!((h.misses, h.black, h.late), (3, 1, 1));
-        assert_eq!((h.longest_miss, h.consecutive_misses), (2, 1));
+        assert_eq!((h.runs.longest_miss, h.runs.consecutive_misses), (2, 1));
+        assert_eq!(h.runs.last_miss_range, Some([3, 4]));
+        assert_eq!(h.runs.longest_miss_range, Some([0, 2]));
+        assert_eq!(h.runs.miss_runs, 2);
         assert_eq!((h.reasons.read_failed, h.reasons.withheld), (2, 1));
         assert_eq!((h.cameras[0].miss, h.cameras[1].miss), (2, 1));
         assert_eq!(h.cameras[0].unknown_gap, 0);
+        h.publish(4, 0, Output::Miss { source: 1 }, false, |_| {
+            (Delivery::Missing, false, Some(Gap::Disk))
+        });
+        let report = serde_json::to_value(h.report()).unwrap();
+        assert_eq!(report["last_miss_range"], serde_json::json!([3, 5]));
+        assert_eq!(report["longest_miss_range"], serde_json::json!([0, 2]));
+        assert_eq!(report["miss_runs"], 2);
     }
     #[test]
     fn miss_retains_exact_gap_cause_after_input_history_rolls_over() {

@@ -1158,8 +1158,10 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if matches!(args.as_slice(), [flag] if flag == "--pipeline") {
-        return pipeline::open();
+    if let [flag, rest @ ..] = args.as_slice()
+        && flag == "--pipeline"
+    {
+        return pipeline::run(rest);
     }
     if let [flag, host, path, rest @ ..] = args.as_slice()
         && flag == "--check-remote"

@@ -2,6 +2,7 @@
 use crate::renders::{Lease, Pool};
 use crate::{Budget, Decision, Pair, Plan, Refusal};
 mod inputs;
+mod recipe;
 use inputs::Inputs;
 
 pub const FRAMES: usize = 200;
@@ -31,7 +32,9 @@ pub struct Scenario {
     /// Aggregate render starts per second under backlog, not worker count.
     pub capacity_fps: u8,
     pub change: Change,
-    /// Notice for a decision effective at picture 100.
+    /// First picture on the revised decision, zero based.
+    pub at: usize,
+    /// Notice before the affected presentation tick.
     pub notice: u8,
     /// Two worker interruptions starting 25 ticks apart.
     pub stall: u8,
@@ -48,6 +51,7 @@ impl Default for Scenario {
             ahead: 20,
             capacity_fps: 100,
             change: Change::Angle,
+            at: CUT,
             notice: 10,
             stall: 12,
             arrival: 50,
@@ -74,6 +78,21 @@ pub struct Report {
 }
 
 impl Scenario {
+    pub fn validate(self) -> Result<(), Refusal> {
+        if !(10..=30).contains(&self.delay_seconds)
+            || self.ahead > 50
+            || !(1..=100).contains(&self.capacity_fps)
+            || self.stall > 25
+            || !(1..=16).contains(&self.read_ticks)
+            || self.at >= FRAMES
+            || self.notice > 60
+            || self.arrival > 1500
+        {
+            return Err(Refusal::Budget);
+        }
+        Ok(())
+    }
+
     // Carry fractional service between ticks, never unused whole starts.
     // A stalled processor accrues no credit for recovery.
     fn starts(self, elapsed: u64, credit: &mut u8) -> u8 {
@@ -123,20 +142,16 @@ impl Scenario {
     /// Rendering takes one tick. Starts take independent ownership so that
     /// read buffers can be released before the next dispatch.
     pub fn run(self) -> Result<Report, Refusal> {
-        if !(10..=30).contains(&self.delay_seconds)
-            || self.ahead > 50
-            || !(1..=100).contains(&self.capacity_fps)
-            || self.stall > 25
-            || !(1..=16).contains(&self.read_ticks)
-        {
-            return Err(Refusal::Budget);
+        self.validate()?;
+        if self.notice < self.read_ticks + 2 {
+            return Err(Refusal::Late);
         }
         let mut frames = (0..FRAMES)
             .map(|i| self.frame(i, false, 0))
             .collect::<Result<Vec<_>, _>>()?
             .into_boxed_slice();
         let first = frames[0].plan.render_by;
-        let edit = frames[CUT].plan.decision.presentation - u64::from(self.notice);
+        let edit = frames[self.at].plan.decision.presentation - u64::from(self.notice);
         let mut invalidated = 0;
         let mut peak_ready = 0;
         // Payloads are frame indices here. Limit actual live results, not
@@ -151,8 +166,8 @@ impl Scenario {
             inputs.advance(tick, self);
             pool.advance_to(tick);
             if tick == edit {
-                invalidated = pool.invalidate_from(frames[CUT].plan.decision.presentation);
-                for (i, frame) in frames.iter_mut().enumerate().skip(CUT) {
+                invalidated = pool.invalidate_from(frames[self.at].plan.decision.presentation);
+                for (i, frame) in frames.iter_mut().enumerate().skip(self.at) {
                     *frame = self.frame(i, true, tick)?;
                 }
             }

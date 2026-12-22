@@ -113,6 +113,31 @@ completed results held ahead of handoff, excluding the one due now. Memory
 is a payload estimate, not a measurement. The comparison rows keep all
 other settings fixed.
 
+**Click the chart** to move the cut or grade change. The white line marks
+the first revised frame. Use **[** / **]** to nudge by one frame (Shift
+for ten). The presentation clock stays fixed while the model recalculates
+which work survives the change.
+
+**Copy recipe** and **Paste** (Ctrl/Cmd+C and Ctrl/Cmd+V) transfer all
+settings, including the edit frame and failures. Invalid codes leave the
+current scenario intact. To reopen a recipe or inspect it without a window:
+
+```sh
+replay-desk --pipeline DMFP1:15:88:2:25:84:5:grade:30:12
+replay-desk --pipeline DMFP1:15:88:2:25:84:5:grade:30:12 --json
+```
+
+`DMFP1` fields in order: output delay (seconds), HQ arrival (ticks),
+read time (ticks), lead (ticks), capacity (fps), duration of each stall
+(ticks), `cut` or `grade`, first revised frame and notice (ticks). This is
+a local rehearsal format, not a DMF interchange standard or a live command.
+The JSON includes all 200 plans and their observed model ticks. `null`
+means a stage was not reached. `resident` is the first observed availability
+under the selected revision. The compact numeric Source, Flow and transform
+IDs are fixture-local. A refused edit reports `edit_too_late` and minimum
+notice instead of inventing an output trace. Malformed codes exit with an
+error and no JSON.
+
 Capacity here means aggregate render starts per second under backlog,
 not threads. The 16, 57 and 84 fps choices approximate the
 [measured serial, four- and eight-worker means](../research/frame-cost.md)

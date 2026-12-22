@@ -4,6 +4,34 @@ use replay_pipeline::{
 };
 
 #[test]
+fn portable_edits_apply_exactly_at_both_edges_and_inside_a_stall() {
+    for at in [0, 35, 199] {
+        let s = Scenario {
+            at,
+            notice: 60,
+            ..Scenario::default()
+        };
+        let parsed = format!("{}\n", s).parse::<Scenario>().unwrap();
+        assert_eq!(parsed, s);
+        for (index, frame) in parsed.run().unwrap().frames.iter().enumerate() {
+            assert_eq!(frame.plan.production.flow, if index < at { 3 } else { 6 });
+            assert_eq!(frame.plan.decision.presentation, index as u64 + 500);
+        }
+    }
+    let late: Scenario = "DMFP1:10:50:1:20:84:12:grade:75:2".parse().unwrap();
+    assert_eq!(late.run().unwrap_err(), Refusal::Late);
+    for invalid in [
+        "DMFP1:10:50:1:20:84:12:grade:200:2",
+        "DMFP1:10:50:0:20:84:12:cut:1:2",
+        "DMFP1:10:50:1:20:84:12:cut:1:2:extra",
+        "DMFP2:10:50:1:20:84:12:cut:1:2",
+        "DMFP1:10:50:1:20:84:12:cut:1:2\nstop",
+    ] {
+        assert!(invalid.parse::<Scenario>().is_err());
+    }
+}
+
+#[test]
 fn spare_capacity_rebuilds_lead_between_stalls_without_speeding_up_output() {
     let two = Scenario::default();
     let one = Scenario {

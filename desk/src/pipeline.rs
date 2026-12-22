@@ -4,7 +4,9 @@ use gpui::{
     App, Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
     rgb, size,
 };
-use replay_pipeline::rehearsal::{CUT, Change, FRAMES, Report, Scenario};
+use replay_pipeline::rehearsal::{Change, FRAMES, Report, Scenario};
+mod recipe;
+pub use recipe::run;
 
 const PANEL: u32 = 0x172331;
 const BLUE: u32 = 0x87caff;
@@ -24,7 +26,7 @@ const HELP: [&str; 8] = [
     "Maximum prepared lead. Each extra frame costs 5.53 MB per output.",
     "Render starts per second under load. Output stays at 50 fps.",
     "Two worker stalls start 25 frames apart. Prepared pictures cover the gap.",
-    "At frame 100, switch camera or change the grade on the same camera.",
+    "Switch camera or change the grade. Click the chart to place the edit.",
     "Allow the read time plus one frame to render and one for handoff.",
     "Each read occupies one of eight slots per camera until consumed.",
 ];
@@ -34,6 +36,7 @@ struct Lab {
     field: usize,
     draft: Scenario,
     model: Option<Model>,
+    notice: Option<(&'static str, u32)>,
 }
 
 struct Model {
@@ -110,7 +113,7 @@ fn adjust(s: &mut Scenario, field: usize, up: bool) {
 
 fn value(s: Scenario, field: usize) -> String {
     match field {
-        0 => format!("{} s", s.arrival / 50),
+        0 => crate::operator::seconds(s.arrival.into()),
         1 => format!("{} s", s.delay_seconds),
         2 => format!("{} frames", s.ahead),
         3 => format!("{} fps", s.capacity_fps),
@@ -144,6 +147,7 @@ impl Lab {
     }
 
     fn replace(&mut self, draft: Scenario) {
+        self.notice = None;
         if self.draft != draft {
             self.model = Model::new(draft);
             self.draft = draft;
@@ -151,17 +155,29 @@ impl Lab {
     }
 
     fn key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.modifiers.control || key.modifiers.platform {
+            match key.key.as_str() {
+                "c" => self.share(false, cx),
+                "v" => self.share(true, cx),
+                _ => (),
+            }
+            return;
+        }
         if event.keystroke.key == "enter" && self.draft.notice < self.draft.read_ticks + 2 {
             self.allow_read();
             cx.notify();
             return;
         }
         let mut draft = self.draft;
+        let step = if key.modifiers.shift { 10 } else { 1 };
         match event.keystroke.key.as_str() {
             "up" => self.field = self.field.saturating_sub(1),
             "down" => self.field = (self.field + 1).min(FIELDS.len() - 1),
             "left" | "right" => adjust(&mut draft, self.field, event.keystroke.key == "right"),
             "r" => draft = Scenario::default(),
+            "[" | "{" => draft.at = draft.at.saturating_sub(step),
+            "]" | "}" => draft.at = (draft.at + step).min(FRAMES - 1),
             _ => return,
         }
         self.replace(draft);
@@ -225,23 +241,38 @@ impl Lab {
     }
 }
 
-fn results(s: Scenario, model: &Model) -> gpui::Div {
+fn results(s: Scenario, model: &Model, cx: &Context<Lab>) -> gpui::Div {
     let report = &model.report;
-    let mut bars = div()
+    let mut bars = recipe::chart(s, cx)
         .flex()
         .items_end()
         .w_full()
         .h(px(74.))
         .bg(rgb(0x0b1420));
-    for (i, frame) in report.frames.iter().enumerate() {
-        let (height, color) = match frame.finished {
+    let lead = |frame: &replay_pipeline::rehearsal::Outcome| {
+        frame.finished.map(|tick| frame.plan.render_by - tick)
+    };
+    for run in report
+        .frames
+        .chunk_by(|a, b| a.plan.decision.revision == b.plan.decision.revision && lead(a) == lead(b))
+    {
+        let (height, color) = match lead(&run[0]) {
             None => (74., AMBER),
-            Some(tick) => (
-                4. + (frame.plan.render_by - tick) as f32 * 1.4,
-                if i < CUT { BLUE } else { MINT },
+            Some(n) => (
+                4. + n as f32 * 1.4,
+                if run[0].plan.decision.revision == 0 {
+                    BLUE
+                } else {
+                    MINT
+                },
             ),
         };
-        bars = bars.child(div().flex_1().h(px(height)).bg(rgb(color)));
+        bars = bars.child(
+            div()
+                .w(gpui::relative(run.len() as f32 / FRAMES as f32))
+                .h(px(height))
+                .bg(rgb(color)),
+        );
     }
     let (color, summary, hint) = if report.misses == 0 {
         (
@@ -302,8 +333,11 @@ fn results(s: Scenario, model: &Model) -> gpui::Div {
         .child(bars)
         .child(
             row()
-                .child(text("0   Camera A", BLUE))
-                .child(text(format!("100   {}", value(s, 5)), MINT))
+                .child(text("0", BLUE))
+                .child(text(
+                    format!("Click to move edit   ·   [  {}  ]", s.at),
+                    MINT,
+                ))
                 .child(text("199", MUTED)),
         )
         .child(text(
@@ -334,7 +368,7 @@ impl Render for Lab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.draft;
         let report = match &self.model {
-            Some(model) => results(s, model),
+            Some(model) => results(s, model, cx),
             None if s.notice >= s.read_ticks + 2 => {
                 text("Model capacity exceeded. Reset the scenario.", AMBER)
             }
@@ -373,11 +407,10 @@ impl Render for Lab {
         div().id("pipeline").size_full().overflow_y_scroll().track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key)).bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
             .child(div().p_4().flex().flex_col().gap_3()
-                .child(row().child(div().text_2xl().child("Pipeline rehearsal"))
-                    .child(text("OFFLINE MODEL   /   50 fps", BLUE)))
+                .child(self.header(cx))
                 .child(div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
                     .child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
-                    .child(format!("HQ    →    Store    →    {} at frame 100    →    Render    →    Programme +{} s", value(s, 5), s.delay_seconds)))
+                    .child(format!("HQ    →    Store    →    {} at frame {}    →    Render    →    Programme +{} s", value(s, 5), s.at, s.delay_seconds)))
                 .child(div().flex().gap_5().child(self.inspector(cx)).child(report))
                 .child(row().child(text("↑ ↓  Select      ← →  Adjust      Recalculates on change", MUTED))
                     .child(text("R   Reset", BLUE).id("reset").cursor_pointer()
@@ -385,8 +418,8 @@ impl Render for Lab {
     }
 }
 
-pub fn open() -> anyhow::Result<()> {
-    Application::new().run(|cx: &mut App| {
+fn open(draft: Scenario) -> anyhow::Result<()> {
+    Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(940.), px(660.)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -405,8 +438,9 @@ pub fn open() -> anyhow::Result<()> {
                 cx.new(|_| Lab {
                     focus,
                     field: 2,
-                    draft: Scenario::default(),
-                    model: Model::new(Scenario::default()),
+                    draft,
+                    model: Model::new(draft),
+                    notice: None,
                 })
             },
         )

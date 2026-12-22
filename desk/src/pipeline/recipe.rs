@@ -1,0 +1,149 @@
+use super::{AMBER, BLUE, Lab, MINT, MUTED, Scenario, open, row, text};
+use anyhow::{Context as _, Result, bail};
+use gpui::{Bounds, Context, MouseButton, Pixels, canvas, div, prelude::*, px, relative, rgb};
+use replay_pipeline::{Refusal, rehearsal::FRAMES};
+use serde_json::{Value, json};
+use std::{cell::Cell, ffi::OsString, rc::Rc};
+
+pub fn run(args: &[OsString]) -> Result<()> {
+    let (args, export) = match args {
+        [rest @ .., mode] if mode == "--json" => (rest, true),
+        _ => (args, false),
+    };
+    let draft = match args {
+        [] => Scenario::default(),
+        [code] => code
+            .to_str()
+            .context("expected a DMFP1 code")?
+            .parse::<Scenario>()
+            .map_err(anyhow::Error::msg)?,
+        _ => bail!("usage: replay-desk --pipeline [DMFP1:…] [--json]"),
+    };
+    if export {
+        println!("{}", evidence(draft)?);
+        Ok(())
+    } else {
+        open(draft)
+    }
+}
+
+fn evidence(s: Scenario) -> Result<Value> {
+    let report = match s.run() {
+        Ok(report) => report,
+        Err(Refusal::Late) => {
+            return Ok(json!({
+                "offline": true, "recipe": s.to_string(), "status": "edit_too_late",
+                "minimum_notice": s.read_ticks + 2
+            }));
+        }
+        Err(error) => bail!("cannot simulate: {error:?}"),
+    };
+    let frames = report
+        .frames
+        .iter()
+        .map(|f| {
+            let p = f.plan;
+            json!({
+                "source": p.decision.source, "source_tick": p.decision.timestamp,
+                "proxy_flow": p.proxy.flow, "hq_flow": p.production.flow,
+                "revision": p.decision.revision, "transform": p.decision.transform,
+                "earliest": p.earliest, "latest_dispatch": p.latest_dispatch,
+                "delivery_due": p.delivery, "resident": f.resident,
+                "started": f.started, "finished": f.finished,
+                "handoff_due": p.render_by, "presentation": p.decision.presentation
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "offline": true, "recipe": s.to_string(), "status": "simulated", "hz": 50,
+        "edit_at": s.at, "misses": report.misses, "discarded": report.invalidated,
+        "peak_ready": report.peak_ready, "pressure_ticks": report.pressure_ticks, "frames": frames
+    }))
+}
+
+impl Lab {
+    pub(super) fn share(&mut self, paste: bool, cx: &mut Context<Self>) {
+        self.notice = Some(if paste {
+            let code = cx
+                .read_from_clipboard()
+                .and_then(|i| i.text())
+                .unwrap_or_default();
+            match code.parse() {
+                Ok(draft) => {
+                    self.replace(draft);
+                    ("Recipe loaded", MINT)
+                }
+                Err(_) => ("Invalid recipe", AMBER),
+            }
+        } else {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.draft.to_string()));
+            ("Recipe copied", MINT)
+        });
+        cx.notify();
+    }
+
+    pub(super) fn header(&self, cx: &Context<Self>) -> gpui::Div {
+        let shown = self.draft;
+        let action = |paste| {
+            let label = if paste { "Paste" } else { "Copy recipe" };
+            text(label, BLUE)
+                .id(label)
+                .p_1()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|el| el.bg(rgb(0x25435b)))
+                .on_click(cx.listener(move |lab, _, _, cx| {
+                    if lab.draft == shown {
+                        lab.share(paste, cx);
+                    }
+                }))
+        };
+        row()
+            .flex_wrap()
+            .child(div().text_2xl().child("Pipeline rehearsal"))
+            .child(text("OFFLINE   /   50 fps", MUTED))
+            .child(
+                row()
+                    .when_some(self.notice, |el, (notice, color)| {
+                        el.child(text(notice, color))
+                    })
+                    .child(action(false))
+                    .child(action(true)),
+            )
+    }
+}
+
+pub(super) fn chart(s: Scenario, cx: &Context<Lab>) -> gpui::Div {
+    let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let measured = bounds.clone();
+    div()
+        .relative()
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |lab, event: &gpui::MouseDownEvent, _, cx| {
+                let b = bounds.get();
+                if lab.draft != s || b.size.width <= px(0.) {
+                    return;
+                }
+                let fraction = (event.position.x - b.origin.x) / b.size.width;
+                let at = ((fraction.clamp(0., 1.) * FRAMES as f32) as usize).min(FRAMES - 1);
+                lab.replace(Scenario { at, ..s });
+                cx.notify();
+            }),
+        )
+        .child(
+            canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(relative(s.at as f32 / FRAMES as f32))
+                .w(px(2.))
+                .h_full()
+                .bg(rgb(0xffffff)),
+        )
+}

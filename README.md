@@ -13,8 +13,8 @@ or [mark a highlight](docs/running.md#protecting-a-highlight-before-booking)
 across all angles. [Dual mode](docs/running.md#two-camera-playout) supports
 multi-cut timelines, [continuous delayed switching](docs/running.md#continuous-delayed-switching),
 [live roll edits](docs/running.md#rolling-an-upcoming-cut)
-and an independent preview output. Cloud storage and
-the GPUI controller are future work.
+and an independent preview output. The [native GPUI desk](docs/remote-desk.md)
+controls Preview and supports [synchronised archive review](docs/review.md).
 
 The [two-camera operator walkthrough](docs/operator-walkthrough.md) covers
 marking a highlight, cueing preview, promoting to programme, switching
@@ -93,10 +93,12 @@ a clip into per-Grain requirements. [The storage engine](engine/src/residency.rs
 accepts those requirements independently of playback speed or output decisions.
 See [the local subscription boundary](docs/running.md#local-subscription-boundary).
 
-Later, a **GPUI controller** will let operators work with proxies while
-playout uses production-quality media. An **optional cloud archive** will
+The **GPUI controller** works with proxies while
+playout uses production-quality media. An **optional cloud archive** would
 extend the available footage, including recordings uploaded directly by
 remote cameras. Local operation requires no cloud services.
+See [eight-camera infrastructure and costs](research/eight-camera.md)
+for proposed scaling options and their limits.
 
 We use the [AMWA NMOS identity and timing model](https://specs.amwa.tv/ms-04/)
 to distinguish content (a **Source**) from a particular timed expression

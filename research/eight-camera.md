@@ -1,0 +1,97 @@
+# Eight cameras: where to put the machines
+
+23 December 2026 · design and public prices, not throughput measurements
+
+**Start with the pictures at the venue.** Keep capture, NVMe, proxy generation
+and the programme render together if possible. Send the desk small pictures and
+timestamped decisions. For a cloud production, put that same group close to the
+contribution decoders. Neither design needs RDMA to the desk. A second site
+should have its own inputs, not depend on remotely reading the first site's RAM.
+
+## What has actually been demonstrated?
+
+| Evidence | What to take from it |
+|---|---|
+| [EBU / NVIDIA, IBC 2026](https://tech.ebu.ch/news/2026/the-dmf-showcase-with-nvidia-at-ibc) | Three on-premises nodes, Holoscan for Media and containerised functions from five vendors exchanging MXL Flows. The EBU also reports a cloud demonstration on the AWS stand. This establishes interoperability, not a minimum server specification. |
+| [AWS, NAB 2026](https://aws.amazon.com/fr/blogs/france/nab-show-2026-lia-agentique-accelere-la-transformation-de-lindustrie-media-entertainment/) | Three EC2 G6 instances, shared memory inside each, EFA/RDMA between them. Do not infer that the upstream 1.0 SDK alone contained the later 1.1 Fabrics API. |
+| [Matrox ORIGIN on AWS](https://aws.amazon.com/blogs/media/asynchronous-media-processing-on-aws-achieving-broadcast-quality-at-scale/) | Vendor reports scaling a mixer from 10 to over 110 1080p50 inputs by adding nodes to EKS. CPU I/O and GPU effects services, frame-specific control tracks and a distributed media fabric. Useful asynchronous precedent; **not** evidence of 110 upstream MXL inputs or NVMe replay. |
+| [TVU / AWS](https://aws.amazon.com/blogs/media/mxl-is-the-foundation-heres-what-it-takes-to-build-the-house/) | MediaMesh addresses remote contribution outside the local exchange. Treat WAN transport as a separate product/function with its own delay and loss budget. |
+
+The [MXL Fabrics guide](https://dmf-mxl.github.io/mxl/latest/FabricsGettingStarted/)
+shows libfabric providers including TCP, verbs and EFA. A TCP example is not
+proof of deterministic high-bandwidth transfer. RoCE needs NIC, switching and
+QoS engineering. [EFA traffic cannot cross AZs or VPCs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa.html).
+Multi-AZ orchestration does not change that. Replay currently uses a
+[pinned local SDK](../mxl/native/CMakeLists.txt), not a deployed fabric.
+
+## Scale by reducing crossings
+
+* One tightly packed v210 camera is 5,529,600 B × 50 = 276.48 MB/s.
+  Eight write **2.21184 GB/s**, or 17.69472 Gbit/s before overhead. Reading
+  two independent outputs adds 552.96 MB/s; reading all eight continuously
+  instead adds another 2.21184 GB/s. Count physical reads, not UI tiles.
+* 10/20/30 seconds of eight-camera history cost 22.12/44.24/66.36 GB.
+  At the current 1,800-slot limit, 79.63 GB buys 36 seconds, **not**
+  a match archive. At 30 seconds, only 296 slots per camera remain after
+  four capture slots, before other reservations. An hour writes 7.963 TB
+  even when overwriting; price drive endurance separately from capacity.
+* Eight × 12 registered buffers = 530,841,600 B, above the 256 MiB
+  per-ring limit. Four independent two-camera pools fit individually;
+  consider NUMA-local shards with a common clock and a single decision log.
+  This needs new cross-shard admission and output routing. The current live
+  application is **two cameras**. Local grouped residency is not a distributed
+  transaction.
+* Keep the proxy branch independent of HQ backlog. Cross a shard boundary
+  with selected HQ plus a bounded next-angle preroll rather than all ISOs.
+  At 2× catch-up even one selected angle can require 4.424 Gbit/s. Reserve
+  both sides of a transition. Backfill and archive yield first. Compression
+  is a separate transform producing another Flow, not an NVMe setting.
+* For [redundancy](redundancy.md), duplicate contribution before the fault
+  boundary. Run independent A/B ingest, retention and rendering with identical
+  committed decisions, timebase and transform versions. Select by output tick
+  and decision identity at the receiver. Use normal routed transport between
+  sites. Budget for the slower path; reject an edit that cannot reach both
+  before commitment in protected mode. Restarting a pod cannot recover lost
+  local history. A shared camera, switch, clock error or bad edit can defeat
+  both paths. This is a proposal.
+
+## Sydney cost screen (USD per running hour)
+
+Use a rolling store, inputs already inside the cluster, local NVMe, x86 Linux,
+shared tenancy, no reservations or Spot. For **raw** ingress screen for at
+least 25 Gbit/s non-burst advertised networking (not an Internet guarantee).
+For **compressed** ingress assume eight 50 Mbit/s feeds decoded locally.
+No instance below has proven the required sustained mixed I/O or codec budget.
+
+| Example | NVMe | Advertised network | USD/h | EC2 SKU |
+|---|---:|---:|---:|---|
+| c6id.4xlarge, speculative compressed-input floor | 950 GB | up to 12.5 Gb/s | 1.05840 | JS4QCG2PPKZ8V4UF |
+| m6idn.8xlarge, single-host raw network candidate | 1,900 GB | 50 Gb/s | 3.21984 | TTSNN8A6SH8C2ZQC |
+| i4i.8xlarge, reject for raw headroom | 2 × 3,750 GB | 18.75 Gb/s | 3.291 | WN5TS7ADANDRRFTT |
+| i4i.12xlarge, three-drive candidate | 3 × 3,750 GB | 28.125 Gb/s | 4.937 | ARNUK37K8MYTG33D |
+
+These are candidate prices, **not a proven minimum**. The cheap single-drive
+case may fail on writes alone. Verify sustained write plus replay, CPU/GPU
+decode, NIC per-flow limits and host availability before selection. Multiple
+drives require explicit placement. Do not treat instance storage as durable.
+
+Example: one 20 Mbit/s programme and two 2 Mbit/s returns to one Internet
+destination = 10.8 decimal GB/h (~10.06 GiB/h). Budget $1.23/h using decimal
+GB at $0.114/GB, ignoring free allowances, headers and retries. Thus the
+three-drive case is **~$6.17/h** or **~$12.34/h** for two independent
+machines each sending all three outputs. Each extra 4 Mbit/s desk adds
+~$0.21/h. A raw v210 programme alone would be ~$113/h by the same convention.
+Add contribution, boot volumes, startup time, software, processing accelerators,
+cross-zone traffic, archive, receiver, connectivity, support and tax separately.
+Compare on-prem as `(purchase − resale + lifetime maintenance) / productive
+hours + kW × electricity tariff + wear + connectivity`; e.g. $12k net over
+6,000 hours plus 0.6 kW at $0.25/kWh gives $2.15/h before wear and links,
+versus $12.15/h at only 1,000 hours. Illustrative inputs, not a hardware quote.
+
+Price provenance: [EC2 Sydney CSV](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/ap-southeast-2/index.csv)
+version `20261222214950`, `TermType=OnDemand`, `APS2-BoxUsage:<type>`,
+`RunInstances`, no preinstalled software, `Hrs`. Filter the term column
+explicitly: reserved rows can also contain the word OnDemand.
+[Transfer CSV](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/current/index.csv)
+16 Dec 2026, `KRXM4TG87VW2NPHA`, Sydney outbound first paid 10 TB/month.
+Current links roll forward.

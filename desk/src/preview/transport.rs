@@ -40,7 +40,7 @@ mod tests {
         anyhow::ensure!(path.starts_with("/dev/shm/replay-step-test-") && !path[9..].contains('/'));
         let remote = crate::remote::Remote::new(&host, &path)?;
         let mut c = Controls::new(Endpoint {
-            path: path.into(),
+            path: path.clone().into(),
             remote: None,
         });
         let sample = || -> anyhow::Result<Snapshot> {
@@ -108,7 +108,7 @@ mod tests {
             if tick >= finish {
                 assert_eq!(published, Some((1, tick - 10)));
                 assert_eq!(seen, 12);
-                return Ok(());
+                return competing_desks(&remote, &crate::remote::Remote::new(&host, &path)?, &s);
             }
             if tick >= at {
                 assert_eq!(published, Some((1, 12 + (tick - at) / 2)));
@@ -118,6 +118,60 @@ mod tests {
             }
         }
         anyhow::bail!("no scheduled return")
+    }
+
+    // Both desks see the same return tick. One changes the route; an End
+    // rendered before that change must not shorten the second replay.
+    fn competing_desks(
+        first: &crate::remote::Remote,
+        second: &crate::remote::Remote,
+        before: &Snapshot,
+    ) -> anyhow::Result<()> {
+        let issue = |desk: &crate::remote::Remote,
+                     s: &Snapshot,
+                     action: &Action|
+         -> anyhow::Result<Vec<u8>> {
+            assert!(action.available(s));
+            let guard = Guard::for_action(s, action).unwrap();
+            let cmd = action.command(s.inspection.epoch, guard).unwrap();
+            let reply = desk.control(cmd.as_bytes())?;
+            eprintln!("{cmd}: {}", String::from_utf8_lossy(&reply));
+            assert!(action.receipt(&reply, guard).is_some());
+            Ok(reply)
+        };
+        let replay = crate::preview::Recipe::default().action(before, 1).unwrap();
+        let reply = issue(first, before, &replay)?;
+        let booking: serde_json::Value = serde_json::from_slice(&reply)?;
+        let end = booking["finish"].as_u64().unwrap();
+        let mut raced = false;
+        for _ in 0..110 {
+            let s = first.sample()?;
+            let tick = s.inspection.tick - 1;
+            assert!(s.next_programme.is_none());
+            if tick >= end {
+                assert!(raced);
+                assert_eq!(
+                    s.preview_output.unwrap().published_input(),
+                    Some((0, tick - 10))
+                );
+                return Ok(());
+            }
+            if !raced && let Some(alternate) = Action::alternate(&s) {
+                let clear = Action::Clear { end };
+                let stale = clear
+                    .command(s.inspection.epoch, Guard::for_action(&s, &clear).unwrap())
+                    .unwrap();
+                issue(second, &s, &alternate)?;
+                let reply = first.control(stale.as_bytes())?;
+                eprintln!("{stale}: {}", String::from_utf8_lossy(&reply));
+                assert_eq!(reply, b"preview revision changed");
+                raced = true;
+            }
+            if raced && tick >= booking["at"].as_u64().unwrap() {
+                assert_eq!(s.preview_output.unwrap().published_input().unwrap().0, 1);
+            }
+        }
+        anyhow::bail!("no return after second desk changed the route")
     }
 
     #[test]
@@ -297,8 +351,10 @@ impl Parked {
             "Parked"
         };
         format!(
-            "{state} {}   ·   {} left",
+            "{state} {}   ·   {}–{}   ·   {} left",
             s.camera(&self.source),
+            self.start,
+            self.end - 1,
             crate::operator::seconds(self.finish - s.inspection.tick)
         )
     }

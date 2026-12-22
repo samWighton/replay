@@ -133,6 +133,12 @@ impl Review {
     }
     pub(crate) fn view(&self, s: &Snapshot, cx: &Context<Desk>) -> gpui::Div {
         let [start, end] = self.range;
+        let trimmed = self.range != [self.mark[0], self.mark[1]];
+        let back = if trimmed {
+            "Esc · Discard trim and return"
+        } else {
+            "Esc · Back to returns"
+        };
         let until = self.mark[2];
         let mut pair = div().flex().gap_3();
         for (name, image) in ["A", "B"].into_iter().zip(self.images()) {
@@ -155,10 +161,11 @@ impl Review {
             .child(div().text_color(rgb(AMBER)).child(format!("MARK REVIEW   ·   Sample {} of {}   ·   Not live",self.index()+1,self.len())))
             .child(pair)
             .child(div().text_color(rgb(MINT)).child(format!("A / B   Cue selection     ·     In {start}     ·     Out {}     ·     {} frames",end-1,end-start)))
-            .child(if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset     ·     Esc   Back"}else{"← / →   Browse samples     ·     Esc   Back"})
+            .child(if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset"}else{"← / →   Browse samples"})
             .when_some(self.warning,|row,msg|row.child(div().text_color(rgb(AMBER)).child(msg)))
-            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Only matched pictures received on this desk. Selection is local. Protection ends in {}.",crate::operator::seconds(until.saturating_sub(s.inspection.tick)))))
-            .child(div().id("exit-review").cursor_pointer().child("Back to returns").on_click(cx.listener(|desk,_,_,cx|desk.close_review(cx))))
+            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Matched samples only. Protection ends in {}.",crate::operator::seconds(until.saturating_sub(s.inspection.tick)))))
+            .child(div().id("exit-review").cursor_pointer().text_color(rgb(if trimmed{AMBER}else{MUTED})).child(back).on_click(cx.listener(|desk,_,_,cx|desk.close_review(cx))))
+            .when(trimmed,|v|v.child(div().text_sm().text_color(rgb(MUTED)).child("Switching roles also discards this trim.")))
     }
     pub(crate) fn tick(&self) -> u64 {
         self.pairs[self.index].tick

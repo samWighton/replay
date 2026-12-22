@@ -242,5 +242,8 @@ Each four control requests advance one synthetic tick, up to 100 ticks.
 The test marks `[10,20)`, cues A, cancels, cues `[12,18)` on B, waits for
 publication and rolls at half speed. It checks the original shared mark,
 every scheduled source tick through the return,
-both proxy slots and programme isolation. This exercises transport and
+both proxy slots and programme isolation. A second client then changes
+the return route of another replay. The first client's older End must
+be rejected even though the return tick still matches. The drill checks
+the replay continues and returns to the chosen feed. This exercises transport and
 scheduling without measuring frame rate or storage throughput.

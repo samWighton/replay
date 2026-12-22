@@ -1,0 +1,189 @@
+//! A deliberately narrow SMPTE ST 2136-10:2026 profile 1 reader.
+//! Only narrow-range BT.709 → BT.709 with no optional shapers.
+use crate::{Cube, POINTS};
+use anyhow::{Context, Result, ensure};
+use roxmltree::{Document, Node, ParsingOptions};
+
+const CORE: &str = "http://www.smpte-ra.org/ns/2136-1/2024";
+const LIVE: &str = "http://www.smpte-ra.org/ns/2136-10/2026";
+pub const PROFILE: &str = "http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT33";
+pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Clipping {
+    NoClip,
+    SdiClip,
+}
+
+pub struct Transform {
+    pub id: String,
+    pub clipping: Clipping,
+    pub cube: Cube,
+}
+
+fn one<'a>(n: Node<'a, '_>, ns: &str, tag: &str) -> Result<Node<'a, 'a>> {
+    let mut matches = n.children().filter(|c| c.has_tag_name((ns, tag)));
+    let found = matches.next().with_context(|| format!("missing {tag}"))?;
+    ensure!(matches.next().is_none(), "duplicate {tag}");
+    Ok(found)
+}
+
+// Comments may split text at arbitrary positions, even inside a number.
+fn text(n: Node<'_, '_>) -> Result<String> {
+    ensure!(!n.children().any(|c| c.is_element()), "expected text");
+    Ok(n.children()
+        .filter(Node::is_text)
+        .filter_map(|c| c.text())
+        .collect())
+}
+
+fn validate_info(info: Node<'_, '_>) -> Result<Clipping> {
+    ensure!(
+        text(one(info, CORE, "Profile")?)?.trim() == PROFILE,
+        "expected Live_Broadcast_LUT33"
+    );
+    for tag in ["InputCharacteristics", "OutputCharacteristics"] {
+        let colour = one(info, LIVE, tag)?;
+        for field in [
+            "ColorPrimaries",
+            "TransferCharacteristic",
+            "CodingEquations",
+        ] {
+            ensure!(
+                text(one(colour, LIVE, field)?)?.trim() == format!("{field}_ITU709"),
+                "unsupported {tag} {field}: expected ITU709"
+            );
+        }
+    }
+    match text(one(info, LIVE, "OutputVideoSignalClipping")?)?.trim() {
+        "noClip" => Ok(Clipping::NoClip),
+        "sdiClip" => Ok(Clipping::SdiClip),
+        _ => anyhow::bail!("unsupported output clipping"),
+    }
+}
+
+fn children<'a>(n: Node<'a, 'a>, tags: &[&str]) -> Result<Vec<Node<'a, 'a>>> {
+    let nodes: Vec<_> = n
+        .children()
+        .filter(Node::is_element)
+        .filter(|c| !c.has_tag_name((CORE, "Description")))
+        .collect();
+    ensure!(
+        nodes.len() == tags.len()
+            && nodes
+                .iter()
+                .zip(tags)
+                .all(|(node, tag)| node.has_tag_name((CORE, *tag))),
+        "expected {tags:?} in order"
+    );
+    Ok(nodes)
+}
+
+fn range(node: Node<'_, '_>, expected: [f64; 4]) -> Result<()> {
+    ensure!(
+        node.attribute("style") == Some("noClamp"),
+        "expected noClamp"
+    );
+    let fields = children(
+        node,
+        &["minInValue", "maxInValue", "minOutValue", "maxOutValue"],
+    )?;
+    for (field, value) in fields.into_iter().zip(expected) {
+        let actual: f64 = text(field)?.trim().parse()?;
+        ensure!(
+            (actual - value).abs() <= 0.0000005,
+            "unexpected broadcast range"
+        );
+    }
+    Ok(())
+}
+
+pub fn parse(xml: &str) -> Result<Transform> {
+    ensure!(xml.len() <= MAX_BYTES, "CLF exceeds 4 MiB limit");
+    let doc = Document::parse_with_options(
+        xml,
+        ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 8192,
+            ..Default::default()
+        },
+    )?;
+    let root = doc.root_element();
+    ensure!(
+        root.has_tag_name((CORE, "ProcessList")),
+        "expected ST 2136-1 ProcessList"
+    );
+    let id = root.attribute("id").context("missing ProcessList id")?;
+    ensure!(
+        !id.trim().is_empty() && id.len() <= 256,
+        "invalid id length"
+    );
+    ensure!(
+        root.children()
+            .any(|c| c.has_tag_name((CORE, "Description"))),
+        "missing Description"
+    );
+    let mut nodes = root
+        .children()
+        .filter(Node::is_element)
+        .filter(|n| !n.has_tag_name((CORE, "Description")));
+    if let Some(label) = nodes
+        .clone()
+        .next()
+        .filter(|n| n.has_tag_name((CORE, "Id")))
+    {
+        ensure!(text(label)?.trim() == id, "Id differs from id");
+        nodes.next();
+    }
+    let info = nodes.next().context("missing Info")?;
+    ensure!(info.has_tag_name((CORE, "Info")), "expected Info");
+    let clipping = validate_info(info)?;
+    let list: Vec<_> = nodes.collect();
+    Ok(Transform {
+        id: id.to_owned(),
+        clipping,
+        cube: parse_cube(&list)?,
+    })
+}
+
+fn parse_cube(list: &[Node<'_, '_>]) -> Result<Cube> {
+    ensure!(
+        list.len() == 3,
+        "expected Range, LUT3D, Range without optional shapers"
+    );
+    for (n, tag) in list.iter().zip(["Range", "LUT3D", "Range"]) {
+        ensure!(
+            n.has_tag_name((CORE, tag))
+                && n.attribute("inBitDepth") == Some("32f")
+                && n.attribute("outBitDepth") == Some("32f"),
+            "expected 32f {tag}"
+        );
+    }
+    // Annex B: validate both mandatory nodes but skip them for narrow I/O.
+    let (black, white) = (64. / 1023., 940. / 1023.);
+    range(list[0], [0., 1., black, white])?;
+    range(list[2], [black, white, 0., 1.])?;
+    ensure!(
+        list[1].attribute("interpolation") == Some("tetrahedral"),
+        "expected tetrahedral interpolation"
+    );
+    let array = children(list[1], &["Array"])?[0];
+    ensure!(
+        array
+            .attribute("dim")
+            .is_some_and(|s| s.split_ascii_whitespace().eq(["33", "33", "33", "3"])),
+        "expected 33³ RGB"
+    );
+    let values = text(array)?;
+    let mut iter = values.split_ascii_whitespace();
+    let mut points = Vec::with_capacity(POINTS);
+    for _ in 0..POINTS {
+        let mut rgb = [0.; 3];
+        for v in &mut rgb {
+            *v = iter.next().context("truncated LUT")?.parse()?;
+        }
+        points.push(rgb);
+    }
+    ensure!(iter.next().is_none(), "extra LUT samples");
+    Cube::new(points.into())
+}

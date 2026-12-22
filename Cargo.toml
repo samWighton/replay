@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["engine", "mxl", "app"]
+members = ["engine", "mxl", "app", "processing"]
 
 [workspace.lints.rust]
 unused_must_use = "deny"

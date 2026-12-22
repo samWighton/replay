@@ -1,4 +1,5 @@
 //! One Flow and a shared local delivery pool. The caller advances session time in 50 Hz ticks.
+//! Pure state machine shared by Linux storage and the offline pipeline rehearsal.
 //! All storage and scratch space is allocated at construction.
 #![forbid(unsafe_code)]
 

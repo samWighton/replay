@@ -26,8 +26,9 @@ cd ~/projects/replay_mxl
 cargo build --release --locked -p replay-app --features bridge --bin replay
 ```
 
-On **the laptop**, use a matching checkout, including `processing/` and `pipeline/`. The
-desk has its own lockfile and does not link the Linux engine or MXL SDK.
+On **the laptop**, use a matching checkout, including `processing/`, `pipeline/`
+and the portable `engine/residency/` state machine. The desk has its own
+lockfile and does not link the Linux I/O engine or MXL SDK.
 macOS uses GPUI's `runtime_shaders` feature. Add `--offline` to builds
 when all locked dependencies are cached.
 

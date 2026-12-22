@@ -1,8 +1,8 @@
-use replay_engine::residency::{Requirement, Residency, Window};
 use replay_pipeline::{Budget, Decision, Pair, Refusal};
+use replay_residency::{Requirement, Residency, Window};
 
 fn held_sequence() -> (Residency, Vec<Requirement>) {
-    use replay_engine::residency::{Hold, WRITES};
+    use replay_residency::{Hold, WRITES};
     let mut store = Residency::new(32 + WRITES);
     let mut requirements = vec![];
     for source in 100..132 {
@@ -44,7 +44,7 @@ fn held_sequence() -> (Residency, Vec<Requirement>) {
 
 #[test]
 fn returning_consumed_inputs_preserves_eager_lead_and_disk_recut() {
-    use replay_engine::residency::READS;
+    use replay_residency::READS;
     // One consumer, one Grain per tick, two ticks from dispatch to CQE.
     // The processing layer can drop a demand as soon as its private copy
     // is independent. Disk protection must survive a later grade change.

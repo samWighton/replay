@@ -258,6 +258,7 @@ dependencies = [
  "anyhow",
  "io-uring",
  "libc",
+ "replay-residency",
  "rustix",
 ]
 
@@ -275,7 +276,7 @@ dependencies = [
 name = "replay-pipeline"
 version = "0.1.0"
 dependencies = [
- "replay-engine",
+ "replay-residency",
 ]
 
 [[package]]
@@ -287,6 +288,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "replay-residency"
+version = "0.1.0"
 
 [[package]]
 name = "roxmltree"

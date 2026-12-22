@@ -6,5 +6,5 @@ edition = "2024"
 [lints]
 workspace = true
 
-[dev-dependencies]
-replay-engine = { path = "../engine" }
+[dependencies]
+replay-residency = { path = "../engine/residency" }

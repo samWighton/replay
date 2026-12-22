@@ -4327,6 +4327,9 @@ dependencies = [
 [[package]]
 name = "replay-pipeline"
 version = "0.1.0"
+dependencies = [
+ "replay-residency",
+]
 
 [[package]]
 name = "replay-processing"
@@ -4337,6 +4340,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "replay-residency"
+version = "0.1.0"
 
 [[package]]
 name = "resvg"

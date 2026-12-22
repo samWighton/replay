@@ -89,7 +89,7 @@ ahead of time and publishes a continuous [MXL](https://github.com/dmf-mxl/mxl)
 Flow on the production clock.
 
 In this implementation, [the playout scheduler](app/src/schedule.rs) converts
-a clip into per-Grain requirements. [The storage engine](engine/src/residency.rs)
+a clip into per-Grain requirements. [The residency state machine](engine/residency/src/lib.rs)
 accepts those requirements independently of playback speed or output decisions.
 See [the local subscription boundary](docs/running.md#local-subscription-boundary).
 The [delayed-production experiment](docs/delayed-production.md) models

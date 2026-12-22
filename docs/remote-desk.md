@@ -129,7 +129,12 @@ the length and playback speed first. With a matching server:
    command arrives later. This marks the underlying feed, not an insert.
    Protection lasts up to 60 seconds from that sample.
 2. Wait for **Cue mark**. **A** or **B** parks the first marked frame on
-   Preview for up to 30 seconds, capped by the mark expiry. If another
+   Preview for up to 30 seconds, capped by the mark expiry. If a later
+   Preview booking leaves less room, **Hold ≤** shows a shorter still
+   before you cue. The desk reserves the command window and edit lead
+   and rounds the remaining space down to whole seconds. Below one
+   second it offers no shortened cue. This only fits the still; check
+   the separate Roll window before starting playback. If another
    desk makes a newer mark, your selection stays pinned while the server
    still reports that exact protected range. If it disappears, mark again
    or explicitly reselect **Cue mark** to use the latest shared mark.
@@ -364,3 +369,8 @@ checks the retained Cancel rows for cues 1 and 3, the selected B range,
 each repeated picture and the explicit return for cue 2. It uses temporary
 shared-memory log segments and synthetic zero offsets, not measured timing.
 Leave this unset for a partial drill or a read-only check.
+
+Set `REPLAY_TEST_BOOKING=1` on the Linux stepped fixture to reserve a
+future A still at tick 145. The full desk drill checks one-second parks
+for both angles instead of the default 30 seconds; the server checks
+that the original future booking survives all edits at shutdown.

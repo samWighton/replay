@@ -536,6 +536,22 @@ enum Link {
 }
 
 impl Snapshot {
+    // Keep a whole-second request stable across successive monitor samples.
+    // Even at the last admissible tick its still must clear the next booking.
+    fn park_ticks(&self, until: u64) -> Option<u64> {
+        let limit = self.cue_limit?.min(1500);
+        let Some(next) = self.next_preview.as_ref().filter(|q| q.at < until) else {
+            return Some(limit);
+        };
+        let latest_start = self
+            .inspection
+            .tick
+            .checked_add(VALID_TICKS - 1)?
+            .checked_add(self.instant_lead?)?;
+        let room = next.at.saturating_sub(latest_start);
+        Some(if room >= limit { limit } else { room / 50 * 50 })
+    }
+
     pub(super) fn mark_lengths(&self) -> Vec<u64> {
         if self.preview_occupied() || self.instant_lead.is_none() {
             return Vec::new();
@@ -744,10 +760,25 @@ impl Controls {
             (false, true) => "B · Cue selection",
             (false, false) => "Cue unavailable",
         };
-        match self.recipe.review_duration(range) {
+        let mut label = match self.recipe.review_duration(range) {
             Some(run) => format!("{keys}   ·   {run}"),
             None => keys.into(),
+        };
+        if let Some(limit) = self.park_hint() {
+            label.push_str(&format!(" · {limit}"));
         }
+        label
+    }
+
+    fn park_hint(&self) -> Option<String> {
+        self.rendered
+            .iter()
+            .find_map(|(_, action, _)| match action {
+                Action::Transport(Transport::Park { ticks, .. }) if *ticks < 1500 => {
+                    Some(format!("Hold ≤ {}", crate::operator::seconds(*ticks)))
+                }
+                _ => None,
+            })
     }
 
     fn has_key(&self, key: &str) -> bool {
@@ -782,15 +813,20 @@ impl Controls {
     fn camera_action(&self, s: &Snapshot, index: usize) -> Option<Action> {
         let mut action = self.recipe.action(s, index)?;
         if let Action::Transport(Transport::Park {
-            mark, selection, ..
+            mark,
+            selection,
+            ticks,
+            ..
         }) = &mut action
-            && let Some(pinned) = self.pinned
         {
-            if !s.has_mark(pinned) {
-                return None;
+            if let Some(pinned) = self.pinned {
+                if !s.has_mark(pinned) {
+                    return None;
+                }
+                *mark = pinned;
+                *selection = self.confirmed_trim;
             }
-            *mark = pinned;
-            *selection = self.confirmed_trim;
+            *ticks = s.park_ticks(mark[2])?;
         }
         Some(action)
     }
@@ -1247,10 +1283,25 @@ impl Controls {
                         // Wrap both angle choices together when a long trim
                         // range leaves room for only one on the first line.
                         let mut angles = div().flex().items_center().gap_2().max_w_full();
+                        if let Some(hint) = self.park_hint() {
+                            angles = angles.child(div().text_sm().child(hint));
+                        }
                         for (i, label) in labels.into_iter().enumerate() {
                             let Some(action) = self.camera_action(s, i) else {
                                 continue;
                             };
+                            if matches!(
+                                &action,
+                                Action::Transport(Transport::Park { ticks: 0, .. })
+                            ) {
+                                angles = angles.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(MUTED))
+                                        .child("No room to cue before next shot"),
+                                );
+                                break;
+                            }
                             if action.available(s)
                                 && let Some(guard) = Guard::for_action(s, &action)
                             {

@@ -83,6 +83,10 @@ mod tests {
             Ok(reply)
         };
         let first = sample()?;
+        let reserved = first.next_preview.is_some();
+        if reserved {
+            assert_eq!(first.next_preview.as_ref().unwrap().at, 145);
+        }
         press(&mut c, &first, "m")?;
         let marked = sample()?;
         assert_eq!(marked.latest_mark, Some([10, 20, 3030]));
@@ -91,6 +95,7 @@ mod tests {
         // Bypass the desk gate deliberately. A direct control client also
         // has to wait for the first publication before it can roll.
         let cue = pending.preview_cue.as_ref().unwrap();
+        assert_eq!(cue.finish - cue.at, if reserved { 50 } else { 1500 });
         assert!(pending.inspection.tick < cue.at);
         let premature = format!(
             "@100 before {} play-cue {} --half",
@@ -104,6 +109,10 @@ mod tests {
         assert!(cancelled.preview_cue.is_none());
         press(&mut c, &cancelled, "b")?;
         let mut parked = sample()?;
+        if reserved {
+            let cue = parked.preview_cue.as_ref().unwrap();
+            assert_eq!(cue.finish - cue.at, 50);
+        }
         c.observe(Some(&parked));
         let scale = if std::env::var_os("REPLAY_TEST_QUARTER").is_some() {
             c.bind_keys(Some(&parked));
@@ -160,6 +169,9 @@ mod tests {
                 // selection, even though the shared mark is longer.
                 let reverse: Parked = serde_json::from_slice(&press(&mut c, &s, "a")?)?;
                 assert_eq!(reverse.mark(), [12, 18, 3030]);
+                if reserved {
+                    assert_eq!(reverse.finish - reverse.at, 50);
+                }
                 assert_eq!(s.camera(&reverse.source), "A");
                 let pending = sample()?;
                 assert_eq!(pending.latest_mark, Some([10, 20, 3030]));
@@ -510,6 +522,55 @@ mod tests {
             "@100 before 65 mark-range 5 30 3040"
         );
         assert_eq!(c.shortcut("b", &s).unwrap().0, previous);
+    }
+
+    #[test]
+    fn shorter_standby_fits_before_an_existing_booking_without_moving_the_mark() {
+        let (mut c, mut s) = session();
+        c.recipe.mode = Mode::Park;
+        let parent = [10, 20, 3030];
+        s.latest_mark = Some(parent);
+        c.pinned = Some(parent);
+        c.confirmed_trim = Some([12, 18]);
+        s.next_preview = Some(
+            serde_json::from_value(json!({
+                "source":s.inputs[1].as_ref().unwrap().source,"start":0,"end":1,
+                "at":307,"finish":308,"speed":"normal"
+            }))
+            .unwrap(),
+        );
+        c.bind_keys(Some(&s));
+        let (action, guard) = c.shortcut("b", &s).unwrap();
+        assert_eq!(guard.expiry, 55);
+        assert!(
+            action
+                .command(100, guard)
+                .unwrap()
+                .ends_with("10 20 3030 250 12 18")
+        );
+        assert!(c.review_label([12, 18]).contains("Hold ≤ 5.00 s"));
+        let mut reply = json!({"source":s.inputs[1].as_ref().unwrap().source,
+            "id":4,"start":12,"end":18,"until":3030,"at":57,"finish":307,"ready":false});
+        assert!(
+            action
+                .receipt(reply.to_string().as_bytes(), guard)
+                .is_some()
+        );
+        reply["finish"] = 308.into();
+        assert!(
+            action
+                .receipt(reply.to_string().as_bytes(), guard)
+                .is_none()
+        );
+        s.next_preview.as_mut().unwrap().at = 106;
+        assert!(c.shortcut("a", &s).is_none());
+        assert!(Guard::for_action(&s, &action).is_none());
+        s.next_preview.as_mut().unwrap().at = 107;
+        assert!(c.shortcut("a", &s).is_some());
+        s.next_preview.as_mut().unwrap().at = 3030;
+        c.bind_keys(Some(&s));
+        assert!(c.park_hint().is_none());
+        assert_eq!(c.trim(&s), Some([12, 18]));
     }
 
     #[test]

@@ -259,6 +259,17 @@ mod tests {
         anyhow::bail!("fixture expired")
     }
 
+    fn step_server(path: &Path) -> Result<std::os::unix::net::UnixDatagram> {
+        let server = control::listen(path)?;
+        server.set_nonblocking(false)?;
+        server.set_read_timeout(Some(Duration::from_secs(10)))?;
+        eprintln!("Stepped test session: {}", path.display());
+        if let Ok(file) = std::env::var("REPLAY_TEST_RENDEZVOUS") {
+            std::fs::File::create_new(file)?.write_all(path.as_os_str().as_encoded_bytes())?;
+        }
+        Ok(server)
+    }
+
     #[test]
     #[ignore = "manual two-host cue drill; advances only on control requests"]
     fn stepped_fixture() -> Result<()> {
@@ -269,18 +280,17 @@ mod tests {
         // The request completing a batch can still be copying both Grains
         // while the next pair is published. Leave room for that overlap.
         let (mut writers, mut status, mut schedules, mut metrics) = fixture(path, 80_000_000)?;
+        let reserved = std::env::var_os("REPLAY_TEST_BOOKING").map(|_| {
+            let shot = replay_app::schedule::Clip::freeze(12, 145, 10).unwrap();
+            Schedule::sequence(&mut schedules, Bus::Preview, &[(0, shot)]).unwrap();
+            shot
+        });
         let trace = std::env::var_os("REPLAY_TEST_TRACE")
             .map(|_| crate::telemetry::Log::new(&std::fs::File::open(path)?, status.epoch))
             .transpose()?;
-        let server = control::listen(path)?;
-        server.set_nonblocking(false)?;
-        server.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let server = step_server(path)?;
         let mut switcher = Switcher::new(10);
         let mut frame = vec![0; BYTES];
-        eprintln!("Stepped test session: {}", path.display());
-        if let Ok(file) = std::env::var("REPLAY_TEST_RENDEZVOUS") {
-            std::fs::File::create_new(file)?.write_all(path.as_os_str().as_encoded_bytes())?;
-        }
         // No wall-clock playout: each full service batch releases one tick.
         for _ in 0..100 {
             let before = metrics.control.received;
@@ -300,6 +310,9 @@ mod tests {
                 |_, _, _| unreachable!(),
                 &mut metrics,
             )? {
+                if let Some(shot) = reserved {
+                    assert!(schedules[0].timeline(Bus::Preview).any(|clip| clip == shot));
+                }
                 if let Some(mut log) = trace {
                     log.finish()?;
                     ensure!(log.dropped() == 0, "dropped stepped telemetry");
@@ -307,10 +320,7 @@ mod tests {
                 }
                 return Ok(());
             }
-            ensure!(
-                metrics.control.received - before == 4,
-                "incomplete fixture batch"
-            );
+            assert_eq!(metrics.control.received - before, 4, "incomplete batch");
             for s in &mut schedules {
                 assert!(s.timeline(Bus::Programme).next().is_none());
                 while let Some(read) = s.storage.prefetch() {

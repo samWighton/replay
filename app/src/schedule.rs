@@ -403,6 +403,19 @@ impl Schedule {
         Ok(clip)
     }
 
+    /// The same exact hold (including expiry) must exist on every angle.
+    pub fn shared_marks(schedules: &[Self]) -> impl Iterator<Item = Hold> + '_ {
+        let [first, others @ ..] = schedules else {
+            unreachable!("at least one camera")
+        };
+        first
+            .storage
+            .holds()
+            .iter()
+            .copied()
+            .filter(move |h| others.iter().all(|s| s.storage.holds().contains(h)))
+    }
+
     /// Book a live mark without consuming it. Once accepted, the insert
     /// owns its own storage requirements even if the mark expires.
     pub fn recall(
@@ -412,7 +425,7 @@ impl Schedule {
         mark: Hold,
         speed: Speed,
     ) -> Result<Clip, &'static str> {
-        if !schedules.iter().all(|s| s.storage.holds().contains(&mark)) {
+        if !Self::shared_marks(schedules).any(|h| h == mark) {
             return Err("mark no longer present on all cameras");
         }
         let frames = mark.end.checked_sub(mark.start).ok_or("invalid mark")?;

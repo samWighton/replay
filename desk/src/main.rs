@@ -23,6 +23,7 @@ struct Snapshot {
     programme_output: Option<output::Report>,
     preview_output: Option<output::Report>,
     instant_lead: Option<u64>,
+    latest_mark: Option<[u64; 3]>,
     next_programme: Option<Queued>,
     next_preview: Option<Queued>,
     programme_cut: Option<Route>,
@@ -321,6 +322,12 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
     ensure!(s.inputs[0].is_some(), "missing primary input");
     let i = &s.inspection;
+    if let Some([start, end, until]) = s.latest_mark {
+        ensure!(
+            start < end && end <= i.tick && until > i.tick,
+            "invalid shared mark"
+        );
+    }
     for report in [&s.programme_output, &s.preview_output]
         .into_iter()
         .flatten()
@@ -665,6 +672,8 @@ impl Snapshot {
         .any(|n| *n != 0);
         div().flex().flex_col().gap_4()
             .child(format!("Epoch {}    /    Next scheduled tick {}", s.epoch, s.tick))
+            .when_some(self.latest_mark,|row,[start,end,until]|row.child(
+                format!("Latest shared mark [{start}, {end})   ·   expires {until}   ·   {} ticks left",until-s.tick)))
             .child(buses).child(storage)
             .child(div().text_color(rgb(if warn { AMBER } else { MINT })).child(format!(
                 "Session totals    /    {} misses    ·    {} capture gaps    ·    {} late outputs    ·    {} telemetry drops",

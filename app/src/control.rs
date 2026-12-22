@@ -1178,6 +1178,25 @@ struct MonitorCamera {
     pressure: Pressure,
     capture: Option<crate::metrics::CaptureSummary>,
 }
+#[derive(Serialize)]
+struct Monitor {
+    inspection: Inspection,
+    programme_output: crate::metrics::BusReport,
+    preview_output: Option<crate::metrics::BusReport>,
+    instant_lead: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_mark: Option<[u64; 3]>,
+    next_programme: Option<Entry>,
+    next_preview: Option<Entry>,
+    programme_cut: Option<Route>,
+    preview_cut: Option<Route>,
+    delay: usize,
+    inputs: [Option<MonitorCamera>; 2],
+    misses: u64,
+    capture_gaps: u64,
+    late_outputs: u64,
+    dropped: u64,
+}
 fn monitor<'a>(
     schedules: &[Schedule],
     switcher: &Switcher,
@@ -1185,23 +1204,6 @@ fn monitor<'a>(
     outputs: &[crate::metrics::OutputHealth; 2],
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
-    #[derive(Serialize)]
-    struct Monitor {
-        inspection: Inspection,
-        programme_output: crate::metrics::BusReport,
-        preview_output: Option<crate::metrics::BusReport>,
-        instant_lead: u64,
-        next_programme: Option<Entry>,
-        next_preview: Option<Entry>,
-        programme_cut: Option<Route>,
-        preview_cut: Option<Route>,
-        delay: usize,
-        inputs: [Option<MonitorCamera>; 2],
-        misses: u64,
-        capture_gaps: u64,
-        late_outputs: u64,
-        dropped: u64,
-    }
     let feed_end = Schedule::feed_end(schedules).ok();
     let next_cut = |bus| {
         switcher.cuts(bus).next().map(|cut| Route {
@@ -1237,6 +1239,9 @@ fn monitor<'a>(
             programme_output: outputs[0].report(),
             preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
             instant_lead: replay_app::schedule::INSTANT_LEAD,
+            latest_mark: Schedule::shared_marks(schedules)
+                .max_by_key(|h| (h.end, h.start, h.until))
+                .map(|h| [h.start, h.end, h.until]),
             next_programme: queued(schedules, Bus::Programme, status.next),
             next_preview: queued(schedules, Bus::Preview, status.next),
             programme_cut: next_cut(Bus::Programme),
@@ -1334,16 +1339,11 @@ fn marks<'a>(
         marks: &'a [[u64; 3]],
         budgets: &'a [MarkBudget<'a>],
     }
-    let [first, others @ ..] = schedules else {
-        unreachable!()
-    };
     let mut rows = [[0; 3]; MAX_HOLDS];
     let mut len = 0;
-    for h in first.storage.holds() {
-        if others.iter().all(|s| s.storage.holds().contains(h)) {
-            rows[len] = [h.start, h.end, h.until];
-            len += 1;
-        }
+    for h in Schedule::shared_marks(schedules) {
+        rows[len] = [h.start, h.end, h.until];
+        len += 1;
     }
     rows[..len].sort_unstable_by_key(|&[start, end, until]| (until, start, end));
     let mut gains = [[0; MAX_HOLDS]; 2];
@@ -1893,6 +1893,51 @@ mod tests {
                 "source_tick":1,"delivery":"missing","capture_pending":false,"evicted_by":17
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn desk_recalls_only_shared_marks_and_booking_outlives_the_mark() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        let first = Schedule::mark_feed(&mut pair, 10, 30).unwrap();
+        let newer = Schedule::mark_range(
+            &mut pair,
+            Hold {
+                start: 20,
+                end: 23,
+                until: 32,
+            },
+        )
+        .unwrap();
+        pair[0]
+            .hold(Hold {
+                start: 24,
+                end: 26,
+                until: 60,
+            })
+            .unwrap();
+        let view: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        assert_eq!(view["latest_mark"], serde_json::json!([20, 23, 32]));
+        let cue = format!("@42 before 32 recall preview {SOURCE_B} 20 23 32 --quarter");
+        let booked: serde_json::Value = serde_json::from_str(&request(&mut pair, &cue)?)?;
+        assert_eq!(
+            booked,
+            serde_json::json!({"source":SOURCE_B,"start":20,"end":23,"at":33,"finish":45,"speed":"quarter"})
+        );
+        advance_desk(&mut pair, 2);
+        assert_eq!(request(&mut pair, &cue)?, "command expired");
+        assert!(!Schedule::shared_marks(&pair).any(|h| h == newer));
+        let view: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        assert_eq!(
+            view["latest_mark"],
+            serde_json::json!([first.start, first.end, first.until])
+        );
+        assert_eq!(view["next_preview"], booked);
+        assert!(view["next_programme"].is_null());
         Ok(())
     }
 

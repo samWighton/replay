@@ -274,6 +274,16 @@ show the first pending feed selection on each bus, even under an insert.
 All desk edits target preview. Counters and the monitor describe sampled
 state; a booking receipt is not proof of successful playout.
 
+`monitor.latest_mark` shows `[start, end, until]` for the hold shared by
+all cameras with the latest source end. Ties prefer the later start and
+then the later expiry. For example, `replay mark-feed SESSION 50 1500`
+protects one second of elapsed feed for 30 seconds. With preview idle,
+the desk offers **Mark A** and **Mark B** at half and quarter speed.
+These recall the exact displayed interval regardless of the current feed
+duration selector. The request expires no later than `until`; the server
+rechecks the hold on every camera. Recall leaves the mark in place, and
+the accepted preview booking protects its own media even after expiry.
+
 `next_programme` and `next_preview` in `monitor` show the earliest
 future insert on each bus across both cameras. A shot starting now is
 in `inspection` instead. The desk marks a speed busy if the selected length

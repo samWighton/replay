@@ -137,7 +137,11 @@ is absent from the query. It never skips a gap. `mark-feed` and
 
 Each page also reports pressure across the entire camera partition:
 `empty`, `writing`, `evictable` and `protected` sum to the disk slot count.
-`protected` includes slots still being read after cancellation. The read
+`protected` is the sum of `held_only`, `demanded_only`, `held_and_demanded`
+and `io_only`. These count recorded disk slots once each. Demand includes
+future residency windows. An `io_only` slot has neither a hold nor demand:
+it awaits a read completion even after cancellation. Releasing a hold
+does not free a slot that still has demand or pending I/O. The read
 pool reports `reading`, `ready`, `retired` and `failed` buffer counts.
 `additional_frames` is the number of distinct extra source frames that
 could be protected after reserving write slots, delay, holds, inserts and

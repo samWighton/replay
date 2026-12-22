@@ -107,6 +107,11 @@ pub struct Occupancy {
     pub writing: usize,
     pub evictable: usize,
     pub protected: usize,
+    /// Disjoint reasons for protection, counting each recorded slot once.
+    pub held_only: usize,
+    pub demanded_only: usize,
+    pub held_and_demanded: usize,
+    pub io_only: usize,
     pub reading: usize,
     pub ready: usize,
     pub retired: usize,
@@ -141,8 +146,15 @@ impl Residency {
             match cell {
                 Cell::Empty => used.empty += 1,
                 Cell::Writing => used.writing += 1,
-                Cell::Recorded(n) if self.evictable(n) => used.evictable += 1,
-                Cell::Recorded(_) | Cell::Reading(_) => used.protected += 1,
+                Cell::Recorded(n) | Cell::Reading(n) => {
+                    match (held(&self.holds, n), lookup(&self.active, n).is_some()) {
+                        (true, true) => used.held_and_demanded += 1,
+                        (true, false) => used.held_only += 1,
+                        (false, true) => used.demanded_only += 1,
+                        (false, false) if matches!(cell, Cell::Reading(_)) => used.io_only += 1,
+                        (false, false) => used.evictable += 1,
+                    }
+                }
             }
         }
         for b in &self.buffers[WRITES..] {
@@ -154,6 +166,8 @@ impl Residency {
                 Buffer::Failed(_) => used.failed += 1,
             }
         }
+        used.protected =
+            used.held_only + used.demanded_only + used.held_and_demanded + used.io_only;
         assert_eq!(used.evictable + used.protected, self.stored);
         assert_eq!(used.empty + used.writing + self.stored, self.disk.len());
         assert_eq!(used.writing + used.reading + used.retired, self.inflight());

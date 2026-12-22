@@ -17,6 +17,43 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn protection_follows_ownership_even_after_cancellation() {
+    let mut s = Residency::new(12);
+    for n in 0..4 {
+        record(&mut s, n);
+    }
+    s.hold(Hold {
+        start: 1,
+        end: 3,
+        until: 7,
+    })
+    .unwrap();
+    s.replace(&[need(0, 0, Some(1), 5), need(1, 0, None, 6)])
+        .unwrap();
+    let read = s.prefetch().unwrap();
+    let used = s.occupancy();
+    assert_eq!(
+        (
+            used.held_only,
+            used.demanded_only,
+            used.held_and_demanded,
+            used.evictable
+        ),
+        (1, 1, 1, 1)
+    );
+    s.replace(&[]).unwrap();
+    let cancelled = s.occupancy();
+    assert_eq!(
+        (cancelled.held_only, cancelled.io_only, cancelled.protected),
+        (2, 1, 3)
+    );
+    s.advance_to(7);
+    assert_eq!(s.occupancy().io_only, 1);
+    s.complete(read.buffer, true);
+    assert_eq!(s.occupancy().evictable, 4);
+}
+
+#[test]
 fn full_hold_table_keeps_duplicate_admission_and_recycles_on_exact_expiry() {
     use replay_engine::residency::MAX_HOLDS;
     let mut s = Residency::new(WRITES + 1);

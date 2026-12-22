@@ -3,6 +3,7 @@ mod compare;
 mod output;
 mod preview;
 mod saved;
+mod verify;
 use anyhow::{Result, ensure};
 use gpui::{
     App, Application, Bounds, Context, Timer, Window, WindowBounds, WindowOptions, div, prelude::*,
@@ -761,6 +762,16 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, clf, path, rest @ ..] = args.as_slice()
+        && flag == "--verify-grade"
+        && (rest.is_empty() || matches!(rest,[mode] if mode=="--png" || mode=="--json"))
+    {
+        return verify::run(
+            clf.as_ref(),
+            path.as_ref(),
+            rest.first().and_then(|m| m.to_str()),
+        );
+    }
     if let [flag, reference, candidate, rest @ ..] = args.as_slice()
         && flag == "--diff"
         && (rest.is_empty() || matches!(rest,[mode] if mode=="--png"))
@@ -795,7 +806,7 @@ fn main() -> Result<()> {
             Some(preview::Controls::new(path.into())),
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png|--waveform] | --compare FILE.clf FRAME.v210 [--png|--waveform] | --diff REFERENCE.v210 CANDIDATE.v210 [--png]"
+            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png|--waveform] | --compare FILE.clf FRAME.v210 [--png|--waveform] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
     Application::new().run(move |cx: &mut App| {

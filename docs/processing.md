@@ -218,6 +218,32 @@ require a complete input picture. A short read or output error still
 fails. The raw pipe assumes BT.709 narrow v210 and carries no signalling.
 These options apply only to the offline filter.
 
+### Verify an actual published grade
+
+Route the relay and its graded Flow to different buses, in either order,
+with both showing the same source tick. Save both pictures together:
+
+```sh
+target/release/replay snapshot "$session" > /tmp/opencode/buses.rpl
+target/debug/replay-desk --verify-grade "$clf" /tmp/opencode/buses.rpl --json
+target/debug/replay-desk --verify-grade "$clf" /tmp/opencode/buses.rpl --png > /tmp/opencode/verified.png
+```
+
+The desk uses the two **published** pictures. It requires a direct parent
+relationship, matching source ticks and the supplied ProcessList ID.
+When present, profile and clipping tags must agree with the CLF. Missing
+pictures, deliberate black and substitutions cannot be verified. Pass
+`-` instead of a path to read the snapshot from stdin.
+
+Without a flag the window shows the locally recomputed grade, the
+published grade and a difference map. `--png` exports that strip even
+on a mismatch. `--json` emits a receipt including absolute source and
+output Grain indices, Flow IDs and component differences; it exits
+nonzero on a mismatch. `first_different_byte` is zero-based within the
+v210 picture, or null for a byte match. Padding differences alone can
+fail byte comparison without changing any component. A match establishes
+agreement with the local processor for this picture only.
+
 ### Check a published picture
 
 ```sh

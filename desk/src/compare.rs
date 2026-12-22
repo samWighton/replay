@@ -311,19 +311,31 @@ pub fn open(clf: &Path, frame: &Path) -> Result<()> {
 pub fn diff(reference: &Path, candidate: &Path, export: bool) -> Result<()> {
     let a = read_picture(reference)?;
     let b = read_picture(candidate)?;
+    show_diff(
+        &a,
+        &b,
+        export,
+        "Absolute differences in 10-bit codes   ·   Coordinates from top left, starting at (0, 0)"
+            .into(),
+    )
+}
+
+pub fn show_diff(a: &[u8], b: &[u8], export: bool, description: String) -> Result<()> {
     let mut bgra = vec![0; PROXY_BYTES];
-    let stats = v210::difference_map(&a, &b, &mut bgra)?;
+    let stats = v210::difference_map(a, b, &mut bgra)?;
     let map = image_from_bgra(bgra)?;
-    let original = Still::new(&a)?;
-    let graded = Still::new(&b)?;
+    let original = Still::new(a)?;
+    let graded = Still::new(b)?;
     if export {
         png_strip(&[&original.pixels, &graded.pixels, &map])?;
         eprintln!("{}", stats.report());
         return Ok(());
     }
     show(Comparison {
-        original,graded,residual:Some((map,stats)),
-        description:"Absolute differences in 10-bit codes   ·   Coordinates from top left, starting at (0, 0)".into()
+        original,
+        graded,
+        residual: Some((map, stats)),
+        description,
     })
 }
 

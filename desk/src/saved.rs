@@ -11,6 +11,19 @@ const MAGIC: &[u8] = b"REPLAY-V210-1\n";
 const MAX_JSON: u64 = 65536;
 
 fn load(reader: impl Read) -> Result<Snapshot> {
+    read_snapshot(reader, |output, inputs, frame| {
+        let mode = output
+            .published_input()
+            .and_then(|(i, _)| inputs.get(i)?.as_ref()?.grade.as_ref()?.mode());
+        output.still = Some(compare::Still::with_clipping(frame, mode.as_ref())?);
+        Ok(())
+    })
+}
+
+fn read_snapshot(
+    reader: impl Read,
+    mut visit: impl FnMut(&mut crate::output::Report, &[Option<crate::Input>; 2], &[u8]) -> Result<()>,
+) -> Result<Snapshot> {
     let mut reader = BufReader::new(reader);
     let mut bytes = Vec::new();
     reader
@@ -48,16 +61,33 @@ fn load(reader: impl Read) -> Result<Snapshot> {
         reader
             .read_exact(&mut frame)
             .context("truncated bus picture")?;
-        let mode = output
-            .published_camera()
-            .and_then(|i| s.inputs.get(i)?.as_ref()?.grade.as_ref()?.mode());
-        output.still = Some(compare::Still::with_clipping(&frame, mode.as_ref())?);
+        visit(output, &s.inputs, &frame)?;
     }
     ensure!(
         reader.fill_buf()?.is_empty(),
         "unexpected trailing snapshot data"
     );
     Ok(s)
+}
+
+pub fn pictures(path: &Path) -> Result<(Snapshot, [Vec<u8>; 2])> {
+    let reader: Box<dyn Read> = if path == Path::new("-") {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(std::fs::File::open(path)?)
+    };
+    let mut frames = Vec::with_capacity(2);
+    let s = read_snapshot(reader, |_, _, frame| {
+        frames.push(frame.to_vec());
+        Ok(())
+    })?;
+    Ok((
+        s,
+        frames
+            .try_into()
+            .ok()
+            .context("expected a two-bus picture snapshot")?,
+    ))
 }
 
 pub fn open(path: &Path) -> Result<Snapshot> {

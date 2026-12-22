@@ -45,9 +45,9 @@ struct Miss {
 }
 
 impl Report {
-    pub fn published_camera(&self) -> Option<usize> {
+    pub fn published_input(&self) -> Option<(usize, u64)> {
         match self.latest.as_ref()?.picture {
-            Picture::Present { camera, .. } => Some(camera),
+            Picture::Present { camera, source } => Some((camera, source)),
             Picture::Black | Picture::Miss => None,
         }
     }

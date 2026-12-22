@@ -156,6 +156,10 @@ impl Remote {
         pictures(self.request(&self.pictures, "pictures", b"pictures")?)
     }
 
+    pub fn review(&self, line: &str) -> Result<Packet> {
+        self.request(&self.pictures, "review", line.as_bytes())
+    }
+
     pub fn still(&self) -> Result<Snapshot> {
         let mut link = self.open("still")?;
         pictures(Packet::read(&mut link.stream)?)

@@ -1,5 +1,8 @@
 # Remote desk over SSH
 
+For frame stepping, camera comparisons and sharing cut decisions from
+archived proxy sequences, see [two-angle review](review.md).
+
 Run the recorder and MXL functions on Linux. Run the native GPUI desk on
 the operator's Mac or Linux workstation. No display, forwarded GUI, web
 server or new listening port is required on the recorder. The SSH account

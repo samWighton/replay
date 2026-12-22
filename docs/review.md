@@ -1,0 +1,73 @@
+# Review two camera angles on a laptop
+
+Use `--review` to inspect an existing set of frame-aligned 50 Hz JPEG
+sequences on the [SSH bridge](remote-desk.md). This mode is independent
+of a running recorder. It neither reserves media nor edits a playout bus.
+
+```sh
+desk=target/debug/replay-desk
+host=user@recorder
+archive=/srv/review/practice-01
+"$desk" --review "$host" "$archive" 510 wide backboard
+```
+
+Omit the three trailing arguments to start with the first frame and first
+two angles. Add `--png > pair.png` to export the two pictures at their
+original proxy resolution (requires matching dimensions).
+
+* Use **← / →** for one frame, **Shift + ← / →** for ten, and **↓ / ↑**
+  for fifty. Click a named marker to jump to it. The range is clamped.
+* Choose an angle in each row. Choosing the opposite angle swaps the
+  panels, as does **S**. Pictures and their tick labels update together.
+  While a request is pending the desk keeps just the latest destination.
+  **Reload** retries the requested pair. Missing images have their own
+  placeholder; a connection failure leaves the previous pair labelled.
+* **Set Cut** (`C`) uses the displayed left angle **before** the chosen
+  tick and the right angle **from** that tick. **Set In** (`I`) and
+  **Set Out** (`O`) trim the range, including the Out frame. Set the cut
+  first if the new In would pass the current cut. The two shots must
+  each contain at least one frame. Use Shift with I, C or O, or click
+  the corresponding tick, to recall both angles and that position.
+* **Copy cut** copies a short code. Save it as text or send it to another
+  operator using the same archive. **Paste cut** validates the archive
+  ID, named angles and range before restoring it. Unsaved changes are
+  local to this window.
+
+```sh
+code=DMF1:practice-01-a:480:530:590:wide:right
+"$desk" --review "$host" "$archive" --cut "$code"
+"$desk" --review "$host" "$archive" --cut "$code" --png > cut.png
+```
+
+The storyboard shows the first and last frames of each shot: wide 480
+and 529 on top, right 530 and 590 below. It samples the boundaries only.
+It does not certify that intervening pictures are available.
+
+## Archive layout
+
+Use an immutable directory containing `review.json` and regular files
+named `ANGLE-TICK.jpg`, such as `wide-510.jpg`. Supply a unique `id` for
+each revision. Relative ticks must already be synchronised across cameras.
+The bridge does not infer synchronisation from filenames or timestamps.
+
+```json
+{
+  "id": "practice-01-a",
+  "title": "Basketball practice 01",
+  "first": 450,
+  "end": 591,
+  "angles": ["wide", "backboard", "right"],
+  "markers": [[510, "Release"], [590, "At the rim"]]
+}
+```
+
+`first` is inclusive and `end` exclusive. Use 2–8 distinct angle names,
+up to 16 optional markers, and ASCII letters, digits, `_` or `-` for the
+ID and angle names (1–64 bytes). Labels are 1–120 bytes. Use 16:9 JPEGs
+up to 1920×1080 and 256 KiB per file. Manifest limit: 8192 bytes.
+
+`replay bridge DIRECTORY review` accepts `manifest` and
+`pair ID TICK LEFT_INDEX RIGHT_INDEX` lines on one persistent connection.
+Indices are zero-based. Within the usual `RPL1` framing, the first field
+is the manifest or the requested `{tick,angles}` selection. The remaining
+two fields are the ordered JPEGs, empty for a manifest or missing angle.

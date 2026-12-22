@@ -3,6 +3,7 @@ mod compare;
 mod output;
 mod preview;
 mod remote;
+mod review;
 mod saved;
 mod verify;
 use anyhow::{Result, ensure};
@@ -980,6 +981,15 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, host, path, rest @ ..] = args.as_slice()
+        && flag == "--review"
+    {
+        let remote = remote::Remote::new(
+            host.to_str().unwrap_or_default(),
+            path.to_str().unwrap_or_default(),
+        )?;
+        return review::open(remote, rest);
+    }
     if let [flag, clf, path, rest @ ..] = args.as_slice()
         && flag == "--verify-grade"
         && (rest.is_empty() || matches!(rest,[mode] if mode=="--png" || mode=="--json"))
@@ -1069,7 +1079,7 @@ fn main() -> Result<()> {
             true,
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk --remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE] [--png] | --remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
     let controls = edit.then(|| preview::Controls::new(session.clone()));

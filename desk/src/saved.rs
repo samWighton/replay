@@ -48,7 +48,10 @@ fn load(reader: impl Read) -> Result<Snapshot> {
         reader
             .read_exact(&mut frame)
             .context("truncated bus picture")?;
-        output.still = Some(compare::Still::new(&frame)?);
+        let mode = output
+            .published_camera()
+            .and_then(|i| s.inputs.get(i)?.as_ref()?.grade.as_ref()?.mode());
+        output.still = Some(compare::Still::with_clipping(&frame, mode.as_ref())?);
     }
     ensure!(
         reader.fill_buf()?.is_empty(),
@@ -76,12 +79,33 @@ pub fn export(path: &Path, waveform: bool) -> Result<()> {
         .preview_output
         .as_ref()
         .and_then(|r| r.still.as_ref());
+    for (bus, still) in [("programme", Some(a)), ("preview", b)] {
+        if let Some((mode, n)) = still.and_then(|s| s.declared) {
+            eprintln!("{bus}: {n} component samples outside declared {mode}");
+        }
+    }
     compare::png(a, b, waveform)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipping_is_checked_only_on_the_published_camera_not_substituted_black() -> Result<()> {
+        let mut report: serde_json::Value =
+            serde_json::from_str(include_str!("../monitor-example.json"))?;
+        report["programme_output"]["latest"]["camera"] = 1.into();
+        let mut data = MAGIC.to_vec();
+        serde_json::to_writer(&mut data, &report)?;
+        data.push(b'\n');
+        data.resize(data.len() + 2 * FRAME_BYTES, 0);
+        let s = load(&data[..])?;
+        let check = |r: Option<crate::output::Report>| r.unwrap().still.unwrap().declared;
+        assert_eq!(check(s.programme_output), Some(("sdiClip", 4_147_200)));
+        assert_eq!(check(s.preview_output), None);
+        Ok(())
+    }
 
     #[test]
     fn require_exact_number_of_whole_bus_pictures() -> Result<()> {

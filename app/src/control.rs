@@ -2479,7 +2479,7 @@ mod tests {
             input_health: [Some(health); 2],
             input_grades: [replay_mxl::Grade::from_definition(&serde_json::json!({
                 "parents": [CAMERA], "tags": { (replay_mxl::CLF_TAG): ["\"".repeat(256)],
-                    (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE65] }
+                    (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE65],(replay_mxl::CLIPPING_TAG):["ebur103Clip"] }
             })); 2],
             input_history: [Some(10), Some(6)],
             maximum_lag: Some(4),
@@ -2549,7 +2549,7 @@ mod tests {
         let (mut pair, mut status) = lagged_preview_with_gaps();
         status.input_grades = [replay_mxl::Grade::from_definition(&serde_json::json!({
             "parents": [CAMERA], "tags": { (replay_mxl::CLF_TAG): ["\"".repeat(256)],
-                (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE65] }
+                (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE65],(replay_mxl::CLIPPING_TAG):["ebur103Clip"] }
         })); 2];
         pair[1]
             .book_on(Bus::Programme, Clip::freeze(1, 10, 4).unwrap())
@@ -2632,7 +2632,7 @@ mod tests {
         status.input_grades[1] = replay_mxl::Grade::from_definition(&serde_json::json!({
             "id": CAMERA_B, "parents": [CAMERA],
             "tags": { (replay_mxl::CLF_TAG): ["urn:uuid:0c7f59a3-d106-4c83-9912-d9771b5d92cb"],
-                (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE] }
+                (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE],(replay_mxl::CLIPPING_TAG):["sdiClip"] }
         }));
         let before = pair.each_ref().map(|s| s.storage.occupancy());
         let mut response = [0; RESPONSE];

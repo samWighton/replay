@@ -45,6 +45,13 @@ struct Miss {
 }
 
 impl Report {
+    pub fn published_camera(&self) -> Option<usize> {
+        match self.latest.as_ref()?.picture {
+            Picture::Present { camera, .. } => Some(camera),
+            Picture::Black | Picture::Miss => None,
+        }
+    }
+
     fn validate_runs(&self, next: u64) -> Result<()> {
         let Some(count) = self.miss_runs else {
             ensure!(

@@ -118,6 +118,7 @@ fn main() -> Result<()> {
         serde_json::json!({
             "process_list":transform.id, "profile":transform.profile(),
             "labels":transform.labels(),
+            "clipping":transform.clipping.token(),
             "inverse_of":transform.inverse_of,
             "curves":transform.curves(),
             "input":"BT709 SDR NARROW", "output":"BT709 SDR NARROW",

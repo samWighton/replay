@@ -12,6 +12,12 @@ use std::{
 pub const BYTES: usize = 5_529_600;
 pub const CLF_TAG: &str = "replay:clf:process-list";
 pub const PROFILE_TAG: &str = "replay:clf:profile";
+pub const CLIPPING_TAG: &str = "replay:clf:output-clipping";
+fn clipping_token(token: &str) -> Option<&'static str> {
+    ["noClip", "sdiClip", "narrowClip", "ebur103Clip"]
+        .into_iter()
+        .find(|&known| known == token)
+}
 const LUT33: &str = "http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT33";
 const LUT65: &str = "http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT65";
 fn broadcast_profile(uri: &str) -> Option<&'static str> {
@@ -66,6 +72,8 @@ pub struct Grade {
     process_list: Option<ProcessId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipping: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -113,6 +121,7 @@ impl Grade {
             parent,
             process_list,
             profile: single(&def["tags"][PROFILE_TAG]).and_then(broadcast_profile),
+            clipping: single(&def["tags"][CLIPPING_TAG]).and_then(clipping_token),
         })
     }
 }
@@ -326,6 +335,17 @@ impl Writer {
         process: &str,
         profile: Option<&str>,
     ) -> Result<Self> {
+        Self::graded_with_tags(domain, flow, parent, process, profile, None)
+    }
+
+    pub fn graded_with_tags(
+        domain: &Path,
+        flow: FlowId,
+        parent: FlowId,
+        process: &str,
+        profile: Option<&str>,
+        clipping: Option<&str>,
+    ) -> Result<Self> {
         ensure!(flow != parent, "grade needs a distinct output Flow");
         ensure!(
             !process.trim().is_empty()
@@ -343,6 +363,13 @@ impl Writer {
                 "unsupported broadcast profile"
             );
             def["tags"][PROFILE_TAG] = json!([uri]);
+        }
+        if let Some(token) = clipping {
+            ensure!(
+                clipping_token(token).is_some(),
+                "unsupported output clipping"
+            );
+            def["tags"][CLIPPING_TAG] = json!([token]);
         }
         def["component_range"] = json!("NARROW");
         def["transfer_characteristic"] = json!("SDR");
@@ -452,6 +479,24 @@ mod tests {
         let bytes = CString::new(data.to_string())?;
         let buffer = bytes.as_bytes_with_nul();
         validate_video(FLOW, buffer, buffer.len()).map(drop)
+    }
+
+    #[test]
+    fn clipping_tag_requires_one_known_token() {
+        let mut def = video_definition(FLOW);
+        def["tags"][CLF_TAG] = json!(["example"]);
+        for token in ["noClip", "narrowClip", "sdiClip", "ebur103Clip"] {
+            def["tags"][CLIPPING_TAG] = json!([token]);
+            assert_eq!(Grade::from_definition(&def).unwrap().clipping, Some(token));
+        }
+        for bad in [
+            json!("sdiClip"),
+            json!(["narrowClip", "sdiClip"]),
+            json!(["other"]),
+        ] {
+            def["tags"][CLIPPING_TAG] = bad;
+            assert_eq!(Grade::from_definition(&def).unwrap().clipping, None);
+        }
     }
 
     #[test]

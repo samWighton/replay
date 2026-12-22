@@ -280,10 +280,22 @@ target/release/replay inputs "$out" "$a" "$b" --lag 8
 
 `grades` lists advertised `replay:clf:process-list` tags and parent
 Flow IDs. The grade producer also sets `replay:clf:profile` to the SMPTE
-profile URI. Both tags are local conventions, not part of ST 2136-10.
+profile URI and `replay:clf:output-clipping` to the exact
+`OutputVideoSignalClipping` token. These tags are local conventions,
+not part of ST 2136-10. Preflight, grade receipts, `inputs` and monitor
+use `clipping` for the token. Unknown or ambiguous tags are omitted.
 The probe and monitor include `profile` only for a single recognized URI;
 the desk shows LUT33 or LUT65 accordingly. Older tagged Flows still show
 their ProcessList ID without a cube-size claim.
+
+For saved `.rpl` pictures the desk checks each **present** publication
+against its camera's declared clipping limits. It counts individual
+Y′, Cb and Cr samples outside those limits and highlights violations in
+amber. PNG and waveform exports print the count to stderr. Planned black
+and black substitution have no camera picture to check, even when the
+miss identifies a graded input. A zero count confirms only the code
+limits, not the identity or correctness of the transform.
+
 `status.input_grades` and `monitor.inputs[].grade` report the metadata
 read at startup. The desk matches the parent UUID against the configured
 Flows and labels a match A or B. A missing tag means unknown processing

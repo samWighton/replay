@@ -370,6 +370,9 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
             if let Some(profile) = grade.profile {
                 entry["profile"] = profile.into();
             }
+            if let Some(clipping) = grade.clipping {
+                entry["clipping"] = clipping.into();
+            }
             grades.push(entry);
         }
     }

@@ -17,7 +17,8 @@ pub(crate) struct Still {
     waveform: Arc<RenderImage>,
     levels: String,
     excursions: String,
-    outside_sdi: bool,
+    warn: bool,
+    pub(crate) declared: Option<(&'static str, u32)>,
 }
 
 fn image_from_bgra(bgra: Vec<u8>) -> Result<Arc<RenderImage>> {
@@ -29,12 +30,22 @@ fn image_from_bgra(bgra: Vec<u8>) -> Result<Arc<RenderImage>> {
 
 impl Still {
     pub(crate) fn new(frame: &[u8]) -> Result<Self> {
+        Self::with_clipping(frame, None)
+    }
+
+    pub(crate) fn with_clipping(frame: &[u8], mode: Option<&clf::Clipping>) -> Result<Self> {
         let image = |render: fn(&[u8], &mut [u8]) -> Result<()>| -> Result<Arc<RenderImage>> {
             let mut bgra = vec![0; PROXY_BYTES];
             render(frame, &mut bgra)?;
             image_from_bgra(bgra)
         };
         let stats = v210::levels(frame)?;
+        let declared = mode.map(|m| {
+            (
+                m.token(),
+                stats.outside(m).into_iter().flatten().sum::<u32>(),
+            )
+        });
         let [(y0, y1), (u0, u1), (v0, v1)] = stats.extrema();
         let [y, cb, cr] = stats
             .outside(&clf::Clipping::NarrowClip)
@@ -52,15 +63,21 @@ impl Still {
             waveform: image(v210::waveform)?,
             levels,
             excursions,
-            outside_sdi: sdi != 0,
+            warn: sdi != 0 || declared.is_some_and(|(_, n)| n != 0),
+            declared,
         })
     }
 
     fn counts(&self) -> gpui::Div {
         div()
             .text_sm()
-            .text_color(rgb(if self.outside_sdi { AMBER } else { MUTED }))
+            .flex()
+            .flex_col()
+            .text_color(rgb(if self.warn { AMBER } else { MUTED }))
             .child(self.excursions.clone())
+            .when_some(self.declared, |row, (mode, n)| {
+                row.child(format!("Outside declared {mode}: {n} samples"))
+            })
     }
 
     fn scope(&self) -> gpui::Div {
@@ -160,7 +177,7 @@ impl Comparison {
             .join(" ");
         Ok(Self {
             original: Still::new(&src)?,
-            graded: Still::new(&dst)?,
+            graded: Still::with_clipping(&dst, Some(&transform.clipping))?,
             residual: None,
             description: format!(
                 "{title}   /   {}   /   {chain}   /   {:?}{warning}",

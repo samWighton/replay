@@ -164,12 +164,16 @@ impl Input {
 
 #[derive(Deserialize)]
 struct Grade {
+    clipping: Option<String>,
     parent: Option<String>,
     process_list: Option<String>,
     profile: Option<String>,
 }
 
 impl Grade {
+    fn mode(&self) -> Option<replay_processing::clf::Clipping> {
+        replay_processing::clf::Clipping::from_token(self.clipping.as_deref()?)
+    }
     fn label(&self) -> &'static str {
         match self.profile.as_deref() {
             Some(replay_processing::clf::PROFILE) => "CLF LUT33",
@@ -616,7 +620,14 @@ impl Snapshot {
                             .text_color(rgb(colour))
                             .child(format!("{}  ·  {process}", grade.label())),
                     )
-                    .child(div().text_sm().child(self.parent_label(grade)));
+                    .child(div().text_sm().child(self.parent_label(grade)))
+                    .when_some(grade.mode(), |card, mode| {
+                        card.child(
+                            div()
+                                .text_sm()
+                                .child(format!("Declared output: {}", mode.token())),
+                        )
+                    });
             }
             if let Some(h) = &input.capture {
                 let latest = h

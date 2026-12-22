@@ -36,12 +36,13 @@ impl Grade {
     fn new(input: Reader, domain: &Path, flow: FlowId, transform: Transform) -> Result<Self> {
         let parent = FlowId::parse(input.definition()["id"].as_str().unwrap())?;
         let original = input.relay(domain)?;
-        let corrected = Writer::graded_with_profile(
+        let corrected = Writer::graded_with_tags(
             domain,
             flow,
             parent,
             &transform.id,
             Some(transform.profile()),
+            Some(transform.clipping.token()),
         )?;
         Ok(Self {
             input,
@@ -115,11 +116,13 @@ fn stage(
         "relay definition mismatch"
     );
     let def = corrected.definition();
+    let metadata =
+        replay_mxl::Grade::from_definition(def).context("missing graded Flow metadata")?;
     ensure!(
         def["parents"] == serde_json::json!([parent])
             && def["tags"][replay_mxl::CLF_TAG] == serde_json::json!([grade.transform.id])
-            && replay_mxl::Grade::from_definition(def).and_then(|g| g.profile)
-                == Some(grade.transform.profile()),
+            && metadata.profile == Some(grade.transform.profile())
+            && metadata.clipping == Some(grade.transform.clipping.token()),
         "incorrect graded Flow provenance"
     );
     let mut got = vec![0; BYTES];
@@ -146,6 +149,7 @@ fn stage(
         "inverse_of":grade.transform.inverse_of,
         "curves":grade.transform.curves(),
         "profile":grade.transform.profile(),
+        "clipping":metadata.clipping,
         "labels":grade.transform.labels(),
         "process_list":grade.transform.id,"relay_verified":true,
         "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
@@ -239,7 +243,7 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
         .prefix("replay-grade-")
         .tempdir_in("/dev/shm")?;
     Budget::practice(&File::open(out.path())?)?.check()?;
-    let mut grade = Grade::new(input, out.path(), flow, transform)?;
+    let grade = Grade::new(input, out.path(), flow, transform)?;
     println!(
         "{}",
         serde_json::json!({
@@ -247,11 +251,16 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
             "inverse_of":grade.transform.inverse_of,
             "curves":grade.transform.curves(),
             "profile":grade.transform.profile(),
+            "clipping":grade.transform.clipping.token(),
             "labels":grade.transform.labels(),
             "process_list":grade.transform.id,"input_lag":lag,
             "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
         })
     );
+    run(grade, flow, lag)
+}
+
+fn run(mut grade: Grade, flow: FlowId, lag: u64) -> Result<()> {
     let (mut next, _) = select(now(), lag, 0)?;
     let (mut skipped, mut missing, mut published) = (0u64, 0u64, 0u64);
     let mut relay_only = 0u64;

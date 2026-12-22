@@ -20,6 +20,26 @@ pub enum Clipping {
 }
 
 impl Clipping {
+    pub fn token(&self) -> &'static str {
+        match self {
+            Self::NoClip => "noClip",
+            Self::SdiClip => "sdiClip",
+            Self::NarrowClip => "narrowClip",
+            Self::EbuR103Clip => "ebur103Clip",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        [
+            Self::NoClip,
+            Self::SdiClip,
+            Self::NarrowClip,
+            Self::EbuR103Clip,
+        ]
+        .into_iter()
+        .find(|c| c.token() == token)
+    }
+
     /// ST 2136-10 tables 2 and 3, 10-bit narrow-range output.
     pub fn limits(&self) -> [(u16, u16); 2] {
         match self {
@@ -271,13 +291,8 @@ fn validate_info(info: Node<'_, '_>) -> Result<Clipping> {
         }
         ensure!(children.next().is_none(), "extra {tag} characteristic");
     }
-    match text(one(info, LIVE, "OutputVideoSignalClipping")?)?.trim() {
-        "noClip" => Ok(Clipping::NoClip),
-        "sdiClip" => Ok(Clipping::SdiClip),
-        "narrowClip" => Ok(Clipping::NarrowClip),
-        "ebur103Clip" => Ok(Clipping::EbuR103Clip),
-        _ => anyhow::bail!("unsupported output clipping"),
-    }
+    Clipping::from_token(text(one(info, LIVE, "OutputVideoSignalClipping")?)?.trim())
+        .context("unsupported output clipping")
 }
 
 fn children<'a>(n: Node<'a, 'a>, tags: &[&str]) -> Result<Vec<Node<'a, 'a>>> {

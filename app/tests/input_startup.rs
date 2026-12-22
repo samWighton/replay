@@ -16,12 +16,13 @@ fn probe_grade_reports_parent_and_process_without_reading_media() -> Result<()> 
     let _writer = Writer::graded(dir.path(), FlowId::parse(B)?, parent, "demo")?;
     let c = "53b880cf-0380-4772-8fb7-ba3e8b1c09a5";
     let profile = replay_processing::clf::PROFILE65;
-    let _graded = Writer::graded_with_profile(
+    let _graded = Writer::graded_with_tags(
         dir.path(),
         FlowId::parse(c)?,
         FlowId::parse(B)?,
         "highlight",
         Some(profile),
+        Some("sdiClip"),
     )?;
     let probe = Command::new(env!("CARGO_BIN_EXE_replay"))
         .arg("inputs")
@@ -38,7 +39,7 @@ fn probe_grade_reports_parent_and_process_without_reading_media() -> Result<()> 
     assert_eq!(
         data["grades"],
         serde_json::json!([{"flow":B,"parents":[A],"process_list":"demo"},
-            {"flow":c,"parents":[B],"process_list":"highlight","profile":profile}])
+            {"flow":c,"parents":[B],"process_list":"highlight","profile":profile,"clipping":"sdiClip"}])
     );
     Ok(())
 }

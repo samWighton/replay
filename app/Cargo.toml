@@ -26,5 +26,6 @@ replay-processing = { path = "../processing", optional = true }
 bridge = ["dep:image", "dep:replay-processing"]
 
 [dev-dependencies]
+replay-pipeline = { path = "../pipeline" }
 replay-processing = { path = "../processing" }
 tempfile = "3"

@@ -122,3 +122,35 @@ handoff test exercises real residency logic with synthetic completions.
 Before live use, account for outstanding cancelled reads, downstream queue
 limits, temporal effects and clock uncertainty; verify actual publication
 independently of command acceptance.
+
+## Exercise one real picture
+
+The [recut example](../app/examples/recut.rs) runs the reference CLF
+processor on a single packed 1920×1080 v210 picture. Use a fresh output
+directory, `input.v210` and a [supported CLF](processing.md) named `look.clf`:
+
+```sh
+cargo build --offline --locked --release -p replay-app --example recut
+cargo build --offline --locked --release -p replay-processing --bin replay-lut
+target/release/replay-lut look.clf < input.v210 > direct.v210
+target/release/examples/recut look.clf 3 < input.v210 > revised.v210
+cmp direct.v210 revised.v210
+```
+
+The fixture makes a 320×180 BGRA proxy and uses its source tick 100
+to plan output at 600. It steps the real residency state machine with
+in-memory bytes and synthetic write/read completions. A first private
+pass-through result is ready before the edit. The last argument sets notice
+in frames, from 0 to 20. At 3, the revision arrives at tick 597; the
+resident input survives replanning, the previous result is discarded, and
+the same private buffer is reused for the grade. The input expires before
+the output is borrowed at 599. Only the revised HQ bytes go to stdout;
+stderr reports the fixture identities, ProcessList and tick mapping.
+
+At 2 frames the conservative cold-read budget refuses the change, even
+though this particular input is already resident. The example verifies
+the original handoff byte for byte, exits unsuccessfully and emits **no**
+revised picture. A future warm-input admission policy would have to pin
+that exact input and reserve downstream capacity atomically. The example
+models time; it neither publishes MXL nor measures whether the transform
+can finish in one real tick.

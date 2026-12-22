@@ -145,6 +145,13 @@ struct Pressure {
     retired: usize,
     failed: usize,
     first_unready: Option<Unready>,
+    next_prefetch: Option<NextRead>,
+}
+
+#[derive(Deserialize)]
+struct NextRead {
+    source_tick: u64,
+    deadline: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -389,6 +396,15 @@ impl Snapshot {
                         .child(pending.label(s.tick)),
                 );
             }
+            if let Some(read) = &p.next_prefetch {
+                let due = read
+                    .deadline
+                    .map_or_else(|| "best effort".into(), |tick| format!("deadline {tick}"));
+                card = card.child(div().text_sm().child(format!(
+                    "Next eligible read   ·   tick {}   ·   {due}",
+                    read.source_tick
+                )));
+            }
             storage = storage.child(
                 card.child(format!(
                     "{} additional frames protectable",
@@ -566,6 +582,9 @@ mod tests {
         assert!(s.parent_label(grade).starts_with("Parent A "));
         assert!(s.inputs[0].as_ref().unwrap().grade.is_none());
         assert_eq!(feed.state(), "awaiting capture");
+        let pressure = &s.inputs[1].as_ref().unwrap().pressure;
+        assert_eq!(pressure.first_unready.as_ref().unwrap().source_tick, 4);
+        assert_eq!(pressure.next_prefetch.as_ref().unwrap().source_tick, 5);
         assert!(
             s.inputs[0]
                 .as_ref()

@@ -197,6 +197,13 @@ deadline can be in the past while the Grain is still useful. A demand
 can also be for an underlying feed hidden by an insert; compare with the
 actual bus before treating it as an on-air fault.
 
+`next_prefetch` shows which recorded Grain the scheduler could read next
+with the buffers currently free. This is a prediction, not an I/O submission.
+It can differ from `first_unready`: in the sample snapshot B has a gap at
+tick 4 but can still read tick 5 for deadline 11. A null `next_prefetch`
+means no read can be dispatched now, including when all read buffers are
+occupied. A null deadline on an eligible read means best effort.
+
 `protected` is the sum of `held_only`, `demanded_only`, `held_and_demanded`
 and `io_only`. These count recorded disk slots once each. Demand includes
 future residency windows. An `io_only` slot has neither a hold nor demand:

@@ -792,6 +792,12 @@ struct Unready {
 }
 
 #[derive(Serialize)]
+struct NextRead {
+    source_tick: u64,
+    deadline: Option<u64>,
+}
+
+#[derive(Serialize)]
 struct Pressure {
     empty: usize,
     writing: usize,
@@ -807,6 +813,7 @@ struct Pressure {
     retired: usize,
     failed: usize,
     first_unready: Option<Unready>,
+    next_prefetch: Option<NextRead>,
 }
 
 impl From<&Schedule> for Pressure {
@@ -826,6 +833,10 @@ impl From<&Schedule> for Pressure {
             ready: used.ready,
             retired: used.retired,
             failed: used.failed,
+            next_prefetch: schedule.storage.next_prefetch().map(|req| NextRead {
+                source_tick: req.source,
+                deadline: req.window.deadline,
+            }),
             first_unready: schedule.storage.first_unready().map(|req| Unready {
                 source_tick: req.source,
                 deadline: req.window.deadline.expect("hard deadline"),

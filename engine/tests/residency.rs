@@ -1,4 +1,4 @@
-use replay_engine::residency::{Hold, MAX_FRAMES, Requirement, Residency, WRITES, Window};
+use replay_engine::residency::{Hold, MAX_FRAMES, READS, Requirement, Residency, WRITES, Window};
 
 fn need(source: u64, earliest: u64, deadline: Option<u64>, expiry: u64) -> Requirement {
     Requirement {
@@ -17,6 +17,30 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
+    let mut s = Residency::new(WRITES + READS + 1);
+    let old = std::array::from_fn::<_, READS, _>(|n| {
+        record(&mut s, n as u64);
+        need(n as u64, 0, Some(1), 3)
+    });
+    let replacement = need(READS as u64, 0, Some(2), 4);
+    record(&mut s, replacement.source);
+    s.replace(&old).unwrap();
+    let reads = old.map(|_| s.prefetch().unwrap());
+    s.replace(&[replacement]).unwrap();
+    assert_eq!(s.occupancy().retired, READS);
+    assert_eq!(s.first_unready(), Some(replacement));
+    assert_eq!(s.next_prefetch(), None);
+    assert!(s.prefetch().is_none());
+    s.complete(reads[0].buffer, true);
+    assert_eq!(s.next_prefetch(), Some(replacement));
+    let dispatched = s.prefetch().unwrap();
+    assert_eq!(dispatched.source, replacement.source);
+    assert_eq!(dispatched.buffer, reads[0].buffer);
+    assert_eq!(s.next_prefetch(), None);
+}
+
+#[test]
 fn first_unready_includes_sparse_and_failed_demand_until_ready_or_expiry() {
     let mut s = Residency::new(12);
     record(&mut s, 7);
@@ -27,11 +51,15 @@ fn first_unready_includes_sparse_and_failed_demand_until_ready_or_expiry() {
     s.replace(&[need(7, 0, None, 8), current, future, absent])
         .unwrap();
     assert_eq!(s.first_unready(), Some(current));
+    let before = s.occupancy();
+    assert_eq!(s.next_prefetch(), Some(current));
+    assert_eq!(s.occupancy(), before);
     let r = s.prefetch().unwrap();
     assert_eq!(r.source, 9);
     assert_eq!(s.first_unready(), Some(current));
     s.complete(r.buffer, true);
     assert_eq!(s.first_unready(), Some(absent));
+    assert_eq!(s.next_prefetch(), Some(need(7, 0, None, 8)));
     s.advance_to(3);
     assert_eq!(s.first_unready(), Some(absent));
     s.advance_to(5);
@@ -41,8 +69,10 @@ fn first_unready_includes_sparse_and_failed_demand_until_ready_or_expiry() {
     assert_eq!(r.source, 9);
     s.complete(r.buffer, false);
     assert_eq!(s.first_unready(), Some(future));
+    assert_eq!(s.next_prefetch(), Some(need(7, 0, None, 8)));
     s.advance_to(8);
     assert_eq!(s.first_unready(), None);
+    assert_eq!(s.next_prefetch(), None);
 }
 
 #[test]

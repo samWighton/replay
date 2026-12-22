@@ -543,14 +543,9 @@ impl Residency {
         self.buffers[buffer] = Buffer::Busy(req);
         Some(req)
     }
-    pub fn prefetch(&mut self) -> Option<Request> {
-        if self.idle || self.active.is_empty() {
-            return None;
-        }
-        let buffer = self.free(WRITES..SLOTS)?;
+    fn read_candidate(&self) -> Option<(usize, u64, Window)> {
         // Reading cells (including cancelled I/O) are never candidates.
-        let candidate = self
-            .disk
+        self.disk
             .iter()
             .enumerate()
             .filter_map(|(i, cell)| {
@@ -567,8 +562,26 @@ impl Residency {
                 }
                 Some((i, source, window))
             })
-            .min_by_key(|&(_, source, w)| (w.deadline.unwrap_or(u64::MAX), w.expiry, source));
-        let Some((disk, source, window)) = candidate else {
+            .min_by_key(|&(_, source, w)| (w.deadline.unwrap_or(u64::MAX), w.expiry, source))
+    }
+
+    /// Observe what prefetch could actually dispatch, without reserving a
+    /// buffer or changing the idle hint. Missing demand does not block reads.
+    pub fn next_prefetch(&self) -> Option<Requirement> {
+        if self.idle || self.active.is_empty() {
+            return None;
+        }
+        self.free(WRITES..SLOTS)?;
+        self.read_candidate()
+            .map(|(_, source, window)| Requirement { source, window })
+    }
+
+    pub fn prefetch(&mut self) -> Option<Request> {
+        if self.idle || self.active.is_empty() {
+            return None;
+        }
+        let buffer = self.free(WRITES..SLOTS)?;
+        let Some((disk, source, window)) = self.read_candidate() else {
             self.idle = true;
             return None;
         };

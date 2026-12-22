@@ -1,6 +1,6 @@
 //! A published picture, an upcoming schedule and a production switcher
 //! tally are distinct observations. Only the first two are available here.
-use super::{AMBER, MINT, MUTED, Picture, Queued, Snapshot, panel};
+use super::{AMBER, MINT, MUTED, Picture, Queued, Return, Snapshot, panel};
 use gpui::{div, prelude::*, rgb};
 
 pub fn seconds(ticks: u64) -> String {
@@ -13,6 +13,50 @@ fn speed(name: &str) -> &str {
         "half" => "½×",
         "quarter" => "¼×",
         other => other,
+    }
+}
+
+struct Timing {
+    headline: String,
+    emphasis: bool,
+    return_picture: Option<(&'static str, u32)>,
+    next_picture: Option<(String, u32)>,
+}
+
+impl Timing {
+    fn new(headline: String, emphasis: bool) -> Self {
+        Self {
+            headline,
+            emphasis,
+            return_picture: None,
+            next_picture: None,
+        }
+    }
+
+    fn view(self, director: bool) -> gpui::Div {
+        let mut row = div().flex().flex_wrap().gap_4().text_sm();
+        let details = self.return_picture.is_some() || self.next_picture.is_some();
+        if let Some((label, colour)) = self.return_picture {
+            row = row.child(div().text_color(rgb(colour)).child(label));
+        }
+        if let Some((label, colour)) = self.next_picture {
+            row = row.child(div().text_color(rgb(colour)).child(label));
+        }
+        let line = if director {
+            div().text_2xl()
+        } else {
+            div().text_xl()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().text_color(rgb(MUTED)).child("SCHEDULE"))
+            .child(
+                line.text_color(rgb(if self.emphasis { AMBER } else { MINT }))
+                    .child(self.headline),
+            )
+            .when(details, |card| card.child(row))
     }
 }
 
@@ -59,34 +103,10 @@ impl Snapshot {
             if let Some(report) = report {
                 card = card.child(report.screen(292.));
             }
-            let imminent = picture
-                .as_ref()
-                .and_then(|p| p.return_point.as_ref())
-                .is_some_and(|r| r.remaining_ticks <= 100);
-            card = card
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child("Scheduled timing"),
-                )
-                .child(
-                    div()
-                        .text_2xl()
-                        .text_color(rgb(if stale || imminent { AMBER } else { MINT }))
-                        .child(self.call(picture.as_ref(), next.as_ref(), stale)),
-                );
-            if !stale && let Some(shot) = next {
-                let evidence = match shot.first_delivery.as_deref() {
-                    Some("ready") => "First picture buffered",
-                    Some("reading" | "recorded") => "First picture not yet buffered",
-                    _ => "First picture unconfirmed",
-                };
-                card = card.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
-                    "Next: {}   ·   {evidence}",
-                    self.camera(&shot.source)
-                )));
-            }
+            card = card.child(
+                self.timing(picture.as_ref(), next.as_ref(), stale)
+                    .view(true),
+            );
             cards = cards.child(card);
         }
         div().flex().flex_col().gap_5().child(cards).child(
@@ -97,42 +117,119 @@ impl Snapshot {
         )
     }
 
-    fn call(&self, picture: Option<&Picture>, queued: Option<&Queued>, stale: bool) -> String {
-        if stale {
-            return "Clock stale — timing unavailable".into();
+    fn return_picture(&self, ret: &Return) -> (&'static str, u32) {
+        let Some(feed) = ret.feed.as_ref().filter(|f| {
+            ret.source.as_ref() == Some(&f.source)
+                && self.camera(&f.source) != "?"
+                && ret.at.checked_sub(self.delay) == Some(f.source_tick)
+        }) else {
+            return ("Return picture unconfirmed", AMBER);
+        };
+        if feed.capture_gap.is_some() {
+            return ("Return: capture gap", AMBER);
         }
-        if let Some(p) = picture
+        if feed.capture_pending == Some(true) {
+            return ("Return: awaiting capture", MUTED);
+        }
+        match feed.delivery.as_str() {
+            "ready" => ("Return picture buffered", MINT),
+            "recorded" => ("Return: recorded, not buffered", MUTED),
+            "reading" => ("Return: reading", MUTED),
+            "writing" => ("Return: recording", MUTED),
+            "missing" if feed.capture_pending == Some(false) => ("Return picture missing", AMBER),
+            "failed" => ("Return: delivery failed", AMBER),
+            _ => ("Return picture unconfirmed", AMBER),
+        }
+    }
+
+    fn timing(&self, picture: Option<&Picture>, queued: Option<&Queued>, stale: bool) -> Timing {
+        if stale {
+            return Timing::new("Clock stale — timing unavailable".into(), true);
+        }
+        let tick = self.inspection.tick;
+        let mut timing = if let Some(p) = picture
             && let Some(ret) = &p.return_point
         {
             if ret.output_grain.is_none() {
-                return "Return outside clock range".into();
+                return Timing::new("Return outside clock range".into(), true);
             }
-            let target = ret
-                .source
-                .as_ref()
-                .map_or("black", |source| self.camera(source));
+            let target = match &ret.source {
+                Some(source) if self.delay > 0 => format!("DELAYED {}", self.camera(source)),
+                Some(source) => format!("FEED {}", self.camera(source)),
+                None => "BLACK".into(),
+            };
             let rate = p
                 .insert
                 .as_ref()
                 .map_or("Replay", |insert| speed(&insert.speed));
-            return format!(
-                "{rate}   ·   {} to feed {target}",
-                seconds(ret.remaining_ticks)
-            );
-        }
-        if let Some(next) = queued {
-            return format!(
-                "{} {} in {}   ·   {} long",
-                self.camera(&next.source),
-                speed(&next.speed),
-                seconds(next.at.saturating_sub(self.inspection.tick)),
-                seconds(next.finish.saturating_sub(next.at))
-            );
-        }
-        match picture {
-            Some(p) => format!("Feed {}", self.camera(&p.grain.source)),
-            None => "Black".to_owned(),
-        }
+            // The return is the first gap after all contiguous inserts.
+            // A booking beyond it belongs to a separate replay.
+            let mut headline = format!("{rate}   ·   ");
+            if let Some(q) = queued
+                && q.at > tick
+                && q.at < ret.at
+                && q.finish <= ret.at
+                && q.source != p.grain.source
+            {
+                headline.push_str(&format!(
+                    "{} in {}   ·   ",
+                    self.camera(&q.source),
+                    seconds(q.at - tick)
+                ));
+            }
+            headline.push_str(&format!("{} → {target}", seconds(ret.remaining_ticks)));
+            let mut timing =
+                Timing::new(headline, ret.remaining_ticks <= 100 || ret.source.is_none());
+            timing.return_picture = ret.source.as_ref().map(|_| self.return_picture(ret));
+            timing
+        } else if let Some(next) = queued {
+            Timing::new(
+                format!(
+                    "{} {} in {}   ·   {} long",
+                    self.camera(&next.source),
+                    speed(&next.speed),
+                    seconds(next.at.saturating_sub(tick)),
+                    seconds(next.finish.saturating_sub(next.at))
+                ),
+                false,
+            )
+        } else {
+            Timing::new(
+                match picture {
+                    Some(p) => format!("Feed {}", self.camera(&p.grain.source)),
+                    None => "Black".to_owned(),
+                },
+                false,
+            )
+        };
+        timing.next_picture = queued.map(|q| {
+            if let Ok(Some(buffered)) = q.buffered_ticks()
+                && buffered > 0
+            {
+                let total = q.finish - q.at;
+                return (
+                    format!(
+                        "Next {}: {} / {} buffered",
+                        self.camera(&q.source),
+                        seconds(buffered),
+                        seconds(total)
+                    ),
+                    if buffered == total { MINT } else { MUTED },
+                );
+            }
+            let (state, colour) = match q.first_delivery.as_deref() {
+                Some("ready") => ("buffered", MINT),
+                Some("recorded") => ("recorded, not buffered", MUTED),
+                Some("reading") => ("reading", MUTED),
+                Some("failed") => ("delivery failed", AMBER),
+                _ => ("unconfirmed", AMBER),
+            };
+            (
+                format!("Next {}: first picture {state}", self.camera(&q.source)),
+                colour,
+            )
+        });
+        timing
     }
 
     pub fn operator(&self, stale: bool) -> gpui::Div {
@@ -166,33 +263,16 @@ impl Snapshot {
             if let Some(report) = report {
                 card = card.child(report.monitor(250.));
             }
-            card = card
-                .child(div().text_sm().text_color(rgb(MUTED)).child("SCHEDULE"))
-                .child(
-                    div()
-                        .text_xl()
-                        .child(self.call(picture.as_ref(), queued.as_ref(), stale)),
-                );
-            if !stale {
-                if let Some(q) = queued {
-                    let first = q.first_delivery.as_deref().unwrap_or("unknown");
-                    card = card.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(if first == "ready" { MINT } else { AMBER }))
-                            .child(format!(
-                                "Next shot {}   ·   first Grain {first}",
-                                self.camera(&q.source)
-                            )),
-                    );
-                }
-                if let Some(cut) = route {
-                    card = card.child(format!(
-                        "Feed cut to {} in {}",
-                        self.camera(&cut.source),
-                        seconds(cut.at.saturating_sub(i.tick))
-                    ));
-                }
+            card = card.child(
+                self.timing(picture.as_ref(), queued.as_ref(), stale)
+                    .view(false),
+            );
+            if !stale && let Some(cut) = route {
+                card = card.child(format!(
+                    "Feed cut to {} in {}",
+                    self.camera(&cut.source),
+                    seconds(cut.at.saturating_sub(i.tick))
+                ));
             }
             buses = buses.child(card);
         }
@@ -229,13 +309,130 @@ impl Snapshot {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn example() -> Snapshot {
+        crate::decode(include_bytes!("../monitor-example.json")).unwrap()
+    }
+
+    fn two_angles() -> (Snapshot, Picture, Queued) {
+        let mut s = example();
+        let mut p = s.inspection.preview.take().unwrap();
+        p.insert.as_mut().unwrap().speed = "half".into();
+        let r = p.return_point.as_mut().unwrap();
+        r.at = s.inspection.tick + 200;
+        r.remaining_ticks = 200;
+        r.output_grain = Some(s.inspection.epoch + r.at);
+        r.feed.as_mut().unwrap().source_tick = r.at - s.delay;
+        let q = Queued {
+            source: s.inputs[1].as_ref().unwrap().source.clone(),
+            start: 0,
+            end: 50,
+            at: r.at - 100,
+            finish: r.at,
+            speed: "half".into(),
+            first_delivery: Some("ready".into()),
+            ready_grains: Some(1),
+        };
+        (s, p, q)
+    }
+
     #[test]
-    fn stale_clock_hides_return_countdown() {
-        let s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
-        let p = s.inspection.preview.as_ref();
-        let n = p.unwrap().return_point.as_ref().unwrap().remaining_ticks;
-        assert!(s.call(p, None, false).contains(&super::seconds(n)));
-        assert!(!s.call(p, None, true).contains(" to feed"));
-        assert_eq!(super::seconds(53), "1.06 s");
+    fn angle_change_drops_only_the_shot_countdown() {
+        let (mut s, mut p, q) = two_angles();
+        let first = s.timing(Some(&p), Some(&q), false);
+        assert_eq!(
+            first.headline,
+            "½×   ·   B in 2.00 s   ·   4.00 s → DELAYED B"
+        );
+        assert!(!first.emphasis);
+        assert_eq!(
+            first.next_picture,
+            Some(("Next B: 0.04 s / 2.00 s buffered".into(), MUTED))
+        );
+
+        s.inspection.tick = q.at;
+        p.grain.source = q.source;
+        p.return_point.as_mut().unwrap().remaining_ticks = 100;
+        let second = s.timing(Some(&p), None, false);
+        assert_eq!(second.headline, "½×   ·   2.00 s → DELAYED B");
+        assert!(second.emphasis);
+        assert!(second.next_picture.is_none());
+        assert_eq!(seconds(53), "1.06 s");
+    }
+
+    #[test]
+    fn only_full_buffer_coverage_is_shown_as_complete() {
+        let (s, p, mut q) = two_angles();
+        let next = |shot: &Queued| s.timing(Some(&p), Some(shot), false).next_picture.unwrap();
+        q.ready_grains = Some(50);
+        assert_eq!(next(&q), ("Next B: 2.00 s / 2.00 s buffered".into(), MINT));
+        q.ready_grains = None;
+        assert_eq!(next(&q).0, "Next B: first picture buffered");
+        q.first_delivery = Some("recorded".into());
+        q.ready_grains = Some(0);
+        assert_eq!(next(&q).0, "Next B: first picture recorded, not buffered");
+    }
+
+    #[test]
+    fn later_booking_and_same_camera_are_not_angle_changes() {
+        let (s, p, mut q) = two_angles();
+        let single = s.timing(Some(&p), None, false).headline;
+        q.at += 101;
+        q.finish += 101;
+        let separate = s.timing(Some(&p), Some(&q), false);
+        assert_eq!(separate.headline, single);
+        assert!(separate.next_picture.is_some());
+        q.at -= 101;
+        q.finish -= 101;
+        q.source = p.grain.source.clone();
+        assert_eq!(s.timing(Some(&p), Some(&q), false).headline, single);
+    }
+
+    #[test]
+    fn stale_clock_hides_both_countdowns_and_picture_evidence() {
+        let (s, p, q) = two_angles();
+        let stale = s.timing(Some(&p), Some(&q), true);
+        assert_eq!(stale.headline, "Clock stale — timing unavailable");
+        assert!(stale.return_picture.is_none() && stale.next_picture.is_none());
+    }
+
+    #[test]
+    fn pending_capture_is_not_a_fault_and_recording_is_not_buffering() {
+        let mut s = example();
+        let mut r = s.inspection.preview.take().unwrap().return_point.unwrap();
+        assert_eq!(s.return_picture(&r), ("Return: awaiting capture", MUTED));
+        r.feed.as_mut().unwrap().capture_pending = Some(false);
+        assert_eq!(s.return_picture(&r), ("Return picture missing", AMBER));
+        r.feed.as_mut().unwrap().capture_gap = Some("disk".into());
+        assert_eq!(s.return_picture(&r), ("Return: capture gap", AMBER));
+        r.feed.as_mut().unwrap().capture_gap = None;
+        r.feed.as_mut().unwrap().capture_pending = None;
+        for (state, label, colour) in [
+            ("recorded", "Return: recorded, not buffered", MUTED),
+            ("reading", "Return: reading", MUTED),
+            ("failed", "Return: delivery failed", AMBER),
+            ("ready", "Return picture buffered", MINT),
+        ] {
+            r.feed.as_mut().unwrap().delivery = state.into();
+            assert_eq!(s.return_picture(&r), (label, colour));
+        }
+        r.feed.as_mut().unwrap().source_tick += 1;
+        assert_eq!(s.return_picture(&r), ("Return picture unconfirmed", AMBER));
+        r.feed = None;
+        assert_eq!(s.return_picture(&r), ("Return picture unconfirmed", AMBER));
+    }
+
+    #[test]
+    fn black_and_unrepresentable_returns_do_not_claim_feed_readiness() {
+        let (s, mut p, _) = two_angles();
+        p.return_point.as_mut().unwrap().source = None;
+        let black = s.timing(Some(&p), None, false);
+        assert!(black.headline.ends_with("→ BLACK"));
+        assert!(black.return_picture.is_none());
+        p.return_point.as_mut().unwrap().output_grain = None;
+        let outside = s.timing(Some(&p), None, false);
+        assert_eq!(outside.headline, "Return outside clock range");
+        assert!(outside.return_picture.is_none());
     }
 }

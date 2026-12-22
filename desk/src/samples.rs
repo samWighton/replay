@@ -202,12 +202,35 @@ impl Coverage {
         }
     }
 
-    fn view(&self, cursor: Option<u64>) -> gpui::Div {
-        let mut strip = div().relative().w_full().h(px(8.)).bg(rgb(0x293540));
+    fn view(
+        &self,
+        cursor: Option<u64>,
+        start: u64,
+        ticket: Option<u64>,
+        cx: &Context<Desk>,
+    ) -> gpui::Div {
+        let mut strip = div().relative().w_full().h(px(16.)).bg(rgb(0x293540));
         for &offset in &self.offsets {
             let active = Some(offset) == cursor;
+            let tick = start + offset;
             strip = strip.child(
                 div()
+                    .id(("sample", offset as usize))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xffffff)))
+                    .on_click(cx.listener(move |desk, _, _, cx| {
+                        if desk.role == crate::Role::Replay
+                            && ticket.is_some()
+                            && ticket == desk.controls.as_ref().map(|c| c.interaction)
+                            && !desk
+                                .remote
+                                .as_ref()
+                                .is_some_and(crate::remote::Progress::stale)
+                            && let Some(review) = &mut desk.reviewing
+                        {
+                            review.move_to(tick, cx);
+                        }
+                    }))
                     .absolute()
                     .left(relative(offset as f32 / self.frames as f32))
                     .w(relative(1. / self.frames as f32))
@@ -379,7 +402,7 @@ impl Review {
             .child(div().text_color(rgb(AMBER)).child(format!("MARK REVIEW   ·   Sample {} of {}   ·   Not live",self.index()+1,self.len())))
             .child(pair)
             .child(div().text_color(rgb(MINT)).child(selection))
-            .child(coverage.view(cursor))
+            .child(coverage.view(cursor,start,ticket,cx))
             .child(if self.parked.is_some() {"← / →   Browse locally     ·     Return to live controls to roll or cancel"} else if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset"}else{"← / →   Browse samples"})
             .when_some(self.warning,|row,msg|row.child(div().text_color(rgb(AMBER)).child(msg)))
             .child(div().text_sm().text_color(rgb(MUTED)).child(evidence))
@@ -393,6 +416,42 @@ impl Review {
 
     pub(crate) fn images(&self) -> &[Arc<RenderImage>; 2] {
         &self.pairs[self.index].images
+    }
+
+    // Never round a gap to a neighbouring frame. The full parent list
+    // remains available to arrow keys for extending an editable selection.
+    fn sample_index(&self, tick: u64) -> Option<usize> {
+        let [start, end] = self.range;
+        if !(start..end).contains(&tick) {
+            return None;
+        }
+        self.pairs.binary_search_by_key(&tick, |p| p.tick).ok()
+    }
+
+    fn edge(&self, last: bool) -> Option<u64> {
+        let [start, end] = self.range;
+        let mut ticks = self
+            .pairs
+            .iter()
+            .map(|p| p.tick)
+            .filter(|tick| (start..end).contains(tick));
+        if last {
+            ticks.next_back()
+        } else {
+            ticks.next()
+        }
+    }
+
+    fn move_to(&mut self, tick: u64, cx: &mut Context<Desk>) {
+        if let Some(index) = self.sample_index(tick)
+            && index != self.index
+        {
+            for image in self.images() {
+                cx.drop_image(image.clone(), None);
+            }
+            self.index = index;
+            cx.notify();
+        }
     }
 
     pub(crate) fn step(&mut self, forward: bool) -> bool {
@@ -441,6 +500,11 @@ impl Desk {
                         c.close_menu();
                     }
                     cx.notify();
+                }
+                "home" | "end" => {
+                    if let Some(tick) = review.edge(key == "end") {
+                        review.move_to(tick, cx);
+                    }
                 }
                 "left" | "right" => {
                     let previous = review.images().clone();
@@ -578,6 +642,12 @@ mod tests {
         let mut review = samples.review([10, 25, 50]).unwrap();
         let full = review.coverage();
         assert_eq!(full.offsets, [4, 5, 8]);
+        assert_eq!(
+            (review.edge(false), review.edge(true)),
+            (Some(14), Some(18))
+        );
+        assert_eq!(review.sample_index(17), None);
+        assert_eq!(review.sample_index(18), Some(2));
         assert_eq!(full.longest_gap, 6);
         assert_eq!(full.endpoints(), "In and Out unsampled");
         assert_eq!(crate::operator::seconds(full.frames), "0.30 s");
@@ -591,6 +661,8 @@ mod tests {
         review.edit("i");
         let trimmed = review.coverage();
         assert_eq!(trimmed.offsets, [0, 3]);
+        assert_eq!(review.sample_index(14), None);
+        assert_eq!(review.edge(false), Some(15));
         assert_eq!((trimmed.frames, trimmed.longest_gap), (4, 2));
         assert_eq!(trimmed.endpoints(), "In and Out sampled");
 
@@ -598,6 +670,7 @@ mod tests {
         let single = review.coverage();
         assert_eq!((single.frames, single.longest_gap), (1, 0));
         assert_eq!(single.offsets, [0]);
+        assert_eq!(review.edge(true), Some(15));
         review.edit("r");
         assert_eq!(review.coverage().offsets, full.offsets);
         review.edit("i");

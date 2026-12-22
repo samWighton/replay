@@ -144,7 +144,9 @@ the length and playback speed first. With a matching server:
 1. **M** marks the elapsed delayed feed on both cameras. The end is the
    exclusive feed boundary in the displayed monitor sample, even if the
    command arrives later. This marks the underlying feed, not an insert.
-   Protection lasts up to 60 seconds from that sample.
+   Protection lasts up to 60 seconds from that sample. A known upcoming
+   Preview insert shortens the Mark command deadline to its first tick.
+   A newly observed active insert also invalidates the displayed **M**.
 2. Wait for **Cue mark**. **A** or **B** parks the first marked frame on
    Preview for up to 30 seconds, capped by the mark expiry. If a later
    Preview booking leaves less room, **Hold ≤** shows a shorter still
@@ -182,6 +184,10 @@ even when another operator created it. A newer shared mark won't displace
 your draft while the original hold is still confirmed. Leaving comparison
 keeps the pin; reselect **Cue mark** to follow the latest shared mark.
 **←/→** steps through received samples, not every frame.
+Click a coloured segment to inspect that exact pair. Dark gaps cannot
+be selected. **Home** and **End** jump to the first and last available
+samples inside the current selection. In comparison these keys only
+move the local cursor, including when inspecting a parked cue.
 Only matching source ticks from both delayed feeds are retained, in A/B
 order regardless of routing. The **J** hint counts paired frames across
 the full mark; the open review shows coverage of the selected trim.

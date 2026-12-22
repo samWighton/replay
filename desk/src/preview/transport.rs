@@ -554,6 +554,33 @@ mod tests {
     }
 
     #[test]
+    fn displayed_mark_stops_at_preview_takeover_even_before_redraw() {
+        let (c, mut s) = session();
+        let (action, mut guard) = c.shortcut("m", &s).unwrap();
+        s.next_preview = Some(
+            serde_json::from_value(json!({
+                "source":s.inputs[1].as_ref().unwrap().source,"start":0,"end":1,
+                "at":34,"finish":35,"speed":"normal"
+            }))
+            .unwrap(),
+        );
+        assert!(guard.revalidate(Guard::for_action(&s, &action).unwrap()));
+        assert_eq!(guard.expiry, 34);
+        assert_eq!(
+            action.command(100, guard).unwrap(),
+            "@100 before 34 mark-range 10 20 3030"
+        );
+        s.inspection.tick = 34;
+        s.next_preview = None;
+        s.inspection.preview = crate::decode(include_bytes!("../../monitor-example.json"))
+            .unwrap()
+            .inspection
+            .preview;
+        assert!(!action.available(&s));
+        assert!(c.shortcut("m", &s).is_none());
+    }
+
+    #[test]
     fn full_hold_table_blocks_new_marks_but_not_a_confirmed_selection() {
         let (mut c, mut s) = session();
         let (rendered, _) = c.shortcut("m", &s).unwrap();
@@ -1290,7 +1317,7 @@ impl Transport {
         }
         match self {
             Self::Mark([a, b, until]) => {
-                s.preview_cue.is_none()
+                !s.preview_occupied()
                     && *a < *b
                     && b - a <= 100
                     && *until > s.inspection.tick
@@ -1333,7 +1360,11 @@ impl Transport {
     pub(super) fn deadline(&self, s: &Snapshot) -> Option<u64> {
         let lead = s.instant_lead?;
         match self {
-            Self::Mark([_, _, until]) => Some(*until),
+            // The delayed feed controls leave the desk at the start of
+            // the next insert. Bound the in-flight request there too.
+            Self::Mark([_, _, until]) => {
+                Some(s.next_preview.as_ref().map_or(*until, |q| q.at.min(*until)))
+            }
             Self::Park {
                 mark: [_, _, until],
                 ticks,

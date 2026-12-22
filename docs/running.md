@@ -263,9 +263,11 @@ no requested input. See [colour processing](processing.md) for the example LUT.
 For optional **preview-only editing**, start `target/debug/replay-desk
 --preview SESSION` against a delayed dual session. Without the flag the
 desk remains read-only. The preview strip shows one mode at a time:
-**Replay**, **Two angles**, **Freeze** or **Latest mark**. Select a
+**Replay**, **Two angles**, **Freeze**, **Cue mark** or **Latest mark**. Select a
 field to replace the strip with just its choices. Select **Back** to
-cancel. Only the final camera action sends a command. In **Replay**,
+cancel. Changing settings alone sends no command. For a parked start,
+use [Mark, cue and roll](remote-desk.md#mark-cue-and-roll): **M**, then
+**A** or **B**, then **Space** on call. For immediate playback in **Replay**,
 choose the elapsed feed duration (0.2, 0.5, 1 or
 2 seconds, corresponding to 10, 25, 50 or 100 frames at 50 Hz), then
 set half or quarter speed and select **Roll A** or **Roll B** to send `instant-feed`.
@@ -293,7 +295,7 @@ five pictures fit. The desk distinguishes insufficient history from a
 disk budget limit and checks both again on click.
 This sampled history does not reserve media or guarantee admission. The
 engine resolves the range at command acceptance and books it three ticks
-ahead. During a replay, **End current replay** requests `clear-current`
+ahead. During a replay, **End** requests `clear-current`
 with the return tick seen on screen. Later separate bookings survive.
 **Return to A** or **Return to B** appears when the alternate angle has
 a recorded return picture and the engine admits a `return-cut`. This

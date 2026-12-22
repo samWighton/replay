@@ -3,6 +3,9 @@
 use super::{Desk, Endpoint, MINT, MUTED, Snapshot};
 use gpui::{Context, div, prelude::*, rgb};
 use serde::Deserialize;
+mod transport;
+pub(super) use transport::Parked;
+use transport::Transport;
 
 const VALID_TICKS: u64 = 25;
 
@@ -54,7 +57,9 @@ impl Guard {
         let tick = s.inspection.tick;
         let mut expiry = tick.checked_add(VALID_TICKS)?;
         let lead = s.instant_lead?;
-        if let Action::Clear { end } | Action::ReturnCut { end, .. } = action {
+        if let Action::Transport(t) = action {
+            expiry = expiry.min(t.deadline(s)?);
+        } else if let Action::Clear { end } | Action::ReturnCut { end, .. } = action {
             expiry = expiry.min(*end);
         } else {
             if let Action::Cue {
@@ -83,6 +88,7 @@ impl Guard {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
+    Transport(Transport),
     Double {
         sources: [String; 2],
         frames: u64,
@@ -105,6 +111,7 @@ enum Action {
 impl Action {
     fn running_ticks(&self) -> Option<u64> {
         match self {
+            Self::Transport(t) => t.running_ticks(),
             Self::Cue {
                 range, playback, ..
             } => playback.ticks(*range),
@@ -152,6 +159,12 @@ impl Action {
     }
 
     fn available(&self, snapshot: &Snapshot) -> bool {
+        if let Self::Transport(t) = self {
+            return t.available(snapshot);
+        }
+        if snapshot.preview_cue.is_some() {
+            return false;
+        }
         let returning = snapshot
             .inspection
             .preview
@@ -159,6 +172,7 @@ impl Action {
             .and_then(|p| p.return_point.as_ref())
             .map(|r| r.at);
         match self {
+            Self::Transport(_) => false,
             Self::Double {
                 sources, frames, ..
             } => {
@@ -198,6 +212,8 @@ impl Action {
                 std::slice::from_ref(source)
             }
             Self::Clear { .. } => &[],
+            Self::Transport(Transport::Park { source, .. }) => std::slice::from_ref(source),
+            Self::Transport(_) => &[],
         };
         if sources.iter().any(|source| {
             source.len() != 36 || !source.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -205,6 +221,7 @@ impl Action {
             return None;
         }
         let body = match self {
+            Self::Transport(t) => t.body(),
             Self::Double {
                 sources: [a, b],
                 frames,
@@ -264,6 +281,7 @@ impl Action {
         }
         let valid = guard.tick..guard.expiry;
         match self {
+            Self::Transport(t) => t.receipt(reply, guard),
             Self::Double {
                 sources,
                 frames,
@@ -337,6 +355,7 @@ impl Action {
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Mode {
+    Park,
     #[default]
     Replay,
     Double,
@@ -364,6 +383,7 @@ impl Recipe {
     }
     fn title(self) -> &'static str {
         match self.mode {
+            Mode::Park => "Cue mark",
             Mode::Replay => "Replay",
             Mode::Double => "Two angles",
             Mode::Freeze => "Freeze",
@@ -371,7 +391,7 @@ impl Recipe {
         }
     }
     fn blocked(self, s: &Snapshot, first: usize) -> String {
-        if self.mode == Mode::Recall {
+        if matches!(self.mode, Mode::Recall | Mode::Park) {
             return "expired or busy".into();
         }
         let required = if self.mode == Mode::Freeze {
@@ -404,6 +424,11 @@ impl Recipe {
             Playback::Half
         };
         Some(match self.mode {
+            Mode::Park => Action::Transport(Transport::Park {
+                source,
+                mark: s.latest_mark?,
+                ticks: s.cue_limit?.min(1500),
+            }),
             Mode::Replay => Action::Cue {
                 source,
                 range: Range::Feed(frames),
@@ -438,6 +463,8 @@ pub struct Controls {
     message: String,
     epoch: Option<u64>,
     recipe: Recipe,
+    // A successful Mark must never silently turn into a different desk's mark.
+    pinned: Option<[u64; 3]>,
     menu: Option<Field>,
 }
 
@@ -468,6 +495,7 @@ impl Controls {
             message: String::new(),
             epoch: None,
             recipe: Recipe::default(),
+            pinned: None,
             menu: None,
         }
     }
@@ -479,6 +507,7 @@ impl Controls {
                 self.uncertain = false;
                 self.message = "Session changed".into();
                 self.recipe = Recipe::default();
+                self.pinned = None;
                 self.menu = None;
             }
             self.epoch = Some(s.inspection.epoch);
@@ -501,6 +530,56 @@ impl Controls {
 
     fn enabled(&self) -> bool {
         self.linked() && !self.pending && !self.refresh && !self.uncertain
+    }
+
+    fn mark_changed(&self, s: &Snapshot) -> bool {
+        self.recipe.mode == Mode::Park && self.pinned.is_some() && self.pinned != s.latest_mark
+    }
+
+    fn shortcut(&self, key: &str, s: &Snapshot) -> Option<(Action, Guard)> {
+        if !self.enabled()
+            || self.menu.is_some()
+            || s.inputs[1].is_none()
+            || s.delay == 0
+            || self.epoch != Some(s.inspection.epoch)
+        {
+            return None;
+        }
+        let action = if let Some(cue) = &s.preview_cue {
+            Action::Transport(match key {
+                "space" => Transport::Play {
+                    cue: cue.clone(),
+                    quarter: self.recipe.quarter,
+                },
+                "escape" => Transport::Cancel(cue.clone()),
+                _ => return None,
+            })
+        } else if let Some(ret) = s
+            .inspection
+            .preview
+            .as_ref()
+            .and_then(|p| p.return_point.as_ref())
+        {
+            if key != "end" {
+                return None;
+            }
+            Action::Clear { end: ret.at }
+        } else {
+            match key {
+                "a" | "b" if !self.mark_changed(s) => {
+                    self.recipe.action(s, usize::from(key == "b"))?
+                }
+                "m" if matches!(self.recipe.mode, Mode::Replay | Mode::Park) => {
+                    Action::Transport(Transport::mark(s, self.recipe.frames())?)
+                }
+                _ => return None,
+            }
+        };
+        if !action.available(s) {
+            return None;
+        }
+        let guard = Guard::for_action(s, &action)?;
+        Some((action, guard))
     }
 
     pub(super) fn status(&self) -> &'static str {
@@ -548,7 +627,13 @@ impl Controls {
         self.refresh = true;
         let (message, uncertain) = match result {
             Ok(reply) => match action.receipt(&reply, guard) {
-                Some(msg) => (msg, false),
+                Some(msg) => {
+                    if let Action::Transport(Transport::Mark(mark)) = action {
+                        self.pinned = Some(*mark);
+                        self.recipe.mode = Mode::Park;
+                    }
+                    (msg, false)
+                }
                 None if !reply.is_empty()
                     && reply != b"accepted"
                     && reply.len() <= 128
@@ -575,6 +660,7 @@ impl Controls {
     pub fn view(&self, snapshot: Option<&Snapshot>, cx: &mut Context<Desk>) -> gpui::Div {
         let mut row = div()
             .flex()
+            .flex_wrap()
             .gap_2()
             .items_center()
             .child(div().text_color(rgb(MINT)).child("PREVIEW"));
@@ -629,7 +715,30 @@ impl Controls {
                         desk.preview(action.clone(), epoch, guard, cx)
                     }))
             };
-            if let Some(r) = s
+            if let Some(cue) = &s.preview_cue {
+                row = row.child(cue.label(s));
+                let play = Action::Transport(Transport::Play {
+                    cue: cue.clone(),
+                    quarter: self.recipe.quarter,
+                });
+                let cancel = Action::Transport(Transport::Cancel(cue.clone()));
+                if play.available(s)
+                    && let Some(guard) = Guard::for_action(s, &play)
+                {
+                    let speed = if self.recipe.quarter {
+                        "Space · Roll ¼×"
+                    } else {
+                        "Space · Roll ½×"
+                    };
+                    if let Some(n) = play.running_ticks() {
+                        row = row.child(format!("{} out", crate::operator::seconds(n)));
+                    }
+                    row = row.child(button(speed, play, guard));
+                }
+                if let Some(guard) = Guard::for_action(s, &cancel) {
+                    row = row.child(button("Esc · Cancel cue", cancel, guard));
+                }
+            } else if let Some(r) = s
                 .inspection
                 .preview
                 .as_ref()
@@ -637,7 +746,7 @@ impl Controls {
             {
                 let action = Action::Clear { end: r.at };
                 if let Some(guard) = Guard::for_action(s, &action) {
-                    row = row.child(button("End current replay", action, guard));
+                    row = row.child(button("End · End replay", action, guard));
                 }
                 if let Some(action) = Action::alternate(s)
                     && let Action::ReturnCut { source, .. } = &action
@@ -667,6 +776,10 @@ impl Controls {
                                 && c.epoch == Some(epoch)
                                 && c.recipe == recipe
                             {
+                                if matches!(c.menu, Some(Field::Mode)) && menu.is_none() && id != 0
+                                {
+                                    c.pinned = None;
+                                }
                                 c.menu = menu;
                                 c.recipe = next;
                                 cx.notify();
@@ -676,13 +789,20 @@ impl Controls {
                 if let Some(field) = self.menu {
                     row = row.child(option(0, "‹ Back".into(), None, recipe));
                     let choices: Vec<_> = match field {
-                        Field::Mode => [Mode::Replay, Mode::Double, Mode::Freeze, Mode::Recall]
-                            .into_iter()
-                            .map(|mode| {
-                                let next = Recipe { mode, ..recipe };
-                                (next.title(), next)
-                            })
-                            .collect(),
+                        Field::Mode => [
+                            Mode::Replay,
+                            Mode::Double,
+                            Mode::Freeze,
+                            Mode::Park,
+                            Mode::Recall,
+                        ]
+                        .into_iter()
+                        .filter(|m| *m != Mode::Park || s.cue_limit.is_some())
+                        .map(|mode| {
+                            let next = Recipe { mode, ..recipe };
+                            (next.title(), next)
+                        })
+                        .collect(),
                         Field::Duration => LENGTHS
                             .iter()
                             .enumerate()
@@ -715,7 +835,7 @@ impl Controls {
                         Some(Field::Mode),
                         recipe,
                     ));
-                    if recipe.mode != Mode::Recall {
+                    if !matches!(recipe.mode, Mode::Recall | Mode::Park) {
                         let prefix = if recipe.mode == Mode::Freeze {
                             "Hold"
                         } else {
@@ -733,10 +853,24 @@ impl Controls {
                         row =
                             row.child(option(3, format!("{speed}  ▾"), Some(Field::Speed), recipe));
                     }
-                    if recipe.mode == Mode::Recall && s.latest_mark.is_none() {
+                    if matches!(recipe.mode, Mode::Replay | Mode::Park)
+                        && let Some(mark) = Transport::mark(s, recipe.frames())
+                    {
+                        let action = Action::Transport(mark);
+                        if let Some(guard) = Guard::for_action(s, &action) {
+                            row = row.child(button("M · Mark feed", action, guard));
+                        }
+                    }
+                    if self.mark_changed(s) {
+                        row =
+                            row.child("Mark changed or expired · mark again or reselect Cue mark");
+                    } else if matches!(recipe.mode, Mode::Recall | Mode::Park)
+                        && s.latest_mark.is_none()
+                    {
                         row = row.child("No shared mark");
                     } else {
                         let labels = match recipe.mode {
+                            Mode::Park => ["Cue A", "Cue B"],
                             Mode::Double => ["Roll A → B", "Roll B → A"],
                             Mode::Freeze => ["Freeze A", "Freeze B"],
                             Mode::Recall | Mode::Replay => ["Roll A", "Roll B"],
@@ -783,6 +917,21 @@ impl Controls {
 }
 
 impl Desk {
+    pub(super) fn preview_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let (Some(c), Ok(s)) = (&mut self.controls, &self.state) else {
+            return false;
+        };
+        if key == "escape" && c.menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        let Some((action, guard)) = c.shortcut(key, s) else {
+            return false;
+        };
+        self.preview(action, s.inspection.epoch, guard, cx);
+        true
+    }
+
     fn preview(&mut self, action: Action, epoch: u64, mut guard: Guard, cx: &mut Context<Self>) {
         if self.role != super::Role::Replay {
             return;
@@ -802,8 +951,16 @@ impl Desk {
             || action
                 .selected_length()
                 .is_some_and(|n| n != c.recipe.frames())
-            || (matches!(action, Action::Double { .. } | Action::Cue { .. })
-                && !(0..2).any(|i| c.recipe.action(snapshot, i).as_ref() == Some(&action)))
+            || (matches!(
+                action,
+                Action::Double { .. }
+                    | Action::Cue { .. }
+                    | Action::Transport(Transport::Park { .. })
+            ) && !(0..2).any(|i| c.recipe.action(snapshot, i).as_ref() == Some(&action)))
+            || matches!(&action,Action::Transport(Transport::Play{quarter,..}) if *quarter!=c.recipe.quarter)
+            || matches!(&action,Action::Transport(Transport::Mark([a,b,_])) if !matches!(c.recipe.mode,Mode::Replay|Mode::Park) || b.checked_sub(*a)!=Some(c.recipe.frames()))
+            || (matches!(action, Action::Transport(Transport::Park { .. }))
+                && c.mark_changed(snapshot))
             || snapshot.inspection.epoch != epoch
             || snapshot.inputs[1].is_none()
             || snapshot.delay == 0

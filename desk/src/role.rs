@@ -58,6 +58,12 @@ impl Desk {
             "2" => Role::Director,
             "3" => Role::Engineering,
             "tab" => self.previous,
+            key if self.role == Role::Replay => {
+                if self.preview_key(key, cx) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
             _ => return,
         };
         self.switch_role(next, cx);

@@ -32,6 +32,8 @@ struct Snapshot {
     programme_output: Option<output::Report>,
     preview_output: Option<output::Report>,
     instant_lead: Option<u64>,
+    cue_limit: Option<u64>,
+    preview_cue: Option<preview::Parked>,
     latest_mark: Option<[u64; 3]>,
     next_programme: Option<Queued>,
     next_preview: Option<Queued>,
@@ -481,6 +483,9 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
     ensure!(s.inputs[0].is_some(), "missing primary input");
     let i = &s.inspection;
+    if let Some(cue) = &s.preview_cue {
+        cue.validate(&s)?;
+    }
     if let Some([start, end, until]) = s.latest_mark {
         ensure!(
             start < end && end <= i.tick && until > i.tick,

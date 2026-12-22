@@ -66,7 +66,7 @@ impl Snapshot {
     pub fn director(&self, stale: bool) -> gpui::Div {
         let i = &self.inspection;
         let mut cards = div().flex().gap_4();
-        for (title, report, picture, next) in [
+        for (index, (title, report, picture, next)) in [
             (
                 "Replay programme",
                 &self.programme_output,
@@ -82,6 +82,7 @@ impl Snapshot {
         ]
         .into_iter()
         .take(if self.inputs[1].is_some() { 2 } else { 1 })
+        .enumerate()
         {
             let mut card = div().flex().flex_col().flex_1().gap_3();
             let (label, warn) = report
@@ -104,7 +105,7 @@ impl Snapshot {
                 card = card.child(report.screen(292.));
             }
             card = card.child(
-                self.timing(picture.as_ref(), next.as_ref(), stale)
+                self.bus_timing(index, picture.as_ref(), next.as_ref(), stale)
                     .view(true),
             );
             cards = cards.child(card);
@@ -140,6 +141,23 @@ impl Snapshot {
             "failed" => ("Return: delivery failed", AMBER),
             _ => ("Return picture unconfirmed", AMBER),
         }
+    }
+
+    fn bus_timing(
+        &self,
+        index: usize,
+        picture: Option<&Picture>,
+        queued: Option<&Queued>,
+        stale: bool,
+    ) -> Timing {
+        let mut timing = self.timing(picture, queued, stale);
+        if index == 1
+            && !stale
+            && let Some(cue) = &self.preview_cue
+        {
+            timing.headline = format!("Cue · {}", cue.label(self));
+        }
+        timing
     }
 
     fn timing(&self, picture: Option<&Picture>, queued: Option<&Queued>, stale: bool) -> Timing {
@@ -264,7 +282,7 @@ impl Snapshot {
                 card = card.child(report.monitor(250.));
             }
             card = card.child(
-                self.timing(picture.as_ref(), queued.as_ref(), stale)
+                self.bus_timing(index, picture.as_ref(), queued.as_ref(), stale)
                     .view(false),
             );
             if !stale && let Some(cut) = route {

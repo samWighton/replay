@@ -257,6 +257,75 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual two-host cue drill; advances only on control requests"]
+    fn stepped_fixture() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("replay-step-test-")
+            .tempdir_in("/dev/shm")?;
+        let path = dir.path();
+        let (mut writers, mut status, mut schedules, mut metrics) = fixture(path)?;
+        let server = control::listen(path)?;
+        server.set_nonblocking(false)?;
+        server.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut switcher = Switcher::new(10);
+        let mut frame = vec![0; BYTES];
+        eprintln!("Stepped test session: {}", path.display());
+        if let Ok(file) = std::env::var("REPLAY_TEST_RENDEZVOUS") {
+            std::fs::File::create_new(file)?.write_all(path.as_os_str().as_encoded_bytes())?;
+        }
+        // No wall-clock playout: each full service batch releases one tick.
+        for _ in 0..100 {
+            let before = metrics.control.received;
+            if control::service(
+                &server,
+                &mut schedules,
+                &mut switcher,
+                &status,
+                |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                |_, _, _| unreachable!(),
+                &mut metrics,
+            )? {
+                return Ok(());
+            }
+            ensure!(
+                metrics.control.received - before == 4,
+                "incomplete fixture batch"
+            );
+            for s in &mut schedules {
+                assert!(s.timeline(Bus::Programme).next().is_none());
+                while let Some(read) = s.storage.prefetch() {
+                    s.storage.complete(read.buffer, true);
+                }
+            }
+            for (bus, writer) in Bus::ALL.into_iter().zip(&mut writers) {
+                let (camera, output) = switcher.select(&schedules, bus);
+                let Output::Frame { source, .. } = output else {
+                    anyhow::bail!("missing {bus:?} fixture frame at {}", status.next);
+                };
+                if bus == Bus::Programme {
+                    assert_eq!((camera, source), (0, status.next - 10));
+                }
+                replay_app::fixture::generate(&mut frame, source + 1000 * camera as u64);
+                writer.publish(status.epoch + status.next, &frame)?;
+                metrics.outputs[bus as usize].publish(
+                    status.next,
+                    camera,
+                    output,
+                    false,
+                    |_| unreachable!(),
+                );
+            }
+            for s in &mut schedules {
+                s.advance();
+                let write = s.storage.capture(status.next).unwrap();
+                s.storage.complete(write.buffer, true);
+            }
+            status.next += 1;
+        }
+        anyhow::bail!("fixture request budget reached")
+    }
+
+    #[test]
     fn same_grain_pair_and_guarded_edit_through_real_control_socket() -> Result<()> {
         let dir = tempfile::tempdir_in("/dev/shm")?;
         let path = dir.path();

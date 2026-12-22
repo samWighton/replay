@@ -1,0 +1,458 @@
+//! Mark the delayed feed shown by a specific monitor sample. Never move
+//! the selected interval forward by the network transit time.
+use super::{Action, Guard, Playback, Range, Snapshot};
+use anyhow::{Result, ensure};
+use serde::Deserialize;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Endpoint,
+        preview::{Controls, Field, Mode},
+    };
+    use serde_json::json;
+
+    fn session() -> (Controls, Snapshot) {
+        let mut s = crate::decode(include_bytes!("../../monitor-example.json")).unwrap();
+        s.inspection.tick = 30;
+        s.inspection.preview = None;
+        s.delay = 10;
+        s.cue_limit = Some(1500);
+        s.next_preview = None;
+        for input in s.inputs.iter_mut().flatten() {
+            input.feed_range = Some([0, 20]);
+            input.protectable_feed_frames = Some(10);
+        }
+        let mut c = Controls::new(Endpoint {
+            path: "/fixture".into(),
+            remote: None,
+        });
+        c.observe(Some(&s));
+        (c, s)
+    }
+
+    #[test]
+    #[ignore = "requires the isolated Linux stepped_fixture session"]
+    fn stepped_preview_transport() -> anyhow::Result<()> {
+        let host = std::env::var("REPLAY_TEST_HOST")?;
+        let path = std::env::var("REPLAY_TEST_SESSION")?;
+        anyhow::ensure!(path.starts_with("/dev/shm/replay-step-test-") && !path[9..].contains('/'));
+        let remote = crate::remote::Remote::new(&host, &path)?;
+        let mut c = Controls::new(Endpoint {
+            path: path.into(),
+            remote: None,
+        });
+        let sample = || -> anyhow::Result<Snapshot> {
+            let s = remote.sample()?;
+            assert_eq!(s.inspection.epoch, 100);
+            assert!(s.next_programme.is_none());
+            for report in [&s.programme_output, &s.preview_output] {
+                assert!(report.as_ref().unwrap().proxy.is_some());
+            }
+            assert_eq!(
+                s.programme_output.as_ref().unwrap().published_input(),
+                Some((0, s.inspection.tick - 11))
+            );
+            Ok(s)
+        };
+        let press = |c: &mut Controls, s: &Snapshot, key: &str| -> anyhow::Result<Vec<u8>> {
+            c.observe(Some(s));
+            let (action, guard) = c
+                .shortcut(key, s)
+                .ok_or_else(|| anyhow::anyhow!("disabled {key} at {}", s.inspection.tick))?;
+            let cmd = action.command(s.inspection.epoch, guard).unwrap();
+            let reply = remote.control(cmd.as_bytes())?;
+            eprintln!("{cmd}: {}", String::from_utf8_lossy(&reply));
+            assert!(action.receipt(&reply, guard).is_some());
+            c.finish(s.inspection.epoch, &action, guard, Ok(reply.clone()));
+            Ok(reply)
+        };
+        let first = sample()?;
+        press(&mut c, &first, "m")?;
+        let marked = sample()?;
+        assert_eq!(marked.latest_mark, Some([10, 20, 3030]));
+        press(&mut c, &marked, "a")?;
+        let pending = sample()?;
+        press(&mut c, &pending, "escape")?;
+        let cancelled = sample()?;
+        assert!(cancelled.preview_cue.is_none());
+        press(&mut c, &cancelled, "b")?;
+        let mut parked = sample()?;
+        c.observe(Some(&parked));
+        for _ in 0..20 {
+            if c.shortcut("space", &parked).is_some() {
+                break;
+            }
+            parked = sample()?;
+        }
+        let reply = press(&mut c, &parked, "space")?;
+        let booking: serde_json::Value = serde_json::from_slice(&reply)?;
+        let at = booking["at"].as_u64().unwrap();
+        let finish = at + 20;
+        let mut seen = 0;
+        for _ in 0..110 {
+            let s = sample()?;
+            assert!(s.preview_cue.is_none());
+            let tick = s.inspection.tick - 1;
+            let published = s.preview_output.as_ref().unwrap().published_input();
+            if tick >= finish {
+                assert_eq!(published, Some((1, tick - 10)));
+                assert_eq!(seen, 20);
+                return Ok(());
+            }
+            if tick >= at {
+                assert_eq!(published, Some((1, 10 + (tick - at) / 2)));
+                if tick == at + seen {
+                    seen += 1;
+                }
+            }
+        }
+        anyhow::bail!("no scheduled return")
+    }
+
+    #[test]
+    fn mark_binds_displayed_interval_then_cue_requires_exact_hold() {
+        let (mut c, mut s) = session();
+        let (mark, g) = c.shortcut("m", &s).unwrap();
+        assert_eq!(
+            mark.command(100, g).unwrap(),
+            "@100 before 55 mark-range 10 20 3030"
+        );
+        assert!(
+            mark.receipt(br#"{"cameras":2,"start":10,"end":20,"until":3030}"#, g)
+                .is_some()
+        );
+        assert!(
+            mark.receipt(br#"{"cameras":2,"start":11,"end":21,"until":3030}"#, g)
+                .is_none()
+        );
+        s.inputs[1].as_mut().unwrap().protectable_feed_frames = Some(9);
+        assert!(c.shortcut("m", &s).is_none());
+        c.finish(
+            s.inspection.epoch,
+            &mark,
+            g,
+            Ok(br#"{"cameras":2,"start":10,"end":20,"until":3030}"#.to_vec()),
+        );
+        assert!(c.recipe.mode == Mode::Park);
+        c.observe(Some(&s));
+        assert!(c.shortcut("a", &s).is_none());
+        s.latest_mark = Some([10, 20, 3030]);
+        let (park, guard) = c.shortcut("b", &s).unwrap();
+        let source = s.inputs[1].as_ref().unwrap().source.clone();
+        assert_eq!(
+            park.command(100, guard).unwrap(),
+            format!("@100 before 55 cue-preview {source} 10 20 3030 1500")
+        );
+        let receipt = json!({"id":3,"source":source,"start":10,"end":20,"until":3030,"at":33,"finish":1533,"ready":false});
+        assert!(
+            park.receipt(receipt.to_string().as_bytes(), guard)
+                .is_some()
+        );
+        s.latest_mark = Some([11, 21, 3031]);
+        assert!(!park.available(&s));
+        assert!(c.shortcut("b", &s).is_none());
+        c.pinned = None;
+        assert!(c.shortcut("b", &s).is_some());
+        s.cue_limit = None;
+        assert!(c.shortcut("b", &s).is_none());
+    }
+
+    #[test]
+    fn roll_requires_published_first_picture_and_matching_non_expired_cue() {
+        let (mut c, mut s) = session();
+        let source = s.inputs[0].as_ref().unwrap().source.clone();
+        let mut parked = Parked {
+            id: 5,
+            source: source.clone(),
+            start: 10,
+            end: 20,
+            until: 3030,
+            at: 33,
+            finish: 50,
+            ready: true,
+        };
+        s.preview_cue = Some(parked.clone());
+        assert!(c.shortcut("a", &s).is_none());
+        assert!(c.shortcut("space", &s).is_none());
+        let (cancel, g) = c.shortcut("escape", &s).unwrap();
+        assert_eq!(
+            cancel.command(100, g).unwrap(),
+            "@100 before 50 cancel-cue 5"
+        );
+        s.inspection.tick = 35;
+        assert!(c.shortcut("space", &s).is_none());
+        s.preview_output = Some(
+            serde_json::from_value(json!({
+                "latest":{"tick":34,"late":false,"kind":"present","camera":0,"source":10},
+                "misses":0,"consecutive_misses":0,"late":0
+            }))
+            .unwrap(),
+        );
+        c.menu = Some(Field::Speed);
+        assert!(c.shortcut("space", &s).is_none());
+        c.menu = None;
+        c.pending = true;
+        assert!(c.shortcut("space", &s).is_none());
+        c.pending = false;
+        let (play, guard) = c.shortcut("space", &s).unwrap();
+        assert_eq!(
+            play.command(100, guard).unwrap(),
+            "@100 before 47 play-cue 5 --half"
+        );
+        let reply = json!({"source":source,"start":10,"end":20,"at":38,"finish":58,"speed":"half"});
+        assert!(play.receipt(reply.to_string().as_bytes(), guard).is_some());
+        parked.id = 6;
+        s.preview_cue = Some(parked.clone());
+        assert!(!play.available(&s) && !cancel.available(&s));
+        parked.ready = false;
+        s.preview_cue = Some(parked.clone());
+        assert!(c.shortcut("space", &s).is_none());
+        parked.ready = true;
+        s.preview_cue = Some(parked);
+        s.inspection.tick = 47;
+        assert!(c.shortcut("space", &s).is_none());
+        assert!(c.shortcut("escape", &s).is_some());
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct Parked {
+    id: u64,
+    source: String,
+    start: u64,
+    end: u64,
+    until: u64,
+    at: u64,
+    finish: u64,
+    ready: bool,
+}
+
+impl Parked {
+    fn mark(&self) -> [u64; 3] {
+        [self.start, self.end, self.until]
+    }
+    pub(crate) fn validate(&self, s: &Snapshot) -> Result<()> {
+        ensure!(
+            s.inputs[1].is_some()
+                && s.camera(&self.source) != "?"
+                && self.id > 0
+                && self.start < self.end
+                && self.end <= s.inspection.tick
+                && self.at < self.finish
+                && self.finish <= self.until
+                && self.finish > s.inspection.tick
+                && s.cue_limit
+                    .is_some_and(|limit| self.finish - self.at <= limit),
+            "invalid parked preview"
+        );
+        Ok(())
+    }
+    fn published(&self, s: &Snapshot) -> bool {
+        s.inspection.tick > self.at
+            && s.preview_output
+                .as_ref()
+                .and_then(|r| r.published_input())
+                .is_some_and(|(camera, tick)| {
+                    tick == self.start
+                        && s.inputs
+                            .get(camera)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|input| input.source == self.source)
+                })
+    }
+    pub(crate) fn label(&self, s: &Snapshot) -> String {
+        let state = if s.inspection.tick < self.at {
+            "Scheduled"
+        } else if !self.ready {
+            "Not buffered"
+        } else if !self.published(s) {
+            "Awaiting publication"
+        } else if s
+            .inspection
+            .tick
+            .saturating_add(s.instant_lead.unwrap_or_default())
+            >= self.finish
+        {
+            "Expiring"
+        } else {
+            "Parked"
+        };
+        format!(
+            "{state} {}   ·   {} left",
+            s.camera(&self.source),
+            crate::operator::seconds(self.finish - s.inspection.tick)
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Transport {
+    Mark([u64; 3]),
+    Park {
+        source: String,
+        mark: [u64; 3],
+        ticks: u64,
+    },
+    Play {
+        cue: Parked,
+        quarter: bool,
+    },
+    Cancel(Parked),
+}
+
+impl Transport {
+    pub(super) fn mark(s: &Snapshot, frames: u64) -> Option<Self> {
+        s.cue_limit?;
+        let tick = s.inspection.tick;
+        let end = tick.checked_sub(s.delay)?;
+        let t = Self::Mark([end.checked_sub(frames)?, end, tick.checked_add(3000)?]);
+        t.available(s).then_some(t)
+    }
+    pub(super) fn available(&self, s: &Snapshot) -> bool {
+        let Some(limit) = s.cue_limit else {
+            return false;
+        };
+        if s.delay == 0 || s.inputs[1].is_none() {
+            return false;
+        }
+        match self {
+            Self::Mark([a, b, until]) => {
+                s.preview_cue.is_none()
+                    && *a < *b
+                    && b - a <= 100
+                    && *until > s.inspection.tick
+                    && s.inputs.iter().all(|input| {
+                        input.as_ref().is_some_and(|i| {
+                            i.feed_range.is_some_and(|[_, end]| {
+                                end >= *b && end.saturating_sub(i.cue_frames()) <= *a
+                            })
+                        })
+                    })
+            }
+            Self::Park {
+                source,
+                mark,
+                ticks,
+            } => {
+                s.preview_cue.is_none()
+                    && s.latest_mark == Some(*mark)
+                    && s.camera(source) != "?"
+                    && *ticks <= limit
+                    && *ticks > 0
+                    && s.inspection
+                        .preview
+                        .as_ref()
+                        .is_none_or(|p| p.return_point.is_none())
+            }
+            Self::Play { cue, .. } => {
+                s.preview_cue.as_ref() == Some(cue) && cue.ready && cue.published(s)
+            }
+            Self::Cancel(cue) => s
+                .preview_cue
+                .as_ref()
+                .is_some_and(|active| active.id == cue.id),
+        }
+    }
+    pub(super) fn deadline(&self, s: &Snapshot) -> Option<u64> {
+        let lead = s.instant_lead?;
+        match self {
+            Self::Mark([_, _, until]) => Some(*until),
+            Self::Park {
+                mark: [_, _, until],
+                ticks,
+                ..
+            } => {
+                let mut expiry = until.checked_sub(lead.checked_mul(2)?)?;
+                if let Some(q) = &s.next_preview
+                    && q.at < *until
+                {
+                    expiry = expiry.min(
+                        q.at.checked_sub(*ticks)?
+                            .checked_sub(lead)?
+                            .checked_add(1)?,
+                    );
+                }
+                Some(expiry)
+            }
+            Self::Play { cue, .. } => cue.finish.checked_sub(lead),
+            Self::Cancel(cue) => Some(cue.finish),
+        }
+    }
+    pub(super) fn running_ticks(&self) -> Option<u64> {
+        match self {
+            Self::Play { cue, quarter } => cue
+                .end
+                .checked_sub(cue.start)?
+                .checked_mul(if *quarter { 4 } else { 2 }),
+            _ => None,
+        }
+    }
+    pub(super) fn body(&self) -> String {
+        match self {
+            Self::Mark([a, b, u]) => format!("mark-range {a} {b} {u}"),
+            Self::Park {
+                source,
+                mark: [a, b, u],
+                ticks,
+            } => format!("cue-preview {source} {a} {b} {u} {ticks}"),
+            Self::Play { cue, quarter } => format!(
+                "play-cue {} {}",
+                cue.id,
+                if *quarter { "--quarter" } else { "--half" }
+            ),
+            Self::Cancel(cue) => format!("cancel-cue {}", cue.id),
+        }
+    }
+    pub(super) fn receipt(&self, reply: &[u8], guard: Guard) -> Option<String> {
+        match self {
+            Self::Mark(mark) => {
+                #[derive(Deserialize)]
+                struct Receipt {
+                    cameras: usize,
+                    start: u64,
+                    end: u64,
+                    until: u64,
+                }
+                let r: Receipt = serde_json::from_slice(reply).ok()?;
+                (r.cameras == 2 && [r.start, r.end, r.until] == *mark)
+                    .then(|| format!("Marked both angles [{}, {})", r.start, r.end))
+            }
+            Self::Park {
+                source,
+                mark,
+                ticks,
+            } => {
+                let r: Parked = serde_json::from_slice(reply).ok()?;
+                let accepted = r.at.checked_sub(guard.lead)?;
+                (r.id > 0
+                    && r.source == *source
+                    && r.mark() == *mark
+                    && (guard.tick..guard.expiry).contains(&accepted)
+                    && r.finish == r.at.saturating_add(*ticks).min(r.until)
+                    && r.finish > r.at)
+                    .then(|| format!("Cue {} scheduled at {}", r.id, r.at))
+            }
+            Self::Play { cue, quarter } => Action::Cue {
+                source: cue.source.clone(),
+                range: Range::Mark(cue.mark()),
+                playback: if *quarter {
+                    Playback::Quarter
+                } else {
+                    Playback::Half
+                },
+            }
+            .receipt(reply, guard),
+            Self::Cancel(cue) => {
+                let r: Parked = serde_json::from_slice(reply).ok()?;
+                (r.id == cue.id
+                    && r.source == cue.source
+                    && r.mark() == cue.mark()
+                    && r.at == cue.at
+                    && r.finish == cue.finish)
+                    .then(|| format!("Cancelled cue {}", cue.id))
+            }
+        }
+    }
+}

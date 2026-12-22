@@ -88,6 +88,52 @@ extrapolated on the laptop. A stale clock hides the operator and director
 countdowns. A saved snapshot shows the timing as it was when captured.
 No view receives production switcher tally; replay programme may be off air.
 
+## Mark, cue and roll
+
+Use **Replay** with `--preview` on a delayed two-camera session. Choose
+the length and playback speed first. With a matching server:
+
+1. **M** marks the elapsed delayed feed on both cameras. The end is the
+   exclusive feed boundary in the displayed monitor sample, even if the
+   command arrives later. This marks the underlying feed, not an insert.
+   Protection lasts up to 60 seconds from that sample.
+2. Wait for **Cue mark**. **A** or **B** parks the first marked frame on
+   Preview for up to 30 seconds, capped by the mark expiry. If another
+   desk changes the latest mark, the shortcut stops working until you
+   mark again or explicitly reselect **Cue mark**.
+3. Check the camera and picture. **Space** rolls from the first frame
+   at the selected speed after the server lead. It is offered only after
+   the server has both buffered and published the first marked frame on
+   Preview. **Esc** cancels the cue. Expiry returns to the underlying
+   feed without rolling. Cancelling does not release the shared mark.
+
+**A/B follow the visible recipe.** In Replay and Latest mark they roll
+immediately after the server lead. In Two angles the key selects the
+first angle. In Freeze it selects the still. **End** ends a running
+preview insert. Held keys and modified shortcuts are ignored. While a
+menu is open, Esc closes it and transport shortcuts are disabled.
+
+The call line shows a scheduled angle change separately from the return
+to delayed feed. The final two seconds are highlighted. Buffered duration
+is expressed in playout time, including holds and repeats. Recorded media
+is not necessarily in memory. A future return awaiting capture is distinct
+from a known gap. Neither a booking receipt nor buffer coverage proves
+that a picture was published.
+
+## Recovering a connection
+
+During startup and reconnection, wait for the server clock to advance.
+Samples are aged from the start of the request. A backwards tick in the
+same epoch cannot replace the pictures. A new epoch resets the recipe
+and invalidates old receipts. A preview-link failure leaves picture
+monitoring independent. Only a read-only monitor probe reconnects the
+control channel; edits are never automatically resent.
+
+If the outcome is unknown, check Preview, its queued shot and any active
+cue. Acknowledge the warning in Replay after a fresh sample before making
+another edit. Acknowledgement only re-enables controls. If the timeline
+no longer resolves the uncertainty, check the server log before rebooking.
+
 ## What crosses the link
 
 * **Pictures:** a persistent SSH process runs `replay bridge SESSION pictures`.
@@ -101,7 +147,8 @@ No view receives production switcher tally; replay programme may be off air.
   `replay bridge SESSION preview`. The bridge parses the same control
   grammar as the recorder. It permits `monitor` and only bounded
   `@EPOCH before TICK` preview feed cues, freezes, double-feed cues, mark
-  recalls, current replay clears and returns. The engine rechecks the
+  recalls, exact shared marks (1–100 frames, up to 3000 ticks), cue,
+  play, cancel, current replay clears and returns. The engine rechecks the
   guard when applying the command. The desk does not retry an edit on
   disconnect; check the new monitor state if the outcome is unknown.
   This allowlist limits the bridge, not the permissions of an SSH account
@@ -111,7 +158,9 @@ No view receives production switcher tally; replay programme may be off air.
   must complete before the next request, so WAN round trips can reduce
   cadence. A stationary publication clock for 500 ms marks the remote
   view stale and disables editing. The desk releases superseded proxy
-  textures. Closing the client leaves playout and accepted edits intact.
+  textures. The SSH transaction budget is ten seconds on a new channel
+  and two seconds on a reused one, including partial reads and writes.
+  Closing the client leaves playout and accepted edits intact.
 * **Wire format:** requests are one ASCII line (up to 512 bytes before LF).
   Each reply starts with `RPL1`, then three fields: monitor JSON or control
   reply (1–8192 bytes), programme JPEG, preview JPEG (each 0–256 KiB).
@@ -152,3 +201,13 @@ programme isolation. On Linux finish the fixture with
 `target/release/replay stop /dev/shm/replay-bridge-test-XXXXXX` using
 only the printed fixture path. The server checks that preview was booked
 and programme was untouched. The fixture also has a bounded idle lifetime.
+
+For the complete transport drill use `bridge::tests::stepped_fixture`
+instead, with its printed `/dev/shm/replay-step-test-XXXXXX` path and
+the laptop test `preview::transport::tests::stepped_preview_transport`.
+Start from a fresh fixture, with no other clients. Stop it the same way.
+Each four control requests advance one synthetic tick, up to 100 ticks.
+The test marks, cues A, cancels, cues B, waits for publication and rolls
+at half speed. It checks every scheduled source tick through the return,
+both proxy slots and programme isolation. This exercises transport and
+scheduling without measuring frame rate or storage throughput.

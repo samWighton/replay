@@ -234,10 +234,28 @@ struct Pressure {
     backlog: Option<Backlog>,
     next_prefetch: Option<NextRead>,
     free_read_buffers: Option<usize>,
+    next_read_release: Option<(u64, usize)>,
     blocked_read: Option<NextRead>,
 }
 
 impl Pressure {
+    fn release_label(&self) -> Option<String> {
+        let read = self.blocked_read.as_ref()?;
+        if self.ready == 0 && self.failed == 0 {
+            return Some("All read buffers await I/O completion".into());
+        }
+        let (at, count) = self.next_read_release?;
+        let timing = match read.deadline {
+            Some(d) if at > d => "after deadline",
+            Some(d) if at == d => "at deadline",
+            Some(_) => "before deadline",
+            None => "best effort",
+        };
+        Some(format!(
+            "Scheduled release: {count} at tick {at}   ·   {timing}"
+        ))
+    }
+
     fn ingest(&self) -> Option<(String, bool)> {
         let free = self.free_write_buffers?;
         let evicted = self.evicted?;
@@ -347,6 +365,19 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
         );
     }
     for input in s.inputs.iter().flatten() {
+        let p = &input.pressure;
+        if let Some((at, count)) = p.next_read_release {
+            ensure!(
+                at > i.tick && count > 0 && count <= p.ready.saturating_add(p.failed),
+                "invalid read buffer release"
+            );
+        }
+        if p.blocked_read.is_some() {
+            ensure!(
+                p.free_read_buffers == Some(0) && p.next_prefetch.is_none(),
+                "inconsistent blocked read"
+            );
+        }
         if let Some(gap) = &input.feed_break {
             let boundary = input
                 .feed_range
@@ -637,6 +668,9 @@ impl Snapshot {
                             read.source_tick
                         )),
                 );
+                if let Some(line) = p.release_label() {
+                    card = card.child(div().text_sm().text_color(rgb(AMBER)).child(line));
+                }
             }
             storage = storage.child(
                 card.child(format!(
@@ -826,6 +860,28 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_read_distinguishes_kernel_ownership_from_scheduled_release() {
+        let mut s = decode(include_bytes!("../monitor-example.json")).unwrap();
+        let p = &mut s.inputs[0].as_mut().unwrap().pressure;
+        p.free_read_buffers = Some(0);
+        p.retired = 8;
+        p.blocked_read = p.next_prefetch.take();
+        assert!(p.release_label().unwrap().contains("I/O completion"));
+        p.retired = 7;
+        p.failed = 1;
+        assert!(p.release_label().is_none()); // older snapshot
+        p.next_read_release = Some((12, 1));
+        for (due, label) in [
+            (11, "after deadline"),
+            (12, "at deadline"),
+            (13, "before deadline"),
+        ] {
+            p.blocked_read.as_mut().unwrap().deadline = Some(due);
+            assert!(p.release_label().unwrap().contains(label));
+        }
+    }
 
     #[test]
     fn ingest_distinguishes_a_rolling_ring_from_backpressure() {

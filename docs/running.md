@@ -332,6 +332,14 @@ When that count reaches zero, `blocked_read` appears only if a recorded
 Grain would otherwise be dispatchable. The desk highlights that Grain in
 amber. A fully occupied pool with no waiting read is normal.
 
+`next_read_release`, when present, gives `[expiry_tick, buffer_count]`
+for the earliest scheduled release of ready or failed read buffers.
+The desk compares that tick with the blocked read's deadline. Release
+at the deadline leaves no lead time for the read. This is a snapshot of
+current subscriptions, not a delivery prediction: revisions can move
+expiry, and outstanding or cancelled I/O retains its buffer until the
+kernel returns it. Such buffers are excluded from the scheduled count.
+
 `protected` is the sum of `held_only`, `demanded_only`, `held_and_demanded`
 and `io_only`. These count recorded disk slots once each. Demand includes
 future residency windows. An `io_only` slot has neither a hold nor demand:

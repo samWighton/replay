@@ -820,6 +820,8 @@ struct Pressure {
     free_write_buffers: usize,
     free_read_buffers: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    next_read_release: Option<(u64, usize)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     blocked_read: Option<NextRead>,
     oldest_evictable: Option<u64>,
     evicted: u64,
@@ -878,6 +880,7 @@ impl Pressure {
                 upcoming: backlog.upcoming,
             },
             free_read_buffers,
+            next_read_release: used.next_read_release,
             blocked_read,
             next_prefetch,
             first_unready: backlog.first.map(|req| Unready {
@@ -2587,6 +2590,39 @@ mod tests {
             assert_eq!(view[format!("next_{name}")]["at"], 14);
             assert_eq!(view[format!("{name}_cut")]["at"], 22);
         }
+    }
+
+    #[test]
+    fn blocked_read_reports_only_completed_buffer_expiries() {
+        use replay_engine::residency::{READS, Requirement, Window};
+        let mut s = Schedule::dual(32);
+        let plan: Vec<_> = (0..=READS as u64)
+            .map(|source| {
+                let w = s.storage.capture(source).unwrap();
+                s.storage.complete(w.buffer, true);
+                Requirement {
+                    source,
+                    window: Window {
+                        earliest: 0,
+                        deadline: Some(source),
+                        expiry: source + 10,
+                    },
+                }
+            })
+            .collect();
+        s.storage.replace(&plan).unwrap();
+        let reads = std::array::from_fn::<_, READS, _>(|_| s.storage.prefetch().unwrap());
+        let pressure = |s: &Schedule| {
+            serde_json::to_value(Pressure::snapshot(s, 0, &Status::default())).unwrap()
+        };
+        let pending = pressure(&s);
+        assert_eq!(pending["blocked_read"]["source_tick"], READS);
+        assert!(pending.get("next_read_release").is_none());
+        s.storage.complete(reads[2].buffer, false);
+        s.storage.complete(reads[3].buffer, true);
+        let waiting = pressure(&s);
+        assert_eq!(waiting["blocked_read"], pending["blocked_read"]);
+        assert_eq!(waiting["next_read_release"], serde_json::json!([12, 1]));
     }
 
     #[test]

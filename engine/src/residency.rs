@@ -130,6 +130,9 @@ pub struct Occupancy {
     pub ready: usize,
     pub retired: usize,
     pub failed: usize,
+    /// Earliest expiry and number of completed read buffers released then,
+    /// assuming no subscription revision. Kernel-owned reads have no ETA.
+    pub next_read_release: Option<(u64, usize)>,
 }
 
 impl Residency {
@@ -180,9 +183,20 @@ impl Residency {
             match b {
                 Buffer::Free => {}
                 Buffer::Busy(_) => used.reading += 1,
-                Buffer::Ready(_) => used.ready += 1,
                 Buffer::Retired(_) => used.retired += 1,
-                Buffer::Failed(_) => used.failed += 1,
+                Buffer::Ready(r) | Buffer::Failed(r) => {
+                    if matches!(b, Buffer::Ready(_)) {
+                        used.ready += 1;
+                    } else {
+                        used.failed += 1;
+                    }
+                    let expiry = r.window.expect("read window").expiry;
+                    used.next_read_release = Some(match used.next_read_release {
+                        Some((at, count)) if at == expiry => (at, count + 1),
+                        Some(old) if old.0 < expiry => old,
+                        _ => (expiry, 1),
+                    });
+                }
             }
         }
         used.protected =

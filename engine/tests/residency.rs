@@ -56,6 +56,7 @@ fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
     assert_eq!(s.next_recorded_read(), None);
     s.replace(&[replacement]).unwrap();
     assert_eq!(s.occupancy().retired, READS);
+    assert_eq!(s.occupancy().next_read_release, None);
     assert_eq!(s.first_unready(), Some(replacement));
     assert_eq!(s.next_recorded_read(), Some(replacement));
     assert_eq!(s.next_prefetch(), None);
@@ -67,6 +68,35 @@ fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
     assert_eq!(dispatched.buffer, reads[0].buffer);
     assert_eq!(s.next_recorded_read(), None);
     assert_eq!(s.next_prefetch(), None);
+}
+
+#[test]
+fn scheduled_releases_follow_revisions_and_exclude_unfinished_reads() {
+    let mut s = Residency::new(12);
+    let mut plan = [
+        need(0, 0, Some(0), 2),
+        need(1, 0, Some(0), 4),
+        need(2, 0, Some(0), 6),
+    ];
+    for n in 0..3 {
+        record(&mut s, n);
+    }
+    s.replace(&plan).unwrap();
+    let reads = plan.map(|_| s.prefetch().unwrap());
+    assert_eq!(s.occupancy().next_read_release, None);
+    s.complete(reads[1].buffer, false);
+    s.complete(reads[2].buffer, true);
+    assert_eq!(s.occupancy().next_read_release, Some((4, 1)));
+    plan[1].window.expiry = 6;
+    s.replace(&plan).unwrap();
+    s.advance_to(2);
+    assert_eq!(s.occupancy().retired, 1);
+    assert_eq!(s.occupancy().next_read_release, Some((6, 2)));
+    s.advance_to(6);
+    assert_eq!(s.occupancy().next_read_release, None);
+    assert_eq!(s.occupancy().retired, 1);
+    s.complete(reads[0].buffer, true);
+    assert_eq!(s.occupancy().retired, 0);
 }
 
 #[test]

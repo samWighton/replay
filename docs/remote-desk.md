@@ -45,6 +45,7 @@ connection sharing and requires an already trusted host key.
 "$desk" --remote-still "$host" /tmp/opencode/last.rpl
 
 # With a running session: export one pair, monitor, or edit preview.
+"$desk" --check-remote "$host" "$session" --preview
 "$desk" --remote "$host" "$session" --png > buses.png
 "$desk" --remote "$host" "$session"
 "$desk" --remote "$host" "$session" --preview
@@ -54,6 +55,15 @@ Use `replay snapshot "$session" > /tmp/opencode/last.rpl` on Linux to
 create the saved example. `--remote-still` also accepts `--png`. These
 images are compressed proxies; use the original `.rpl` for scopes,
 clipping checks and byte-exact grade verification.
+
+`--check-remote` runs without opening GPUI. It prints the selected host,
+executable and session, requests up to four picture samples, and checks
+that the clock advances and the expected proxies decode. With `--preview`
+it independently requests a monitor report through the control link, even
+if pictures fail. It sends no edit. A failed check exits nonzero. If it
+cannot confirm advancement, check the recorder clock before retrying;
+four samples can fall on the same tick. A PASS does not prove sustained
+cadence or guarantee that the recorder will admit a particular edit.
 
 ## Switching roles
 
@@ -142,6 +152,11 @@ same epoch cannot replace the pictures. A new epoch resets the recipe
 and invalidates old receipts. A preview-link failure leaves picture
 monitoring independent. Only a read-only monitor probe reconnects the
 control channel; edits are never automatically resent.
+
+**End** and return cuts bind the displayed preview revision and return
+tick. A later edit can invalidate that choice even if it preserves the
+return time. Check the new schedule before deciding again. The desk
+disables these actions against older servers without revision support.
 
 If the outcome is unknown, check Preview, its queued shot and any active
 cue. Acknowledge the warning in Replay after a fresh sample before making

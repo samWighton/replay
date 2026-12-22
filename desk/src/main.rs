@@ -34,6 +34,7 @@ struct Snapshot {
     preview_output: Option<output::Report>,
     instant_lead: Option<u64>,
     cue_limit: Option<u64>,
+    preview_revision: Option<u64>,
     #[serde(default)]
     cue_range: bool,
     preview_cue: Option<preview::Parked>,
@@ -1097,6 +1098,16 @@ impl Render for Desk {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let [flag, host, path, rest @ ..] = args.as_slice()
+        && flag == "--check-remote"
+        && (rest.is_empty() || matches!(rest,[arg] if arg=="--preview"))
+    {
+        return remote::Remote::new(
+            host.to_str().unwrap_or_default(),
+            path.to_str().unwrap_or_default(),
+        )?
+        .check(!rest.is_empty());
+    }
+    if let [flag, host, path, rest @ ..] = args.as_slice()
         && flag == "--review"
     {
         let remote = remote::Remote::new(
@@ -1195,7 +1206,7 @@ fn main() -> Result<()> {
             true,
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
     let role = requested.unwrap_or(if edit || session.remote.is_some() {

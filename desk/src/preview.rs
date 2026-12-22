@@ -46,6 +46,7 @@ const LENGTHS: [(u64, &str); 4] = [(10, "0.2 s"), (25, "0.5 s"), (50, "1 s"), (1
 
 #[derive(Clone, Copy)]
 struct Guard {
+    revision: Option<u64>,
     tick: u64,
     expiry: u64,
     lead: u64,
@@ -53,13 +54,24 @@ struct Guard {
 }
 
 impl Guard {
+    fn revalidate(&mut self, latest: Self) -> bool {
+        self.expiry = self.expiry.min(latest.expiry);
+        latest.tick >= self.tick
+            && latest.tick < self.expiry
+            && self.lead == latest.lead
+            && self.delay == latest.delay
+            && self.revision == latest.revision
+    }
+
     fn for_action(s: &Snapshot, action: &Action) -> Option<Self> {
         let tick = s.inspection.tick;
         let mut expiry = tick.checked_add(VALID_TICKS)?;
         let lead = s.instant_lead?;
+        let mut revision = None;
         if let Action::Transport(t) = action {
             expiry = expiry.min(t.deadline(s)?);
         } else if let Action::Clear { end } | Action::ReturnCut { end, .. } = action {
+            revision = Some(s.preview_revision?);
             expiry = expiry.min(*end);
         } else {
             if let Action::Cue {
@@ -78,6 +90,7 @@ impl Guard {
             }
         }
         (tick < expiry).then_some(Self {
+            revision,
             tick,
             expiry,
             lead,
@@ -254,9 +267,15 @@ impl Action {
                     }
                 }
             }
-            Self::Clear { end } if *end > tick => format!("clear-current preview {end}"),
+            Self::Clear { end } if *end > tick => format!(
+                "clear-current preview {end} if-revision {}",
+                guard.revision?
+            ),
             Self::ReturnCut { end, source } if *end > tick => {
-                format!("return-cut preview {source} {end}")
+                format!(
+                    "return-cut preview {source} {end} if-revision {}",
+                    guard.revision?
+                )
             }
             _ => return None,
         };
@@ -1087,8 +1106,7 @@ impl Desk {
         let Some(latest) = Guard::for_action(snapshot, &action) else {
             return;
         };
-        guard.expiry = guard.expiry.min(latest.expiry);
-        if latest.tick >= guard.expiry || guard.lead != latest.lead || guard.delay != latest.delay {
+        if !guard.revalidate(latest) {
             return;
         }
         let Some(command) = action.command(epoch, guard) else {
@@ -1433,6 +1451,24 @@ mod tests {
     }
 
     #[test]
+    fn end_cannot_target_a_same_return_replacement_or_legacy_recorder() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        let action = Action::Clear { end: 14 };
+        s.preview_revision = None;
+        assert!(Guard::for_action(&s, &action).is_none());
+        s.preview_revision = Some(32);
+        let mut displayed = Guard::for_action(&s, &action).unwrap();
+        assert_eq!(
+            action.command(100, displayed).unwrap(),
+            "@100 before 14 clear-current preview 14 if-revision 32"
+        );
+        s.inspection.tick += 1;
+        assert!(displayed.revalidate(Guard::for_action(&s, &action).unwrap()));
+        s.preview_revision = Some(34);
+        assert!(!displayed.revalidate(Guard::for_action(&s, &action).unwrap()));
+    }
+
+    #[test]
     fn return_cut_tracks_the_admitted_alternate_and_expires_on_return() {
         let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
         assert!(Action::alternate(&s).is_none());
@@ -1455,7 +1491,10 @@ mod tests {
         let guard = Guard::for_action(&s, &action).unwrap();
         assert_eq!(
             action.command(100, guard).unwrap(),
-            format!("@100 before 14 return-cut preview {source} 14")
+            format!(
+                "@100 before 14 return-cut preview {source} 14 if-revision {}",
+                s.preview_revision.unwrap()
+            )
         );
         assert!(action.receipt(b"accepted", guard).is_some());
         point(&mut s).cut_blocked_by = Some("cut queue full".into());
@@ -1601,6 +1640,7 @@ mod tests {
             range: Range::Feed(10),
         };
         let guard = Guard {
+            revision: None,
             tick: 100,
             expiry: 125,
             lead: 3,

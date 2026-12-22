@@ -1,5 +1,6 @@
 //! Two independent SSH processes. Each channel has at most one in-flight
 //! request. Discard a failed stream; never resend a control operation.
+mod check;
 use crate::{Snapshot, compare, decode};
 use anyhow::{Context, Result, ensure};
 use image::ImageDecoder;
@@ -227,6 +228,10 @@ impl Remote {
     }
 
     fn open(&self, mode: &str) -> Result<Link> {
+        self.open_with_stderr(mode, Stdio::inherit())
+    }
+
+    fn open_with_stderr(&self, mode: &str, stderr: Stdio) -> Result<Link> {
         let (stream, peer) = UnixStream::pair()?;
         let child = Command::new("ssh")
             .args([
@@ -245,6 +250,7 @@ impl Remote {
                 mode,
             ])
             .stdin(Stdio::from(OwnedFd::from(peer.try_clone()?)))
+            .stderr(stderr)
             .stdout(Stdio::from(OwnedFd::from(peer)))
             .spawn()
             .context("start ssh")?;

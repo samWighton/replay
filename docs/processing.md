@@ -21,6 +21,17 @@ media and prints the declared profile, transform ID and accepted code
 ranges as JSON. A non-UUID name raises a warning rather than blocking
 processing. This checks syntax, not uniqueness or provenance.
 
+The `labels` object in preflight and MXL grade receipts contains the
+primary `description` and any `input_descriptor`, `output_descriptor`
+and `keywords`, each with `language` and `text`. Following Annex C.5,
+the first translation of each field is primary. A single untagged
+instance defaults to English; repeated instances must all specify
+`language`. The reader checks basic subtag syntax (63 bytes maximum
+per language tag) and accepts 1–1,024 UTF-8 bytes of trimmed text per
+instance. It does not verify registered language codes or translations.
+The desk shows the primary description beside the ProcessList ID. Signal
+conversion still uses the machine-readable characteristics in `Info`.
+
 ### Compare a picture on the desk
 
 After [building the desk](running.md), compare the first picture in a

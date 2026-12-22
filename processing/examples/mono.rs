@@ -22,6 +22,37 @@ mod tests {
     use replay_processing::clf::{Clipping, parse};
 
     #[test]
+    fn primary_labels_follow_document_order_and_unlabelled_singletons_default_to_english() {
+        let mut bytes = Vec::new();
+        super::generate(&mut bytes).unwrap();
+        let xml = String::from_utf8(bytes)
+            .unwrap()
+            .replace(
+                "<Description",
+                r#"<Description language="fr">Démonstration</Description><Description"#,
+            )
+            .replace(
+                "<Info>",
+                r#"<InputDescriptor>BT.709</InputDescriptor>
+            <OutputDescriptor language="de">Monochrom</OutputDescriptor>
+            <OutputDescriptor language="en-AU">Monochrome</OutputDescriptor>
+            <Info><Keywords>Test, Display-light</Keywords>"#,
+            );
+        let t = parse(&xml).unwrap();
+        assert_eq!(t.description(), Some("Démonstration"));
+        let labels = t.labels();
+        assert_eq!(labels["description"]["language"], "fr");
+        assert_eq!(labels["input_descriptor"]["language"], "en");
+        assert_eq!(labels["output_descriptor"]["text"], "Monochrom");
+        assert_eq!(labels["keywords"]["text"], "Test, Display-light");
+        for lang in ["fr", "en", "de", "en-AU"] {
+            assert!(parse(&xml.replace(&format!(" language=\"{lang}\""), "")).is_err());
+        }
+        assert!(parse(&xml.replace("en-AU", "en--AU")).is_err());
+        assert!(parse(&xml.replace("Démonstration", " ")).is_err());
+    }
+
+    #[test]
     fn monochrome_fixture_and_unsupported_variants() {
         let mut bytes = Vec::new();
         super::generate(&mut bytes).unwrap();

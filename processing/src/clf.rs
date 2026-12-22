@@ -36,12 +36,80 @@ pub struct Transform {
     /// Declared companion ProcessList; not a guarantee of exact inversion.
     pub inverse_of: Option<String>,
     pub clipping: Clipping,
+    labels: [Option<Label>; 4],
     before: Option<Curve>,
     cube: Cube,
     after: Option<Curve>,
 }
 
+struct Label {
+    language: String,
+    value: String,
+}
+
+// Annex C.5: the first translation of each field is its primary value.
+fn primary(parent: Node<'_, '_>, tag: &str) -> Result<Option<Label>> {
+    let mut labels = parent
+        .children()
+        .filter(|n| n.has_tag_name((CORE, tag)))
+        .peekable();
+    let mut first = None;
+    while let Some(node) = labels.next() {
+        let lang = node.attribute("language");
+        ensure!(
+            lang.is_some() || (first.is_none() && labels.peek().is_none()),
+            "multiple {tag} entries require language attributes"
+        );
+        let language = lang.unwrap_or("en");
+        ensure!(
+            language.len() <= 63
+                && language
+                    .split('-')
+                    .enumerate()
+                    .all(|(i, part)| (1..=8).contains(&part.len())
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))),
+            "invalid {tag} language"
+        );
+        let raw = text(node)?;
+        let value = raw.trim();
+        ensure!(
+            !value.is_empty() && value.len() <= 1024,
+            "expected 1–1024 bytes of {tag} text"
+        );
+        if first.is_none() {
+            first = Some(Label {
+                language: language.into(),
+                value: value.into(),
+            });
+        }
+    }
+    Ok(first)
+}
+
 impl Transform {
+    pub fn description(&self) -> Option<&str> {
+        self.labels[0].as_ref().map(|label| label.value.as_str())
+    }
+
+    pub fn labels(&self) -> serde_json::Value {
+        let mut result = serde_json::json!({});
+        for (key, label) in [
+            "description",
+            "input_descriptor",
+            "output_descriptor",
+            "keywords",
+        ]
+        .into_iter()
+        .zip(&self.labels)
+        {
+            if let Some(label) = label {
+                result[key] = serde_json::json!({"language":label.language,"text":label.value});
+            }
+        }
+        result
+    }
     pub fn edge(&self) -> u8 {
         self.cube.edge
     }
@@ -57,6 +125,7 @@ impl Transform {
     pub fn from_cube(id: String, clipping: Clipping, cube: Cube) -> Self {
         Self {
             id,
+            labels: Default::default(),
             inverse_of: None,
             clipping,
             before: None,
@@ -276,15 +345,12 @@ pub fn parse(xml: &str) -> Result<Transform> {
         !id.trim().is_empty() && id.len() <= 256,
         "invalid id length"
     );
-    ensure!(
-        root.children()
-            .any(|c| c.has_tag_name((CORE, "Description"))),
-        "missing Description"
-    );
-    let mut nodes = root
-        .children()
-        .filter(Node::is_element)
-        .filter(|n| !n.has_tag_name((CORE, "Description")));
+    let description = primary(root, "Description")?.context("missing Description")?;
+    let mut nodes = root.children().filter(Node::is_element).filter(|n| {
+        !["Description", "InputDescriptor", "OutputDescriptor"]
+            .iter()
+            .any(|tag| n.has_tag_name((CORE, *tag)))
+    });
     if let Some(label) = nodes
         .clone()
         .next()
@@ -301,6 +367,12 @@ pub fn parse(xml: &str) -> Result<Transform> {
         _ => anyhow::bail!("expected Live_Broadcast_LUT33 or Live_Broadcast_LUT65"),
     };
     let clipping = validate_info(info)?;
+    let labels = [
+        Some(description),
+        primary(root, "InputDescriptor")?,
+        primary(root, "OutputDescriptor")?,
+        primary(info, "Keywords")?,
+    ];
     let list: Vec<_> = nodes.collect();
     let inverse_of = root.attribute("inverseOf");
     if let Some(other) = inverse_of {
@@ -310,6 +382,7 @@ pub fn parse(xml: &str) -> Result<Transform> {
         );
     }
     let mut transform = parse_chain(&list, id.to_owned(), clipping, edge)?;
+    transform.labels = labels;
     transform.inverse_of = inverse_of.map(str::to_owned);
     Ok(transform)
 }
@@ -347,6 +420,7 @@ fn parse_chain(
     ensure!(nodes.next().is_none(), "unexpected process node after cube");
     Ok(Transform {
         id,
+        labels: Default::default(),
         clipping,
         inverse_of: None,
         before: before.map(Curve::parse).transpose()?,

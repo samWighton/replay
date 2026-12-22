@@ -152,12 +152,18 @@ impl Comparison {
         } else {
             "  /  non-UUID id"
         };
+        let title = transform
+            .description()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         Ok(Self {
             original: Still::new(&src)?,
             graded: Still::new(&dst)?,
             residual: None,
             description: format!(
-                "{}   /   {chain}   /   {:?}{warning}",
+                "{title}   /   {}   /   {chain}   /   {:?}{warning}",
                 transform.id, transform.clipping
             ),
         })

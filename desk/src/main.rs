@@ -649,6 +649,14 @@ impl Desk {
     ) {
         // A delayed reply can arrive before the UI's next expiry timer.
         self.check_clock(cx);
+        let state = state.and_then(|next| {
+            if let Ok(previous) = &self.state
+                && previous.inspection.epoch == next.inspection.epoch
+            {
+                previous.check_run(&next).map_err(|e| e.to_string())?;
+            }
+            Ok(next)
+        });
         if let Some(progress) = &mut self.remote {
             match &state {
                 Ok(s) if !progress.observe(s.inspection.epoch, s.inspection.tick, started) => {

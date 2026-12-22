@@ -1247,12 +1247,21 @@ impl Desk {
                     let path = endpoint.clone();
                     let result = cx
                         .background_executor()
-                        .spawn(async move { path.monitor().map(|s| s.inspection.epoch) })
+                        .spawn(async move { path.monitor() })
                         .await;
                     if this
                         .update(cx, |desk, cx| {
                             if let Some(c) = &mut desk.controls {
-                                c.complete_probe(probe, result);
+                                c.complete_probe(
+                                    probe,
+                                    result.and_then(|control| {
+                                        let picture = desk.state.as_ref().map_err(|_| {
+                                            anyhow::anyhow!("waiting for picture channel")
+                                        })?;
+                                        picture.check_run(&control)?;
+                                        Ok(control.inspection.epoch)
+                                    }),
+                                );
                                 cx.notify();
                             }
                         })

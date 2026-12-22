@@ -47,7 +47,7 @@ impl Remote {
         let mut end = Instant::now() + CONNECT;
         let link = self.open_with_stderr(mode, Stdio::from(OwnedFd::from(peer)))?;
         let result = (|| -> Result<Snapshot> {
-            let mut first = None;
+            let mut first: Option<Snapshot> = None;
             for _ in 0..4 {
                 let mut tx = Transaction {
                     stream: &link.stream,
@@ -68,11 +68,15 @@ impl Remote {
                 let s = pictures(packet).context("invalid picture packet")?;
                 s.check_epoch(expected)?;
                 let i = &s.inspection;
-                let (epoch, tick) = *first.get_or_insert((i.epoch, i.tick));
-                ensure!(
-                    epoch == i.epoch && i.tick >= tick,
-                    "recorder clock changed during check"
-                );
+                let Some(baseline) = first.as_ref() else {
+                    first = Some(s);
+                    end = Instant::now() + EXCHANGE;
+                    continue;
+                };
+                baseline.check_run(&s)?;
+                let epoch = baseline.inspection.epoch;
+                let tick = baseline.inspection.tick;
+                ensure!(i.tick >= tick, "recorder clock changed during check");
                 if i.tick > tick {
                     println!("Clock: epoch {epoch}, tick {tick} → {}", i.tick);
                     ensure!(
@@ -93,6 +97,7 @@ impl Remote {
                 }
                 end = Instant::now() + EXCHANGE;
             }
+            let first = first.map(|s| (s.inspection.epoch, s.inspection.tick));
             anyhow::bail!(
                 "no clock advance observed in four samples ({first:?}); verify the recorder clock"
             )
@@ -132,9 +137,10 @@ impl Remote {
         if preview {
             let control = self.probe(true, expected).and_then(|s| {
                 if let Ok(p) = &pictures {
+                    p.check_run(&s).context("session changed between links")?;
                     ensure!(
-                        s.inspection.epoch == p.inspection.epoch,
-                        "session changed between links"
+                        s.inspection.tick >= p.inspection.tick,
+                        "preview clock is behind the preceding picture sample"
                     );
                 }
                 ensure!(

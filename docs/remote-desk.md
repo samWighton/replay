@@ -71,7 +71,11 @@ clipping checks and byte-exact grade verification.
 executable and session, requests up to four picture samples, and checks
 that the clock advances and the expected proxies decode. With `--preview`
 it independently requests a monitor report through the control link, even
-if pictures fail. It sends no edit. A failed check exits nonzero. If it
+if pictures fail. When both respond, the desk compares the recorder
+epoch, delay, edit lead, and each camera's Source and Flow. The control
+sample must not predate the preceding picture sample. The same identity
+checks apply when the live desk reconnects its control channel.
+It sends no edit. A failed check exits nonzero. If it
 cannot confirm advancement, check the recorder clock before retrying;
 four samples can fall on the same tick. A PASS does not prove sustained
 cadence or guarantee that the recorder will admit a particular edit.

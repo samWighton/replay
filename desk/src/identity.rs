@@ -4,6 +4,30 @@ use crate::{Grain, Snapshot};
 use anyhow::{Context, Result, ensure};
 
 impl Snapshot {
+    /// Compare only recorder configuration that is fixed for the run.
+    /// Schedule, pressure and publication state may change between requests.
+    pub(super) fn check_run(&self, other: &Self) -> Result<()> {
+        ensure!(
+            self.inspection.epoch == other.inspection.epoch,
+            "session epoch changed"
+        );
+        ensure!(
+            self.delay == other.delay && self.instant_lead == other.instant_lead,
+            "recorder delay or edit lead changed within the session"
+        );
+        for (index, (a, b)) in self.inputs.iter().zip(&other.inputs).enumerate() {
+            fn ids(i: &crate::Input) -> (&str, &str) {
+                (&i.source, &i.flow)
+            }
+            ensure!(
+                a.as_ref().map(ids) == b.as_ref().map(ids),
+                "camera {} Source or Flow changed within the session",
+                ["A", "B"][index]
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_identity(&self) -> Result<()> {
         let i = &self.inspection;
         let a = self.inputs[0].as_ref().context("missing primary input")?;
@@ -98,6 +122,28 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+
+    #[test]
+    fn independent_links_may_advance_but_must_share_the_same_camera_mapping() {
+        let sample = || crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        let picture = sample();
+        let mut control = sample();
+        control.inspection.tick += 3;
+        control.preview_revision = Some(200);
+        control.latest_mark = None;
+        picture.check_run(&control).unwrap();
+        control.inputs.swap(0, 1);
+        assert!(picture.check_run(&control).is_err());
+        control.inputs.swap(0, 1);
+        control.inputs[1].as_mut().unwrap().flow = "replacement".into();
+        assert!(picture.check_run(&control).is_err());
+        let mut control = sample();
+        control.delay += 1;
+        assert!(picture.check_run(&control).is_err());
+        let mut control = sample();
+        control.inspection.epoch += 1;
+        assert!(picture.check_run(&control).is_err());
+    }
 
     #[test]
     fn reject_crossed_angles_and_clocks_even_when_the_return_tick_matches() {

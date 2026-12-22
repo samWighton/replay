@@ -8,6 +8,67 @@ use anyhow::{Result, ensure};
 const WIDTH: usize = 1920;
 pub const ROW_BYTES: usize = WIDTH / 6 * 16;
 pub const FRAME_BYTES: usize = ROW_BYTES * 1080;
+pub const PROXY_WIDTH: usize = WIDTH / 6;
+pub const PROXY_HEIGHT: usize = 1080 / 6;
+pub const PROXY_BYTES: usize = PROXY_WIDTH * PROXY_HEIGHT * 4;
+
+/// Extrema across the original 10-bit samples, before monitor scaling.
+/// The order is Y′, Cb, Cr. Ignore padding in each packed word.
+pub fn extrema(src: &[u8]) -> Result<[(u16, u16); 3]> {
+    ensure!(src.len() == FRAME_BYTES, "expected 1080p v210 frame");
+    let mut result = [(1023, 0); 3];
+    for block in src.as_chunks::<16>().0 {
+        for (n, word) in block.as_chunks::<4>().0.iter().enumerate() {
+            let packed = u32::from_le_bytes(*word);
+            for i in 0..3 {
+                let component = [1, 0, 2, 0][(3 * n + i) % 4];
+                let sample = u16::try_from((packed >> (10 * i)) & 1023).unwrap();
+                let (lo, hi) = &mut result[component];
+                *lo = (*lo).min(sample);
+                *hi = (*hi).max(sample);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Produce a tightly packed opaque BGRA8 desk image. Each proxy pixel
+/// averages a complete 6×6 block in code space. Studio black/white map to
+/// 0/255; this is an operator thumbnail, not a colour reference display.
+pub fn thumbnail(src: &[u8], dst: &mut [u8]) -> Result<()> {
+    ensure!(
+        src.len() == FRAME_BYTES && dst.len() == PROXY_BYTES,
+        "expected v210 frame and 320×180 BGRA destination"
+    );
+    let mut row = [0.; WIDTH * 2];
+    for (band, output) in src
+        .as_chunks::<{ 6 * ROW_BYTES }>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<{ 4 * PROXY_WIDTH }>().0)
+    {
+        let mut sums = [[0.; 3]; PROXY_WIDTH];
+        for line in band.as_chunks::<ROW_BYTES>().0 {
+            unpack(line, &mut row);
+            for (block, sum) in row.as_chunks::<12>().0.iter().zip(&mut sums) {
+                for [cb, y0, cr, y1] in block.as_chunks::<4>().0 {
+                    sum[0] += y0 + y1;
+                    sum[1] += cb;
+                    sum[2] += cr;
+                }
+            }
+        }
+        for ([y, cb, cr], pixel) in sums.into_iter().zip(output.as_chunks_mut::<4>().0) {
+            let [r, g, b] = to_rgb(y / 36., cb / 18., cr / 18.).map(|v| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let code = ((v * 1023. - 64.) * (255. / 876.)).round().clamp(0., 255.) as u8;
+                code
+            });
+            *pixel = [b, g, r, 255];
+        }
+    }
+    Ok(())
+}
 
 fn unpack(src: &[u8], row: &mut [f32; WIDTH * 2]) {
     for (word, triple) in src
@@ -117,6 +178,33 @@ impl Transform {
 mod tests {
     use super::*;
     use crate::{Cube, POINTS};
+
+    #[test]
+    fn thumbnail_preserves_bgra_channel_order_and_averages_whole_blocks() {
+        let mut frame = vec![0; FRAME_BYTES];
+        let mut row = [0.; WIDTH * 2];
+        for pixel in row.as_chunks_mut::<4>().0 {
+            *pixel = [409., 250., 960., 250.];
+        }
+        for line in frame.as_chunks_mut::<ROW_BYTES>().0 {
+            pack(&row, line, &Clipping::NoClip);
+        }
+        for pixel in row.as_chunks_mut::<4>().0 {
+            *pixel = [512., 940., 512., 64.];
+        }
+        for line in &mut frame.as_chunks_mut::<ROW_BYTES>().0[1074..] {
+            pack(&row, line, &Clipping::NoClip);
+        }
+        let mut proxy = vec![0; PROXY_BYTES];
+        assert_eq!(
+            extrema(&frame).unwrap(),
+            [(64, 940), (409, 512), (512, 960)]
+        );
+        thumbnail(&frame, &mut proxy).unwrap();
+        assert_eq!(&proxy[..4], &[0, 0, 255, 255]);
+        assert_eq!(&proxy[PROXY_BYTES - 4..], &[128, 128, 128, 255]);
+        assert!(thumbnail(&frame[1..], &mut proxy).is_err());
+    }
 
     #[test]
     fn clipping_tracks_chroma_phase_across_packed_words() {

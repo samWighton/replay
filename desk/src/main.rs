@@ -1,4 +1,5 @@
 //! A separate GPUI client. Never open the recording file or own media buffers.
+mod compare;
 mod preview;
 use anyhow::{Result, ensure};
 use gpui::{
@@ -413,8 +414,19 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, clf, frame, mode] = args.as_slice()
+        && flag == "--compare"
+        && mode == "--png"
+    {
+        return compare::export(clf.as_ref(), frame.as_ref());
+    }
+    if let [flag, clf, frame] = args.as_slice()
+        && flag == "--compare"
+    {
+        return compare::open(clf.as_ref(), frame.as_ref());
+    }
     let (session, snapshot, controls) = match args.as_slice() {
-        [path] if path != "--snapshot" && path != "--preview" => (PathBuf::from(path), None, None),
+        [path] if !path.as_encoded_bytes().starts_with(b"--") => (PathBuf::from(path), None, None),
         [flag, path] if flag == "--snapshot" => (PathBuf::new(), Some(saved(path.as_ref())?), None),
         [flag, path] if flag == "--preview" => (
             PathBuf::from(path),
@@ -422,7 +434,7 @@ fn main() -> Result<()> {
             Some(preview::Controls::new(path.into())),
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk [--preview] SESSION | replay-desk --snapshot FILE.json"
+            "usage: replay-desk [--preview] SESSION | --snapshot FILE.json | --compare FILE.clf FRAME.v210 [--png]"
         ),
     };
     Application::new().run(move |cx: &mut App| {

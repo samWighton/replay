@@ -1,0 +1,142 @@
+//! Review a local picture without opening a session or publishing media.
+use super::{AMBER, MINT, MUTED};
+use anyhow::{Context as _, Result};
+use gpui::{
+    App, Application, Bounds, Context, RenderImage, Window, WindowBounds, WindowOptions, div, img,
+    prelude::*, px, rgb, size,
+};
+use image::{Frame, ImageEncoder, RgbaImage};
+use replay_processing::{
+    clf,
+    v210::{self, FRAME_BYTES, PROXY_BYTES, PROXY_HEIGHT, PROXY_WIDTH},
+};
+use std::{fs::File, io::Read, path::Path, sync::Arc};
+
+struct Still {
+    pixels: Arc<RenderImage>,
+    levels: String,
+}
+
+impl Still {
+    fn new(frame: &[u8]) -> Result<Self> {
+        let mut bgra = vec![0; PROXY_BYTES];
+        v210::thumbnail(frame, &mut bgra)?;
+        // RenderImage expects BGRA bytes even though image calls this RGBA.
+        let image = RgbaImage::from_raw(PROXY_WIDTH.try_into()?, PROXY_HEIGHT.try_into()?, bgra)
+            .context("invalid monitor image")?;
+        let pixels = Arc::new(RenderImage::new(vec![Frame::new(image)]));
+        let [(y0, y1), (u0, u1), (v0, v1)] = v210::extrema(frame)?;
+        let levels = format!("Y′  {y0}–{y1}      Cb  {u0}–{u1}      Cr  {v0}–{v1}");
+        Ok(Self { pixels, levels })
+    }
+
+    fn view(&self, label: &'static str, accent: u32) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .flex_1()
+            .child(div().text_color(rgb(accent)).child(label))
+            .child(
+                img(self.pixels.clone())
+                    .w_full()
+                    .h(px(300.))
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+            .child(self.levels.clone())
+    }
+}
+
+struct Comparison {
+    original: Still,
+    graded: Still,
+    description: String,
+}
+
+impl Comparison {
+    fn load(clf_path: &Path, frame_path: &Path) -> Result<Self> {
+        let transform = clf::load(clf_path)?;
+        let mut src = vec![0; FRAME_BYTES];
+        File::open(frame_path)?
+            .read_exact(&mut src)
+            .context("expected at least one 1920×1080 v210 picture")?;
+        let mut dst = vec![0; FRAME_BYTES];
+        transform.frame(&src, &mut dst)?;
+        let warning = if transform.has_uuid_syntax() {
+            ""
+        } else {
+            "  /  non-UUID id"
+        };
+        Ok(Self {
+            original: Still::new(&src)?,
+            graded: Still::new(&dst)?,
+            description: format!("{}   /   {:?}{warning}", transform.id, transform.clipping),
+        })
+    }
+}
+
+impl Render for Comparison {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(rgb(0x0e151e)).text_color(rgb(0xebf1f8)).flex().flex_col().p_6().gap_5()
+            .child(div().text_xl().child("DMF   /   REPLAY      •      LUT33 comparison   /   OFFLINE"))
+            .child(self.description.clone())
+            .child(div().flex().gap_4()
+                .child(self.original.view("INPUT   /   BT.709",AMBER))
+                .child(self.graded.view("OUTPUT   /   BT.709",MINT)))
+            .child(div().text_color(rgb(MUTED)).child("10-bit extrema from the full frame. Thumbnails are scaled to display range, not reference colour."))
+    }
+}
+
+/// Export the two actual desk images, without a display or window chrome.
+pub fn export(clf: &Path, frame: &Path) -> Result<()> {
+    let pair = Comparison::load(clf, frame)?;
+    let mut pixels = Vec::with_capacity(2 * PROXY_BYTES);
+    let a = pair.original.pixels.as_bytes(0).context("missing input")?;
+    let b = pair.graded.pixels.as_bytes(0).context("missing output")?;
+    for (left, right) in a
+        .as_chunks::<{ PROXY_WIDTH * 4 }>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<{ PROXY_WIDTH * 4 }>().0)
+    {
+        pixels.extend_from_slice(left);
+        pixels.extend_from_slice(right);
+    }
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::codecs::png::PngEncoder::new(std::io::stdout().lock()).write_image(
+        &pixels,
+        (2 * PROXY_WIDTH).try_into()?,
+        PROXY_HEIGHT.try_into()?,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    eprintln!(
+        "Input: {}\nOutput: {}",
+        pair.original.levels, pair.graded.levels
+    );
+    Ok(())
+}
+
+pub fn open(clf: &Path, frame: &Path) -> Result<()> {
+    let comparison = Comparison::load(clf, frame)?;
+    Application::new().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1120.), px(590.)), cx);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| comparison),
+        )
+        .expect("open LUT comparison");
+        cx.activate(true);
+    });
+    Ok(())
+}

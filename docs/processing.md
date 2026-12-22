@@ -21,6 +21,25 @@ media and prints the declared profile, transform ID and accepted code
 ranges as JSON. A non-UUID name raises a warning rather than blocking
 processing. This checks syntax, not uniqueness or provenance.
 
+### Compare a picture on the desk
+
+After [building the desk](running.md), compare the first picture in a
+raw file against the same picture processed through the LUT:
+
+```sh
+target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210
+target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210 --png > /tmp/opencode/comparison.png
+```
+
+The original is on the left. `--png` exports the same two 320×180
+thumbnails without opening a window and sends full-frame 10-bit component
+extrema to stderr. For the monochrome example both output chroma ranges
+should read 512–512. Each thumbnail pixel averages a 6×6 block and maps
+studio black and white to display black and white. Use the extrema to
+check headroom and footroom that the thumbnails cannot show.
+
+### Processing limits
+
 Supported: `Live_Broadcast_LUT33`, BT.709 primaries, transfer and coding
 both ways, narrow input and output only. Validate the mandatory noClamp
 Range pair but skip their scaling per Annex B. Interpolate co-sited

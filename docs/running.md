@@ -298,6 +298,17 @@ It accepts either bus and a duration of 1–65,535 ticks. The JSON receipt
 includes `speed: "freeze"`, `duration`, the single-Grain source interval
 and the booked output interval `[at, finish)`.
 
+**Same interval twice** plays the selected feed interval in full from
+each angle. Choose A → B or B → A, at half or quarter speed. For example,
+`replay double-feed "$session" preview "$b" "$a" 50 --half` plays the
+last elapsed second from B for two seconds, then repeats it from A for
+two seconds. Both shots share a source interval resolved at acceptance.
+They form a single uninterrupted replay with one return to feed. The
+desk checks recording coverage and protection budget on both cameras
+and leaves room for both shots before the next booking. The recorder
+commits both or neither. The JSON reply is an array of two bookings in
+playout order. CLI callers can also use normal speed by omitting the flag.
+
 `monitor.latest_mark` shows `[start, end, until]` for the hold shared by
 all cameras with the latest source end. Ties prefer the later start and
 then the later expiry. For example, `replay mark-feed SESSION 50 1500`

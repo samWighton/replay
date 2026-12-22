@@ -384,6 +384,28 @@ impl Schedule {
         Self::instant_ending(schedules, bus, camera, frames, speed, end)
     }
 
+    /// Replay the same elapsed interval twice, atomically switching angles.
+    pub fn double_feed(
+        schedules: &mut [Self],
+        bus: Bus,
+        cameras: [usize; 2],
+        frames: u64,
+        speed: Speed,
+    ) -> Result<[Clip; 2], &'static str> {
+        let end = Self::feed_end(schedules)?;
+        let [a, b] = cameras;
+        if a == b || matches!(speed, Speed::Freeze(_)) {
+            return Err("expected two distinct angles at a moving speed");
+        }
+        let first = Self::instant_clip(schedules, a, frames, speed, end)?;
+        let second = Clip {
+            at: first.finish().ok_or("invalid output interval")?,
+            ..first
+        };
+        Self::sequence(schedules, bus, &[(a, first), (b, second)])?;
+        Ok([first, second])
+    }
+
     fn instant_ending(
         schedules: &mut [Self],
         bus: Bus,
@@ -392,8 +414,20 @@ impl Schedule {
         speed: Speed,
         end: u64,
     ) -> Result<Clip, &'static str> {
+        let clip = Self::instant_clip(schedules, camera, frames, speed, end)?;
+        Self::sequence(schedules, bus, &[(camera, clip)])?;
+        Ok(clip)
+    }
+
+    fn instant_clip(
+        schedules: &[Self],
+        camera: usize,
+        frames: u64,
+        speed: Speed,
+        end: u64,
+    ) -> Result<Clip, &'static str> {
         let schedule = schedules.get(camera).ok_or("requires --dual")?;
-        let clip = Clip {
+        Ok(Clip {
             start: end
                 .checked_sub(frames)
                 .ok_or("insufficient recorded history")?,
@@ -403,9 +437,7 @@ impl Schedule {
                 .checked_add(INSTANT_LEAD)
                 .ok_or("presentation overflow")?,
             speed,
-        };
-        Self::sequence(schedules, bus, &[(camera, clip)])?;
-        Ok(clip)
+        })
     }
 
     /// The same exact hold (including expiry) must exist on every angle.

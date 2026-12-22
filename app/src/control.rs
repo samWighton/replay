@@ -114,6 +114,7 @@ enum Command {
     Clear(Bus, Option<u64>),
     Play(Bus, usize, Clip),
     Instant(Bus, usize, InstantSource, Speed),
+    DoubleFeed(Bus, [usize; 2], u64, Speed),
     Sequence(Bus, [(usize, Clip); SHOTS], usize),
     Replace(Bus, usize, usize, Clip),
     Roll(Bus, u64, u64),
@@ -261,6 +262,16 @@ impl Command {
     // Validate the last *inclusive* boundary. The exclusive end can be
     // one beyond the SDK's last representable nanosecond timestamp.
     fn check_timestamp(&self, epoch: u64, next: u64) -> Result<(), &'static str> {
+        let instant_last = |frames, speed| {
+            Clip {
+                start: 0,
+                end: frames,
+                at: next.checked_add(replay_app::schedule::INSTANT_LEAD)?,
+                speed,
+            }
+            .finish()?
+            .checked_sub(1)
+        };
         let last = match self {
             Self::Play(_, _, clip) | Self::Replace(_, _, _, clip) => {
                 clip.finish().and_then(|end| end.checked_sub(1))
@@ -276,22 +287,15 @@ impl Command {
             Self::Revise(_, _, Some(at)) | Self::ReviseTake(_, _, Some(at)) | Self::Take(at) => {
                 Some(*at)
             }
+            Self::DoubleFeed(_, _, n, speed) => n
+                .checked_mul(2)
+                .and_then(|frames| instant_last(frames, *speed)),
             Self::Instant(_, _, source, speed) => {
                 let frames = match source {
                     InstantSource::Recent(n) | InstantSource::Feed(n) => *n,
                     InstantSource::Marked(h) => h.end.checked_sub(h.start).ok_or("invalid mark")?,
                 };
-                let at = next
-                    .checked_add(replay_app::schedule::INSTANT_LEAD)
-                    .ok_or("invalid output interval")?;
-                Clip {
-                    start: 0,
-                    end: frames,
-                    at,
-                    speed: *speed,
-                }
-                .finish()
-                .and_then(|end| end.checked_sub(1))
+                instant_last(frames, *speed)
             }
             // Timing edits check the computed end of the existing shot before commit.
             Self::Timing(..) => return Ok(()),
@@ -530,7 +534,16 @@ fn instant_command(
     bus: Bus,
     parts: &mut std::str::SplitAsciiWhitespace<'_>,
 ) -> Result<Command, &'static str> {
-    let camera = camera(parts.next())?;
+    let first = camera(parts.next())?;
+    if op == "double-feed" {
+        let other = camera(parts.next())?;
+        return Ok(Command::DoubleFeed(
+            bus,
+            [first, other],
+            tick(parts.next())?,
+            speed(parts.next())?,
+        ));
+    }
     let (source, speed) = match op {
         "freeze-feed" => (InstantSource::Feed(1), Speed::freeze(tick(parts.next())?)?),
         "recall" => (
@@ -547,7 +560,7 @@ fn instant_command(
         ),
         _ => return Err("unknown instant command"),
     };
-    Ok(Command::Instant(bus, camera, source, speed))
+    Ok(Command::Instant(bus, first, source, speed))
 }
 
 fn bus_command(
@@ -566,7 +579,9 @@ fn bus_command(
             )?,
         ),
         "sequence" => sequence(bus, parts)?,
-        "freeze-feed" | "instant" | "instant-feed" | "recall" => instant_command(op, bus, parts)?,
+        "double-feed" | "freeze-feed" | "instant" | "instant-feed" | "recall" => {
+            instant_command(op, bus, parts)?
+        }
         "uncut" | "move-cut" => {
             let old = cut(parts)?;
             let new = if op == "move-cut" {
@@ -1463,6 +1478,32 @@ fn route(
     Ok("accepted")
 }
 
+fn book_instant<'a>(
+    cmd: Command,
+    schedules: &mut [Schedule],
+    edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    match cmd {
+        Command::DoubleFeed(bus, cameras, frames, speed) => {
+            let clips = Schedule::double_feed(schedules, bus, cameras, frames, speed)?;
+            for (camera, clip) in cameras.into_iter().zip(clips) {
+                edited(bus, camera, clip, accepted(speed));
+            }
+            json(
+                response,
+                &[entry(cameras[0], clips[0]), entry(cameras[1], clips[1])],
+            )
+        }
+        Command::Instant(bus, camera, source, speed) => {
+            let clip = source.book(schedules, bus, camera, speed)?;
+            edited(bus, camera, clip, accepted(speed));
+            json(response, &entry(camera, clip))
+        }
+        _ => unreachable!("not an instant booking"),
+    }
+}
+
 pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
@@ -1492,10 +1533,8 @@ pub fn service(
             parse_request(&packet[..n], status.epoch, status.next).and_then(|cmd| match cmd {
                 Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
                 Command::Clear(bus, end) => clear(schedules, bus, end, &mut edited, &mut response),
-                Command::Instant(bus, camera, source, speed) => {
-                    let clip = source.book(schedules, bus, camera, speed)?;
-                    edited(bus, camera, clip, accepted(speed));
-                    json(&mut response, &entry(camera, clip))
+                Command::DoubleFeed(..) | Command::Instant(..) => {
+                    book_instant(cmd, schedules, &mut edited, &mut response)
                 }
                 Command::Mark(request) => mark(schedules, request, &mut response),
                 Command::Holds(camera) => holds(schedules, camera, &mut response),
@@ -1656,6 +1695,7 @@ fn apply_edit(
         | Command::Clear(..)
         | Command::Inspect(_)
         | Command::Instant(_, _, _, _)
+        | Command::DoubleFeed(..)
         | Command::Mark(_)
         | Command::Holds(_)
         | Command::Marks
@@ -1749,6 +1789,12 @@ mod tests {
         assert_eq!(parse_request(b"take", 42, 17), Ok(Command::Take(17)));
         assert_eq!(parse(b"take 52"), Ok(Command::Take(52)));
         let instant = format!("instant programme {SOURCE} 1 --quarter");
+        let double = format!("double-feed preview {SOURCE} {SOURCE_B} 1 --quarter");
+        assert!(parse_request(double.as_bytes(), 42, last - 10).is_ok());
+        assert_eq!(
+            parse_request(double.as_bytes(), 42, last - 9),
+            Err("invalid output timestamp")
+        );
         let feed = format!("instant-feed preview {SOURCE_B} 1 --quarter");
         assert_eq!(
             parse_request(feed.as_bytes(), 42, last - 6),
@@ -1924,6 +1970,42 @@ mod tests {
                 "source_tick":1,"delivery":"missing","capture_pending":false,"evicted_by":17
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn double_feed_commits_matching_ranges_or_neither_shot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        let cue = format!("@42 before 31 double-feed preview {SOURCE_B} {SOURCE} 10 --half");
+        let at = 53;
+        pair[0]
+            .book_on(Bus::Preview, Clip::freeze(0, at, 2).unwrap())
+            .unwrap();
+        assert_eq!(request(&mut pair, &cue)?, "output overlap");
+        let shots: serde_json::Value =
+            serde_json::from_str(&request(&mut pair, "timeline preview")?)?;
+        assert_eq!(shots.as_array().unwrap().len(), 1);
+        assert_eq!(shots[0]["at"], at);
+        assert_eq!(
+            request(&mut pair, &format!("cancel preview {SOURCE} 53"))?,
+            "accepted"
+        );
+        let booked: serde_json::Value = serde_json::from_str(&request(&mut pair, &cue)?)?;
+        assert_eq!(
+            booked,
+            serde_json::json!([
+                {"source":SOURCE_B,"start":10,"end":20,"at":33,"finish":53,"speed":"half"},
+                {"source":SOURCE,"start":10,"end":20,"at":53,"finish":73,"speed":"half"}
+            ])
+        );
+        assert_eq!(request(&mut pair, "timeline programme")?, "[]");
+        advance_desk(&mut pair, 3);
+        let view: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        assert_eq!(view["inspection"]["preview"]["return_point"]["at"], 73);
         Ok(())
     }
 

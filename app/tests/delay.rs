@@ -128,6 +128,16 @@ fn feed_budget_reuses_held_and_booked_pictures_and_matches_actual_admission() {
     assert_eq!(a.protectable_suffix(run.clone()), 5);
     assert_eq!(a.storage.occupancy(), before);
     assert_eq!(pair[1].protectable_suffix(run), 7);
+    let occupied = pair.each_ref().map(|s| s.storage.occupancy());
+    assert_eq!(
+        Schedule::double_feed(&mut pair, Bus::Preview, [1, 0], 6, Speed::Half),
+        Err("insufficient delayed-playout capacity")
+    );
+    assert_eq!(pair.each_ref().map(|s| s.storage.occupancy()), occupied);
+    assert!(
+        pair.iter()
+            .all(|s| s.timeline(Bus::Preview).next().is_none())
+    );
     assert_eq!(
         Schedule::instant_feed(&mut pair, Bus::Preview, 0, 6, Speed::Half),
         Err("insufficient delayed-playout capacity")
@@ -370,6 +380,7 @@ fn instant_feed_uses_only_the_requested_angle_and_never_slides_past_gaps() {
         }
     }
     assert!(book(&mut pair, 0).is_err());
+    assert!(Schedule::double_feed(&mut pair, Bus::Preview, [1, 0], 4, Speed::Half).is_err());
     let clip = book(&mut pair, 1).unwrap();
     assert_eq!(
         (clip.start, clip.end, clip.at, clip.finish()),

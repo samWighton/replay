@@ -45,6 +45,7 @@ const USAGE: &str = "usage:
   replay holds /dev/shm/SESSION SOURCE_UUID
   replay instant /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
   replay instant-feed /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
+  replay double-feed /dev/shm/SESSION programme|preview FIRST_UUID SECOND_UUID FRAMES [--half|--quarter]
   replay freeze-feed /dev/shm/SESSION programme|preview SOURCE_UUID DURATION
   replay recall /dev/shm/SESSION programme|preview SOURCE_UUID START END UNTIL [--half|--quarter]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
@@ -219,9 +220,11 @@ fn main() -> Result<()> {
             println!("{reply}");
             Ok(())
         }
-        ("timeline" | "holds", [key]) => {
-            let result = control::send(session, &format!("{op} {key}"))?;
-            print_json(&result, '[')
+        ("timeline" | "holds", [_]) | ("double-feed", [_, _, _, _] | [_, _, _, _, _]) => {
+            print_json(
+                &control::send(session, &format!("{op} {}", rest.join(" ")))?,
+                '[',
+            )
         }
         ("available", [_] | [_, _])
         | ("marks", [])

@@ -55,22 +55,30 @@ impl Guard {
         let tick = s.inspection.tick;
         let mut expiry = tick.checked_add(VALID_TICKS)?;
         let lead = s.instant_lead?;
-        match action {
+        let duration = match action {
             Action::Cue {
                 playback, range, ..
             } => {
                 if let Range::Mark([_, _, until]) = range {
                     expiry = expiry.min(*until);
                 }
-                let length = playback.ticks(*range)?;
-                let span = lead.checked_add(length)?;
-                tick.checked_add(span)?;
-                if let Some(next) = &s.next_preview {
-                    // Finishing exactly on the next shot's start is legal.
-                    expiry = expiry.min(next.at.checked_sub(span)?.checked_add(1)?);
-                }
+                Some(playback.ticks(*range)?)
             }
-            Action::Clear { end } | Action::ReturnCut { end, .. } => expiry = expiry.min(*end),
+            Action::Double {
+                frames, quarter, ..
+            } => Some(frames.checked_mul(if *quarter { 8 } else { 4 })?),
+            Action::Clear { end } | Action::ReturnCut { end, .. } => {
+                expiry = expiry.min(*end);
+                None
+            }
+        };
+        if let Some(length) = duration {
+            let span = lead.checked_add(length)?;
+            tick.checked_add(span)?;
+            if let Some(next) = &s.next_preview {
+                // Finishing exactly on the next shot's start is legal.
+                expiry = expiry.min(next.at.checked_sub(span)?.checked_add(1)?);
+            }
         }
         (tick < expiry).then_some(Self {
             tick,
@@ -83,6 +91,11 @@ impl Guard {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
+    Double {
+        sources: [String; 2],
+        frames: u64,
+        quarter: bool,
+    },
     Cue {
         source: String,
         playback: Playback,
@@ -100,6 +113,7 @@ enum Action {
 impl Action {
     fn selected_length(&self) -> Option<u64> {
         match self {
+            Self::Double { frames, .. } => Some(*frames),
             Self::Cue {
                 playback: Playback::Freeze(n),
                 ..
@@ -142,6 +156,19 @@ impl Action {
             .and_then(|p| p.return_point.as_ref())
             .map(|r| r.at);
         match self {
+            Self::Double {
+                sources, frames, ..
+            } => {
+                returning.is_none()
+                    && sources[0] != sources[1]
+                    && sources.iter().all(|source| {
+                        snapshot
+                            .inputs
+                            .iter()
+                            .flatten()
+                            .any(|input| input.source == *source && input.cue_frames() >= *frames)
+                    })
+            }
             Self::Cue { source, range, .. } => {
                 returning.is_none()
                     && snapshot.inputs.iter().flatten().any(|input| {
@@ -162,12 +189,27 @@ impl Action {
 
     fn command(&self, epoch: u64, guard: Guard) -> Option<String> {
         let Guard { tick, expiry, .. } = guard;
-        if let Self::Cue { source, .. } | Self::ReturnCut { source, .. } = self
-            && (source.len() != 36 || !source.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-        {
+        let sources: &[String] = match self {
+            Self::Double { sources, .. } => sources,
+            Self::Cue { source, .. } | Self::ReturnCut { source, .. } => {
+                std::slice::from_ref(source)
+            }
+            Self::Clear { .. } => &[],
+        };
+        if sources.iter().any(|source| {
+            source.len() != 36 || !source.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        }) {
             return None;
         }
         let body = match self {
+            Self::Double {
+                sources: [a, b],
+                frames,
+                quarter,
+            } => {
+                let speed = if *quarter { "--quarter" } else { "--half" };
+                format!("double-feed preview {a} {b} {frames} {speed}")
+            }
             Self::Cue {
                 source,
                 playback: Playback::Freeze(n),
@@ -219,6 +261,38 @@ impl Action {
         }
         let valid = guard.tick..guard.expiry;
         match self {
+            Self::Double {
+                sources,
+                frames,
+                quarter,
+            } => {
+                let [a, b]: [Booking; 2] = serde_json::from_slice(reply).ok()?;
+                let accepted = a.at.checked_sub(guard.lead)?;
+                let (name, scale) = if *quarter {
+                    ("quarter", 4)
+                } else {
+                    ("half", 2)
+                };
+                let duration = frames.checked_mul(scale)?;
+                (valid.contains(&accepted)
+                    && accepted.checked_sub(guard.delay) == Some(a.end)
+                    && a.end.checked_sub(a.start) == Some(*frames)
+                    && a.finish == b.at
+                    && [&a, &b].into_iter().zip(sources).all(|(shot, source)| {
+                        shot.source == *source
+                            && shot.start == a.start
+                            && shot.end == a.end
+                            && shot.speed == name
+                            && shot.duration.is_none()
+                            && shot.finish.checked_sub(shot.at) == Some(duration)
+                    }))
+                .then(|| {
+                    format!(
+                        "Both angles [{}, {}) at {} → {} → {}",
+                        a.start, a.end, a.at, b.at, b.finish
+                    )
+                })
+            }
             Self::ReturnCut { end, .. } => {
                 (reply == b"accepted").then(|| format!("Preview feed cut booked at {end}"))
             }
@@ -439,6 +513,44 @@ impl Controls {
                     };
                 }
                 row = div().flex().flex_col().gap_1().child(row).child(freezes);
+                if let [Some(a), Some(b)] = &s.inputs {
+                    let mut angles = div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child("Same interval twice");
+                    let common = a.cue_frames().min(b.cue_frames());
+                    if common < frames {
+                        angles =
+                            angles.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                                "{common}/{frames} frames available on both angles"
+                            )));
+                    } else {
+                        for (first, second, labels) in [
+                            (a, b, ["A → B ½×", "A → B ¼×"]),
+                            (b, a, ["B → A ½×", "B → A ¼×"]),
+                        ] {
+                            for (label, quarter) in labels.into_iter().zip([false, true]) {
+                                let action = Action::Double {
+                                    sources: [first.source.clone(), second.source.clone()],
+                                    frames,
+                                    quarter,
+                                };
+                                angles = if let Some(guard) = Guard::for_action(s, &action) {
+                                    angles.child(button(label, action, guard))
+                                } else {
+                                    angles.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(MUTED))
+                                            .child(format!("{label} busy")),
+                                    )
+                                };
+                            }
+                        }
+                    }
+                    row = row.child(angles);
+                }
                 if let Some(mark @ [start, end, until]) = s.latest_mark {
                     let mut recall = div()
                         .flex()
@@ -514,6 +626,7 @@ impl Desk {
                         && reply.len() <= 128
                         && reply.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
                         && !reply.starts_with(b"{")
+                        && !reply.starts_with(b"[")
                     {
                         format!("Server: {}", String::from_utf8_lossy(&reply))
                     } else {
@@ -541,6 +654,57 @@ impl Desk {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn both_angles_need_coverage_and_a_contiguous_matching_receipt() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        s.inspection.preview = None;
+        s.inspection.tick = 30;
+        let [a, b] = s
+            .inputs
+            .each_ref()
+            .map(|i| i.as_ref().unwrap().source.clone());
+        let cue = Action::Double {
+            sources: [b.clone(), a.clone()],
+            frames: 10,
+            quarter: false,
+        };
+        for input in s.inputs.iter_mut().flatten() {
+            input.feed_range = Some([14, 24]);
+            input.protectable_feed_frames = Some(10);
+        }
+        assert!(cue.available(&s));
+        s.next_preview = Some(crate::Queued {
+            source: a.clone(),
+            at: 73,
+            finish: 74,
+            speed: "normal".into(),
+        });
+        let guard = Guard::for_action(&s, &cue).unwrap();
+        assert_eq!(
+            cue.command(100, guard).unwrap(),
+            format!("@100 before 31 double-feed preview {b} {a} 10 --half")
+        );
+        let reply = json!([
+            {"source":b,"start":14,"end":24,"at":33,"finish":53,"speed":"half"},
+            {"source":a,"start":14,"end":24,"at":53,"finish":73,"speed":"half"}
+        ]);
+        assert!(cue.receipt(reply.to_string().as_bytes(), guard).is_some());
+        for (field, value) in [
+            ("start", json!(15)),
+            ("at", json!(54)),
+            ("source", json!(b)),
+            ("speed", json!("quarter")),
+        ] {
+            let mut bad = reply.clone();
+            bad[1][field] = value;
+            assert!(cue.receipt(bad.to_string().as_bytes(), guard).is_none());
+        }
+        s.next_preview.as_mut().unwrap().at = 72;
+        assert!(Guard::for_action(&s, &cue).is_none());
+        s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(9);
+        assert!(!cue.available(&s));
+    }
 
     #[test]
     fn recall_uses_exact_mark_even_when_feed_history_is_short() {

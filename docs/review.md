@@ -15,10 +15,12 @@ Omit the three trailing arguments to start with the first frame and first
 two angles. Add `--png > pair.png` to export the two pictures at their
 original proxy resolution (requires matching dimensions).
 
-* Use **← / →** for one frame, **Shift + ← / →** for ten, and **↓ / ↑**
-  for fifty. Click a named marker to jump to it. The range is clamped.
-* Choose an angle in each row. Choosing the opposite angle swaps the
-  panels, as does **S**. Pictures and their tick labels update together.
+* Click or drag on the timeline. Use **← / →** for one frame,
+  **Shift + ← / →** for ten, and **↓ / ↑** for fifty. Click a named
+  marker to jump to it. The range is clamped.
+* Click either picture or press **1** or **2** to see the camera views at
+  that frame. Select a picture or press Escape to cancel. Choosing the
+  opposite angle swaps the panels, as does **S**. Pictures and their tick labels update together.
   While a request is pending the desk keeps just the latest destination.
   **Reload** retries the requested pair. Missing images have their own
   placeholder; a connection failure leaves the previous pair labelled.
@@ -26,8 +28,8 @@ original proxy resolution (requires matching dimensions).
   tick and the right angle **from** that tick. **Set In** (`I`) and
   **Set Out** (`O`) trim the range, including the Out frame. Set the cut
   first if the new In would pass the current cut. The two shots must
-  each contain at least one frame. Use Shift with I, C or O, or click
-  the corresponding tick, to recall both angles and that position.
+  each contain at least one frame. Use Shift with I, C or O to recall
+  both angles and that position.
 * **Copy cut** copies a short code. Save it as text or send it to another
   operator using the same archive. **Paste cut** validates the archive
   ID, named angles and range before restoring it. Unsaved changes are
@@ -37,11 +39,14 @@ original proxy resolution (requires matching dimensions).
 code=DMF1:practice-01-a:480:530:590:wide:right
 "$desk" --review "$host" "$archive" --cut "$code"
 "$desk" --review "$host" "$archive" --cut "$code" --png > cut.png
+"$desk" --review "$host" "$archive" --angles 510 --png > cameras.png
 ```
 
 The storyboard shows the first and last frames of each shot: wide 480
 and 529 on top, right 530 and 590 below. It samples the boundaries only.
 It does not certify that intervening pictures are available.
+The camera sheet follows manifest order with up to four pictures per row.
+The picker requests up to four pairs in one batch on the review channel.
 
 ## Archive layout
 

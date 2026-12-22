@@ -123,10 +123,25 @@ impl Remote {
     }
 
     fn request(&self, channel: &Mutex<Option<Link>>, mode: &str, request: &[u8]) -> Result<Packet> {
-        ensure!(
-            request.len() <= MAX_REQUEST && !request.contains(&b'\n'),
-            "invalid request"
-        );
+        Ok(self.batch(channel, mode, &[request])?.pop().unwrap())
+    }
+
+    fn batch(
+        &self,
+        channel: &Mutex<Option<Link>>,
+        mode: &str,
+        requests: &[&[u8]],
+    ) -> Result<Vec<Packet>> {
+        ensure!((1..=4).contains(&requests.len()), "invalid batch size");
+        let mut lines = Vec::new();
+        for request in requests {
+            ensure!(
+                request.len() <= MAX_REQUEST && !request.contains(&b'\n'),
+                "invalid request"
+            );
+            lines.extend_from_slice(request);
+            lines.push(b'\n');
+        }
         let mut slot = channel
             .lock()
             .map_err(|_| anyhow::anyhow!("bridge channel unavailable"))?;
@@ -134,13 +149,14 @@ impl Remote {
             Some(link) => link,
             None => self.open(mode)?,
         };
-        let mut line = request.to_vec();
-        line.push(b'\n');
-        link.stream.write_all(&line)?;
-        let packet = Packet::read(&mut link.stream).context("SSH bridge reply")?;
+        link.stream.write_all(&lines)?;
+        let mut packets = Vec::with_capacity(requests.len());
+        for _ in requests {
+            packets.push(Packet::read(&mut link.stream).context("SSH bridge reply")?);
+        }
         link.stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         *slot = Some(link);
-        Ok(packet)
+        Ok(packets)
     }
 
     pub fn control(&self, request: &[u8]) -> Result<Vec<u8>> {
@@ -158,6 +174,14 @@ impl Remote {
 
     pub fn review(&self, line: &str) -> Result<Packet> {
         self.request(&self.pictures, "review", line.as_bytes())
+    }
+
+    pub fn review_batch(&self, lines: &[String]) -> Result<Vec<Packet>> {
+        self.batch(
+            &self.pictures,
+            "review",
+            &lines.iter().map(|s| s.as_bytes()).collect::<Vec<_>>(),
+        )
     }
 
     pub fn still(&self) -> Result<Snapshot> {

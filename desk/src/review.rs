@@ -10,6 +10,8 @@ use image::{Frame, ImageDecoder, RgbaImage};
 use replay_processing::proxy::{Review, Selection};
 use std::{ffi::OsString, io::Cursor, sync::Arc};
 mod cut;
+mod grid;
+mod timeline;
 use cut::{Cut, Mark};
 
 struct Pair {
@@ -74,16 +76,16 @@ impl From<Pair> for Displayed {
     fn from(pair: Pair) -> Self {
         Self {
             selection: pair.selection,
-            images: pair.images.map(|image| {
-                image.map(|mut pixels| {
-                    for pixel in pixels.pixels_mut() {
-                        pixel.0.swap(0, 2)
-                    }
-                    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
-                })
-            }),
+            images: pair.images.map(|image| image.map(render_image)),
         }
     }
+}
+
+fn render_image(mut pixels: RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2)
+    }
+    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
 }
 
 struct Viewer {
@@ -96,6 +98,8 @@ struct Viewer {
     error: Option<String>,
     cut: Cut,
     notice: String,
+    picker: Option<(usize, grid::Grid)>,
+    loading_angles: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +113,8 @@ enum Action {
     Copy,
     Paste,
     Recall(Selection),
+    Pick(usize),
+    Close,
 }
 
 fn navigate(mut s: Selection, r: &Review, action: Action) -> Selection {
@@ -133,6 +139,9 @@ impl Viewer {
         let step = if m.shift { 10 } else { 1 };
         let c = self.cut;
         let action = match key.key.as_str() {
+            "escape" => Action::Close,
+            "1" => Action::Pick(0),
+            "2" => Action::Pick(1),
             "left" => Action::Step(-step),
             "right" => Action::Step(step),
             "up" => Action::Step(50),
@@ -152,7 +161,49 @@ impl Viewer {
     fn request(&mut self, action: Action, cx: &mut Context<Self>) {
         self.notice.clear();
         cx.notify();
+        if let Some((_, tiles)) = self.picker.take() {
+            for image in tiles.into_iter().flatten() {
+                cx.drop_image(image, None)
+            }
+        }
+        if self.loading_angles {
+            self.loading_angles = false;
+        }
         match action {
+            Action::Close => return,
+            Action::Pick(slot) => {
+                if self.pending {
+                    return;
+                }
+                self.loading_angles = true;
+                self.pending = true;
+                self.wanted = self.shown.selection;
+                self.error = None;
+                let tick = self.wanted.tick;
+                let remote = self.remote.clone();
+                let archive = self.archive.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { grid::display(&remote, &archive, tick) })
+                        .await;
+                    let _ = this.update(cx, |v, cx| {
+                        v.pending = false;
+                        if !v.loading_angles {
+                            v.request(Action::Step(0), cx);
+                            return;
+                        }
+                        v.loading_angles = false;
+                        match result {
+                            Ok(tiles) => v.picker = Some((slot, tiles)),
+                            Err(e) => v.notice = format!("Camera picker: {e:#}"),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                return;
+            }
             Action::Mark(mark) => {
                 if self.pending
                     || self.error.is_some()
@@ -259,6 +310,9 @@ impl Render for Viewer {
                         shown.tick
                     )));
             let mut screen = div()
+                .id(("picture", slot))
+                .cursor_pointer()
+                .on_click(cx.listener(move |v, _, _, cx| v.request(Action::Pick(slot), cx)))
                 .w_full()
                 .h(px(288.))
                 .bg(rgb(0x060a10))
@@ -281,13 +335,18 @@ impl Render for Viewer {
             panel = panel.child(screen);
             pictures = pictures.child(panel);
         }
-        let mut controls = row();
-        for (i, n) in [-50, -10, -1, 1, 10, 50].into_iter().enumerate() {
-            controls = controls.child(button(i, format!("{n:+}"), false, Action::Step(n)));
-        }
-        controls = controls
-            .child(button(6, "Swap".into(), false, Action::Swap))
-            .child(button(7, "Reload".into(), false, Action::Retry));
+        let controls = row()
+            .justify_between()
+            .child(format!("Frame {}   /   50 Hz", shown.tick))
+            .child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child("Click a picture to change camera   ·   S to swap"),
+            )
+            .when(
+                self.error.is_some() || self.shown.images.iter().any(Option::is_none),
+                |row| row.child(button(7, "Reload".into(), false, Action::Retry)),
+            );
         let mut root = div()
             .id("review")
             .track_focus(&self.focus)
@@ -303,21 +362,26 @@ impl Render for Viewer {
                     .flex_col()
                     .gap_3()
                     .child(
-                        row().child(div().text_xl().child(r.title.clone())).child(
-                            div()
-                                .text_color(rgb(MUTED))
-                                .child("REMOTE REVIEW   /   READ ONLY"),
-                        ).child(div().text_sm().text_color(rgb(MUTED)).child("← → 1 frame   ·   Shift 10   ·   ↓ ↑ 50   ·   S swap   ·   I C O mark   ·   Shift recall")),
+                        row()
+                            .justify_between()
+                            .child(div().text_xl().child(r.title.clone()))
+                            .child(
+                                div()
+                                    .text_color(rgb(MUTED))
+                                    .child("REMOTE REVIEW   /   READ ONLY"),
+                            ),
                     )
-                    .child(pictures)
-                    .child(controls.child(format!(
-                        "Tick {}   /   {}–{}   ·   50 Hz",
-                        shown.tick,
-                        r.first,
-                        r.end - 1
-                    ))),
+                    .child(if let Some((slot, tiles)) = &self.picker {
+                        grid::picker(*slot, tiles, r, shown, cx)
+                    } else {
+                        pictures
+                    })
+                    .child(controls)
+                    .child(self.timeline(cx)),
             );
-        let status = if self.pending || self.error.is_some() {
+        let status = if self.loading_angles {
+            "Loading camera views…".into()
+        } else if self.pending || self.error.is_some() {
             format!(
                 "Requested {} · {} / {}   —   {}",
                 self.wanted.tick,
@@ -329,59 +393,28 @@ impl Render for Viewer {
             self.notice.clone()
         };
         root = root.child(div().h(px(24.)).text_color(rgb(AMBER)).child(status));
-        for slot in 0..2 {
-            let mut line = row()
-                .mt_3()
-                .child(div().w(px(64.)).child(["Left", "Right"][slot]));
-            for (i, name) in r.angles.iter().enumerate() {
-                line = line.child(button(
-                    10 + slot * 10 + i,
-                    name.clone(),
-                    self.wanted.angles[slot] == i,
-                    Action::Angle(slot, i),
-                ));
-            }
-            root = root.child(line);
-        }
-        let mut marks = row().mt_3();
-        for (i, (tick, label)) in r.markers.iter().enumerate() {
-            marks = marks.child(button(
-                30 + i,
-                format!("{label} · {tick}"),
-                shown.tick == *tick,
-                Action::Seek(*tick),
-            ));
-        }
         let c = self.cut;
-        let mut edit = row().mt_3();
-        for (i, (name, mark, tick)) in [
-            ("In", Mark::In, c.first),
-            ("Cut", Mark::Switch, c.switch),
-            ("Out", Mark::Out, c.last),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            edit = edit
-                .child(button(
-                    50 + 2 * i,
-                    format!("Set {name}"),
-                    false,
-                    Action::Mark(mark),
-                ))
-                .child(button(
-                    51 + 2 * i,
-                    format!("↗ {tick}"),
-                    shown == c.at(tick),
-                    Action::Recall(c.at(tick)),
-                ));
-        }
-        edit = edit
-            .child(button(60, "Copy cut".into(), false, Action::Copy))
-            .child(button(61, "Paste cut".into(), false, Action::Paste));
-        root.child(marks).when(r.end - r.first >= 2, |root| {
-            root.child(edit)
-                .child(div().mt_2().text_color(rgb(MINT)).child(c.summary(r)))
+        let edit = row()
+            .justify_between()
+            .child(
+                row()
+                    .child(button(50, "I   In".into(), false, Action::Mark(Mark::In)))
+                    .child(button(
+                        51,
+                        "C   Cut".into(),
+                        true,
+                        Action::Mark(Mark::Switch),
+                    ))
+                    .child(button(52, "O   Out".into(), false, Action::Mark(Mark::Out))),
+            )
+            .child(
+                row()
+                    .child(button(60, "Copy cut".into(), false, Action::Copy))
+                    .child(button(61, "Paste cut".into(), false, Action::Paste)),
+            );
+        root.when(r.end - r.first >= 2, |root| {
+            root.child(div().mb_3().text_color(rgb(MINT)).child(c.summary(r))).child(edit)
+                .child(div().mt_3().text_sm().text_color(rgb(MUTED)).child("← →  Step    ·    Shift + arrows  10 frames    ·    ↓ ↑  50 frames    ·    Shift + I / C / O  Recall"))
         })
     }
 }
@@ -396,6 +429,13 @@ pub fn open(remote: Remote, args: &[OsString]) -> Result<()> {
     let mut cut = None;
     match &args[..args.len() - usize::from(export)] {
         [] => {}
+        [flag, tick] if flag == "--angles" && export => {
+            return grid::export(
+                &remote,
+                &archive,
+                tick.to_str().context("invalid tick")?.parse()?,
+            );
+        }
         [flag, code] if flag == "--cut" => {
             let edit = Cut::parse(code.to_str().context("invalid cut code")?, &archive)?;
             if export {
@@ -422,6 +462,8 @@ pub fn open(remote: Remote, args: &[OsString]) -> Result<()> {
     }
     Application::new().run(move |cx: &mut App| {
         let viewer = Viewer {
+            picker: None,
+            loading_angles: false,
             focus: cx.focus_handle(),
             cut: cut.unwrap_or_else(|| Cut::new(&archive, wanted)),
             notice: String::new(),

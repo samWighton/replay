@@ -1,5 +1,6 @@
 //! A separate GPUI client. Never open the recording file or own media buffers.
 mod compare;
+mod identity;
 mod operator;
 mod output;
 mod preview;
@@ -102,6 +103,8 @@ impl Queued {
 #[derive(Deserialize)]
 struct Inspection {
     epoch: u64,
+    next: Option<u64>,
+    output_grain: Option<u64>,
     tick: u64,
     programme: Option<Picture>,
     preview: Option<Picture>,
@@ -119,11 +122,14 @@ struct Picture {
 #[derive(Deserialize)]
 struct Insert {
     speed: String,
+    source: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Grain {
     source: String,
+    flow: Option<String>,
+    grain: Option<u64>,
     source_tick: u64,
     delivery: String,
     capture_pending: Option<bool>,
@@ -510,7 +516,7 @@ impl Snapshot {
 
 fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
-    ensure!(s.inputs[0].is_some(), "missing primary input");
+    s.validate_identity()?;
     let i = &s.inspection;
     if let Some(cue) = &s.preview_cue {
         cue.validate(&s)?;
@@ -595,18 +601,6 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
             ensure!(
                 s.delay > 0 && start < end && i.tick.checked_sub(s.delay) == Some(end),
                 "inconsistent elapsed feed range"
-            );
-        }
-    }
-    for p in [i.programme.as_ref(), i.preview.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        ensure!(s.camera(&p.grain.source) != "?", "unmapped Source");
-        if let Some(r) = &p.return_point {
-            ensure!(
-                r.remaining_ticks > 0 && i.tick.checked_add(r.remaining_ticks) == Some(r.at),
-                "inconsistent return point"
             );
         }
     }

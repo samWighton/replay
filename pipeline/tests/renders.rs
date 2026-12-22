@@ -1,0 +1,88 @@
+use replay_pipeline::{
+    Budget, Decision, Pair, Plan,
+    renders::{Blocked, Pool},
+};
+
+fn frame(at: u64, revision: u64) -> Plan {
+    Budget {
+        read: 1,
+        process: 1,
+        publish: 1,
+        eager: 10,
+    }
+    .plan(
+        0,
+        Pair {
+            source: 1,
+            proxy: 2,
+            production: 3,
+        },
+        Decision {
+            source: 1,
+            timestamp: 0,
+            presentation: at,
+            transform: revision.into(),
+            revision,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn recut_keeps_earlier_output_and_does_not_reuse_an_inflight_buffer() {
+    let mut pool = Pool::new([vec![0], vec![0]].into_iter());
+    let first = frame(8, 0);
+    let old = frame(9, 0);
+    let new = frame(9, 1);
+    let mut a = pool.start(first, first.production).unwrap();
+    a.pixels_mut()[0] = 41;
+    let b = pool.start(old, old.production).unwrap();
+    assert!(matches!(pool.complete(a, true), Ok(true)));
+    assert_eq!(pool.invalidate_from(9), 1);
+    assert_eq!(pool.start(new, new.production).err(), Some(Blocked::Full));
+    assert!(matches!(pool.complete(b, true), Ok(false)));
+    let mut c = pool.start(new, new.production).unwrap();
+    c.pixels_mut()[0] = 42;
+    assert!(matches!(pool.complete(c, true), Ok(true)));
+    assert!(pool.handoff(first).is_none());
+    pool.advance_to(7);
+    assert_eq!(pool.handoff(first).unwrap(), &[41]);
+    assert!(pool.handoff(first).is_none());
+    pool.advance_to(8);
+    assert_eq!(pool.handoff(new).unwrap(), &[42]);
+}
+
+#[test]
+fn a_foreign_or_late_completion_cannot_fill_a_miss() {
+    let mut original = Pool::new([0].into_iter());
+    let mut replacement = Pool::new([0].into_iter());
+    let p = frame(8, 0);
+    let job = original.start(p, p.production).unwrap();
+    let own = replacement.start(p, p.production).unwrap();
+    let job = replacement.complete(job, true).unwrap_err();
+    original.advance_to(7);
+    assert!(original.handoff(p).is_none());
+    assert!(matches!(original.complete(job, true), Ok(false)));
+    replacement.advance_to(8);
+    assert!(matches!(replacement.complete(own, true), Ok(false)));
+    assert_eq!(replacement.ready(), 0);
+}
+
+#[test]
+fn proxy_wrong_revision_and_failed_render_never_reach_output() {
+    let mut pool = Pool::new([0].into_iter());
+    let p = frame(8, 0);
+    assert_eq!(pool.start(p, p.proxy).err(), Some(Blocked::WrongGrain));
+    let job = pool.start(p, p.production).unwrap();
+    assert!(matches!(pool.complete(job, false), Ok(false)));
+    let retry = pool.start(p, p.production).unwrap();
+    assert!(matches!(pool.complete(retry, true), Ok(true)));
+    assert_eq!(
+        pool.start(p, p.production).err(),
+        Some(Blocked::AlreadyScheduled)
+    );
+    pool.advance_to(7);
+    assert!(pool.handoff(frame(8, 1)).is_none());
+    assert!(pool.handoff(p).is_none());
+    assert_eq!(pool.ready(), 0);
+}

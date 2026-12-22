@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod rehearsal;
+pub mod renders;
 
 /// One registered Source and its two time-aligned Flow UUIDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

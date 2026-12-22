@@ -1,4 +1,5 @@
 //! Deterministic, tick-stepped capacity model. No pictures or live endpoints.
+use crate::renders::{Lease, Pool};
 use crate::{Budget, Decision, Pair, Plan, Refusal};
 
 pub const FRAMES: usize = 200;
@@ -115,14 +116,30 @@ impl Scenario {
         let edit = frames[CUT].plan.decision.presentation - u64::from(self.notice);
         let mut invalidated = 0;
         let mut peak_ready = 0;
+        // Payloads are frame indices here. Limit actual live results, not
+        // just their reported count. The index survives worker ownership.
+        let mut pool = Pool::new(std::iter::repeat_n(0usize, usize::from(self.ahead) + 1));
+        let mut workers: [Option<Lease<usize>>; 2] = [None, None];
         for tick in edit.min(frames[0].plan.earliest)..=frames[FRAMES - 1].plan.render_by {
+            pool.advance_to(tick);
             if tick == edit {
+                invalidated = pool.invalidate_from(frames[CUT].plan.decision.presentation);
                 for (i, frame) in frames.iter_mut().enumerate().skip(CUT) {
-                    invalidated += usize::from(frame.started.is_some());
                     *frame = self.frame(i, true, tick)?;
                 }
             }
-            let mut ready = 0;
+            for job in workers.iter_mut().filter_map(Option::take) {
+                assert!(pool.complete(job, true).is_ok());
+            }
+            if tick >= first {
+                let index = usize::try_from(tick - first).unwrap();
+                let frame = &mut frames[index];
+                if let Some(&result) = pool.handoff(frame.plan) {
+                    assert_eq!(result, index);
+                    frame.finished = frame.started.map(|start| start + 1);
+                }
+            }
+            peak_ready = peak_ready.max(pool.ready());
             let mut lanes = if [first + 35, first + 60]
                 .into_iter()
                 .any(|start| (start..start + u64::from(self.stall)).contains(&tick))
@@ -132,23 +149,22 @@ impl Scenario {
                 self.lanes
             };
             // Increasing presentation order is earliest-deadline-first here.
-            for frame in &mut frames {
+            for (index, frame) in frames.iter_mut().enumerate() {
                 let plan = frame.plan;
-                if plan.render_by <= tick {
-                    continue;
-                }
-                if frame.finished.is_some() {
-                    ready += 1;
+                if plan.render_by <= tick || frame.started.is_some() {
                     continue;
                 }
                 let recorded = plan.production.timestamp + u64::from(self.arrival);
                 if lanes != 0 && tick > plan.earliest.max(recorded) {
+                    let mut job = pool
+                        .start(plan, plan.production)
+                        .map_err(|_| Refusal::Budget)?;
+                    *job.pixels_mut() = index;
                     frame.started = Some(tick);
-                    frame.finished = Some(tick + 1);
                     lanes -= 1;
+                    workers[usize::from(lanes)] = Some(job);
                 }
             }
-            peak_ready = peak_ready.max(ready);
         }
         let misses = frames.iter().filter(|f| f.finished.is_none()).count();
         Ok(Report {

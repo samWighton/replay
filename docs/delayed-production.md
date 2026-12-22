@@ -51,6 +51,22 @@ source-local stages before a cut; defer expensive angle-dependent composites
 until likely to survive. Deadline work precedes speculation. Stop speculative
 dispatch when a required read, proxy or output would lose its reservation.
 
+The [private result pool](../pipeline/src/renders.rs) takes preallocated
+buffers from its caller. One pool belongs to one session and output.
+The rehearsal uses frame indices as payloads and `ahead + 1` slots (the
+extra one covers the picture due next). Workers return a unique lease on
+success **or** failure. Cancelling a completed result frees it immediately;
+cancelling work in progress retires its slot until the worker returns it.
+A lost worker therefore reduces available capacity. Never manufacture a
+replacement completion. A new pool cannot accept an old pool's lease.
+
+Advance the pool clock before processing events. Invalidate the changed
+suffix before collecting completions and handing off the next picture.
+Handoff borrows the matching result for the exact tick, closes that output
+even on a miss and forbids a second attempt. The downstream publisher must
+finish copying before the borrow ends. This is not an asynchronous DMA
+lease or evidence that a downstream consumer received the picture.
+
 ## Pipeline rehearsal
 
 `cargo run --locked --manifest-path desk/Cargo.toml -- --pipeline`

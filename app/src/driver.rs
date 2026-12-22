@@ -364,9 +364,13 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
         history.push(input.history());
         let def = input.definition();
         if let Some(grade) = replay_mxl::Grade::from_definition(def) {
-            grades.push(serde_json::json!({
+            let mut entry = serde_json::json!({
                 "flow":flow, "parents":def["parents"], "process_list":grade.process_list()
-            }));
+            });
+            if let Some(profile) = grade.profile {
+                entry["profile"] = profile.into();
+            }
+            grades.push(entry);
         }
     }
     let maximum = maximum_lag(history.iter().copied(), 0);

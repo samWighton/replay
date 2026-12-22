@@ -2430,7 +2430,8 @@ mod tests {
             .into(),
             input_health: [Some(health); 2],
             input_grades: [replay_mxl::Grade::from_definition(&serde_json::json!({
-                "parents": [CAMERA], "tags": { (replay_mxl::CLF_TAG): ["\"".repeat(256)] }
+                "parents": [CAMERA], "tags": { (replay_mxl::CLF_TAG): ["\"".repeat(256)],
+                    (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE65] }
             })); 2],
             input_history: [Some(10), Some(6)],
             maximum_lag: Some(4),
@@ -2499,7 +2500,8 @@ mod tests {
     fn dual_monitor_fits_with_two_active_replays_queued_shots_cuts_and_escaped_grades() {
         let (mut pair, mut status) = lagged_preview_with_gaps();
         status.input_grades = [replay_mxl::Grade::from_definition(&serde_json::json!({
-            "parents": [CAMERA], "tags": { (replay_mxl::CLF_TAG): ["\"".repeat(256)] }
+            "parents": [CAMERA], "tags": { (replay_mxl::CLF_TAG): ["\"".repeat(256)],
+                (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE65] }
         })); 2];
         pair[1]
             .book_on(Bus::Programme, Clip::freeze(1, 10, 4).unwrap())
@@ -2548,7 +2550,8 @@ mod tests {
         status.capture_gaps = 2;
         status.input_grades[1] = replay_mxl::Grade::from_definition(&serde_json::json!({
             "id": CAMERA_B, "parents": [CAMERA],
-            "tags": { (replay_mxl::CLF_TAG): ["urn:uuid:0c7f59a3-d106-4c83-9912-d9771b5d92cb"] }
+            "tags": { (replay_mxl::CLF_TAG): ["urn:uuid:0c7f59a3-d106-4c83-9912-d9771b5d92cb"],
+                (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE] }
         }));
         let before = pair.each_ref().map(|s| s.storage.occupancy());
         let mut response = [0; RESPONSE];

@@ -30,7 +30,13 @@ impl Grade {
     fn new(input: Reader, domain: &Path, flow: FlowId, transform: Transform) -> Result<Self> {
         let parent = FlowId::parse(input.definition()["id"].as_str().unwrap())?;
         let original = input.relay(domain)?;
-        let corrected = Writer::graded(domain, flow, parent, &transform.id)?;
+        let corrected = Writer::graded_with_profile(
+            domain,
+            flow,
+            parent,
+            &transform.id,
+            Some(transform.profile()),
+        )?;
         Ok(Self {
             input,
             original,
@@ -103,7 +109,9 @@ fn stage(
     let def = corrected.definition();
     ensure!(
         def["parents"] == serde_json::json!([parent])
-            && def["tags"][replay_mxl::CLF_TAG] == serde_json::json!([grade.transform.id]),
+            && def["tags"][replay_mxl::CLF_TAG] == serde_json::json!([grade.transform.id])
+            && replay_mxl::Grade::from_definition(def).and_then(|g| g.profile)
+                == Some(grade.transform.profile()),
         "incorrect graded Flow provenance"
     );
     let mut got = vec![0; BYTES];

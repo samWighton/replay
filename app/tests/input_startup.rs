@@ -14,10 +14,20 @@ fn probe_grade_reports_parent_and_process_without_reading_media() -> Result<()> 
     let parent = FlowId::parse(A)?;
     assert!(Writer::graded(dir.path(), parent, parent, "demo").is_err());
     let _writer = Writer::graded(dir.path(), FlowId::parse(B)?, parent, "demo")?;
+    let c = "53b880cf-0380-4772-8fb7-ba3e8b1c09a5";
+    let profile = replay_processing::clf::PROFILE65;
+    let _graded = Writer::graded_with_profile(
+        dir.path(),
+        FlowId::parse(c)?,
+        FlowId::parse(B)?,
+        "highlight",
+        Some(profile),
+    )?;
     let probe = Command::new(env!("CARGO_BIN_EXE_replay"))
         .arg("inputs")
         .arg(dir.path())
         .arg(B)
+        .arg(c)
         .output()?;
     ensure!(
         probe.status.success(),
@@ -27,7 +37,8 @@ fn probe_grade_reports_parent_and_process_without_reading_media() -> Result<()> 
     let data: serde_json::Value = serde_json::from_slice(&probe.stdout)?;
     assert_eq!(
         data["grades"],
-        serde_json::json!([{"flow":B,"parents":[A],"process_list":"demo"}])
+        serde_json::json!([{"flow":B,"parents":[A],"process_list":"demo"},
+            {"flow":c,"parents":[B],"process_list":"highlight","profile":profile}])
     );
     Ok(())
 }

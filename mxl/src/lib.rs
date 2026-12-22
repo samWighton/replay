@@ -11,6 +11,12 @@ use std::{
 
 pub const BYTES: usize = 5_529_600;
 pub const CLF_TAG: &str = "replay:clf:process-list";
+pub const PROFILE_TAG: &str = "replay:clf:profile";
+const LUT33: &str = "http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT33";
+const LUT65: &str = "http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT65";
+fn broadcast_profile(uri: &str) -> Option<&'static str> {
+    [LUT33, LUT65].into_iter().find(|known| *known == uri)
+}
 const PERIOD_NS: u64 = 20_000_000;
 /// Last 50 Hz Grain boundary representable on the SDK's nanosecond clock.
 pub const MAX_CLOCK_INDEX: u64 = u64::MAX / PERIOD_NS;
@@ -58,6 +64,8 @@ impl serde::Serialize for FlowId {
 pub struct Grade {
     parent: Option<FlowId>,
     process_list: Option<ProcessId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,6 +112,7 @@ impl Grade {
         Some(Self {
             parent,
             process_list,
+            profile: single(&def["tags"][PROFILE_TAG]).and_then(broadcast_profile),
         })
     }
 }
@@ -306,15 +315,35 @@ impl Writer {
     /// Create a colour-processed Flow in a fresh output domain. The parent
     /// identifies the unchanged input. The ProcessList ID is a local tag.
     pub fn graded(domain: &Path, flow: FlowId, parent: FlowId, process: &str) -> Result<Self> {
+        Self::graded_with_profile(domain, flow, parent, process, None)
+    }
+
+    /// A local profile tag carries the exact SMPTE URI, never an inferred size.
+    pub fn graded_with_profile(
+        domain: &Path,
+        flow: FlowId,
+        parent: FlowId,
+        process: &str,
+        profile: Option<&str>,
+    ) -> Result<Self> {
         ensure!(flow != parent, "grade needs a distinct output Flow");
         ensure!(
-            !process.trim().is_empty() && process.len() <= 256,
+            !process.trim().is_empty()
+                && process.len() <= 256
+                && !process.chars().any(char::is_control),
             "invalid ProcessList id"
         );
         let mut def = video_definition(flow.text());
         def["parents"] = json!([parent]);
         def["label"] = json!("Replay grade");
         def["tags"][CLF_TAG] = json!([process]);
+        if let Some(uri) = profile {
+            ensure!(
+                broadcast_profile(uri).is_some(),
+                "unsupported broadcast profile"
+            );
+            def["tags"][PROFILE_TAG] = json!([uri]);
+        }
         def["component_range"] = json!("NARROW");
         def["transfer_characteristic"] = json!("SDR");
         Endpoint::open(domain, flow.text(), Some(def)).map(Self)
@@ -423,6 +452,28 @@ mod tests {
         let bytes = CString::new(data.to_string())?;
         let buffer = bytes.as_bytes_with_nul();
         validate_video(FLOW, buffer, buffer.len()).map(drop)
+    }
+
+    #[test]
+    fn only_single_recognized_profile_uris_are_advertised() {
+        let mut def = video_definition(FLOW);
+        def["tags"][PROFILE_TAG] = json!([LUT65]);
+        assert!(Grade::from_definition(&def).is_none());
+        def["tags"][CLF_TAG] = json!(["example"]);
+        for uri in [LUT33, LUT65] {
+            def["tags"][PROFILE_TAG] = json!([uri]);
+            assert_eq!(Grade::from_definition(&def).unwrap().profile, Some(uri));
+        }
+        for bad in [
+            json!([LUT33, LUT65]),
+            json!(LUT33),
+            json!(["other#Live_Broadcast_LUT65"]),
+        ] {
+            def["tags"][PROFILE_TAG] = bad;
+            let g = Grade::from_definition(&def).unwrap();
+            assert_eq!(g.profile, None);
+            assert_eq!(g.process_list(), Some("example"));
+        }
     }
 
     #[test]

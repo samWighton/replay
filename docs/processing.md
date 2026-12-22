@@ -251,7 +251,11 @@ target/release/replay inputs "$out" "$a" "$b" --lag 8
 ```
 
 `grades` lists advertised `replay:clf:process-list` tags and parent
-Flow IDs. The tag is a local convention, not part of ST 2136-10.
+Flow IDs. The grade producer also sets `replay:clf:profile` to the SMPTE
+profile URI. Both tags are local conventions, not part of ST 2136-10.
+The probe and monitor include `profile` only for a single recognized URI;
+the desk shows LUT33 or LUT65 accordingly. Older tagged Flows still show
+their ProcessList ID without a cube-size claim.
 `status.input_grades` and `monitor.inputs[].grade` report the metadata
 read at startup. The desk matches the parent UUID against the configured
 Flows and labels a match A or B. A missing tag means unknown processing

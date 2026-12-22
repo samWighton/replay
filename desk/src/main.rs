@@ -165,6 +165,17 @@ impl Input {
 struct Grade {
     parent: Option<String>,
     process_list: Option<String>,
+    profile: Option<String>,
+}
+
+impl Grade {
+    fn label(&self) -> &'static str {
+        match self.profile.as_deref() {
+            Some(replay_processing::clf::PROFILE) => "CLF LUT33",
+            Some(replay_processing::clf::PROFILE65) => "CLF LUT65",
+            _ => "CLF",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -565,7 +576,7 @@ impl Snapshot {
                         div()
                             .text_sm()
                             .text_color(rgb(colour))
-                            .child(format!("CLF  ·  {process}")),
+                            .child(format!("{}  ·  {process}", grade.label())),
                     )
                     .child(div().text_sm().child(self.parent_label(grade)));
             }
@@ -854,6 +865,7 @@ mod tests {
         let feed = r.feed.as_ref().unwrap();
         assert_eq!(s.camera(&feed.source), "B");
         let grade = s.inputs[1].as_ref().unwrap().grade.as_ref().unwrap();
+        assert_eq!(grade.label(), "CLF LUT33");
         assert!(s.parent_label(grade).starts_with("Parent A "));
         assert!(s.inputs[0].as_ref().unwrap().grade.is_none());
         assert_eq!(feed.state(), "awaiting capture");

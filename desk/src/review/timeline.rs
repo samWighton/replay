@@ -81,7 +81,18 @@ impl Viewer {
                     .bg(rgb(MUTED)),
             );
         }
-        let tick = self.shown.selection.tick;
+        for &at in &self.marks {
+            strip = strip.child(
+                div()
+                    .absolute()
+                    .left(relative(pos(at)))
+                    .top(px(34.))
+                    .h(px(10.))
+                    .w(px(3.))
+                    .bg(rgb(super::AMBER)),
+            );
+        }
+        let tick = self.visible().tick;
         strip = strip.child(
             div()
                 .absolute()

@@ -58,7 +58,7 @@ pub(super) fn picker(
                         .left_0()
                         .px_2()
                         .bg(rgb(0x0e151e))
-                        .child(r.angles[i].clone()),
+                        .child(format!("{}   {}", i + 1, r.angles[i])),
                 ),
             );
         }

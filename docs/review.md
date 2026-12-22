@@ -19,11 +19,19 @@ original proxy resolution (requires matching dimensions).
   **Shift + ← / →** for ten, and **↓ / ↑** for fifty. Click a named
   marker to jump to it. The range is clamped.
 * Click either picture or press **1** or **2** to see the camera views at
-  that frame. Select a picture or press Escape to cancel. Choosing the
+  that frame. Jog or scrub while the picker is open to move all cameras
+  in sync. Click a picture or use its number to select that camera at
+  the displayed tick. Escape cancels and restores the original pair
+  and position. Choosing the
   opposite angle swaps the panels, as does **S**. Pictures and their tick labels update together.
   While a request is pending the desk keeps just the latest destination.
   **Reload** retries the requested pair. Missing images have their own
   placeholder; a connection failure leaves the previous pair labelled.
+* **M** marks the displayed instant across cameras, even when another
+  request is pending. **Shift + M** returns to the last mark; **[** and
+  **]** jump between local marks and archive markers. Local marks are
+  amber ticks on the timeline. The window keeps the last 64 distinct
+  marks; these are bookmarks, not reservations on server media.
 * **Set Cut** (`C`) uses the displayed left angle **before** the chosen
   tick and the right angle **from** that tick. **Set In** (`I`) and
   **Set Out** (`O`) trim the range, including the Out frame. Set the cut

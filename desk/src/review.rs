@@ -98,8 +98,9 @@ struct Viewer {
     error: Option<String>,
     cut: Cut,
     notice: String,
-    picker: Option<(usize, grid::Grid)>,
-    loading_angles: bool,
+    picker: Option<(u64, grid::Grid)>,
+    pick_target: Option<usize>,
+    marks: Vec<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -115,6 +116,7 @@ enum Action {
     Recall(Selection),
     Pick(usize),
     Close,
+    Bookmark,
 }
 
 fn navigate(mut s: Selection, r: &Review, action: Action) -> Selection {
@@ -130,6 +132,21 @@ fn navigate(mut s: Selection, r: &Review, action: Action) -> Selection {
 }
 
 impl Viewer {
+    fn visible(&self) -> Selection {
+        let mut s = self.shown.selection;
+        if let Some((tick, _)) = &self.picker {
+            s.tick = *tick
+        }
+        s
+    }
+
+    fn drop_picker(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, tiles)) = self.picker.take() {
+            for image in tiles.into_iter().flatten() {
+                cx.drop_image(image, None)
+            }
+        }
+    }
     fn key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let m = key.modifiers;
@@ -139,6 +156,34 @@ impl Viewer {
         let step = if m.shift { 10 } else { 1 };
         let c = self.cut;
         let action = match key.key.as_str() {
+            "m" if m.shift => match self.marks.last() {
+                Some(t) => Action::Seek(*t),
+                None => return,
+            },
+            "m" => Action::Bookmark,
+            "[" | "]" => {
+                let earlier = key.key == "[";
+                let here = self.wanted.tick;
+                let Some(&tick) = self
+                    .marks
+                    .iter()
+                    .chain(self.archive.markers.iter().map(|m| &m.0))
+                    .filter(|&&t| if earlier { t < here } else { t > here })
+                    .min_by_key(|&&t| here.abs_diff(t))
+                else {
+                    return;
+                };
+                Action::Seek(tick)
+            }
+            s if self.picker.is_some()
+                && matches!(s, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") =>
+            {
+                let i = usize::from(s.as_bytes()[0] - b'1');
+                if i >= self.archive.angles.len() {
+                    return;
+                }
+                Action::Angle(self.pick_target.unwrap(), i)
+            }
             "escape" => Action::Close,
             "1" => Action::Pick(0),
             "2" => Action::Pick(1),
@@ -161,24 +206,44 @@ impl Viewer {
     fn request(&mut self, action: Action, cx: &mut Context<Self>) {
         self.notice.clear();
         cx.notify();
-        if let Some((_, tiles)) = self.picker.take() {
-            for image in tiles.into_iter().flatten() {
-                cx.drop_image(image, None)
+        if let Action::Pick(slot) = action {
+            if self.pending {
+                return;
             }
-        }
-        if self.loading_angles {
-            self.loading_angles = false;
+            self.pick_target = Some(slot);
+            self.wanted = self.shown.selection;
+            self.error = None;
         }
         match action {
-            Action::Close => return,
-            Action::Pick(slot) => {
-                if self.pending {
+            Action::Bookmark => {
+                let tick = self.visible().tick;
+                self.marks.retain(|&t| t != tick);
+                if self.marks.len() == 64 {
+                    self.marks.remove(0);
+                }
+                self.marks.push(tick);
+                self.notice =
+                    format!("Marked frame {tick} across all cameras   ·   Shift M to return");
+                return;
+            }
+            Action::Close => {
+                if self.pick_target.take().is_some() {
+                    self.drop_picker(cx);
+                    self.wanted = self.shown.selection;
+                }
+                return;
+            }
+            Action::Pick(_) | Action::Step(_) | Action::Seek(_) if self.pick_target.is_some() => {
+                self.wanted = navigate(self.wanted, &self.archive, action);
+                if self.pending
+                    || self
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| p.0 == self.wanted.tick)
+                {
                     return;
                 }
-                self.loading_angles = true;
                 self.pending = true;
-                self.wanted = self.shown.selection;
-                self.error = None;
                 let tick = self.wanted.tick;
                 let remote = self.remote.clone();
                 let archive = self.archive.clone();
@@ -189,14 +254,22 @@ impl Viewer {
                         .await;
                     let _ = this.update(cx, |v, cx| {
                         v.pending = false;
-                        if !v.loading_angles {
+                        if v.pick_target.is_none() || v.wanted.tick != tick {
                             v.request(Action::Step(0), cx);
                             return;
                         }
-                        v.loading_angles = false;
                         match result {
-                            Ok(tiles) => v.picker = Some((slot, tiles)),
-                            Err(e) => v.notice = format!("Camera picker: {e:#}"),
+                            Ok(tiles) => {
+                                v.drop_picker(cx);
+                                v.picker = Some((tick, tiles));
+                            }
+                            Err(e) => {
+                                v.wanted = v.visible();
+                                if v.picker.is_none() {
+                                    v.pick_target = None
+                                }
+                                v.notice = format!("Camera picker: {e:#}");
+                            }
                         }
                         cx.notify();
                     });
@@ -205,7 +278,9 @@ impl Viewer {
                 return;
             }
             Action::Mark(mark) => {
-                if self.pending
+                if self.pick_target.is_some() {
+                    self.notice = "Choose a camera before setting edit points".into();
+                } else if self.pending
                     || self.error.is_some()
                     || self.shown.images.iter().any(Option::is_none)
                 {
@@ -237,6 +312,10 @@ impl Viewer {
                 return;
             }
             _ => {}
+        }
+        if self.pick_target.take().is_some() {
+            self.wanted = self.visible();
+            self.drop_picker(cx);
         }
         self.wanted = navigate(self.wanted, &self.archive, action);
         self.error = None;
@@ -281,7 +360,7 @@ impl Viewer {
 impl Render for Viewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let r = &self.archive;
-        let shown = self.shown.selection;
+        let shown = self.visible();
         let button = |id: usize, label: String, active: bool, action: Action| {
             div()
                 .id(id)
@@ -341,7 +420,11 @@ impl Render for Viewer {
             .child(
                 div()
                     .text_color(rgb(MUTED))
-                    .child("Click a picture or press 1 / 2 to change camera   ·   S to swap"),
+                    .child(if self.picker.is_some() {
+                        "Jog all cameras   ·   Number selects a view   ·   Esc cancels"
+                    } else {
+                        "Click a picture or press 1 / 2 to change camera   ·   S to swap"
+                    }),
             )
             .when(
                 self.error.is_some() || self.shown.images.iter().any(Option::is_none),
@@ -371,16 +454,16 @@ impl Render for Viewer {
                                     .child("REMOTE REVIEW   /   READ ONLY"),
                             ),
                     )
-                    .child(if let Some((slot, tiles)) = &self.picker {
-                        grid::picker(*slot, tiles, r, shown, cx)
+                    .child(if let Some((_, tiles)) = &self.picker {
+                        grid::picker(self.pick_target.unwrap(), tiles, r, shown, cx)
                     } else {
                         pictures
                     })
                     .child(controls)
                     .child(self.timeline(cx)),
             );
-        let status = if self.loading_angles {
-            "Loading camera views…".into()
+        let status = if self.pending && self.pick_target.is_some() {
+            format!("Loading all cameras at {}…", self.wanted.tick)
         } else if self.pending || self.error.is_some() {
             format!(
                 "Requested {} · {} / {}   —   {}",
@@ -390,9 +473,19 @@ impl Render for Viewer {
                 self.error.as_deref().unwrap_or("Loading")
             )
         } else {
-            self.notice.clone()
+            if self.notice.is_empty() {
+                "M   Mark this frame     ·     Shift M   Last mark     ·     [  ]   Previous / next mark".into()
+            } else {
+                self.notice.clone()
+            }
         };
-        root = root.child(div().h(px(24.)).text_color(rgb(AMBER)).child(status));
+        root = root.child(
+            div()
+                .h(px(24.))
+                .text_sm()
+                .text_color(rgb(if self.error.is_some() { AMBER } else { MUTED }))
+                .child(status),
+        );
         let c = self.cut;
         let edit = row()
             .justify_between()
@@ -465,7 +558,8 @@ pub fn open(remote: Remote, args: &[OsString]) -> Result<()> {
     Application::new().run(move |cx: &mut App| {
         let viewer = Viewer {
             picker: None,
-            loading_angles: false,
+            pick_target: None,
+            marks: vec![],
             focus: cx.focus_handle(),
             cut: cut.unwrap_or_else(|| Cut::new(&archive, wanted)),
             notice: String::new(),

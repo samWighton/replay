@@ -2,6 +2,7 @@ mod control;
 mod driver;
 mod events;
 mod metrics;
+mod snapshot;
 use replay_app::fixture;
 mod telemetry;
 
@@ -29,6 +30,7 @@ const USAGE: &str = "usage:
   replay status|metrics|stop /dev/shm/SESSION
   replay inspect /dev/shm/SESSION [AT]
   replay monitor /dev/shm/SESSION
+  replay snapshot /dev/shm/SESSION > picture.rpl
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
   replay common /dev/shm/SESSION [FROM]
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
@@ -206,6 +208,7 @@ fn main() -> Result<()> {
         ("events", [flag]) if flag == "--summary" => events::summary(session),
         ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),
         ("verify", args) => verify(session, args),
+        ("snapshot", []) => snapshot::export(session),
         ("status" | "metrics" | "monitor", []) => print_json(&control::send(session, op)?, '{'),
         ("stop", []) => {
             let reply = control::send(session, op)?;

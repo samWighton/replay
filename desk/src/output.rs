@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub struct Report {
+    #[serde(skip)]
+    pub still: Option<crate::compare::Still>,
     latest: Option<Publication>,
     last_miss: Option<Miss>,
     misses: u64,
@@ -103,6 +105,9 @@ impl Report {
             .flex_col()
             .text_color(rgb(if warn { AMBER } else { MUTED }))
             .child(self.label());
+        if let Some(still) = &self.still {
+            row = row.child(still.monitor());
+        }
         if let Some(m) = &self.last_miss {
             let cause = m
                 .capture_gap

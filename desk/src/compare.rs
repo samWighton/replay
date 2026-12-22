@@ -12,13 +12,13 @@ use replay_processing::{
 };
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
-struct Still {
+pub(crate) struct Still {
     pixels: Arc<RenderImage>,
     levels: String,
 }
 
 impl Still {
-    fn new(frame: &[u8]) -> Result<Self> {
+    pub(crate) fn new(frame: &[u8]) -> Result<Self> {
         let mut bgra = vec![0; PROXY_BYTES];
         v210::thumbnail(frame, &mut bgra)?;
         // RenderImage expects BGRA bytes even though image calls this RGBA.
@@ -28,6 +28,25 @@ impl Still {
         let [(y0, y1), (u0, u1), (v0, v1)] = v210::extrema(frame)?;
         let levels = format!("Y′  {y0}–{y1}      Cb  {u0}–{u1}      Cr  {v0}–{v1}");
         Ok(Self { pixels, levels })
+    }
+
+    pub(crate) fn monitor(&self) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                img(self.pixels.clone())
+                    .w_full()
+                    .h(px(180.))
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child(self.levels.clone()),
+            )
     }
 
     fn view(&self, label: &'static str, accent: u32) -> gpui::Div {
@@ -101,31 +120,33 @@ impl Render for Comparison {
 /// Export the two actual desk images, without a display or window chrome.
 pub fn export(clf: &Path, frame: &Path) -> Result<()> {
     let pair = Comparison::load(clf, frame)?;
-    let mut pixels = Vec::with_capacity(2 * PROXY_BYTES);
-    let a = pair.original.pixels.as_bytes(0).context("missing input")?;
-    let b = pair.graded.pixels.as_bytes(0).context("missing output")?;
-    for (left, right) in a
-        .as_chunks::<{ PROXY_WIDTH * 4 }>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<{ PROXY_WIDTH * 4 }>().0)
-    {
-        pixels.extend_from_slice(left);
-        pixels.extend_from_slice(right);
+    png(&pair.original, Some(&pair.graded))?;
+    eprintln!(
+        "Input: {}\nOutput: {}",
+        pair.original.levels, pair.graded.levels
+    );
+    Ok(())
+}
+
+pub(crate) fn png(first: &Still, second: Option<&Still>) -> Result<()> {
+    let count = 1 + usize::from(second.is_some());
+    let mut pixels = Vec::with_capacity(count * PROXY_BYTES);
+    for y in 0..PROXY_HEIGHT {
+        let start = y * PROXY_WIDTH * 4;
+        for still in std::iter::once(first).chain(second) {
+            let image = still.pixels.as_bytes(0).context("missing image")?;
+            pixels.extend_from_slice(&image[start..start + PROXY_WIDTH * 4]);
+        }
     }
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     image::codecs::png::PngEncoder::new(std::io::stdout().lock()).write_image(
         &pixels,
-        (2 * PROXY_WIDTH).try_into()?,
+        (count * PROXY_WIDTH).try_into()?,
         PROXY_HEIGHT.try_into()?,
         image::ExtendedColorType::Rgba8,
     )?;
-    eprintln!(
-        "Input: {}\nOutput: {}",
-        pair.original.levels, pair.graded.levels
-    );
     Ok(())
 }
 

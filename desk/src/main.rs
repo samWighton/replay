@@ -2,6 +2,7 @@
 mod compare;
 mod output;
 mod preview;
+mod saved;
 use anyhow::{Result, ensure};
 use gpui::{
     App, Application, Bounds, Context, Timer, Window, WindowBounds, WindowOptions, div, prelude::*,
@@ -9,7 +10,6 @@ use gpui::{
 };
 use serde::Deserialize;
 use std::{
-    io::Read,
     os::linux::net::SocketAddrExt,
     os::unix::net::{SocketAddr, UnixDatagram},
     path::{Path, PathBuf},
@@ -315,15 +315,6 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
         }
     }
     Ok(s)
-}
-
-fn saved(path: &Path) -> Result<Snapshot> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(65537)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 65536, "snapshot exceeds 64 KiB");
-    decode(&bytes)
 }
 
 struct Desk {
@@ -632,6 +623,12 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, path, mode] = args.as_slice()
+        && flag == "--snapshot"
+        && mode == "--png"
+    {
+        return saved::export(path.as_ref());
+    }
     if let [flag, clf, frame, mode] = args.as_slice()
         && flag == "--compare"
         && mode == "--png"
@@ -645,14 +642,16 @@ fn main() -> Result<()> {
     }
     let (session, snapshot, controls) = match args.as_slice() {
         [path] if !path.as_encoded_bytes().starts_with(b"--") => (PathBuf::from(path), None, None),
-        [flag, path] if flag == "--snapshot" => (PathBuf::new(), Some(saved(path.as_ref())?), None),
+        [flag, path] if flag == "--snapshot" => {
+            (PathBuf::new(), Some(saved::open(path.as_ref())?), None)
+        }
         [flag, path] if flag == "--preview" => (
             PathBuf::from(path),
             None,
             Some(preview::Controls::new(path.into())),
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk [--preview] SESSION | --snapshot FILE.json | --compare FILE.clf FRAME.v210 [--png]"
+            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png] | --compare FILE.clf FRAME.v210 [--png]"
         ),
     };
     Application::new().run(move |cx: &mut App| {

@@ -192,6 +192,31 @@ after a gap means capture resumed. Save your own with
 `replay monitor SESSION > snapshot.json`. Saved snapshots are labelled
 offline and never contact a control socket.
 
+To keep the **published pictures** with that report, take a one-shot
+snapshot while Replay is running:
+
+```sh
+replay snapshot "$session" > /tmp/opencode/last.rpl
+target/debug/replay-desk --snapshot /tmp/opencode/last.rpl
+target/debug/replay-desk --snapshot /tmp/opencode/last.rpl --png > /tmp/opencode/last.png
+```
+
+The CLI reads the last published programme and, in dual mode, preview
+from the session's MXL domain at the exact same absolute Grain index
+(`inspection.epoch + inspection.tick - 1`). It checks the epoch again
+before writing. If the session changes, no picture has been published
+yet or either Grain has rotated out of history, the command fails
+without emitting a partial pair. `REPLAY_EXPECT_EPOCH` applies to both
+control requests. No disk recording is opened or pinned.
+
+The binary file is `REPLAY-V210-1` plus newline, a compact monitor JSON
+line, then one 5,529,600-byte v210 frame per bus in programme/preview
+order. The desk shows thumbnails and full-frame component extrema beside
+the publication reports. `--png` exports just the thumbnails, programme
+on the left. To avoid saving full frames, pipe `replay snapshot "$session"`
+into `target/debug/replay-desk --snapshot - --png > /tmp/opencode/last.png`.
+Plain JSON snapshots remain readable but have no pictures to export.
+
 For optional **preview-only editing**, start `target/debug/replay-desk
 --preview SESSION` against a delayed dual session. Without the flag the
 desk remains read-only. Select A or B at half or quarter speed to cue

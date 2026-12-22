@@ -546,6 +546,12 @@ write starts a separate run. `omitted_gap_runs` counts older runs displaced
 from the list. These intervals describe capture failures, not later eviction;
 use `available` or `common` to check what remains recorded.
 
+For delayed feed inspection and output misses, Replay also keeps the
+cause of each of the last 1,800 capture attempts per camera (450 bytes).
+This covers the maximum feed delay even when causes alternate every
+tick. Older gaps are identifiable only while their run remains in
+`recent_gaps`. The per-tick history stays local to the recorder.
+
 The `verify` command checks fixture-specific picture markers and is not
 a validator for arbitrary camera content.
 

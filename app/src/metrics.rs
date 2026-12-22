@@ -1,7 +1,7 @@
 //! Session-local measurements. No heap allocation or I/O.
 #![forbid(unsafe_code)]
 use replay_app::schedule::Output;
-use replay_engine::residency::{Delivery, SLOTS, WRITES};
+use replay_engine::residency::{Delivery, MAX_FRAMES, SLOTS, WRITES};
 use serde::Serialize;
 use std::time::Instant;
 
@@ -49,6 +49,45 @@ impl Serialize for RecentGaps {
     }
 }
 
+/// Two bits per capture attempt, including successful queueing. A delayed
+/// bus can need far more than eight runs if causes alternate every tick.
+#[derive(Clone, Copy, Debug)]
+struct CaptureHistory([u8; MAX_FRAMES.div_ceil(4)]);
+
+impl Default for CaptureHistory {
+    fn default() -> Self {
+        Self([0; MAX_FRAMES.div_ceil(4)])
+    }
+}
+
+impl CaptureHistory {
+    fn position(source: u64) -> (usize, usize) {
+        let slot = usize::try_from(source % MAX_FRAMES as u64).expect("bounded slot");
+        (slot / 4, 2 * (slot % 4))
+    }
+
+    fn set(&mut self, source: u64, cause: Option<Gap>) {
+        let (byte, shift) = Self::position(source);
+        let code = match cause {
+            None => 0,
+            Some(Gap::Input) => 1,
+            Some(Gap::WriteBuffer) => 2,
+            Some(Gap::Disk) => 3,
+        };
+        self.0[byte] = (self.0[byte] & !(3 << shift)) | (code << shift);
+    }
+
+    fn get(&self, source: u64) -> Option<Gap> {
+        let (byte, shift) = Self::position(source);
+        match (self.0[byte] >> shift) & 3 {
+            1 => Some(Gap::Input),
+            2 => Some(Gap::WriteBuffer),
+            3 => Some(Gap::Disk),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct InputHealth {
     attempted: u64,
@@ -60,6 +99,8 @@ pub struct InputHealth {
     disk_gaps: u64,
     last_gap: Option<u64>,
     recent_gaps: RecentGaps,
+    #[serde(skip)]
+    history: CaptureHistory,
     omitted_gap_runs: u64,
     consecutive_gaps: u64,
     longest_gap: u64,
@@ -79,6 +120,13 @@ impl InputHealth {
     }
 
     pub fn gap_at(&self, source: u64) -> Option<Gap> {
+        if source >= self.attempted {
+            return None;
+        }
+        if self.attempted - source <= MAX_FRAMES as u64 {
+            return self.history.get(source);
+        }
+        // Long or sparse runs can outlive the per-tick ring.
         self.recent_gaps
             .0
             .iter()
@@ -98,6 +146,7 @@ impl InputHealth {
 
     pub fn gap(&mut self, source: u64, cause: Gap) -> &'static str {
         assert_eq!(source, self.attempted);
+        self.history.set(source, Some(cause));
         self.attempted += 1;
         self.last_gap = Some(source);
         self.omitted_gap_runs += u64::from(self.recent_gaps.push(source, cause));
@@ -114,6 +163,7 @@ impl InputHealth {
 
     pub fn queue(&mut self, source: u64) {
         assert_eq!(source, self.attempted);
+        self.history.set(source, None);
         self.attempted += 1;
         self.queued += 1;
         self.consecutive_gaps = 0;
@@ -558,7 +608,7 @@ mod tests {
         output.publish(0, 1, Output::Miss { source: 2 }, false, |n| {
             (Delivery::Missing, false, input.gap_at(n))
         });
-        for n in 4..14 {
+        for n in 4..MAX_FRAMES as u64 + 3 {
             input.gap(n, if n % 2 == 0 { Gap::Input } else { Gap::Disk });
         }
         assert_eq!(input.gap_at(2), None);
@@ -596,6 +646,36 @@ mod tests {
                 .get("capture_gap")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn delayed_feed_keeps_alternating_causes_without_aliasing_wrapped_slots() {
+        let mut h = InputHealth::default();
+        let capacity = MAX_FRAMES as u64;
+        for n in 0..capacity {
+            h.gap(
+                n,
+                [Gap::Input, Gap::Disk, Gap::WriteBuffer][usize::try_from(n % 3).unwrap()],
+            );
+        }
+        assert_eq!(h.gap_at(0), Some(Gap::Input));
+        assert_eq!(h.gap_at(capacity), None);
+        h.queue(capacity);
+        h.gap(capacity + 1, Gap::Input);
+        assert_eq!(h.gap_at(0), None);
+        assert_eq!(h.gap_at(1), None);
+        assert_eq!(h.gap_at(2), Some(Gap::WriteBuffer));
+        assert_eq!(h.gap_at(capacity), None);
+        assert_eq!(h.gap_at(capacity + 1), Some(Gap::Input));
+        let summary = serde_json::to_value(h).unwrap();
+        assert_eq!(summary["recent_gaps"].as_array().unwrap().len(), 8);
+        assert!(summary.get("history").is_none());
+        let mut sparse = InputHealth::default();
+        sparse.gap(0, Gap::Disk);
+        for n in 1..=capacity {
+            sparse.queue(n);
+        }
+        assert_eq!(sparse.gap_at(0), Some(Gap::Disk));
     }
 
     #[test]

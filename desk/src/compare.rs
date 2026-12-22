@@ -232,6 +232,11 @@ impl Render for Comparison {
                     .flex_1()
                     .gap_3()
                     .child("PEAK CHANGE   /   6×6 blocks")
+                    .child(div().text_sm().child(format!(
+                        "{}   ·   {} words with changed padding",
+                        stats.change_kind().replace('_', " "),
+                        stats.padding_words_changed
+                    )))
                     .child(
                         img(map.clone())
                             .w_full()

@@ -141,7 +141,10 @@ and `mean_abs` and `max_abs` give absolute differences in 10-bit codes.
 `bias` gives the signed mean (candidate minus reference). A positive
 Y′ bias indicates a brighter picture on average. Opposite errors can
 cancel in `bias` while `mean_abs` remains large. Means include unchanged
-samples. Padding bits are ignored. Check both
+samples. Component statistics and the heatmap ignore padding. The
+separate `padding_words_changed` field counts 32-bit words where either
+of the two high bits differs, once per word. `change_kind` is `identical`,
+`samples_only`, `padding_only` or `samples_and_padding`. Check both
 the mean and the maximum: even when the average chroma error falls below
 one code value, sharp edges can still differ after repeated filtering.
 
@@ -294,7 +297,8 @@ on a mismatch. `--json` emits a receipt including absolute source and
 output Grain indices, Flow IDs and component differences; it exits
 nonzero on a mismatch. `first_different_byte` is zero-based within the
 v210 picture, or null for a byte match. Padding differences alone can
-fail byte comparison without changing any component. A match establishes
+fail byte comparison without changing any component. In that case the
+map stays dark and `difference.change_kind` is `padding_only`. A match establishes
 agreement with the local processor for this picture only.
 
 ### Check a published picture

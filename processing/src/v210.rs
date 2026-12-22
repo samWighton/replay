@@ -71,7 +71,7 @@ fn samples(src: &[u8], mut visit: impl FnMut(usize, usize, u16)) {
     }
 }
 
-/// Differences of co-located 10-bit samples, excluding word padding.
+/// Differences of co-located 10-bit samples, reporting word padding separately.
 pub fn difference(reference: &[u8], candidate: &[u8]) -> Result<serde_json::Value> {
     Ok(compare_samples(reference, candidate, None)?.report())
 }
@@ -79,6 +79,8 @@ pub fn difference(reference: &[u8], candidate: &[u8]) -> Result<serde_json::Valu
 const SAMPLE_COUNTS: [u32; 3] = [2_073_600, 1_036_800, 1_036_800];
 
 pub struct Differences {
+    /// Number of 32-bit words with a change in either of the two padding bits.
+    pub padding_words_changed: u32,
     pub maximum: [u16; 3],
     pub peak_xy: [Option<[usize; 2]>; 3],
     /// [reference, candidate] at the first maximum absolute difference.
@@ -91,8 +93,18 @@ pub struct Differences {
 }
 
 impl Differences {
+    pub fn change_kind(&self) -> &'static str {
+        match (self.changed != [0; 3], self.padding_words_changed != 0) {
+            (false, false) => "identical",
+            (false, true) => "padding_only",
+            (true, false) => "samples_only",
+            (true, true) => "samples_and_padding",
+        }
+    }
+
     pub fn report(&self) -> serde_json::Value {
         serde_json::json!({"components":["Y","Cb","Cr"],"samples":SAMPLE_COUNTS,
+            "change_kind":self.change_kind(),"padding_words_changed":self.padding_words_changed,
             "changed":self.changed,"over_one":self.over_one,"max_abs":self.maximum,
             "peak_xy":self.peak_xy,"peak_codes":self.peak_codes,"mean_abs":self.mean,"bias":self.bias})
     }
@@ -117,6 +129,7 @@ fn compare_samples(
     let mut total = [0u32; 3];
     let mut changed = [0u32; 3];
     let mut over_one = [0u32; 3];
+    let mut padding_words_changed = 0;
     for (n, (a, b)) in reference
         .as_chunks::<4>()
         .0
@@ -124,6 +137,7 @@ fn compare_samples(
         .zip(candidate.as_chunks::<4>().0)
         .enumerate()
     {
+        padding_words_changed += u32::from((a[3] ^ b[3]) & 0xc0 != 0);
         for (i, (x, y)) in unpack_word(a).into_iter().zip(unpack_word(b)).enumerate() {
             let c = COMPONENTS[(3 * n + i) % 4];
             let delta = x.abs_diff(y);
@@ -147,6 +161,7 @@ fn compare_samples(
     }
     let mean = std::array::from_fn(|i| f64::from(total[i]) / f64::from(SAMPLE_COUNTS[i]));
     Ok(Differences {
+        padding_words_changed,
         maximum,
         peak_xy,
         peak_codes,
@@ -519,6 +534,25 @@ mod tests {
     }
 
     #[test]
+    fn padding_bits_are_separate_from_the_high_component_in_the_same_byte() {
+        let reference = vec![0; FRAME_BYTES];
+        let mut candidate = reference.clone();
+        let last = FRAME_BYTES - 1;
+        for (byte, kind, padding, changed) in [
+            (0, "identical", 0, 0),
+            (0xc0, "padding_only", 1, 0),
+            (0x20, "samples_only", 0, 1),
+            (0xa0, "samples_and_padding", 1, 1),
+        ] {
+            candidate[last] = byte;
+            let report = difference(&reference, &candidate).unwrap();
+            assert_eq!(report["change_kind"], kind);
+            assert_eq!(report["padding_words_changed"], padding);
+            assert_eq!(report["changed"], serde_json::json!([changed, 0, 0]));
+        }
+    }
+
+    #[test]
     fn difference_excludes_padding_and_tracks_component_phase_across_words() {
         let reference = vec![0; FRAME_BYTES];
         let mut other = reference.clone();
@@ -535,6 +569,7 @@ mod tests {
             *word = value.to_le_bytes();
         }
         let d = difference(&reference, &other).unwrap();
+        assert_eq!(d["padding_words_changed"], FRAME_BYTES / 4 - 4);
         assert_eq!(d["changed"], serde_json::json!([6, 3, 3]));
         assert_eq!(d["over_one"], serde_json::json!([6, 2, 3]));
         assert_eq!(d["max_abs"], serde_json::json!([12, 9, 11]));

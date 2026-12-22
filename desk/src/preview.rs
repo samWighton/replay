@@ -419,6 +419,22 @@ impl Recipe {
     fn frames(self) -> u64 {
         LENGTHS[self.duration].0
     }
+
+    fn mark_shortfall(self, s: &Snapshot) -> Option<String> {
+        let (camera, available) = s
+            .inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, input)| Some((i, input.as_ref()?.cue_frames())))
+            .min_by_key(|&(_, frames)| frames)?;
+        (available < self.frames()).then(|| {
+            format!(
+                "M unavailable · {} {available}/{} frames",
+                ["A", "B"][camera],
+                self.frames()
+            )
+        })
+    }
     fn title(self) -> &'static str {
         match self.mode {
             Mode::Park => "Cue mark",
@@ -1164,11 +1180,11 @@ impl Controls {
                         Some(Field::Mode),
                         recipe,
                     ));
-                    if !matches!(recipe.mode, Mode::Recall | Mode::Park) {
-                        let prefix = if recipe.mode == Mode::Freeze {
-                            "Hold"
-                        } else {
-                            "Last"
+                    if recipe.mode != Mode::Recall {
+                        let prefix = match recipe.mode {
+                            Mode::Freeze => "Hold",
+                            Mode::Park => "Next M",
+                            _ => "Last",
                         };
                         row = row.child(option(
                             2,
@@ -1182,12 +1198,11 @@ impl Controls {
                         row =
                             row.child(option(3, format!("{speed}  ▾"), Some(Field::Speed), recipe));
                     }
-                    if matches!(recipe.mode, Mode::Replay | Mode::Park)
-                        && let Some(mark) = Transport::mark(s, recipe.frames())
-                    {
-                        let action = Action::Transport(mark);
-                        if let Some(guard) = Guard::for_action(s, &action) {
+                    if matches!(recipe.mode, Mode::Replay | Mode::Park) && s.cue_limit.is_some() {
+                        if let Some((action, guard)) = self.shortcut("m", s) {
                             row = row.child(button("M · Mark feed", action, guard));
+                        } else if let Some(reason) = recipe.mark_shortfall(s) {
+                            row = row.child(div().text_sm().text_color(rgb(MUTED)).child(reason));
                         }
                     }
                     if self.mark_changed(s) {

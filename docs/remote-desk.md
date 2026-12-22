@@ -179,6 +179,12 @@ the returns page restores the full pinned mark; **J** reopens the trim
 if matched samples are still cached. A new mark or reselecting the mode
 clears the remembered selection. Nothing is automatically cued or rolled.
 
+In **Cue mark**, **Next M** changes the length of the *next* feed mark.
+It leaves the pinned range and reverse-angle trim intact. If **M** is
+unavailable, the strip shows the limiting camera and available frames
+against the requested length. Choose a shorter duration or wait for more
+protectable history. The pin changes only after the new mark is confirmed.
+
 **A/B follow the visible recipe.** In Replay and Latest mark they roll
 immediately after the server lead. In Two angles the key selects the
 first angle. In Freeze it selects the still. **End** ends a running

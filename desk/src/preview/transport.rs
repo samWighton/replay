@@ -481,6 +481,38 @@ mod tests {
     }
 
     #[test]
+    fn next_mark_duration_does_not_resize_or_displace_the_reverse_angle() {
+        let (mut c, mut s) = session();
+        let parent = [10, 20, 3030];
+        s.latest_mark = Some(parent);
+        s.cue_range = true;
+        c.recipe.mode = Mode::Park;
+        c.pinned = Some(parent);
+        c.confirmed_trim = Some([12, 18]);
+        let previous = c.shortcut("b", &s).unwrap().0;
+        c.recipe.duration = 1;
+        s.inspection.tick = 40;
+        for input in s.inputs.iter_mut().flatten() {
+            input.feed_range = Some([0, 30]);
+        }
+        s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(25);
+        assert_eq!(
+            c.recipe.mark_shortfall(&s).unwrap(),
+            "M unavailable · B 10/25 frames"
+        );
+        assert!(c.shortcut("m", &s).is_none());
+        assert_eq!(c.shortcut("b", &s).unwrap().0, previous);
+        s.inputs[1].as_mut().unwrap().protectable_feed_frames = Some(25);
+        assert!(c.recipe.mark_shortfall(&s).is_none());
+        let (mark, guard) = c.shortcut("m", &s).unwrap();
+        assert_eq!(
+            mark.command(100, guard).unwrap(),
+            "@100 before 65 mark-range 5 30 3040"
+        );
+        assert_eq!(c.shortcut("b", &s).unwrap().0, previous);
+    }
+
+    #[test]
     fn review_distinguishes_projected_run_from_available_keys() {
         let (mut c, mut s) = session();
         s.latest_mark = Some([10, 20, 3030]);

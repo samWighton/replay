@@ -822,6 +822,8 @@ impl Snapshot {
         .any(|n| *n != 0);
         div().flex().flex_col().gap_4()
             .child(format!("Epoch {}    /    Next scheduled tick {}", s.epoch, s.tick))
+            .when_some(verify::alignment(self),|row,(line,aligned)|row.child(
+                div().text_sm().text_color(rgb(if aligned {MINT}else{AMBER})).child(line)))
             .when_some(self.latest_mark,|row,[start,end,until]|row.child(
                 format!("Latest shared mark [{start}, {end})   ·   expires {until}   ·   {} ticks left",until-s.tick)))
             .child(buses).child(storage)

@@ -263,7 +263,12 @@ These options apply only to the offline filter.
 ### Verify an actual published grade
 
 Route the relay and its graded Flow to different buses, in either order,
-with both showing the same source tick. Save both pictures together:
+with both showing the same source tick. On a dual-input session with
+grade metadata, the desk shows **Grade pair aligned** with the parent
+and graded buses and absolute Grain indices, or the reason comparison
+is unavailable. This checks publication metadata only. The live view
+can advance before capture, so check the saved pair too. Snapshot PNG
+exports print the alignment to stderr. Save both pictures together:
 
 ```sh
 target/release/replay snapshot "$session" > /tmp/opencode/buses.rpl

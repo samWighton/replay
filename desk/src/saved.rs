@@ -100,6 +100,9 @@ pub fn open(path: &Path) -> Result<Snapshot> {
 
 pub fn export(path: &Path, panel: compare::Panel) -> Result<()> {
     let snapshot = open(path)?;
+    if let Some((line, _)) = crate::verify::alignment(&snapshot) {
+        eprintln!("{line}");
+    }
     let a = snapshot
         .programme_output
         .as_ref()

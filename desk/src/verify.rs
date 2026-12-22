@@ -13,18 +13,18 @@ struct Pair {
     graded_flow: String,
 }
 
-fn pair(s: &Snapshot, t: &clf::Transform) -> Result<Pair> {
-    let published = |report: &Option<crate::output::Report>| {
+fn aligned(s: &Snapshot) -> Result<(Pair, &crate::Grade)> {
+    let published = |bus: &str, report: &Option<crate::output::Report>| {
         report
             .as_ref()
             .and_then(|r| r.published_input())
-            .context("both buses must have published camera pictures")
+            .with_context(|| format!("{bus} has no published camera picture"))
     };
-    let (a, source) = published(&s.programme_output)?;
-    let (b, other) = published(&s.preview_output)?;
+    let (a, source) = published("programme", &s.programme_output)?;
+    let (b, other) = published("preview", &s.preview_output)?;
     ensure!(
         source == other,
-        "different source ticks: {source} and {other}"
+        "different source ticks: programme {source}, preview {other}"
     );
     let input = |i: usize| {
         s.inputs
@@ -45,6 +45,54 @@ fn pair(s: &Snapshot, t: &clf::Transform) -> Result<Pair> {
     let child = buses[1 - parent_bus];
     let grade = child.grade.as_ref().context("missing grade")?;
     ensure!(
+        grade.process_list.as_ref().is_some_and(|id| !id.is_empty()),
+        "missing ProcessList ID"
+    );
+    Ok((
+        Pair {
+            parent_bus,
+            output_grain: s
+                .inspection
+                .epoch
+                .checked_add(s.inspection.tick.checked_sub(1).context("no publication")?)
+                .context("output Grain overflow")?,
+            source_grain: s
+                .inspection
+                .epoch
+                .checked_add(source)
+                .context("source Grain overflow")?,
+            parent_flow: buses[parent_bus].flow.clone(),
+            graded_flow: child.flow.clone(),
+        },
+        grade,
+    ))
+}
+
+pub fn alignment(s: &Snapshot) -> Option<(String, bool)> {
+    if s.inputs[1].is_none() || !s.inputs.iter().flatten().any(|i| i.grade.is_some()) {
+        return None;
+    }
+    Some(match aligned(s) {
+        Ok((p, _)) => {
+            let buses = ["programme", "preview"];
+            (
+                format!(
+                    "Grade pair aligned   ·   {} parent → {} grade   ·   source Grain {}   ·   output Grain {}   ·   pixels unchecked",
+                    buses[p.parent_bus],
+                    buses[1 - p.parent_bus],
+                    p.source_grain,
+                    p.output_grain
+                ),
+                true,
+            )
+        }
+        Err(e) => (format!("Grade comparison unavailable   ·   {e}"), false),
+    })
+}
+
+fn pair(s: &Snapshot, t: &clf::Transform) -> Result<Pair> {
+    let (pair, grade) = aligned(s)?;
+    ensure!(
         grade.process_list.as_deref() == Some(t.id.as_str()),
         "ProcessList ID mismatch"
     );
@@ -59,21 +107,7 @@ fn pair(s: &Snapshot, t: &clf::Transform) -> Result<Pair> {
             .is_none_or(|c| c == t.clipping.token()),
         "output clipping mismatch"
     );
-    Ok(Pair {
-        parent_bus,
-        output_grain: s
-            .inspection
-            .epoch
-            .checked_add(s.inspection.tick.checked_sub(1).context("no publication")?)
-            .context("output Grain overflow")?,
-        source_grain: s
-            .inspection
-            .epoch
-            .checked_add(source)
-            .context("source Grain overflow")?,
-        parent_flow: buses[parent_bus].flow.clone(),
-        graded_flow: child.flow.clone(),
-    })
+    Ok(pair)
 }
 
 pub fn run(file: &Path, path: &Path, mode: Option<&str>) -> Result<()> {
@@ -131,6 +165,8 @@ mod tests {
             Cube::new(vec![[0.; 3]; 33 * 33 * 33].into())?,
         );
         assert!(pair(&decode(&data)?, &t).is_err()); // substitution
+        let (line, ok) = alignment(&decode(&data)?).unwrap();
+        assert!(!ok && line.contains("preview has no published camera picture"));
         data["preview_output"] = data["programme_output"].clone();
         data["preview_output"]["latest"]["camera"] = 1.into();
         let mut expected = pair(&decode(&data)?, &t)?;
@@ -146,6 +182,11 @@ mod tests {
         data["preview_output"]["latest"]["camera"] = 0.into();
         expected.parent_bus = 1;
         assert_eq!(pair(&decode(&data)?, &t)?, expected);
+        let (line, ok) = alignment(&decode(&data)?).unwrap();
+        assert!(
+            ok && line.contains("preview parent → programme grade")
+                && line.contains("pixels unchecked")
+        );
         for field in ["process_list", "parent", "profile", "clipping"] {
             let mut bad = data.clone();
             bad["inputs"][1]["grade"][field] = "different".into();
@@ -153,6 +194,10 @@ mod tests {
         }
         data["preview_output"]["latest"]["source"] = 2.into();
         assert!(pair(&decode(&data)?, &t).is_err());
+        let (line, ok) = alignment(&decode(&data)?).unwrap();
+        assert!(!ok && line.contains("programme 3, preview 2"));
+        data["inputs"][1]["grade"] = serde_json::Value::Null;
+        assert!(alignment(&decode(&data)?).is_none());
         Ok(())
     }
 }

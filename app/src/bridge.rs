@@ -1,5 +1,6 @@
 //! SSH stdio sidecar. No listener, recorder thread changes or disk subscription.
 use crate::{control, snapshot};
+mod review;
 use anyhow::{Context, Result, ensure};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 use replay_mxl::{BYTES, Reader};
@@ -152,7 +153,8 @@ pub fn serve(path: &Path, mode: &str) -> Result<()> {
         }
         "preview" => serve_stream(input, output, |request| edit(path, request)),
         "still" => still(path)?.write(output),
-        _ => anyhow::bail!("expected pictures, preview or still"),
+        "review" => review::serve(path, input, output),
+        _ => anyhow::bail!("expected pictures, preview, review or still"),
     }
 }
 

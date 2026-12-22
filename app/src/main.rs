@@ -34,6 +34,7 @@ const USAGE: &str = "usage:
   replay monitor /dev/shm/SESSION
   replay bridge SESSION pictures|preview  (build with --features bridge)
   replay bridge FILE.rpl still
+  replay bridge DIRECTORY review
   replay snapshot /dev/shm/SESSION > picture.rpl
   replay picture FILE.rpl programme|preview > frame.v210
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]

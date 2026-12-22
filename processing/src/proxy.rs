@@ -1,12 +1,74 @@
 //! Bounded framing shared by the headless bridge and the native desk.
 //! One reply per request. Empty image slots explicitly mean unavailable.
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 pub const MAX_REPORT: usize = 8192;
 pub const MAX_JPEG: usize = 256 * 1024;
 pub const MAX_REQUEST: usize = 512;
 const MAGIC: &[u8; 4] = b"RPL1";
+
+/// An immutable set of frame-aligned 50 Hz proxy sequences. `end` is
+/// exclusive. This is editorial review, independent of any playout bus.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Review {
+    pub id: String,
+    pub title: String,
+    pub first: u64,
+    pub end: u64,
+    pub angles: Vec<String>,
+    #[serde(default)]
+    pub markers: Vec<(u64, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub tick: u64,
+    pub angles: [usize; 2],
+}
+
+impl Review {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() <= MAX_REPORT, "review manifest too large");
+        let r: Self = serde_json::from_slice(bytes)?;
+        let token = |s: &str| {
+            (1..=64).contains(&s.len())
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        };
+        let label = |s: &str| (1..=120).contains(&s.len()) && !s.chars().any(char::is_control);
+        ensure!(
+            token(&r.id) && label(&r.title) && r.first < r.end && (2..=8).contains(&r.angles.len()),
+            "invalid review manifest"
+        );
+        for (i, angle) in r.angles.iter().enumerate() {
+            ensure!(
+                token(angle) && !r.angles[..i].contains(angle),
+                "invalid or repeated review angle"
+            );
+        }
+        ensure!(
+            r.markers.len() <= 16
+                && r.markers
+                    .iter()
+                    .all(|(n, s)| (r.first..r.end).contains(n) && label(s)),
+            "invalid review markers"
+        );
+        Ok(r)
+    }
+    pub fn validate(&self, s: Selection) -> Result<()> {
+        let [a, b] = s.angles;
+        ensure!(
+            (self.first..self.end).contains(&s.tick)
+                && a != b
+                && a < self.angles.len()
+                && b < self.angles.len(),
+            "invalid review selection"
+        );
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 pub struct Packet {

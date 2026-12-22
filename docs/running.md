@@ -217,6 +217,23 @@ on the left. To avoid saving full frames, pipe `replay snapshot "$session"`
 into `target/debug/replay-desk --snapshot - --png > /tmp/opencode/last.png`.
 Plain JSON snapshots remain readable but have no pictures to export.
 
+For a full-resolution LUT check, extract a saved picture without the
+desk or a running session:
+
+```sh
+replay picture /tmp/opencode/last.rpl programme > /tmp/opencode/programme.v210
+target/debug/replay-desk --compare /tmp/opencode/mono.clf /tmp/opencode/programme.v210
+```
+
+`picture` accepts `programme` or `preview`. It checks the entire payload
+length and `REPLAY_EXPECT_EPOCH` if set before emitting any v210 bytes.
+The JSON receipt on stderr includes the output Flow, absolute Grain index
+and publication record. `requested_input` links the original Source, Flow,
+absolute input Grain and any declared grade. A missed picture extracts as
+the black that was published; `miss` identifies the cause and the requested
+input is the intended picture, not the substitute. Scheduled black has
+no requested input. See [colour processing](processing.md) for the example LUT.
+
 For optional **preview-only editing**, start `target/debug/replay-desk
 --preview SESSION` against a delayed dual session. Without the flag the
 desk remains read-only. Select A or B at half or quarter speed to cue

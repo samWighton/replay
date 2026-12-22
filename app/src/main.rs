@@ -31,6 +31,7 @@ const USAGE: &str = "usage:
   replay inspect /dev/shm/SESSION [AT]
   replay monitor /dev/shm/SESSION
   replay snapshot /dev/shm/SESSION > picture.rpl
+  replay picture FILE.rpl programme|preview > frame.v210
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
   replay common /dev/shm/SESSION [FROM]
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
@@ -209,6 +210,7 @@ fn main() -> Result<()> {
         ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),
         ("verify", args) => verify(session, args),
         ("snapshot", []) => snapshot::export(session),
+        ("picture", [bus]) => snapshot::picture(session, bus),
         ("status" | "metrics" | "monitor", []) => print_json(&control::send(session, op)?, '{'),
         ("stop", []) => {
             let reply = control::send(session, op)?;

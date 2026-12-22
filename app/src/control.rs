@@ -88,6 +88,8 @@ pub struct Status {
     pub input_health: [Option<crate::metrics::InputHealth>; 2],
     #[serde(skip_deserializing)]
     pub input_flows: [Option<FlowId>; 2],
+    #[serde(skip_deserializing)]
+    pub input_grades: [Option<replay_mxl::Grade>; 2],
     #[serde(default)]
     pub input_history: [Option<u64>; 2],
     pub maximum_lag: Option<u64>,
@@ -1093,6 +1095,8 @@ fn monitor<'a>(
     struct Camera {
         source: &'static str,
         flow: FlowId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        grade: Option<replay_mxl::Grade>,
         pressure: Pressure,
         capture: Option<crate::metrics::CaptureSummary>,
     }
@@ -1110,6 +1114,7 @@ fn monitor<'a>(
         schedules.get(i).map(|s| Camera {
             source: [SOURCE, SOURCE_B][i],
             flow: status.input_flows[i].expect("configured input"),
+            grade: status.input_grades[i],
             pressure: s.into(),
             capture: status.input_health[i].as_ref().map(|h| h.capture_summary()),
         })
@@ -2200,6 +2205,9 @@ mod tests {
             }
             .into(),
             input_health: [Some(health); 2],
+            input_grades: [replay_mxl::Grade::from_definition(&serde_json::json!({
+                "parents": [CAMERA], "tags": { (replay_mxl::CLF_TAG): ["\"".repeat(256)] }
+            })); 2],
             input_history: [Some(10), Some(6)],
             maximum_lag: Some(4),
             capture_lag: 3,
@@ -2213,6 +2221,7 @@ mod tests {
         let text = json(&mut response, &status).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(view["input_history"], serde_json::json!([10, 6]));
+        assert_eq!(view["input_grades"][1]["process_list"], "\"".repeat(256));
         assert_eq!(view["maximum_lag"], 4);
         assert_eq!(
             view["direct_io"],
@@ -2266,6 +2275,10 @@ mod tests {
     fn monitor_connects_the_next_picture_to_its_storage_without_dispatching_reads() {
         let (pair, mut status) = lagged_preview_with_gaps();
         status.capture_gaps = 2;
+        status.input_grades[1] = replay_mxl::Grade::from_definition(&serde_json::json!({
+            "id": CAMERA_B, "parents": [CAMERA],
+            "tags": { (replay_mxl::CLF_TAG): ["urn:uuid:0c7f59a3-d106-4c83-9912-d9771b5d92cb"] }
+        }));
         let before = pair.each_ref().map(|s| s.storage.occupancy());
         let mut response = [0; RESPONSE];
         let text = monitor(&pair, &Switcher::new(6), &status, &mut response).unwrap();

@@ -222,6 +222,7 @@ impl Drop for Session {
 }
 
 struct Input {
+    grade: Option<replay_mxl::Grade>,
     health: InputHealth,
     reader: Reader,
     camera: Option<Writer>,
@@ -309,10 +310,12 @@ impl Config {
             } else {
                 Some(Writer::new(domain, flow.text())?)
             };
+            let reader = open_input(domain, flow, self.lag)?;
             inputs.push(Input {
+                grade: replay_mxl::Grade::from_definition(reader.definition()),
                 health: InputHealth::default(),
                 flow,
-                reader: open_input(domain, flow, self.lag)?,
+                reader,
                 camera,
             });
         }
@@ -360,13 +363,10 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
         let input = open_input(&domain, flow, lag)?;
         history.push(input.history());
         let def = input.definition();
-        if let Some(id) = def["tags"][replay_mxl::CLF_TAG]
-            .as_array()
-            .and_then(|v| v.first())
-            .and_then(|v| v.as_str())
-        {
-            grades
-                .push(serde_json::json!({"flow":flow,"parents":def["parents"],"process_list":id}));
+        if let Some(grade) = replay_mxl::Grade::from_definition(def) {
+            grades.push(serde_json::json!({
+                "flow":flow, "parents":def["parents"], "process_list":grade.process_list()
+            }));
         }
     }
     let maximum = maximum_lag(history.iter().copied(), 0);
@@ -718,6 +718,7 @@ impl Driver {
             recording_space: self.store.space().into(),
             input_health: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.health)),
             input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),
+            input_grades: std::array::from_fn(|i| self.inputs.get(i).and_then(|input| input.grade)),
             input_history,
             maximum_lag,
             capture_lag,

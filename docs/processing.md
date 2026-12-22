@@ -97,9 +97,17 @@ input. It must be positive and less than producer history. Allow another
 target/release/replay inputs "$out" "$a" "$b" --lag 8
 ```
 
-`grades` lists any advertised `replay:clf:process-list` tags and parent
-Flow IDs. The tag is a local convention, not part of ST 2136-10. The
-receiver's lag is measured **from the original tick**, not from the time
+`grades` lists advertised `replay:clf:process-list` tags and parent
+Flow IDs. The tag is a local convention, not part of ST 2136-10.
+`status.input_grades` and `monitor.inputs[].grade` report the metadata
+read at startup. The desk matches the parent UUID against the configured
+Flows and labels a match A or B. A missing tag means unknown processing
+history. A present tag with ambiguous or invalid metadata shows unavailable
+fields: the live view expects one distinct parent UUID and a single
+nonblank ProcessList ID of at most 256 UTF-8 bytes without control characters.
+These are producer declarations, not proof of which transform ran.
+
+The receiver's lag is measured **from the original tick**, not from the time
 the transform completes. It must cover sampling and processing and fit
 inside output history. Eight is illustrative, not a verified budget.
 

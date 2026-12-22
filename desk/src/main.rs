@@ -86,8 +86,15 @@ struct Return {
 struct Input {
     source: String,
     flow: String,
+    grade: Option<Grade>,
     pressure: Pressure,
     capture: Option<Capture>,
+}
+
+#[derive(Deserialize)]
+struct Grade {
+    parent: Option<String>,
+    process_list: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -234,6 +241,21 @@ fn panel(title: String, accent: u32) -> gpui::Div {
 }
 
 impl Snapshot {
+    fn parent_label(&self, grade: &Grade) -> String {
+        let Some(parent) = &grade.parent else {
+            return "Parent unavailable".into();
+        };
+        match self
+            .inputs
+            .iter()
+            .flatten()
+            .find(|input| &input.flow == parent)
+        {
+            Some(input) => format!("Parent {}  ·  {parent}", self.camera(&input.source)),
+            None => format!("Parent  ·  {parent}"),
+        }
+    }
+
     fn camera(&self, id: &str) -> &'static str {
         match self
             .inputs
@@ -323,6 +345,25 @@ impl Snapshot {
                 MUTED,
             )
             .child(div().text_sm().child(input.flow.clone()));
+            if let Some(grade) = &input.grade {
+                let colour = if grade.parent.is_some() && grade.process_list.is_some() {
+                    MINT
+                } else {
+                    AMBER
+                };
+                let process = grade
+                    .process_list
+                    .as_deref()
+                    .unwrap_or("ProcessList unavailable");
+                card = card
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(colour))
+                            .child(format!("CLF  ·  {process}")),
+                    )
+                    .child(div().text_sm().child(self.parent_label(grade)));
+            }
             if let Some(h) = &input.capture {
                 let latest = h
                     .newest_recorded
@@ -521,6 +562,9 @@ mod tests {
         let r = preview.return_point.as_ref().unwrap();
         let feed = r.feed.as_ref().unwrap();
         assert_eq!(s.camera(&feed.source), "B");
+        let grade = s.inputs[1].as_ref().unwrap().grade.as_ref().unwrap();
+        assert!(s.parent_label(grade).starts_with("Parent A "));
+        assert!(s.inputs[0].as_ref().unwrap().grade.is_none());
         assert_eq!(feed.state(), "awaiting capture");
         assert!(
             s.inputs[0]

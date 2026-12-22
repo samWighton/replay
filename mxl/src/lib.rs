@@ -52,6 +52,62 @@ impl serde::Serialize for FlowId {
     }
 }
 
+/// Bounded copy of the local CLF tag for allocation-free status snapshots.
+/// A present but ambiguous tag is distinct from an untagged Flow.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct Grade {
+    parent: Option<FlowId>,
+    process_list: Option<ProcessId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProcessId([u8; 256]);
+
+impl ProcessId {
+    fn text(&self) -> &str {
+        let id = std::str::from_utf8(&self.0).expect("copied UTF-8");
+        id.trim_end_matches('\0')
+    }
+}
+
+impl serde::Serialize for ProcessId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.text())
+    }
+}
+
+impl Grade {
+    pub fn process_list(&self) -> Option<&str> {
+        self.process_list.as_ref().map(ProcessId::text)
+    }
+
+    pub fn from_definition(def: &Value) -> Option<Self> {
+        fn single(value: &Value) -> Option<&str> {
+            match value.as_array()?.as_slice() {
+                [item] => item.as_str(),
+                _ => None,
+            }
+        }
+        let tag = def["tags"].get(CLF_TAG)?;
+        let parent = single(&def["parents"])
+            .filter(|id| Some(*id) != def["id"].as_str())
+            .and_then(|id| FlowId::parse(id).ok());
+        let process_list = single(tag)
+            .filter(|id| {
+                !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+            })
+            .map(|id| {
+                let mut bytes = [0; 256];
+                bytes[..id.len()].copy_from_slice(id.as_bytes());
+                ProcessId(bytes)
+            });
+        Some(Self {
+            parent,
+            process_list,
+        })
+    }
+}
+
 #[repr(C)]
 struct Endpoint {
     instance: *mut c_void,
@@ -367,6 +423,30 @@ mod tests {
         let bytes = CString::new(data.to_string())?;
         let buffer = bytes.as_bytes_with_nul();
         validate_video(FLOW, buffer, buffer.len()).map(drop)
+    }
+
+    #[test]
+    fn ambiguous_grade_metadata_never_silently_selects_a_parent_or_id() {
+        let mut def = video_definition(FLOW);
+        assert!(Grade::from_definition(&def).is_none());
+        def["parents"] = json!([FLOW]);
+        for invalid in [
+            json!(["a", "b"]),
+            json!(["a\nb"]),
+            json!(["x".repeat(257)]),
+            json!(null),
+        ] {
+            def["tags"][CLF_TAG] = invalid;
+            let grade = Grade::from_definition(&def).unwrap();
+            assert_eq!(json!(grade), json!({"parent":null,"process_list":null}));
+        }
+        def["parents"] = json!([FLOW, FLOW]);
+        def["tags"][CLF_TAG] = json!(["é".repeat(128)]);
+        let grade = Grade::from_definition(&def).unwrap();
+        assert_eq!(
+            json!(grade),
+            json!({"parent":null,"process_list":"é".repeat(128)})
+        );
     }
 
     #[test]

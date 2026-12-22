@@ -203,6 +203,11 @@ That can differ from the scheduled **OUT** destination: ending early
 leaves future feed cuts in place. End expires at the next cut, so check
 the refreshed destination if the command expires. A feed gap warns of
 a missing or failed picture at the sampled tick.
+Replay and Director both show the next feed cut. **Under insert** means
+the underlying route changes while the current replay or still covers
+it. **At OUT** means the cut coincides with the scheduled return. After
+an early End, watch for a continuing feed-cut countdown: the immediate
+return can be A even though the feed will still switch to B.
 Held keys and modified shortcuts are ignored. While a
 menu is open, Esc closes it and transport shortcuts are disabled.
 

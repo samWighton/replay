@@ -50,6 +50,7 @@ struct Timing {
     return_picture: Option<(&'static str, u32)>,
     next_picture: Option<(String, u32)>,
     detail: Option<(String, u32)>,
+    feed_cut: Option<String>,
 }
 
 impl Timing {
@@ -60,6 +61,7 @@ impl Timing {
             return_picture: None,
             next_picture: None,
             detail: None,
+            feed_cut: None,
         }
     }
 
@@ -89,6 +91,9 @@ impl Timing {
             .when(details, |card| card.child(row))
             .when_some(self.detail, |card, (label, colour)| {
                 card.child(div().text_sm().text_color(rgb(colour)).child(label))
+            })
+            .when_some(self.feed_cut, |card, label| {
+                card.child(div().text_sm().child(label))
             })
     }
 }
@@ -188,6 +193,27 @@ impl Snapshot {
         stale: bool,
     ) -> Timing {
         let mut timing = self.timing(picture, queued, stale);
+        if !stale {
+            let route = if index == 0 {
+                &self.programme_cut
+            } else {
+                &self.preview_cut
+            };
+            timing.feed_cut = route.as_ref().map(|cut| {
+                let camera = self.camera(&cut.source);
+                let remaining = seconds(cut.at.saturating_sub(self.inspection.tick));
+                let context = match picture.and_then(|p| p.return_point.as_ref()) {
+                    Some(ret) if cut.at < ret.at => " · under insert",
+                    Some(ret)
+                        if cut.at == ret.at && !(index == 1 && self.preview_cue.is_some()) =>
+                    {
+                        " · at OUT"
+                    }
+                    _ => "",
+                };
+                format!("Feed cut to {camera} in {remaining}{context}")
+            });
+        }
         if index == 1
             && !stale
             && let Some(cue) = &self.preview_cue
@@ -332,14 +358,13 @@ impl Snapshot {
             layout.replay
         };
         let mut buses = div().flex().gap_3();
-        for (index, (title, colour, report, picture, queued, route)) in [
+        for (index, (title, colour, report, picture, queued)) in [
             (
                 "REPLAY PROGRAMME",
                 AMBER,
                 &self.programme_output,
                 &i.programme,
                 &self.next_programme,
-                &self.programme_cut,
             ),
             (
                 "PREVIEW",
@@ -347,7 +372,6 @@ impl Snapshot {
                 &self.preview_output,
                 &i.preview,
                 &self.next_preview,
-                &self.preview_cut,
             ),
         ]
         .into_iter()
@@ -367,13 +391,6 @@ impl Snapshot {
                 self.bus_timing(index, picture.as_ref(), queued.as_ref(), stale)
                     .view(false),
             );
-            if !stale && let Some(cut) = route {
-                card = card.child(format!(
-                    "Feed cut to {} in {}",
-                    self.camera(&cut.source),
-                    seconds(cut.at.saturating_sub(i.tick))
-                ));
-            }
             buses = buses.child(card);
         }
         let warn =
@@ -445,6 +462,33 @@ mod tests {
             ready_grains: Some(1),
         };
         (s, p, q)
+    }
+
+    #[test]
+    fn feed_cut_context_follows_the_insert_not_the_original_return_booking() {
+        let (mut s, p, q) = two_angles();
+        let out = p.return_point.as_ref().unwrap().at;
+        s.preview_cut = Some(crate::Route {
+            source: q.source,
+            at: out,
+        });
+        let timing = s.bus_timing(1, Some(&p), None, false);
+        assert_eq!(
+            timing.feed_cut.as_deref(),
+            Some("Feed cut to B in 4.00 s · at OUT")
+        );
+        assert!(s.bus_timing(0, None, None, false).feed_cut.is_none());
+        assert!(s.bus_timing(1, Some(&p), None, true).feed_cut.is_none());
+        s.preview_cut.as_mut().unwrap().at = out - 50;
+        assert_eq!(
+            s.bus_timing(1, Some(&p), None, false).feed_cut.as_deref(),
+            Some("Feed cut to B in 3.00 s · under insert")
+        );
+        s.inspection.tick += 100;
+        assert_eq!(
+            s.bus_timing(1, None, None, false).feed_cut.as_deref(),
+            Some("Feed cut to B in 1.00 s")
+        );
     }
 
     #[test]

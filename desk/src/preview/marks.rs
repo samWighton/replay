@@ -109,8 +109,15 @@ impl Controls {
         if page.older.is_some() {
             row = row.child(button("left", "← Older"));
         }
+        let label = if self.pinned_mark(s) == Some(page.mark) {
+            "Pinned"
+        } else if s.latest_mark == Some(page.mark) {
+            "Latest"
+        } else {
+            "Mark"
+        };
         row = row.child(div().text_sm().child(format!(
-            "Mark {}/{}  ·  [{start}, {end})  ·  {}  ·  expires in {}",
+            "{label} {}/{}  ·  [{start}, {end})  ·  {}  ·  expires {}",
             page.position,
             page.count,
             seconds(end - start),
@@ -120,13 +127,27 @@ impl Controls {
             row = row.child(
                 div()
                     .text_sm()
-                    .child(format!("{} A/B samples", samples.sample_count(page.mark))),
+                    .child(format!("{} A/B pairs", samples.sample_count(page.mark))),
             );
         }
         if page.newer.is_some() {
             row = row.child(button("right", "Newer →"));
         }
-        row.child(button("enter", "Enter · Select"))
+        row = row.child(button("enter", "Enter · Select"));
+        if let Some([first, end]) = self.trim(s) {
+            let effect = if self.pinned == Some(page.mark) {
+                "Keeps"
+            } else {
+                "Clears"
+            };
+            row = row.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(crate::AMBER))
+                    .child(format!("{effect} trim {first}–{}", end - 1)),
+            );
+        }
+        row
     }
 }
 

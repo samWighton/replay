@@ -1090,6 +1090,8 @@ impl Render for Desk {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .gap_x_3()
                     .justify_between()
                     .items_center()
                     .text_lg()

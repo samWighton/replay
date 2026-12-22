@@ -6,6 +6,7 @@ mod preview;
 mod remote;
 mod review;
 mod role;
+mod samples;
 use role::Role;
 mod saved;
 mod verify;
@@ -35,6 +36,7 @@ struct Snapshot {
     cue_limit: Option<u64>,
     preview_cue: Option<preview::Parked>,
     latest_mark: Option<[u64; 3]>,
+    shared_marks: Option<Vec<[u64; 3]>>,
     next_programme: Option<Queued>,
     next_preview: Option<Queued>,
     programme_cut: Option<Route>,
@@ -486,7 +488,18 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
     if let Some(cue) = &s.preview_cue {
         cue.validate(&s)?;
     }
-    if let Some([start, end, until]) = s.latest_mark {
+    if let Some(marks) = &s.shared_marks {
+        ensure!(
+            marks.len() <= 16
+                && marks.iter().copied().max_by_key(|[a, b, u]| (*b, *a, *u)) == s.latest_mark,
+            "inconsistent shared marks"
+        );
+    }
+    for [start, end, until] in s
+        .latest_mark
+        .into_iter()
+        .chain(s.shared_marks.iter().flatten().copied())
+    {
         ensure!(
             start < end && end <= i.tick && until > i.tick,
             "invalid shared mark"
@@ -581,6 +594,8 @@ struct Desk {
     focus: gpui::FocusHandle,
     remote: Option<remote::Progress>,
     controls: Option<preview::Controls>,
+    samples: samples::Samples,
+    reviewing: Option<samples::Review>,
 }
 
 impl Desk {
@@ -593,11 +608,15 @@ impl Desk {
         if let Some(progress) = &mut self.remote {
             match &state {
                 Ok(s) if !progress.observe(s.inspection.epoch, s.inspection.tick, started) => {
+                    self.samples.observe(None);
+                    self.close_review(cx);
                     cx.notify();
                     return;
                 }
                 Err(_) => {
                     progress.failed();
+                    self.samples.observe(None);
+                    self.close_review(cx);
                     if self.state.is_ok() {
                         if let Some(c) = &mut self.controls {
                             c.observe(None);
@@ -607,6 +626,18 @@ impl Desk {
                     }
                 }
                 Ok(_) => {}
+            }
+        }
+        if let Some(c) = &self.controls
+            && let Ok(s) = &state
+        {
+            let reset = self.samples.observe(Some(s));
+            if self
+                .reviewing
+                .as_ref()
+                .is_some_and(|review| reset || c.review_mark(s) != Some(review.mark))
+            {
+                self.close_review(cx);
             }
         }
         if let Some(c) = &mut self.controls {
@@ -644,6 +675,13 @@ fn panel(title: String, accent: u32) -> gpui::Div {
 }
 
 impl Snapshot {
+    fn has_mark(&self, mark: [u64; 3]) -> bool {
+        self.latest_mark == Some(mark)
+            || self
+                .shared_marks
+                .as_ref()
+                .is_some_and(|all| all.contains(&mark))
+    }
     fn parent_label(&self, grade: &Grade) -> String {
         let Some(parent) = &grade.parent else {
             return "Parent unavailable".into();
@@ -1006,6 +1044,7 @@ impl Render for Desk {
                     .child(self.role_bar(cx)),
             );
         let root = match self.controls.as_ref().filter(|_| self.role == Role::Replay) {
+            Some(c) if !stale && self.reviewing.is_some() => root.children(c.last_result()),
             Some(c) => root.child(c.view(self.state.as_ref().ok().filter(|_| !stale), cx)),
             None => root.children(
                 self.controls
@@ -1021,7 +1060,10 @@ impl Render for Desk {
                     .min_h(px(0.))
                     .overflow_y_scroll()
                     .child(match self.role {
-                        Role::Replay => s.operator(stale),
+                        Role::Replay => match &self.reviewing {
+                            Some(review) if !stale => review.view(s, cx),
+                            _ => s.operator(stale),
+                        },
                         Role::Director => s.director(stale),
                         Role::Engineering if stale => s.operator(true),
                         Role::Engineering => s.view(),
@@ -1173,6 +1215,8 @@ fn main() -> Result<()> {
                             focus,
                             remote: None,
                             controls: None,
+                            samples: Default::default(),
+                            reviewing: None,
                         };
                     }
                     let remote = Some(remote::Progress::new(session.remote.is_some()));
@@ -1248,6 +1292,8 @@ fn main() -> Result<()> {
                         focus,
                         remote,
                         controls,
+                        samples: Default::default(),
+                        reviewing: None,
                     }
                 })
             },

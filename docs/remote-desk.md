@@ -99,13 +99,24 @@ the length and playback speed first. With a matching server:
    Protection lasts up to 60 seconds from that sample.
 2. Wait for **Cue mark**. **A** or **B** parks the first marked frame on
    Preview for up to 30 seconds, capped by the mark expiry. If another
-   desk changes the latest mark, the shortcut stops working until you
-   mark again or explicitly reselect **Cue mark**.
+   desk makes a newer mark, your selection stays pinned while the server
+   still reports that exact protected range. If it disappears, mark again
+   or explicitly reselect **Cue mark** to use the latest shared mark.
 3. Check the camera and picture. **Space** rolls from the first frame
    at the selected speed after the server lead. It is offered only after
    the server has both buffered and published the first marked frame on
    Preview. **Esc** cancels the cue. Expiry returns to the underlying
    feed without rolling. Cancelling does not release the shared mark.
+
+Between marking and cueing on a remote desk, press **J** to compare the
+two angles. **←/→** steps through received samples, not every frame.
+Only matching source ticks from both delayed feeds are retained, in A/B
+order regardless of routing. The desk caches at most 50 pairs; the open
+review holds its selection independently until closed. Where a proxy
+is missing, both returns show the same camera, or the mark predates the
+cache, some or all samples can be absent. **A/B** cues the entire mark
+from its first frame, not the sample being inspected. **J** or **Esc**
+returns to the monitors. No extra media request is sent when jogging.
 
 **A/B follow the visible recipe.** In Replay and Latest mark they roll
 immediately after the server lead. In Two angles the key selects the

@@ -578,7 +578,42 @@ impl Controls {
     }
 
     fn mark_changed(&self, s: &Snapshot) -> bool {
-        self.recipe.mode == Mode::Park && self.pinned.is_some() && self.pinned != s.latest_mark
+        self.recipe.mode == Mode::Park && self.pinned.is_some_and(|mark| !s.has_mark(mark))
+    }
+
+    pub(super) fn review_mark(&self, s: &Snapshot) -> Option<[u64; 3]> {
+        if self.recipe.mode != Mode::Park
+            || self.mark_changed(s)
+            || self.menu.is_some()
+            || s.preview_cue.is_some()
+            || s.inspection
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.return_point.is_some())
+        {
+            return None;
+        }
+        self.pinned.or(s.latest_mark)
+    }
+
+    pub(super) fn can_review(&self) -> bool {
+        self.enabled() && !self.rendered.is_empty()
+    }
+    pub(super) fn no_samples(&mut self) {
+        self.message = "No matched A/B samples for this mark · preview remains available".into();
+    }
+
+    fn camera_action(&self, s: &Snapshot, index: usize) -> Option<Action> {
+        let mut action = self.recipe.action(s, index)?;
+        if let Action::Transport(Transport::Park { mark, .. }) = &mut action
+            && let Some(pinned) = self.pinned
+        {
+            if !s.has_mark(pinned) {
+                return None;
+            }
+            *mark = pinned;
+        }
+        Some(action)
     }
 
     fn shortcut(&self, key: &str, s: &Snapshot) -> Option<(Action, Guard)> {
@@ -612,7 +647,7 @@ impl Controls {
         } else {
             match key {
                 "a" | "b" if !self.mark_changed(s) => {
-                    self.recipe.action(s, usize::from(key == "b"))?
+                    self.camera_action(s, usize::from(key == "b"))?
                 }
                 "m" if matches!(self.recipe.mode, Mode::Replay | Mode::Park) => {
                     Action::Transport(Transport::mark(s, self.recipe.frames())?)
@@ -922,6 +957,9 @@ impl Controls {
                             Mode::Freeze => ["Freeze A", "Freeze B"],
                             Mode::Recall | Mode::Replay => ["Roll A", "Roll B"],
                         };
+                        if recipe.mode == Mode::Park && self.path.remote.is_some() {
+                            row = row.child(div().text_sm().child("J · Compare angles"));
+                        }
                         if let Some(n) = recipe.action(s, 0).and_then(|a| a.running_ticks()) {
                             row = row.child(
                                 div()
@@ -930,7 +968,7 @@ impl Controls {
                             );
                         }
                         for (i, label) in labels.into_iter().enumerate() {
-                            let Some(action) = recipe.action(s, i) else {
+                            let Some(action) = self.camera_action(s, i) else {
                                 continue;
                             };
                             if action.available(s)
@@ -1004,7 +1042,7 @@ impl Desk {
                 Action::Double { .. }
                     | Action::Cue { .. }
                     | Action::Transport(Transport::Park { .. })
-            ) && !(0..2).any(|i| c.recipe.action(snapshot, i).as_ref() == Some(&action)))
+            ) && !(0..2).any(|i| c.camera_action(snapshot, i).as_ref() == Some(&action)))
             || matches!(&action,Action::Transport(Transport::Play{quarter,..}) if *quarter!=c.recipe.quarter)
             || matches!(&action,Action::Transport(Transport::Mark([a,b,_])) if !matches!(c.recipe.mode,Mode::Replay|Mode::Park) || b.checked_sub(*a)!=Some(c.recipe.frames()))
             || (matches!(action, Action::Transport(Transport::Park { .. }))
@@ -1031,6 +1069,7 @@ impl Desk {
         c.pending = true;
         c.generation += 1;
         c.message = "Waiting for reply…".into();
+        self.close_review(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx

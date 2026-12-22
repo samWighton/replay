@@ -122,11 +122,11 @@ and stinger automatically. Do not assume this routing on an external mixer.
    jog, source, cue and roll stable controls reachable without looking
    away. Show relevant choices in context, not every permutation of
    source, speed and duration. Keep engineering diagnostics accessible.
-2. A useful next workflow is **mark live → search all angles in sync →
-   park one output → roll when called**. The current archive picker is a
-   same-frame comparison; live preview currently schedules playback at
-   acceptance plus lead. Neither is a parked live cue. Avoid calling the
-   latter “Cue” on the desk.
+2. The [delayed-feed workflow](../docs/remote-desk.md#mark-cue-and-roll)
+   now supports **mark → compare sampled angles → park Preview → roll
+   when called**. Sampling the two returns does not provide frame-accurate
+   all-camera search. Archive review does, but has no live playout authority.
+   Keep immediate scheduled replay separate from the parked cue.
 3. Show output identity, first-frame evidence, speed, actual running
    time and time remaining. A scheduled booking, a published Grain and a
    switcher tally answer three different questions. Without switcher

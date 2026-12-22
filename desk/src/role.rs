@@ -42,6 +42,7 @@ impl Desk {
         if next == self.role {
             return;
         }
+        self.close_review(cx);
         if let Some(c) = &mut self.controls {
             c.close_menu()
         }
@@ -59,7 +60,7 @@ impl Desk {
             "3" => Role::Engineering,
             "tab" => self.previous,
             key if self.role == Role::Replay => {
-                if self.preview_key(key, cx) {
+                if self.sample_key(key, cx) || self.preview_key(key, cx) {
                     cx.stop_propagation();
                 }
                 return;

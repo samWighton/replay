@@ -153,8 +153,10 @@ mod tests {
         s.latest_mark = Some([11, 21, 3031]);
         assert!(!park.available(&s));
         assert!(c.shortcut("b", &s).is_none());
+        s.shared_marks = Some(vec![[10, 20, 3030], [11, 21, 3031]]);
+        assert_eq!(c.shortcut("b", &s).unwrap().0, park);
         c.pinned = None;
-        assert!(c.shortcut("b", &s).is_some());
+        assert_ne!(c.shortcut("b", &s).unwrap().0, park);
         s.cue_limit = None;
         assert!(c.shortcut("b", &s).is_none());
     }
@@ -343,10 +345,10 @@ impl Transport {
                 ticks,
             } => {
                 s.preview_cue.is_none()
-                    && s.latest_mark == Some(*mark)
+                    && s.has_mark(*mark)
                     && s.camera(source) != "?"
                     && *ticks <= limit
-                    && *ticks > 0
+                    && *ticks >= 5
                     && s.inspection
                         .preview
                         .as_ref()
@@ -370,7 +372,7 @@ impl Transport {
                 ticks,
                 ..
             } => {
-                let mut expiry = until.checked_sub(lead.checked_mul(2)?)?;
+                let mut expiry = until.checked_sub(lead.checked_mul(2)?.checked_add(1)?)?;
                 if let Some(q) = &s.next_preview
                     && q.at < *until
                 {

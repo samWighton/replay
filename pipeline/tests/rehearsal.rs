@@ -49,6 +49,7 @@ fn spare_capacity_rebuilds_lead_between_stalls_without_speeding_up_output() {
     for (i, frame) in fast.frames.iter().enumerate() {
         assert_eq!(frame.plan.decision.presentation, 500 + i as u64);
         assert_eq!(frame.plan.production.flow, if i < CUT { 3 } else { 6 });
+        assert_eq!(frame.revised_output(), (i >= CUT).then_some(Change::Angle));
         assert!(frame.finished.unwrap() <= frame.plan.render_by);
     }
 }
@@ -67,12 +68,17 @@ fn pipelined_latency_changes_notice_without_reducing_throughput() {
     assert!(r.invalidated >= 16);
     assert_eq!(r.frames[CUT].started, Some(595));
     assert_eq!(r.frames[CUT].finished, Some(599));
+    assert_eq!(r.frames[CUT].revised_output(), Some(Change::Grade));
+    let mut wrong = r.frames[CUT];
+    wrong.plan.production = wrong.plan.proxy;
+    assert_eq!(wrong.revised_output(), None);
     for (i, f) in r.frames.iter().enumerate() {
         assert_eq!(f.finished.unwrap() - f.started.unwrap(), 4);
         assert_eq!(f.plan.decision.revision, u64::from(i >= CUT));
     }
     let late = Scenario { arrival: 495, ..s }.run().unwrap();
     assert_eq!(late.misses, FRAMES);
+    assert_eq!(late.frames[CUT].revised_output(), None);
     assert!(late.frames.iter().all(|f| f.started.is_none()));
 }
 

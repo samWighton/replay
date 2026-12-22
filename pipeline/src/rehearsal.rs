@@ -71,6 +71,25 @@ pub struct Outcome {
     pub finished: Option<u64>,
 }
 
+impl Outcome {
+    /// Resolve only a completed revised output of the two-Source fixture.
+    pub fn revised_output(&self) -> Option<Change> {
+        let d = self.plan.decision;
+        if self.finished? > self.plan.render_by || d.revision != 1 {
+            return None;
+        }
+        let (pair, change) = match d.transform {
+            0 => (B, Change::Angle),
+            1 => (A, Change::Grade),
+            _ => return None,
+        };
+        (d.source == pair.source
+            && self.plan.production.flow == pair.production
+            && self.plan.production.timestamp == d.timestamp)
+            .then_some(change)
+    }
+}
+
 #[derive(Debug)]
 pub struct Report {
     pub frames: Box<[Outcome]>,

@@ -158,6 +158,30 @@ has `lead + render duration` slots. At 20 + 4 this is 132.7 MB of v210
 payload per output including work in progress; the chart's 110.6 MB counts
 only ready results. Cancelled jobs keep their slots until completion.
 
+### Test a cut or grade with local pictures
+
+Supply two 1920×1080 v210 files and a supported CLF. The first picture of
+each file stands in for its Source throughout the rehearsal. The screen
+shows both ungraded proxies and a scaled view of the simulated edit's HQ
+handoff. Select **Edit** and use Left for B or Right for graded A. Move
+the edit into a stall or reduce notice: if the revised frame cannot be
+handed off, its monitor goes blank while both proxies remain available.
+
+```sh
+recipe=DMFP2:10:50:1:20:50:0:grade:100:6:4
+replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf
+replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --json
+replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --hq > result.v210
+```
+
+`--hq` writes exactly the first revised picture (5,529,600 bytes) or fails
+with empty stdout on refusal or a miss there. Other frames can still miss.
+`--json` compares the candidate against A even when the edit fails; check
+`status` and `edit_handoff` for the timing outcome. The grade runs once on
+the full picture at load time, outside simulated time. This checks actual
+pixels and simulated routing, not live processing speed. Recipe codes do
+not contain file paths or CLF data; supply the same files to reproduce.
+
 ## Reproduce the scheduling experiment
 
 `cargo test --offline --locked --release -p replay-pipeline`

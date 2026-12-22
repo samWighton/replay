@@ -6,6 +6,7 @@ use gpui::{
 };
 use replay_pipeline::rehearsal::{Change, FRAMES, Report, Scenario};
 mod recipe;
+mod sample;
 pub use recipe::run;
 
 const PANEL: u32 = 0x172331;
@@ -34,6 +35,7 @@ const HELP: [&str; 9] = [
 ];
 
 struct Lab {
+    sample: Option<sample::Pictures>,
     focus: gpui::FocusHandle,
     field: usize,
     draft: Scenario,
@@ -415,9 +417,11 @@ impl Render for Lab {
             .on_key_down(cx.listener(Self::key)).bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
             .child(div().p_4().flex().flex_col().gap_3()
                 .child(self.header(cx))
-                .child(div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
+                .child(if let Some(sample) = &self.sample {
+                    sample.panel(s, self.model.as_ref())
+                } else { div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
                     .child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
-                    .child(format!("HQ    →    Store    →    {} at frame {}    →    Render    →    Programme +{} s", value(s, 5), s.at, s.delay_seconds)))
+                    .child(format!("HQ    →    Store    →    {} at frame {}    →    Render    →    Programme +{} s", value(s, 5), s.at, s.delay_seconds)) })
                 .child(div().flex().gap_5().child(self.inspector(cx)).child(report))
                 .child(row().child(text("↑ ↓  Select      ← →  Adjust      Recalculates on change", MUTED))
                     .child(text("R   Reset", BLUE).id("reset").cursor_pointer()
@@ -425,9 +429,10 @@ impl Render for Lab {
     }
 }
 
-fn open(draft: Scenario) -> anyhow::Result<()> {
+fn open(draft: Scenario, sample: Option<sample::Pictures>) -> anyhow::Result<()> {
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(940.), px(704.)), cx);
+        let height = if sample.is_some() { 808. } else { 704. };
+        let bounds = Bounds::centered(None, size(px(940.), px(height)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -443,6 +448,7 @@ fn open(draft: Scenario) -> anyhow::Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| Lab {
+                    sample,
                     focus,
                     field: 2,
                     draft,

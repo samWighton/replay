@@ -173,7 +173,7 @@ struct Comparison {
     residual: Option<(Arc<RenderImage>, v210::Differences)>,
 }
 
-fn read_picture(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read_picture(path: &Path) -> Result<Vec<u8>> {
     let mut src = vec![0; FRAME_BYTES];
     File::open(path)?
         .read_exact(&mut src)

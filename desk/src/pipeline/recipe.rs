@@ -1,4 +1,4 @@
-use super::{AMBER, BLUE, Lab, MINT, MUTED, Scenario, open, row, text};
+use super::{AMBER, BLUE, Lab, MINT, MUTED, Scenario, open, row, sample, text};
 use anyhow::{Context as _, Result, bail};
 use gpui::{Bounds, Context, MouseButton, Pixels, canvas, div, prelude::*, px, relative, rgb};
 use replay_pipeline::{Refusal, rehearsal::FRAMES};
@@ -6,9 +6,13 @@ use serde_json::{Value, json};
 use std::{cell::Cell, ffi::OsString, rc::Rc};
 
 pub fn run(args: &[OsString]) -> Result<()> {
-    let (args, export) = match args {
-        [rest @ .., mode] if mode == "--json" => (rest, true),
-        _ => (args, false),
+    let (args, mode) = match args {
+        [rest @ .., mode] if mode == "--json" || mode == "--hq" => (rest, mode.to_str()),
+        _ => (args, None),
+    };
+    let (args, paths) = match args {
+        [rest @ .., flag, a, b, clf] if flag == "--sample" => (rest, Some((a, b, clf))),
+        _ => (args, None),
     };
     let draft = match args {
         [] => Scenario::default(),
@@ -17,13 +21,24 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .context("expected a pipeline code")?
             .parse::<Scenario>()
             .map_err(anyhow::Error::msg)?,
-        _ => bail!("usage: replay-desk --pipeline [RECIPE] [--json]"),
+        _ => bail!(
+            "usage: replay-desk --pipeline [RECIPE] [--sample A.v210 B.v210 FILE.clf] [--json|--hq]"
+        ),
     };
-    if export {
-        println!("{}", evidence(draft)?);
-        Ok(())
-    } else {
-        open(draft)
+    let fixture = paths
+        .map(|(a, b, clf)| sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref()))
+        .transpose()?;
+    match mode {
+        Some("--hq") => fixture.context("--hq requires --sample")?.export(draft),
+        Some("--json") => {
+            let mut report = evidence(draft)?;
+            if let Some(fixture) = fixture {
+                report["sample"] = fixture.describe(draft)?;
+            }
+            println!("{report}");
+            Ok(())
+        }
+        _ => open(draft, fixture.map(sample::Fixture::pictures).transpose()?),
     }
 }
 
@@ -57,6 +72,7 @@ fn evidence(s: Scenario) -> Result<Value> {
     Ok(json!({
         "offline": true, "recipe": s.to_string(), "status": "simulated", "hz": 50,
         "edit_at": s.at, "misses": report.misses, "discarded": report.invalidated,
+        "edit_handoff": report.frames[s.at].revised_output() == Some(s.change),
         "peak_ready": report.peak_ready, "pressure_ticks": report.pressure_ticks, "frames": frames
     }))
 }

@@ -1,0 +1,131 @@
+//! One still per Source, repeated across the rehearsal. Only the timing is simulated.
+use super::{AMBER, BLUE, MINT, MUTED, Model, PANEL, Scenario, row, text};
+use crate::compare::{image_from_bgra, read_picture};
+use anyhow::{Result, ensure};
+use gpui::{RenderImage, div, img, prelude::*, px, rgb};
+use replay_pipeline::rehearsal::Change;
+use replay_processing::{clf, v210};
+use serde_json::{Value, json};
+use std::{io::Write, path::Path, sync::Arc};
+
+pub(super) struct Fixture {
+    a: Vec<u8>,
+    b: Vec<u8>,
+    graded: Vec<u8>,
+    process: String,
+    edge: u8,
+}
+
+impl Fixture {
+    pub fn load(a: &Path, b: &Path, file: &Path) -> Result<Self> {
+        let transform = clf::load(file)?;
+        let a = read_picture(a)?;
+        let b = read_picture(b)?;
+        let mut graded = vec![0; v210::FRAME_BYTES];
+        transform.frame(&a, &mut graded)?;
+        Ok(Self {
+            a,
+            b,
+            graded,
+            edge: transform.edge(),
+            process: transform.id.to_string(),
+        })
+    }
+
+    fn candidate(&self, change: Change) -> &[u8] {
+        match change {
+            Change::Angle => &self.b,
+            Change::Grade => &self.graded,
+        }
+    }
+
+    pub fn describe(&self, s: Scenario) -> Result<Value> {
+        Ok(json!({
+            "mode": "repeated_stills",
+            "candidate": if s.change == Change::Grade { "graded_a" } else { "b" },
+            "process_list": (s.change == Change::Grade).then_some(&self.process),
+            "candidate_vs_a": v210::difference(&self.a, self.candidate(s.change))?,
+        }))
+    }
+
+    pub fn export(&self, s: Scenario) -> Result<()> {
+        let report = s
+            .run()
+            .map_err(|e| anyhow::anyhow!("edit refused: {e:?}"))?;
+        let frame = report.frames[s.at];
+        ensure!(frame.finished.is_some(), "no HQ handoff at frame {}", s.at);
+        ensure!(frame.revised_output() == Some(s.change));
+        std::io::stdout()
+            .lock()
+            .write_all(self.candidate(s.change))?;
+        Ok(())
+    }
+
+    pub fn pictures(self) -> Result<Pictures> {
+        let proxy = |frame: &[u8]| {
+            let mut pixels = vec![0; v210::PROXY_BYTES];
+            v210::thumbnail(frame, &mut pixels)?;
+            image_from_bgra(pixels)
+        };
+        Ok(Pictures {
+            a: proxy(&self.a)?,
+            b: proxy(&self.b)?,
+            graded: proxy(&self.graded)?,
+            edge: self.edge,
+        })
+    }
+}
+
+pub(super) struct Pictures {
+    a: Arc<RenderImage>,
+    b: Arc<RenderImage>,
+    graded: Arc<RenderImage>,
+    edge: u8,
+}
+
+impl Pictures {
+    pub fn panel(&self, s: Scenario, model: Option<&Model>) -> gpui::Div {
+        let monitor = |label: &str, picture: Option<&Arc<RenderImage>>, color| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(text(label, color))
+                .child(
+                    div()
+                        .w(px(192.))
+                        .h(px(108.))
+                        .bg(rgb(0x0b1420))
+                        .when_some(picture, |el, p| el.child(img(p.clone()).size_full())),
+                )
+        };
+        let (candidate, stage) = match s.change {
+            Change::Angle => (&self.b, "Cut to B".to_owned()),
+            Change::Grade => (&self.graded, format!("Grade A · {}³ CLF", self.edge)),
+        };
+        let (label, image, color) = match model {
+            None => ("Edit refused", None, AMBER),
+            Some(m) if m.report.frames[s.at].revised_output() != Some(s.change) => {
+                ("Missed handoff", None, AMBER)
+            }
+            Some(_) => ("HQ result · scaled", Some(candidate), MINT),
+        };
+        row()
+            .flex_wrap()
+            .rounded_md()
+            .bg(rgb(PANEL))
+            .p_2()
+            .child(monitor("A · proxy", Some(&self.a), BLUE))
+            .child(monitor("B · proxy", Some(&self.b), BLUE))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(text("REPEATED STILLS", MUTED))
+                    .child(stage)
+                    .child(format!("Frame {} → +{} s", s.at, s.delay_seconds)),
+            )
+            .child(monitor(label, image, color))
+    }
+}

@@ -331,13 +331,107 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Mode {
+    #[default]
+    Replay,
+    Double,
+    Freeze,
+    Recall,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Mode,
+    Duration,
+    Speed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Recipe {
+    mode: Mode,
+    duration: usize,
+    quarter: bool,
+}
+
+impl Recipe {
+    fn frames(self) -> u64 {
+        LENGTHS[self.duration].0
+    }
+    fn title(self) -> &'static str {
+        match self.mode {
+            Mode::Replay => "Replay",
+            Mode::Double => "Two angles",
+            Mode::Freeze => "Freeze",
+            Mode::Recall => "Latest mark",
+        }
+    }
+    fn blocked(self, s: &Snapshot, first: usize) -> String {
+        if self.mode == Mode::Recall {
+            return "expired or busy".into();
+        }
+        let required = if self.mode == Mode::Freeze {
+            1
+        } else {
+            self.frames()
+        };
+        for (i, input) in s.inputs.iter().enumerate() {
+            if i != first && self.mode != Mode::Double {
+                continue;
+            }
+            let Some(input) = input else {
+                return "unavailable".into();
+            };
+            if input.feed_frames() < required {
+                return format!("{}/{required} recorded", input.feed_frames());
+            }
+            if input.cue_frames() < required {
+                return format!("{}/{required} fit disk budget", input.cue_frames());
+            }
+        }
+        "busy".into()
+    }
+    fn action(self, s: &Snapshot, first: usize) -> Option<Action> {
+        let source = s.inputs.get(first)?.as_ref()?.source.clone();
+        let frames = self.frames();
+        let playback = if self.quarter {
+            Playback::Quarter
+        } else {
+            Playback::Half
+        };
+        Some(match self.mode {
+            Mode::Replay => Action::Cue {
+                source,
+                range: Range::Feed(frames),
+                playback,
+            },
+            Mode::Double => Action::Double {
+                sources: [source, s.inputs[1 - first].as_ref()?.source.clone()],
+                frames,
+                quarter: self.quarter,
+            },
+            Mode::Freeze => Action::Cue {
+                source,
+                range: Range::Feed(1),
+                playback: Playback::Freeze(frames),
+            },
+            Mode::Recall => Action::Cue {
+                source,
+                range: Range::Mark(s.latest_mark?),
+                playback,
+            },
+        })
+    }
+}
+
 pub struct Controls {
     path: Endpoint,
     pub generation: u64,
     pub pending: bool,
     message: String,
     epoch: Option<u64>,
-    frames: u64,
+    recipe: Recipe,
+    menu: Option<Field>,
 }
 
 impl Controls {
@@ -348,7 +442,8 @@ impl Controls {
             pending: false,
             message: String::new(),
             epoch: None,
-            frames: LENGTHS[0].0,
+            recipe: Recipe::default(),
+            menu: None,
         }
     }
 
@@ -356,9 +451,19 @@ impl Controls {
         if let Some(s) = snapshot {
             if self.epoch.is_some_and(|epoch| epoch != s.inspection.epoch) {
                 self.message = "Session changed".into();
-                self.frames = LENGTHS[0].0;
+                self.recipe = Recipe::default();
+                self.menu = None;
             }
             self.epoch = Some(s.inspection.epoch);
+            if s.inspection
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.return_point.is_some())
+            {
+                self.menu = None;
+            }
+        } else {
+            self.menu = None;
         }
     }
 
@@ -411,160 +516,117 @@ impl Controls {
                     row = row.child(button(label, action, guard));
                 }
             } else {
-                let frames = self.frames;
-                row = row.child("Last");
-                for (length, label) in LENGTHS {
-                    row = row.child(
-                        div()
-                            .id(label)
-                            .rounded_md()
-                            .px_2()
-                            .py_2()
-                            .bg(rgb(if frames == length { 0x34606a } else { 0x1b2937 }))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(0x26444b)))
-                            .child(label)
-                            .on_click(cx.listener(move |desk, _, _, cx| {
-                                if let Some(controls) = &mut desk.controls
-                                    && !controls.pending
-                                    && controls.epoch == Some(epoch)
-                                {
-                                    controls.frames = length;
-                                    cx.notify();
-                                }
-                            })),
-                    );
-                }
-                let cue_buttons =
-                    |mut line: gpui::Div, source: &str, labels: [&'static str; 2], range: Range| {
-                        for (label, playback) in
-                            labels.into_iter().zip([Playback::Half, Playback::Quarter])
-                        {
-                            let action = Action::Cue {
-                                source: source.to_owned(),
-                                playback,
-                                range,
+                let recipe = self.recipe;
+                let option = |id: usize, label: String, menu: Option<Field>, next: Recipe| {
+                    div()
+                        .id(("recipe", id))
+                        .px_2()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(0x1b2937))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0x26444b)))
+                        .child(label)
+                        .on_click(cx.listener(move |desk, _, _, cx| {
+                            if let Some(c) = &mut desk.controls
+                                && !c.pending
+                                && c.epoch == Some(epoch)
+                                && c.recipe == recipe
+                            {
+                                c.menu = menu;
+                                c.recipe = next;
+                                cx.notify();
+                            }
+                        }))
+                };
+                if let Some(field) = self.menu {
+                    row = row.child(option(0, "‹ Back".into(), None, recipe));
+                    let choices: Vec<_> = match field {
+                        Field::Mode => [Mode::Replay, Mode::Double, Mode::Freeze, Mode::Recall]
+                            .into_iter()
+                            .map(|mode| {
+                                let next = Recipe { mode, ..recipe };
+                                (next.title(), next)
+                            })
+                            .collect(),
+                        Field::Duration => LENGTHS
+                            .iter()
+                            .enumerate()
+                            .map(|(duration, (_, label))| (*label, Recipe { duration, ..recipe }))
+                            .collect(),
+                        Field::Speed => vec![
+                            (
+                                "½×",
+                                Recipe {
+                                    quarter: false,
+                                    ..recipe
+                                },
+                            ),
+                            (
+                                "¼×",
+                                Recipe {
+                                    quarter: true,
+                                    ..recipe
+                                },
+                            ),
+                        ],
+                    };
+                    for (i, (name, next)) in choices.into_iter().enumerate() {
+                        row = row.child(option(i + 10, name.into(), None, next));
+                    }
+                } else {
+                    row = row.child(option(
+                        1,
+                        format!("{}  ▾", recipe.title()),
+                        Some(Field::Mode),
+                        recipe,
+                    ));
+                    if recipe.mode != Mode::Recall {
+                        let prefix = if recipe.mode == Mode::Freeze {
+                            "Hold"
+                        } else {
+                            "Last"
+                        };
+                        row = row.child(option(
+                            2,
+                            format!("{prefix} {}  ▾", LENGTHS[recipe.duration].1),
+                            Some(Field::Duration),
+                            recipe,
+                        ));
+                    }
+                    if recipe.mode != Mode::Freeze {
+                        let speed = if recipe.quarter { "¼×" } else { "½×" };
+                        row =
+                            row.child(option(3, format!("{speed}  ▾"), Some(Field::Speed), recipe));
+                    }
+                    if recipe.mode == Mode::Recall && s.latest_mark.is_none() {
+                        row = row.child("No shared mark");
+                    } else {
+                        let labels = match recipe.mode {
+                            Mode::Double => ["Cue A → B", "Cue B → A"],
+                            Mode::Freeze => ["Freeze A", "Freeze B"],
+                            Mode::Recall => ["Recall A", "Recall B"],
+                            Mode::Replay => ["Cue A", "Cue B"],
+                        };
+                        for (i, label) in labels.into_iter().enumerate() {
+                            let Some(action) = recipe.action(s, i) else {
+                                continue;
                             };
-                            line = if let Some(guard) = Guard::for_action(s, &action) {
-                                line.child(button(label, action, guard))
+                            if action.available(s)
+                                && let Some(guard) = Guard::for_action(s, &action)
+                            {
+                                row = row.child(button(label, action, guard));
                             } else {
-                                line.child(
+                                let reason = recipe.blocked(s, i);
+                                row = row.child(
                                     div()
                                         .text_sm()
                                         .text_color(rgb(MUTED))
-                                        .child(format!("{label} busy")),
-                                )
-                            };
-                        }
-                        line
-                    };
-                for (input, labels) in s
-                    .inputs
-                    .iter()
-                    .flatten()
-                    .zip([["A ½×", "A ¼×"], ["B ½×", "B ¼×"]])
-                {
-                    if input.feed_frames() < frames {
-                        row = row.child(format!(
-                            "{}: {}/{frames} recorded",
-                            s.camera(&input.source),
-                            input.feed_frames()
-                        ));
-                        continue;
-                    }
-                    if input.cue_frames() < frames {
-                        row = row.child(format!(
-                            "{}: {}/{frames} fit disk budget",
-                            s.camera(&input.source),
-                            input.cue_frames()
-                        ));
-                        continue;
-                    }
-                    row = cue_buttons(row, &input.source, labels, Range::Feed(frames));
-                }
-                let mut freezes = div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(format!("Last feed picture   ·   hold {frames} ticks"));
-                for (input, label) in s.inputs.iter().flatten().zip(["Freeze A", "Freeze B"]) {
-                    let action = Action::Cue {
-                        source: input.source.clone(),
-                        range: Range::Feed(1),
-                        playback: Playback::Freeze(frames),
-                    };
-                    freezes = if input.cue_frames() == 0 {
-                        freezes.child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(MUTED))
-                                .child(format!("{label} unavailable")),
-                        )
-                    } else if let Some(guard) = Guard::for_action(s, &action) {
-                        freezes.child(button(label, action, guard))
-                    } else {
-                        freezes.child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(MUTED))
-                                .child(format!("{label} busy")),
-                        )
-                    };
-                }
-                row = div().flex().flex_col().gap_1().child(row).child(freezes);
-                if let [Some(a), Some(b)] = &s.inputs {
-                    let mut angles = div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child("Same interval twice");
-                    let common = a.cue_frames().min(b.cue_frames());
-                    if common < frames {
-                        angles =
-                            angles.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
-                                "{common}/{frames} frames available on both angles"
-                            )));
-                    } else {
-                        for (first, second, labels) in [
-                            (a, b, ["A → B ½×", "A → B ¼×"]),
-                            (b, a, ["B → A ½×", "B → A ¼×"]),
-                        ] {
-                            for (label, quarter) in labels.into_iter().zip([false, true]) {
-                                let action = Action::Double {
-                                    sources: [first.source.clone(), second.source.clone()],
-                                    frames,
-                                    quarter,
-                                };
-                                angles = if let Some(guard) = Guard::for_action(s, &action) {
-                                    angles.child(button(label, action, guard))
-                                } else {
-                                    angles.child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgb(MUTED))
-                                            .child(format!("{label} busy")),
-                                    )
-                                };
+                                        .child(format!("{label} {reason}")),
+                                );
                             }
                         }
                     }
-                    row = row.child(angles);
-                }
-                if let Some(mark @ [start, end, until]) = s.latest_mark {
-                    let mut recall = div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child(format!("Recall [{start}, {end})   ·   expires {until}"));
-                    for (input, labels) in s
-                        .inputs
-                        .iter()
-                        .flatten()
-                        .zip([["Mark A ½×", "Mark A ¼×"], ["Mark B ½×", "Mark B ¼×"]])
-                    {
-                        recall = cue_buttons(recall, &input.source, labels, Range::Mark(mark));
-                    }
-                    row = div().flex().flex_col().gap_1().child(row).child(recall);
                 }
             }
         }
@@ -593,7 +655,12 @@ impl Desk {
             return;
         };
         if c.pending
-            || action.selected_length().is_some_and(|n| n != c.frames)
+            || c.menu.is_some()
+            || action
+                .selected_length()
+                .is_some_and(|n| n != c.recipe.frames())
+            || (matches!(action, Action::Double { .. } | Action::Cue { .. })
+                && !(0..2).any(|i| c.recipe.action(snapshot, i).as_ref() == Some(&action)))
             || snapshot.inspection.epoch != epoch
             || snapshot.inputs[1].is_none()
             || snapshot.delay == 0
@@ -683,11 +750,7 @@ mod tests {
         assert!(before.programme_output.as_ref().unwrap().proxy.is_some());
         assert!(before.preview_output.as_ref().unwrap().proxy.is_some());
         assert!(before.next_preview.is_none());
-        let cue = Action::Cue {
-            source: before.inputs[0].as_ref().unwrap().source.clone(),
-            range: Range::Feed(10),
-            playback: Playback::Half,
-        };
+        let cue = Recipe::default().action(&before, 0).unwrap();
         assert!(cue.available(&before));
         let guard = Guard::for_action(&before, &cue).unwrap();
         let cmd = cue.command(before.inspection.epoch, guard).unwrap();
@@ -708,6 +771,50 @@ mod tests {
             b"preview edits only"
         );
         Ok(())
+    }
+
+    #[test]
+    fn compact_selector_uses_only_fields_visible_for_each_mode() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        let [a, b] = s
+            .inputs
+            .each_ref()
+            .map(|input| input.as_ref().unwrap().source.clone());
+        let mut recipe = Recipe {
+            duration: 2,
+            quarter: true,
+            mode: Mode::Double,
+        };
+        assert_eq!(
+            recipe.action(&s, 1),
+            Some(Action::Double {
+                sources: [b.clone(), a.clone()],
+                frames: 50,
+                quarter: true
+            })
+        );
+        recipe.mode = Mode::Freeze;
+        assert_eq!(
+            recipe.action(&s, 1),
+            Some(Action::Cue {
+                source: b,
+                playback: Playback::Freeze(50),
+                range: Range::Feed(1)
+            })
+        );
+        recipe.mode = Mode::Recall;
+        s.latest_mark = None;
+        assert_eq!(recipe.action(&s, 0), None);
+        let mark = [5, 9, 60];
+        s.latest_mark = Some(mark);
+        assert_eq!(
+            recipe.action(&s, 0),
+            Some(Action::Cue {
+                source: a,
+                playback: Playback::Quarter,
+                range: Range::Mark(mark)
+            })
+        );
     }
 
     #[test]

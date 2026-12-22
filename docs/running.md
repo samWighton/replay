@@ -257,9 +257,13 @@ no requested input. See [colour processing](processing.md) for the example LUT.
 
 For optional **preview-only editing**, start `target/debug/replay-desk
 --preview SESSION` against a delayed dual session. Without the flag the
-desk remains read-only. Choose the elapsed feed duration (0.2, 0.5, 1 or
+desk remains read-only. The preview strip shows one mode at a time:
+**Replay**, **Two angles**, **Freeze** or **Latest mark**. Select a
+field to replace the strip with just its choices. Select **Back** to
+cancel. Only the final camera action sends a command. In **Replay**,
+choose the elapsed feed duration (0.2, 0.5, 1 or
 2 seconds, corresponding to 10, 25, 50 or 100 frames at 50 Hz), then
-select A or B at half or quarter speed to cue it using `instant-feed`.
+set half or quarter speed and select **Cue A** or **Cue B** to send `instant-feed`.
 Changing the length alone sends no edit. The selection resets to 0.2 s
 when the session epoch changes. A two-second cue at quarter speed plays
 for eight seconds. The desk only offers an angle with enough consecutive recorded pictures ending
@@ -302,7 +306,7 @@ It accepts either bus and a duration of 1–65,535 ticks. The JSON receipt
 includes `speed: "freeze"`, `duration`, the single-Grain source interval
 and the booked output interval `[at, finish)`.
 
-**Same interval twice** plays the selected feed interval in full from
+**Two angles** plays the selected feed interval in full from
 each angle. Choose A → B or B → A, at half or quarter speed. For example,
 `replay double-feed "$session" preview "$b" "$a" 50 --half` plays the
 last elapsed second from B for two seconds, then repeats it from A for
@@ -317,7 +321,7 @@ playout order. CLI callers can also use normal speed by omitting the flag.
 all cameras with the latest source end. Ties prefer the later start and
 then the later expiry. For example, `replay mark-feed SESSION 50 1500`
 protects one second of elapsed feed for 30 seconds. With preview idle,
-the desk offers **Mark A** and **Mark B** at half and quarter speed.
+**Latest mark** offers **Recall A** and **Recall B** at half and quarter speed.
 These recall the exact displayed interval regardless of the current feed
 duration selector. The request expires no later than `until`; the server
 rechecks the hold on every camera. Recall leaves the mark in place, and

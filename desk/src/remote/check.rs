@@ -39,6 +39,9 @@ fn mark_evidence(s: &Snapshot) -> String {
     if s.preview_occupied() {
         return "Preview occupied: wait for the current replay to return before marking".into();
     }
+    if let Some(reason) = s.hold_shortfall() {
+        return format!("WARN Mark unavailable: {reason}");
+    }
     let lengths = s.mark_lengths();
     if lengths.is_empty() {
         return "WARN Mark unavailable: check delayed history and protection on both cameras"
@@ -248,6 +251,9 @@ mod tests {
         assert_eq!(s.mark_lengths(), [10, 25, 50, 100]);
         s.inputs[1].as_mut().unwrap().protectable_feed_frames = Some(49);
         assert_eq!(s.mark_lengths(), [10, 25]);
+        s.inputs[0].as_mut().unwrap().holds_full_until = Some(145);
+        assert!(mark_evidence(&s).contains("A holds full · expiry in 0.50 s"));
+        s.inputs[0].as_mut().unwrap().holds_full_until = None;
         s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(9);
         assert!(mark_evidence(&s).contains("unavailable"));
     }

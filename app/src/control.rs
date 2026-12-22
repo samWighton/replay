@@ -1314,6 +1314,8 @@ struct MonitorCamera {
     feed_range: Option<[u64; 2]>,
     protectable_feed_frames: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    holds_full_until: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     feed_break: Option<FeedBreak>,
     pressure: Pressure,
     capture: Option<crate::metrics::CaptureSummary>,
@@ -1403,6 +1405,7 @@ fn monitor<'a>(
             let run = feed_end
                 .map(|end| s.storage.recorded_suffix(end))
                 .unwrap_or_default();
+            let holds = s.storage.holds();
             MonitorCamera {
                 source: [SOURCE, SOURCE_B][i],
                 flow: status.input_flows[i].expect("configured input"),
@@ -1414,6 +1417,8 @@ fn monitor<'a>(
                     evicted_by: s.storage.evicted_by(source_tick),
                 }),
                 protectable_feed_frames: s.protectable_suffix(run),
+                holds_full_until: (holds.len() == MAX_HOLDS)
+                    .then(|| holds.iter().map(|h| h.until).min().unwrap()),
                 pressure: Pressure::snapshot(s, i, status),
                 capture: status.input_health[i].as_ref().map(|h| h.capture_summary()),
             }
@@ -2297,6 +2302,45 @@ mod tests {
         assert_eq!(switcher.preview_revision(&pair), 10);
         switcher.revise_take([0, 0], 16, Some(17), 14).unwrap();
         assert_eq!(switcher.preview_revision(&pair), 12);
+    }
+
+    #[test]
+    fn private_holds_can_block_shared_mark_until_a_camera_slot_expires() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        for offset in 0..MAX_HOLDS {
+            pair[1]
+                .hold(Hold {
+                    start: 10,
+                    end: 11,
+                    until: 31 + offset as u64,
+                })
+                .unwrap();
+        }
+        let full: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        assert!(full["inputs"][0].get("holds_full_until").is_none());
+        assert_eq!(full["inputs"][1]["holds_full_until"], 31);
+        assert!(
+            full["inputs"][1]["protectable_feed_frames"]
+                .as_u64()
+                .unwrap()
+                >= 10
+        );
+        assert!(full["latest_mark"].is_null());
+        let mark = "@42 before 55 mark-range 10 20 100";
+        assert_eq!(request(&mut pair, mark)?, "hold list full");
+        assert!(pair[0].storage.holds().is_empty());
+        advance_desk(&mut pair, 1);
+        let free: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        assert!(free["inputs"][1].get("holds_full_until").is_none());
+        assert!(request(&mut pair, mark)?.starts_with('{'));
+        let restored: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        assert_eq!(restored["latest_mark"], serde_json::json!([10, 20, 100]));
+        assert_eq!(restored["inputs"][1]["holds_full_until"], 32);
+        Ok(())
     }
 
     #[test]
@@ -3445,6 +3489,9 @@ mod tests {
         let mut view: serde_json::Value = serde_json::from_str(text).unwrap();
         assert!(view["preview_revision"].is_u64());
         assert_eq!(view["shared_marks"].as_array().unwrap().len(), MAX_HOLDS);
+        for input in view["inputs"].as_array().unwrap() {
+            assert_eq!(input["holds_full_until"], u64::MAX - (MAX_HOLDS as u64 - 1));
+        }
         assert_eq!(view["preview_cue"]["finish"], 22);
         assert_eq!(view["next_preview"]["at"], 13);
         view.as_object_mut().unwrap().remove("shared_marks");

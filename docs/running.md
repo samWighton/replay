@@ -299,6 +299,10 @@ suffix can make it larger than `additional_frames`. For example, with
 two free reservations and the last three pictures already protected,
 five pictures fit. The desk distinguishes insufficient history from a
 disk budget limit and checks both again on click.
+When a camera has no free hold slot, `holds_full_until` gives its
+earliest scheduled hold expiry, including camera-specific holds that
+do not appear in `shared_marks`. A new shared mark needs a free slot
+on both cameras. Expiry is a forecast; renewals or releases can change it.
 This sampled history does not reserve media or guarantee admission. The
 engine resolves the range at command acceptance and books it three ticks
 ahead. During a replay, **End** requests `clear-current`

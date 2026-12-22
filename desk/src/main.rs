@@ -173,6 +173,7 @@ struct Input {
     flow: String,
     feed_range: Option<[u64; 2]>,
     protectable_feed_frames: Option<u64>,
+    holds_full_until: Option<u64>,
     feed_break: Option<FeedBreak>,
     grade: Option<Grade>,
     pressure: Pressure,
@@ -561,6 +562,10 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
         shot.buffered_ticks()?;
     }
     for input in s.inputs.iter().flatten() {
+        ensure!(
+            input.holds_full_until.is_none_or(|until| until > i.tick),
+            "stale hold capacity"
+        );
         if let Some(h) = &input.capture {
             h.validate(i.tick)?;
         }

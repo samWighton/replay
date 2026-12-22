@@ -451,6 +451,9 @@ impl Recipe {
     }
 
     fn mark_shortfall(self, s: &Snapshot) -> Option<String> {
+        if let Some(reason) = s.hold_shortfall() {
+            return Some(format!("M unavailable · {reason}"));
+        }
         let (camera, available) = s
             .inputs
             .iter()
@@ -570,6 +573,30 @@ enum Link {
 }
 
 impl Snapshot {
+    pub(super) fn hold_shortfall(&self) -> Option<String> {
+        // Each camera frees its first slot independently. A new shared
+        // hold needs a slot on both, so the later expiry is limiting.
+        let (camera, until) = self
+            .inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, input)| Some((i, input.as_ref()?.holds_full_until?)))
+            .max_by_key(|&(_, until)| until)?;
+        let label = if self
+            .inputs
+            .iter()
+            .all(|i| i.as_ref().and_then(|i| i.holds_full_until) == Some(until))
+        {
+            "A/B"
+        } else {
+            ["A", "B"][camera]
+        };
+        Some(format!(
+            "{label} holds full · expiry in {}",
+            crate::operator::seconds(until.saturating_sub(self.inspection.tick))
+        ))
+    }
+
     // Keep a whole-second request stable across successive monitor samples.
     // Even at the last admissible tick its still must clear the next booking.
     fn park_ticks(&self, until: u64) -> Option<u64> {

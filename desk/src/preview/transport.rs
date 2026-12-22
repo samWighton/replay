@@ -362,6 +362,45 @@ mod tests {
     }
 
     #[test]
+    fn full_hold_table_blocks_new_marks_but_not_a_confirmed_selection() {
+        let (mut c, mut s) = session();
+        let (rendered, _) = c.shortcut("m", &s).unwrap();
+        let parent = [10, 20, 3030];
+        s.latest_mark = Some(parent);
+        s.cue_range = true;
+        c.recipe.mode = Mode::Park;
+        c.pinned = Some(parent);
+        c.confirmed_trim = Some([12, 18]);
+        s.inputs[1].as_mut().unwrap().holds_full_until = Some(80);
+        assert!(!rendered.available(&s));
+        assert!(c.shortcut("m", &s).is_none());
+        assert!(s.mark_lengths().is_empty());
+        assert_eq!(
+            c.recipe.mark_shortfall(&s).unwrap(),
+            "M unavailable · B holds full · expiry in 1.00 s"
+        );
+        s.inputs[0].as_mut().unwrap().holds_full_until = Some(130);
+        assert_eq!(
+            s.hold_shortfall().unwrap(),
+            "A holds full · expiry in 2.00 s"
+        );
+        s.inputs[1].as_mut().unwrap().holds_full_until = Some(130);
+        assert_eq!(
+            s.hold_shortfall().unwrap(),
+            "A/B holds full · expiry in 2.00 s"
+        );
+        for key in ["a", "b"] {
+            let (action, guard) = c.shortcut(key, &s).unwrap();
+            assert!(action.command(100, guard).unwrap().ends_with("1500 12 18"));
+        }
+        for input in s.inputs.iter_mut().flatten() {
+            input.holds_full_until = None;
+        }
+        assert!(c.shortcut("m", &s).is_some());
+        assert_eq!(c.trim(&s), Some([12, 18]));
+    }
+
+    #[test]
     fn mark_binds_displayed_interval_then_cue_requires_exact_hold() {
         let (mut c, mut s) = session();
         let (mark, g) = c.shortcut("m", &s).unwrap();
@@ -1026,9 +1065,10 @@ impl Transport {
                     && *until > s.inspection.tick
                     && s.inputs.iter().all(|input| {
                         input.as_ref().is_some_and(|i| {
-                            i.feed_range.is_some_and(|[_, end]| {
-                                end >= *b && end.saturating_sub(i.cue_frames()) <= *a
-                            })
+                            i.holds_full_until.is_none()
+                                && i.feed_range.is_some_and(|[_, end]| {
+                                    end >= *b && end.saturating_sub(i.cue_frames()) <= *a
+                                })
                         })
                     })
             }

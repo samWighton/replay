@@ -216,6 +216,9 @@ It leaves the pinned range and reverse-angle trim intact. If **M** is
 unavailable, the strip shows the limiting camera and available frames
 against the requested length. Choose a shorter duration or wait for more
 protectable history. The pin changes only after the new mark is confirmed.
+If **holds full** appears, a shorter duration will not free a slot.
+The countdown shows the limiting camera's next expiry. Existing marks
+can still be cued. The desk never releases another operator's protection.
 
 **A/B follow the visible recipe.** In Replay and Latest mark they roll
 immediately after the server lead. In Two angles the key selects the

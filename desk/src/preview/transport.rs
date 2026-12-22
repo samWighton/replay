@@ -127,7 +127,21 @@ mod tests {
                     )
                 );
                 assert_eq!(seen, 12);
-                return competing_desks(&remote, &crate::remote::Remote::new(&host, &path)?, &s);
+                // No second trim: the other camera must use the confirmed
+                // selection, even though the shared mark is longer.
+                let reverse: Parked = serde_json::from_slice(&press(&mut c, &s, "a")?)?;
+                assert_eq!(reverse.mark(), [12, 18, 3030]);
+                assert_eq!(s.camera(&reverse.source), "A");
+                let pending = sample()?;
+                assert_eq!(pending.latest_mark, Some([10, 20, 3030]));
+                press(&mut c, &pending, "escape")?;
+                let restored = sample()?;
+                assert!(restored.preview_cue.is_none());
+                return competing_desks(
+                    &remote,
+                    &crate::remote::Remote::new(&host, &path)?,
+                    &restored,
+                );
             }
             if tick >= at {
                 assert_eq!(published, Some((1, 12 + (tick - at) / 2)));
@@ -303,6 +317,61 @@ mod tests {
         c.pinned = None;
         assert_ne!(c.shortcut("b", &s).unwrap().0, park);
         s.cue_limit = None;
+        assert!(c.shortcut("b", &s).is_none());
+    }
+
+    #[test]
+    fn reverse_trim_is_local_to_the_confirmed_parent_and_reset_invalidates_keys() {
+        let (mut c, mut s) = session();
+        s.cue_range = true;
+        let parent = [10, 20, 3030];
+        s.latest_mark = Some(parent);
+        c.recipe.mode = Mode::Park;
+        let (mut park, guard) = c.shortcut("b", &s).unwrap();
+        let Action::Transport(Transport::Park { selection, .. }) = &mut park else {
+            panic!()
+        };
+        *selection = Some([12, 18]);
+        let reply = json!({"id":1,"source":s.inputs[1].as_ref().unwrap().source,
+            "start":12,"end":18,"until":3030,"at":33,"finish":1533,"ready":false});
+        c.begin(&park, &s);
+        c.finish(
+            s.inspection.epoch,
+            &park,
+            guard,
+            Ok(b"output overlap".to_vec()),
+        );
+        c.observe(Some(&s));
+        assert!(c.trim(&s).is_none());
+        c.begin(&park, &s);
+        c.finish(
+            s.inspection.epoch,
+            &park,
+            guard,
+            Ok(reply.to_string().into_bytes()),
+        );
+        let other = [15, 25, 3035];
+        s.latest_mark = Some(other);
+        s.shared_marks = Some(vec![parent, other]);
+        c.observe(Some(&s));
+        c.bind_keys(Some(&s));
+        let (reverse, guard) = c.shortcut("a", &s).unwrap();
+        assert!(
+            reverse
+                .command(s.inspection.epoch, guard)
+                .unwrap()
+                .ends_with("10 20 3030 1500 12 18")
+        );
+        assert!(c.reset_trim(&s));
+        assert!(c.rendered.is_empty());
+        assert_eq!(c.pinned_mark(&s), Some(parent));
+        let (full, guard) = c.shortcut("a", &s).unwrap();
+        assert!(
+            full.command(s.inspection.epoch, guard)
+                .unwrap()
+                .ends_with("10 20 3030 1500")
+        );
+        s.shared_marks = Some(vec![other]);
         assert!(c.shortcut("b", &s).is_none());
     }
 

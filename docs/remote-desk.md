@@ -148,8 +148,15 @@ If the remaining hold is too short or Preview is blocked, the cue keys
 are unavailable.
 **A/B** cues that selection; playback includes all recorded frames in
 between, even those not sampled by the desk. The original shared mark is
-unchanged. **J** or **Esc** discards local edits and returns to the
-monitors. No extra media request is sent when jogging.
+unchanged. **J**, **Esc** or switching roles discards unconfirmed changes.
+No extra media request is sent when jogging.
+
+After the recorder confirms a trimmed cue, this desk remembers that
+selection for the reverse angle. Once Preview is free, check the **Trim**
+range and press **A** or **B** to park the same moment again. **R** on
+the returns page restores the full pinned mark; **J** reopens the trim
+if matched samples are still cached. A new mark or reselecting the mode
+clears the remembered selection. Nothing is automatically cued or rolled.
 
 **A/B follow the visible recipe.** In Replay and Latest mark they roll
 immediately after the server lead. In Two angles the key selects the
@@ -278,7 +285,8 @@ Each four control requests advance one synthetic tick, up to 100 ticks.
 The test marks `[10,20)`, cues A, cancels, cues `[12,18)` on B, waits for
 publication and rolls at half speed. It checks the original shared mark,
 every scheduled source tick through the return,
-both proxy slots and programme isolation. A second client then changes
+both proxy slots and programme isolation. It cues the same trimmed moment
+on A without entering the edit points again, then cancels. A second client changes
 the return route of another replay. The first client's older End must
 be rejected even though the return tick still matches. The drill checks
 the replay continues and returns to the chosen feed. A third replay ends

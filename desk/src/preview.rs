@@ -506,6 +506,8 @@ pub struct Controls {
     recipe: Recipe,
     // A successful Mark must never silently turn into a different desk's mark.
     pinned: Option<[u64; 3]>,
+    // Only a confirmed park can promote a draft trim to a reusable range.
+    confirmed_trim: Option<[u64; 2]>,
     menu: Option<Field>,
 }
 
@@ -574,6 +576,7 @@ impl Controls {
             epoch: None,
             recipe: Recipe::default(),
             pinned: None,
+            confirmed_trim: None,
             menu: None,
         }
     }
@@ -587,6 +590,7 @@ impl Controls {
                 self.message = "Session changed".into();
                 self.recipe = Recipe::default();
                 self.pinned = None;
+                self.confirmed_trim = None;
                 self.menu = None;
             }
             self.epoch = Some(s.inspection.epoch);
@@ -671,6 +675,33 @@ impl Controls {
         self.enabled() && !self.rendered.is_empty()
     }
 
+    pub(super) fn trim(&self, s: &Snapshot) -> Option<[u64; 2]> {
+        self.pinned_mark(s)?;
+        self.confirmed_trim
+    }
+
+    fn reset_trim(&mut self, s: &Snapshot) -> bool {
+        if !self.enabled()
+            || self.review_mark(s).is_none()
+            || self.trim(s).is_none()
+            || !self.rendered.iter().any(|(_, a, _)| {
+                matches!(
+                    a,
+                    Action::Transport(Transport::Park {
+                        selection: Some(_),
+                        ..
+                    })
+                )
+            })
+        {
+            return false;
+        }
+        self.rendered.clear();
+        self.confirmed_trim = None;
+        self.message = "Full mark selected".into();
+        true
+    }
+
     pub(super) fn review_label(&self, range: [u64; 2]) -> String {
         let keys = match (self.has_key("a"), self.has_key("b")) {
             (true, true) => "A / B · Cue selection",
@@ -693,13 +724,16 @@ impl Controls {
 
     fn camera_action(&self, s: &Snapshot, index: usize) -> Option<Action> {
         let mut action = self.recipe.action(s, index)?;
-        if let Action::Transport(Transport::Park { mark, .. }) = &mut action
+        if let Action::Transport(Transport::Park {
+            mark, selection, ..
+        }) = &mut action
             && let Some(pinned) = self.pinned
         {
             if !s.has_mark(pinned) {
                 return None;
             }
             *mark = pinned;
+            *selection = self.confirmed_trim;
         }
         Some(action)
     }
@@ -811,7 +845,14 @@ impl Controls {
                 Some(msg) => {
                     if let Action::Transport(Transport::Mark(mark)) = action {
                         self.pinned = Some(*mark);
+                        self.confirmed_trim = None;
                         self.recipe.mode = Mode::Park;
+                    } else if let Action::Transport(Transport::Park {
+                        mark, selection, ..
+                    }) = action
+                    {
+                        self.pinned = Some(*mark);
+                        self.confirmed_trim = *selection;
                     }
                     (msg, false)
                 }
@@ -981,6 +1022,7 @@ impl Controls {
                                 if matches!(c.menu, Some(Field::Mode)) && menu.is_none() && id != 0
                                 {
                                     c.pinned = None;
+                                    c.confirmed_trim = None;
                                 }
                                 c.rendered.clear();
                                 c.menu = menu;
@@ -1079,7 +1121,13 @@ impl Controls {
                             Mode::Recall | Mode::Replay => ["Roll A", "Roll B"],
                         };
                         if recipe.mode == Mode::Park && self.path.remote.is_some() {
-                            row = row.child(div().text_sm().child("J · Compare angles"));
+                            let comparison = match self.trim(s) {
+                                Some([start, end]) => {
+                                    format!("Trim {start}–{} · J Review · R Full mark", end - 1)
+                                }
+                                None => "J · Compare angles".into(),
+                            };
+                            row = row.child(div().text_sm().child(comparison));
                         }
                         if let Some(n) = recipe.action(s, 0).and_then(|a| a.running_ticks()) {
                             row = row.child(
@@ -1136,6 +1184,17 @@ impl Desk {
             return false;
         };
         if key == "escape" && c.menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if key == "r"
+            && self.reviewing.is_none()
+            && !self
+                .remote
+                .as_ref()
+                .is_some_and(super::remote::Progress::stale)
+            && c.reset_trim(s)
+        {
             cx.notify();
             return true;
         }
@@ -1200,11 +1259,9 @@ impl Desk {
                 return;
             }
             let range = review.selection();
-            if range != [mark[0], mark[1]] {
-                *selection = Some(range);
-                if !action.available(snapshot) {
-                    return;
-                }
+            *selection = (range != [mark[0], mark[1]]).then_some(range);
+            if !action.available(snapshot) {
+                return;
             }
         }
         let Some(latest) = Guard::for_action(snapshot, &action) else {

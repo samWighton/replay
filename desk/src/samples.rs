@@ -92,6 +92,7 @@ impl Samples {
         Some(Review {
             mark,
             range: [start, end],
+            initial: [start, end],
             displayed: None,
             warning: None,
             index: pairs.len().checked_sub(1)?,
@@ -103,6 +104,7 @@ impl Samples {
 pub(crate) struct Review {
     pub(crate) mark: [u64; 3],
     range: [u64; 2],
+    initial: [u64; 2],
     displayed: Option<u64>,
     warning: Option<&'static str>,
     pairs: Vec<Arc<Pair>>,
@@ -217,9 +219,9 @@ impl Review {
         let cursor = (start..end)
             .contains(&self.tick())
             .then(|| self.tick() - start);
-        let trimmed = self.range != [self.mark[0], self.mark[1]];
+        let trimmed = self.range != self.initial;
         let back = if trimmed {
-            "Esc · Discard trim and return"
+            "Esc · Discard changes and return"
         } else {
             "Esc · Back to returns"
         };
@@ -252,7 +254,7 @@ impl Review {
             .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Matched samples only. Protection ends in {}.",crate::operator::seconds(until.saturating_sub(s.inspection.tick)))))
             .child(div().flex().flex_wrap().gap_2().items_center()
                 .child(div().id("exit-review").cursor_pointer().text_color(rgb(if trimmed{AMBER}else{MUTED})).child(back).on_click(cx.listener(|desk,_,_,cx|desk.close_review(cx))))
-                .when(trimmed,|v|v.child(div().text_sm().text_color(rgb(MUTED)).child("Switching roles also discards this trim."))))
+                .when(trimmed,|v|v.child(div().text_sm().text_color(rgb(MUTED)).child("Switching roles also discards changes."))))
     }
     pub(crate) fn tick(&self) -> u64 {
         self.pairs[self.index].tick
@@ -335,6 +337,19 @@ impl Desk {
             return false;
         };
         self.reviewing = self.samples.review(mark);
+        if let Some(review) = &mut self.reviewing
+            && let Some(trim) = c.trim(s)
+        {
+            review.initial = trim;
+            review.range = trim;
+            if let Some(index) = review
+                .pairs
+                .iter()
+                .rposition(|p| (trim[0]..trim[1]).contains(&p.tick))
+            {
+                review.index = index;
+            }
+        }
         if self.reviewing.is_none() {
             c.no_samples();
         } else {

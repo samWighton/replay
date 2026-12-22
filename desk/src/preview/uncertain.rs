@@ -22,6 +22,7 @@ pub(super) fn rejection(reply: &[u8]) -> Option<&'static str> {
         | b"expected alternate return camera" => "Preview changed. Check the current return.",
         b"alternate return grain not available" => "Alternate return picture unavailable.",
         b"cue picture not ready" => "Wait for the parked picture to be buffered.",
+        b"cue picture not published" => "Wait for Preview to publish the parked picture.",
         b"cue expires before playback" | b"cue too short to play" | b"stale preview cue" => {
             "Cue changed or expired. Check Preview before cueing again."
         }

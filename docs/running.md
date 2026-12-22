@@ -372,6 +372,9 @@ last picture of 17 becomes `12 18`. The receipt and `monitor.preview_cue`
 identify the selected range and the server-issued `id`. `ready` means
 the first Grain is buffered. Confirm `preview_output.latest` shows the
 expected camera and first source tick at or after `at` before calling Roll.
+Linux also checks the most recent Preview publication on admission.
+A buffered picture that has not yet been published, a different camera
+or source tick, and a black substitution all leave the cue parked.
 Play accepts `--half` or `--quarter`, begins at the first selected frame
 and must start before `finish`. Cancellation and expiry never trigger Roll.
 If the parent mark changes, the parked insert becomes an ordinary freeze

@@ -91,6 +91,7 @@ impl Transport {
         self,
         schedules: &mut [Schedule],
         epoch: u64,
+        preview: &crate::metrics::OutputHealth,
         edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
         response: &'a mut [u8],
     ) -> Result<&'a str, &'static str> {
@@ -104,7 +105,16 @@ impl Transport {
                 json(response, &Receipt::new(schedules, cue))
             }
             Self::Play(id, speed) => {
-                let cue = Schedule::active_cue(schedules).ok_or("stale preview cue")?;
+                let cue = Schedule::active_cue(schedules)
+                    .filter(|c| c.id == id)
+                    .ok_or("stale preview cue")?;
+                // The still may have buffered before its first publication,
+                // or recovered from a miss since the last output tick.
+                let next = schedules[cue.camera].next();
+                if next <= cue.still.at || !preview.published(next - 1, cue.camera, cue.still.start)
+                {
+                    return Err("cue picture not published");
+                }
                 let moving = Schedule::play_cue(schedules, id, speed, last)?;
                 let still = Clip::freeze(cue.still.start, cue.still.at, moving.at - cue.still.at)
                     .expect("play shortened the admitted freeze");

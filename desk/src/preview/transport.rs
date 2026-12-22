@@ -87,6 +87,17 @@ mod tests {
         assert_eq!(marked.latest_mark, Some([10, 20, 3030]));
         press(&mut c, &marked, "a")?;
         let pending = sample()?;
+        // Bypass the desk gate deliberately. A direct control client also
+        // has to wait for the first publication before it can roll.
+        let cue = pending.preview_cue.as_ref().unwrap();
+        assert!(pending.inspection.tick < cue.at);
+        let premature = format!(
+            "@100 before {} play-cue {} --half",
+            pending.inspection.tick + 25,
+            cue.id
+        );
+        let rejection = remote.control(premature.as_bytes())?;
+        assert_eq!(rejection, b"cue picture not published");
         press(&mut c, &pending, "escape")?;
         let cancelled = sample()?;
         assert!(cancelled.preview_cue.is_none());

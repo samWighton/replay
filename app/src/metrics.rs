@@ -348,6 +348,12 @@ pub struct OutputHealth {
 }
 
 impl OutputHealth {
+    pub fn published(&self, at: u64, camera: usize, source: u64) -> bool {
+        matches!(self.latest, Some(Publication {
+            tick, picture: PublishedPicture::Present { camera: c, source: n }, ..
+        }) if (tick, c, n) == (at, camera, source))
+    }
+
     pub fn report(&self) -> BusReport {
         BusReport {
             latest: self.latest,

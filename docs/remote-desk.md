@@ -286,7 +286,8 @@ instead, with its printed `/dev/shm/replay-step-test-XXXXXX` path and
 the laptop test `preview::transport::tests::stepped_preview_transport`.
 Start from a fresh fixture, with no other clients. Stop it the same way.
 Each four control requests advance one synthetic tick, up to 100 ticks.
-The test marks `[10,20)`, cues A, cancels, cues `[12,18)` on B, waits for
+The test marks `[10,20)`, cues A, verifies the recorder rejects a Roll
+before publication, cancels, cues `[12,18)` on B, waits for
 publication and rolls at half speed. It checks the original shared mark,
 every scheduled source tick through the return,
 both proxy slots and programme isolation. It cues the same trimmed moment

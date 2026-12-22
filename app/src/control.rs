@@ -1682,10 +1682,6 @@ fn schedule_command<'a>(
     }
     match cmd {
         Command::Clear(bus, end, _) => clear(schedules, bus, end, edited, response),
-        Command::Cue(transport) => {
-            cue::limit(schedules, switcher).ok_or("requires delayed mode")?;
-            transport.apply(schedules, status.epoch, edited, response)
-        }
         Command::DoubleFeed(..) | Command::Instant(..) => {
             book_instant(cmd, schedules, edited, response)
         }
@@ -1746,6 +1742,16 @@ pub fn service(
                     monitor(schedules, switcher, status, &metrics.outputs, &mut response)
                 }
                 Command::Metrics => json(&mut response, &metrics.summary()),
+                Command::Cue(transport) => {
+                    cue::limit(schedules, switcher).ok_or("requires delayed mode")?;
+                    transport.apply(
+                        schedules,
+                        status.epoch,
+                        &metrics.outputs[Bus::Preview as usize],
+                        &mut edited,
+                        &mut response,
+                    )
+                }
                 Command::Stop => {
                     stop = true;
                     Ok("stopping")
@@ -2100,14 +2106,15 @@ mod tests {
         dir: &Path,
         metrics: &mut crate::metrics::Metrics,
     ) -> Result<impl FnMut(&mut [Schedule], &str) -> Result<String>> {
-        desk_client_with_edits(dir, metrics, |bus, _, _, _| assert_eq!(bus, Bus::Preview))
+        let mut send = desk_client_with_edits(dir, |bus, _, _, _| assert_eq!(bus, Bus::Preview))?;
+        Ok(move |pair: &mut [Schedule], message: &str| send(pair, message, metrics))
     }
 
     fn desk_client_with_edits(
         dir: &Path,
-        metrics: &mut crate::metrics::Metrics,
         mut edited: impl FnMut(Bus, usize, Clip, &'static str),
-    ) -> Result<impl FnMut(&mut [Schedule], &str) -> Result<String>> {
+    ) -> Result<impl FnMut(&mut [Schedule], &str, &mut crate::metrics::Metrics) -> Result<String>>
+    {
         let server = listen(dir)?;
         let name = format!(
             "replay-desk-test-{}-{:?}",
@@ -2119,7 +2126,10 @@ mod tests {
         client.set_nonblocking(true)?;
         let mut switcher = Switcher::new(10);
         Ok(
-            move |pair: &mut [Schedule], message: &str| -> Result<String> {
+            move |pair: &mut [Schedule],
+                  message: &str,
+                  metrics: &mut crate::metrics::Metrics|
+                  -> Result<String> {
                 client.send(message.as_bytes())?;
                 let status = Status {
                     epoch: 42,
@@ -2320,11 +2330,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut metrics = crate::metrics::Metrics::default();
         let mut edits = Vec::new();
-        let mut request =
-            desk_client_with_edits(dir.path(), &mut metrics, |bus, camera, clip, kind| {
-                assert_eq!((bus, camera), (Bus::Preview, 1));
-                edits.push((kind, clip));
-            })?;
+        let mut send = desk_client_with_edits(dir.path(), |bus, camera, clip, kind| {
+            assert_eq!((bus, camera), (Bus::Preview, 1));
+            edits.push((kind, clip));
+        })?;
+        let mut request = |pair: &mut [Schedule; 2], msg: &str| send(pair, msg, &mut metrics);
         let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
         advance_desk(&mut pair, 30);
         let park = format!("@42 before 55 cue-preview {SOURCE_B} 10 20 100 1500");
@@ -2342,16 +2352,13 @@ mod tests {
         let pending = parse(request(&mut pair, "monitor")?)?;
         assert_eq!(pending["cue_limit"], 1500);
         assert_eq!(pending["preview_cue"], receipt);
-        assert_eq!(
-            request(&mut pair, "@42 before 55 play-cue 1 --half")?,
-            "cue picture not ready"
-        );
-        advance_desk(&mut pair, 3);
-        while let Some(read) = pair[1].storage.prefetch() {
-            pair[1].storage.complete(read.buffer, true);
-        }
+        buffer_parked_picture(&mut pair);
         let active = parse(request(&mut pair, "monitor")?)?;
         assert_eq!(active["preview_cue"]["ready"], true);
+        assert_eq!(
+            request(&mut pair, "@42 before 55 play-cue 1 --half")?,
+            "cue picture not published"
+        );
         let cancelled = parse(request(&mut pair, "@42 before 55 cancel-cue 1")?)?;
         assert_eq!(cancelled, active["preview_cue"]);
         assert!(
@@ -2360,32 +2367,114 @@ mod tests {
                 .is_none()
         );
         assert_eq!(parse(request(&mut pair, &park)?)?["id"], 2);
-        advance_desk(&mut pair, 3);
-        while let Some(read) = pair[1].storage.prefetch() {
-            pair[1].storage.complete(read.buffer, true);
-        }
+        buffer_parked_picture(&mut pair);
         assert_eq!(
             request(&mut pair, "@42 before 55 cancel-cue 1")?,
             "stale preview cue"
         );
-        let moving = parse(request(&mut pair, "@42 before 55 play-cue 2 --quarter")?)?;
+        publish_parked_picture(&mut metrics, &mut pair);
+        let moving = parse(send(
+            &mut pair,
+            "@42 before 55 play-cue 2 --quarter",
+            &mut metrics,
+        )?)?;
         assert_eq!(
             moving,
             serde_json::json!({
-                "source":SOURCE_B,"start":10,"end":20,"at":39,"finish":79,"speed":"quarter"
+                "source":SOURCE_B,"start":10,"end":20,"at":40,"finish":80,"speed":"quarter"
             })
         );
-        let monitor = parse(request(&mut pair, "monitor")?)?;
+        let monitor = parse(send(&mut pair, "monitor", &mut metrics)?)?;
         assert!(monitor.get("preview_cue").is_none());
-        assert_eq!(monitor["next_preview"]["at"], 39);
+        assert_eq!(monitor["next_preview"]["at"], 40);
         assert!(
             pair.iter()
                 .all(|s| s.timeline(Bus::Programme).next().is_none())
         );
-        drop(request);
+        drop(send);
         assert_cue_edits(&edits);
         assert_eq!(metrics.control.rejected, 2);
         Ok(())
+    }
+
+    fn buffer_parked_picture(pair: &mut [Schedule; 2]) {
+        advance_desk(pair, 3);
+        while let Some(read) = pair[1].storage.prefetch() {
+            pair[1].storage.complete(read.buffer, true);
+        }
+    }
+
+    #[test]
+    fn roll_requires_the_latest_publication_to_match_the_parked_angle_and_trim() -> Result<()> {
+        use replay_app::schedule::Output;
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut send = desk_client_with_edits(dir.path(), |_, _, _, kind| {
+            assert_eq!(kind, "accepted_freeze");
+        })?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        let mark = Hold {
+            start: 10,
+            end: 20,
+            until: 100,
+        };
+        Schedule::mark_range(&mut pair, mark).unwrap();
+        let park = format!("@42 before 55 cue-preview {SOURCE_B} 10 20 100 60 12 18");
+        assert!(send(&mut pair, &park, &mut metrics)?.starts_with('{'));
+        buffer_parked_picture(&mut pair);
+        let cue = Schedule::active_cue(&pair).unwrap();
+        assert!(pair[1].storage.ready(12).is_some());
+        let play = "@42 before 55 play-cue 1 --half";
+        for tick in 0..33 {
+            metrics.outputs[1].publish(tick, 1, Output::Black, false, |_| unreachable!());
+        }
+        for (camera, picture) in [
+            (
+                0,
+                Output::Frame {
+                    source: 12,
+                    buffer: 0,
+                },
+            ),
+            (
+                1,
+                Output::Frame {
+                    source: 10,
+                    buffer: 0,
+                },
+            ),
+            (1, Output::Miss { source: 12 }),
+            (1, Output::Black),
+        ] {
+            metrics.outputs[1].publish(pair[1].next(), camera, picture, false, |_| {
+                (crate::metrics::MissReason::ReadPending, None)
+            });
+            advance_desk(&mut pair, 1);
+            assert_eq!(
+                send(&mut pair, play, &mut metrics)?,
+                "cue picture not published"
+            );
+            assert_eq!(Schedule::active_cue(&pair), Some(cue));
+            assert_eq!(pair[1].timeline(Bus::Preview).next(), Some(cue.still));
+        }
+        Ok(())
+    }
+
+    fn publish_parked_picture(metrics: &mut crate::metrics::Metrics, pair: &mut [Schedule; 2]) {
+        let preview = &mut metrics.outputs[Bus::Preview as usize];
+        let at = pair[1].next();
+        for tick in 0..at {
+            preview.publish(
+                tick,
+                1,
+                replay_app::schedule::Output::Black,
+                false,
+                |_| unreachable!(),
+            );
+        }
+        preview.publish(at, 1, pair[1].on(Bus::Preview), false, |_| unreachable!());
+        advance_desk(pair, 1);
     }
 
     fn assert_cue_edits(edits: &[(&str, Clip)]) {
@@ -2396,13 +2485,13 @@ mod tests {
                 ("accepted_freeze", first),
                 ("cancelled", first),
                 ("accepted_freeze", Clip::freeze(10, 36, 64).unwrap()),
-                ("trimmed", Clip::freeze(10, 36, 3).unwrap()),
+                ("trimmed", Clip::freeze(10, 36, 4).unwrap()),
                 (
                     "accepted_quarter",
                     Clip {
                         start: 10,
                         end: 20,
-                        at: 39,
+                        at: 40,
                         speed: Speed::Quarter
                     }
                 ),

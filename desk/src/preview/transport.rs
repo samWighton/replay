@@ -750,7 +750,10 @@ mod tests {
             "@100 before 47 play-cue 5 --half"
         );
         let reply = json!({"source":source,"start":10,"end":20,"at":38,"finish":58,"speed":"half"});
-        assert!(play.receipt(reply.to_string().as_bytes(), guard).is_some());
+        assert_eq!(
+            play.receipt(reply.to_string().as_bytes(), guard).as_deref(),
+            Some("Cue 5 · Booked A · ½× · [10, 20) at 38 → 58")
+        );
         c.bind_keys(Some(&s));
         // The recorder still reports publication, but this remote sample
         // lost its Preview image. Even the previous Roll must fail closed.
@@ -785,7 +788,7 @@ mod tests {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub(crate) struct Parked {
     id: u64,
-    source: String,
+    pub(super) source: String,
     start: u64,
     end: u64,
     until: u64,
@@ -1088,7 +1091,12 @@ impl Transport {
                     && (guard.tick..guard.expiry).contains(&accepted)
                     && r.finish == r.at.saturating_add(*ticks).min(r.until)
                     && r.finish > r.at)
-                    .then(|| format!("Cue {} scheduled at {}", r.id, r.at))
+                    .then(|| {
+                        format!(
+                            "Cue {} · {} [{a}, {b}) scheduled at {}",
+                            r.id, guard.camera, r.at
+                        )
+                    })
             }
             Self::Play { cue, quarter } => Action::Cue {
                 source: cue.source.clone(),
@@ -1108,7 +1116,7 @@ impl Transport {
                     && r.mark() == cue.mark()
                     && r.at == cue.at
                     && r.finish == cue.finish)
-                    .then(|| format!("Cancelled cue {}", cue.id))
+                    .then(|| format!("Cancelled cue {} · {}", cue.id, guard.camera))
             }
         }
     }

@@ -155,6 +155,8 @@ the length and playback speed first. With a matching server:
    **Awaiting proxy** means the publication was reported but the Preview
    picture did not arrive. Wait for the picture, check it, then press
    **Space** again. No Roll is queued while the picture is missing.
+   Check the camera, speed and source range on the receipt. The ticks
+   after **at** are the booked output interval, not a publication report.
    Note the cue number on the booking receipt for a
    [post-session publication check](rehearsal.md#trace-a-parked-cue).
    **Esc** cancels the cue. Expiry returns to the underlying

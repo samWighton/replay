@@ -48,6 +48,9 @@ const LENGTHS: [(u64, &str); 4] = [(10, "0.2 s"), (25, "0.5 s"), (50, "1 s"), (1
 
 #[derive(Clone, Copy)]
 struct Guard {
+    // Keep receipt labels tied to the displayed mapping, even if the
+    // picture channel is interrupted while the request is in flight.
+    camera: &'static str,
     revision: Option<u64>,
     tick: u64,
     expiry: u64,
@@ -62,6 +65,7 @@ impl Guard {
             && latest.tick < self.expiry
             && self.lead == latest.lead
             && self.delay == latest.delay
+            && self.camera == latest.camera
             && self.revision == latest.revision
     }
 
@@ -101,7 +105,15 @@ impl Guard {
                 expiry = expiry.min(next.at.checked_sub(span)?.checked_add(1)?);
             }
         }
+        if action
+            .sources()
+            .iter()
+            .any(|source| s.camera(source) == "?")
+        {
+            return None;
+        }
         (tick < expiry).then_some(Self {
+            camera: action.sources().first().map_or("", |id| s.camera(id)),
             revision,
             tick,
             expiry,
@@ -229,18 +241,24 @@ impl Action {
         }
     }
 
-    fn command(&self, epoch: u64, guard: Guard) -> Option<String> {
-        let Guard { tick, expiry, .. } = guard;
-        let sources: &[String] = match self {
+    fn sources(&self) -> &[String] {
+        match self {
             Self::Double { sources, .. } => sources,
             Self::Cue { source, .. } | Self::ReturnCut { source, .. } => {
                 std::slice::from_ref(source)
             }
             Self::Clear { .. } => &[],
             Self::Transport(Transport::Park { source, .. }) => std::slice::from_ref(source),
-            Self::Transport(_) => &[],
-        };
-        if sources.iter().any(|source| {
+            Self::Transport(Transport::Play { cue, .. } | Transport::Cancel(cue)) => {
+                std::slice::from_ref(&cue.source)
+            }
+            Self::Transport(Transport::Mark(_)) => &[],
+        }
+    }
+
+    fn command(&self, epoch: u64, guard: Guard) -> Option<String> {
+        let Guard { tick, expiry, .. } = guard;
+        if self.sources().iter().any(|source| {
             source.len() != 36 || !source.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
         }) {
             return None;
@@ -311,6 +329,7 @@ impl Action {
             removed: usize,
         }
         let valid = guard.tick..guard.expiry;
+        let camera = guard.camera;
         match self {
             Self::Transport(t) => t.receipt(reply, guard),
             Self::Double {
@@ -339,15 +358,16 @@ impl Action {
                             && shot.finish.checked_sub(shot.at) == Some(duration)
                     }))
                 .then(|| {
+                    let order = if camera == "A" { "A → B" } else { "B → A" };
+                    let rate = if *quarter { "¼×" } else { "½×" };
                     format!(
-                        "Both angles [{}, {}) at {} → {} → {}",
+                        "Booked {order} · {rate} · [{}, {}) at {} → {} → {}",
                         a.start, a.end, a.at, b.at, b.finish
                     )
                 })
             }
-            Self::ReturnCut { end, .. } => {
-                (reply == b"accepted").then(|| format!("Preview feed cut booked at {end}"))
-            }
+            Self::ReturnCut { end, .. } => (reply == b"accepted")
+                .then(|| format!("Preview feed cut to {camera} booked at {end}")),
             Self::Cue {
                 source,
                 playback,
@@ -373,7 +393,17 @@ impl Action {
                     && b.duration == duration
                     && b.end.checked_sub(b.start) == Some(frames)
                     && b.finish.checked_sub(b.at) == Some(playback.ticks(*range)?))
-                .then(|| format!("Booked [{}, {}) at {} → {}", b.start, b.end, b.at, b.finish))
+                .then(|| {
+                    let rate = match playback {
+                        Playback::Half => "½×",
+                        Playback::Quarter => "¼×",
+                        Playback::Freeze(_) => "Still",
+                    };
+                    format!(
+                        "Booked {camera} · {rate} · [{}, {}) at {} → {}",
+                        b.start, b.end, b.at, b.finish
+                    )
+                })
             }
             Self::Clear { end } => {
                 let r: Removal = serde_json::from_slice(reply).ok()?;
@@ -1741,7 +1771,14 @@ mod tests {
             {"source":b,"start":14,"end":24,"at":33,"finish":53,"speed":"half"},
             {"source":a,"start":14,"end":24,"at":53,"finish":73,"speed":"half"}
         ]);
-        assert!(cue.receipt(reply.to_string().as_bytes(), guard).is_some());
+        s.inputs.swap(0, 1);
+        let mut prior = guard;
+        assert!(!prior.revalidate(Guard::for_action(&s, &cue).unwrap()));
+        assert_eq!(
+            cue.receipt(reply.to_string().as_bytes(), guard).as_deref(),
+            Some("Booked B → A · ½× · [14, 24) at 33 → 53 → 73")
+        );
+        s.inputs.swap(0, 1);
         for (field, value) in [
             ("start", json!(15)),
             ("at", json!(54)),
@@ -2024,6 +2061,7 @@ mod tests {
             range: Range::Feed(10),
         };
         let guard = Guard {
+            camera: "A",
             revision: None,
             tick: 100,
             expiry: 125,

@@ -225,8 +225,10 @@ mod tests {
     fn reconnect_preview(c: &mut Controls, picture: &Snapshot) -> Result<Snapshot> {
         let probe = c.probe().context("expected read-only Preview probe")?;
         let monitor = c.path.monitor()?;
-        picture.check_run(&monitor)?;
-        c.complete_probe(probe, Ok(monitor.inspection.epoch));
+        c.complete_probe(
+            probe,
+            picture.check_control(&monitor, picture.inspection.tick),
+        );
         assert!(c.linked());
         Ok(monitor)
     }

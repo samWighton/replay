@@ -192,11 +192,7 @@ impl Remote {
         if preview {
             let control = self.probe(true, expected).and_then(|s| {
                 if let Ok(p) = &pictures {
-                    p.check_run(&s).context("session changed between links")?;
-                    ensure!(
-                        s.inspection.tick >= p.inspection.tick,
-                        "preview clock is behind the preceding picture sample"
-                    );
+                    p.check_control(&s, p.inspection.tick)?;
                 }
                 ensure!(
                     s.inputs[1].is_some() && s.delay > 0 && s.instant_lead.is_some(),

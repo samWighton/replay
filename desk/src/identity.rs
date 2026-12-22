@@ -4,6 +4,18 @@ use crate::{Grain, Snapshot};
 use anyhow::{Context, Result, ensure};
 
 impl Snapshot {
+    /// Pictures can advance during a control round trip. Compare the
+    /// clock with the picture seen *before* sending the monitor request.
+    pub(super) fn check_control(&self, control: &Self, preceding_tick: u64) -> Result<u64> {
+        self.check_run(control)
+            .context("session changed between links")?;
+        ensure!(
+            control.inspection.tick >= preceding_tick,
+            "preview clock is behind the preceding picture sample"
+        );
+        Ok(control.inspection.epoch)
+    }
+
     /// Compare only recorder configuration that is fixed for the run.
     /// Schedule, pressure and publication state may change between requests.
     pub(super) fn check_run(&self, other: &Self) -> Result<()> {
@@ -122,6 +134,23 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+
+    #[test]
+    fn reconnect_uses_the_pre_request_picture_as_its_clock_floor() {
+        let sample = || crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        let mut picture = sample();
+        let mut control = sample();
+        let floor = picture.inspection.tick;
+        picture.inspection.tick += 5;
+        control.inspection.tick = floor - 1;
+        assert!(picture.check_control(&control, floor).is_err());
+        for delta in [0, 2, 6] {
+            control.inspection.tick = floor + delta;
+            assert_eq!(picture.check_control(&control, floor).unwrap(), 100);
+        }
+        control.inputs.swap(0, 1);
+        assert!(picture.check_control(&control, floor).is_err());
+    }
 
     #[test]
     fn independent_links_may_advance_but_must_share_the_same_camera_mapping() {

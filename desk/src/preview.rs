@@ -1564,11 +1564,12 @@ impl Desk {
         cx.spawn(async move |this, cx| {
             loop {
                 let Ok(probe) = this.read_with(cx, |desk, _| {
-                    desk.controls.as_ref().and_then(Controls::probe)
+                    let ticket = desk.controls.as_ref()?.probe()?;
+                    Some((ticket, desk.state.as_ref().ok()?.inspection.tick))
                 }) else {
                     break;
                 };
-                if let Some(probe) = probe {
+                if let Some((probe, preceding_tick)) = probe {
                     let path = endpoint.clone();
                     let result = cx
                         .background_executor()
@@ -1583,8 +1584,7 @@ impl Desk {
                                         let picture = desk.state.as_ref().map_err(|_| {
                                             anyhow::anyhow!("waiting for picture channel")
                                         })?;
-                                        picture.check_run(&control)?;
-                                        Ok(control.inspection.epoch)
+                                        picture.check_control(&control, preceding_tick)
                                     }),
                                 );
                                 cx.notify();

@@ -11,6 +11,8 @@ pub struct Cue {
     pub id: u64,
     pub camera: usize,
     pub mark: Hold,
+    /// Selected source interval is [still.start, end), within the original hold.
+    pub end: u64,
     pub still: Clip,
 }
 
@@ -46,6 +48,28 @@ impl Schedule {
         ticks: u64,
         last_tick: u64,
     ) -> Result<Cue, &'static str> {
+        Self::cue_range(
+            schedules,
+            camera,
+            mark,
+            mark.start..mark.end,
+            ticks,
+            last_tick,
+        )
+    }
+
+    /// Select a subrange without modifying the shared protection on either camera.
+    pub fn cue_range(
+        schedules: &mut [Self],
+        camera: usize,
+        mark: Hold,
+        range: std::ops::Range<u64>,
+        ticks: u64,
+        last_tick: u64,
+    ) -> Result<Cue, &'static str> {
+        if range.is_empty() || range.start < mark.start || range.end > mark.end {
+            return Err("selection outside mark");
+        }
         if schedules.len() != 2 || camera >= schedules.len() {
             return Err("requires --dual");
         }
@@ -63,7 +87,7 @@ impl Schedule {
         if duration < MIN_CUE_TICKS {
             return Err("cue too short to play");
         }
-        let still = Clip::freeze(mark.start, at, duration)?;
+        let still = Clip::freeze(range.start, at, duration)?;
         if exclusive_end(still) - 1 > last_tick {
             return Err("invalid output timestamp");
         }
@@ -76,6 +100,7 @@ impl Schedule {
             id,
             camera,
             mark,
+            end: range.end,
             still,
         };
         schedules[0].last_cue_id = id;
@@ -96,7 +121,7 @@ impl Schedule {
             return Err("expected half or quarter speed");
         }
         let s = &schedules[cue.camera];
-        if s.next < cue.still.at || s.storage.ready(cue.mark.start).is_none() {
+        if s.next < cue.still.at || s.storage.ready(cue.still.start).is_none() {
             return Err("cue picture not ready");
         }
         let at = s
@@ -107,8 +132,8 @@ impl Schedule {
             return Err("cue expires before playback");
         }
         let moving = Clip {
-            start: cue.mark.start,
-            end: cue.mark.end,
+            start: cue.still.start,
+            end: cue.end,
             at,
             speed,
         };
@@ -199,6 +224,24 @@ mod tests {
         advance(&mut pair, 12);
         Schedule::mark_range(&mut pair, MARK).unwrap();
         pair
+    }
+
+    #[test]
+    fn local_selection_rolls_only_the_chosen_frames_without_trimming_shared_protection() {
+        let mut pair = marked();
+        for range in [0..3, 3..6, 3..3] {
+            assert_eq!(
+                Schedule::cue_range(&mut pair, 1, MARK, range, 6, LAST),
+                Err("selection outside mark")
+            );
+            assert!(Schedule::active_cue(&pair).is_none());
+        }
+        let cue = Schedule::cue_range(&mut pair, 1, MARK, 2..4, 6, LAST).unwrap();
+        assert_eq!(cue.still.start, 2);
+        advance(&mut pair, 16);
+        let clip = Schedule::play_cue(&mut pair, cue.id, Speed::Quarter, LAST).unwrap();
+        assert_eq!((clip.start, clip.end, clip.finish()), (2, 4, Some(27)));
+        assert_eq!(Schedule::shared_marks(&pair).collect::<Vec<_>>(), [MARK]);
     }
 
     #[test]

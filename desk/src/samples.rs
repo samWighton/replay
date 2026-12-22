@@ -91,6 +91,9 @@ impl Samples {
             .collect();
         Some(Review {
             mark,
+            range: [start, end],
+            displayed: None,
+            warning: None,
             index: pairs.len().checked_sub(1)?,
             pairs,
         })
@@ -99,13 +102,38 @@ impl Samples {
 
 pub(crate) struct Review {
     pub(crate) mark: [u64; 3],
+    range: [u64; 2],
+    displayed: Option<u64>,
+    warning: Option<&'static str>,
     pairs: Vec<Arc<Pair>>,
     index: usize,
 }
 
 impl Review {
+    pub(crate) fn selection(&self) -> [u64; 2] {
+        self.range
+    }
+
+    pub(crate) fn present(&mut self) {
+        self.displayed = Some(self.tick());
+    }
+
+    // O names the final included frame; transport always uses [in,out).
+    fn edit(&mut self, key: &str) {
+        let Some(tick) = self.displayed.filter(|t| *t == self.tick()) else {
+            return;
+        };
+        self.warning = None;
+        match key {
+            "i" if tick < self.range[1] => self.range[0] = tick,
+            "o" if tick >= self.range[0] => self.range[1] = tick + 1,
+            "r" => self.range = [self.mark[0], self.mark[1]],
+            _ => self.warning = Some("In must precede or equal the last picture"),
+        }
+    }
     pub(crate) fn view(&self, s: &Snapshot, cx: &Context<Desk>) -> gpui::Div {
-        let [start, end, until] = self.mark;
+        let [start, end] = self.range;
+        let until = self.mark[2];
         let mut pair = div().flex().gap_3();
         for (name, image) in ["A", "B"].into_iter().zip(self.images()) {
             pair = pair.child(
@@ -126,8 +154,10 @@ impl Review {
         div().flex().flex_col().gap_3()
             .child(div().text_color(rgb(AMBER)).child(format!("MARK REVIEW   ·   Sample {} of {}   ·   Not live",self.index()+1,self.len())))
             .child(pair)
-            .child(div().text_color(rgb(MINT)).child(format!("← / →   Browse samples     ·     A / B   Cue full mark [{start}, {end})     ·     Esc   Back")))
-            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Only matched pictures received on this desk. Browsing does not trim the mark. Protection ends in {}.",crate::operator::seconds(until.saturating_sub(s.inspection.tick)))))
+            .child(div().text_color(rgb(MINT)).child(format!("A / B   Cue selection     ·     In {start}     ·     Out {}     ·     {} frames",end-1,end-start)))
+            .child(if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset     ·     Esc   Back"}else{"← / →   Browse samples     ·     Esc   Back"})
+            .when_some(self.warning,|row,msg|row.child(div().text_color(rgb(AMBER)).child(msg)))
+            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Only matched pictures received on this desk. Selection is local. Protection ends in {}.",crate::operator::seconds(until.saturating_sub(s.inspection.tick)))))
             .child(div().id("exit-review").cursor_pointer().child("Back to returns").on_click(cx.listener(|desk,_,_,cx|desk.close_review(cx))))
     }
     pub(crate) fn tick(&self) -> u64 {
@@ -161,6 +191,9 @@ impl Review {
 impl Desk {
     pub(crate) fn close_review(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = self.reviewing.take() {
+            if let Some(c) = &mut self.controls {
+                c.close_menu();
+            }
             for image in review.images() {
                 cx.drop_image(image.clone(), None);
             }
@@ -172,6 +205,13 @@ impl Desk {
         if let Some(review) = &mut self.reviewing {
             match key {
                 "escape" | "j" => self.close_review(cx),
+                "i" | "o" | "r" if self.state.as_ref().is_ok_and(|s| s.cue_range) => {
+                    review.edit(key);
+                    if let Some(c) = &mut self.controls {
+                        c.close_menu();
+                    }
+                    cx.notify();
+                }
                 "left" | "right" => {
                     let previous = review.images().clone();
                     if review.step(key == "right") {
@@ -203,6 +243,8 @@ impl Desk {
         self.reviewing = self.samples.review(mark);
         if self.reviewing.is_none() {
             c.no_samples();
+        } else {
+            c.close_menu();
         }
         cx.notify();
         true
@@ -243,6 +285,32 @@ mod tests {
         s.programme_output = Some(report(1, edge + 3, edge));
         s.preview_output = Some(report(0, edge + 3, edge));
         s
+    }
+
+    #[test]
+    fn in_and_out_use_only_displayed_samples_and_leave_parent_intact() {
+        let mut samples = Samples::default();
+        for tick in [2, 5, 7] {
+            samples.observe(Some(&snapshot(tick)));
+        }
+        let mut review = samples.review([1, 10, 40]).unwrap();
+        review.present();
+        review.edit("o");
+        assert_eq!(review.selection(), [1, 8]);
+        review.step(false);
+        review.edit("i");
+        assert_eq!(review.selection(), [1, 8]);
+        review.present();
+        review.edit("i");
+        assert_eq!(review.selection(), [5, 8]);
+        review.step(false);
+        review.present();
+        review.edit("o");
+        assert_eq!(review.selection(), [5, 8]);
+        assert!(review.warning.is_some());
+        review.edit("r");
+        assert_eq!(review.selection(), [1, 10]);
+        assert_eq!(review.mark, [1, 10, 40]);
     }
 
     #[test]

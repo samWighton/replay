@@ -1294,6 +1294,7 @@ struct Monitor<'a> {
     instant_lead: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     cue_limit: Option<u64>,
+    cue_range: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_cue: Option<cue::Receipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1394,6 +1395,7 @@ fn monitor<'a>(
         preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
         instant_lead: replay_app::schedule::INSTANT_LEAD,
         cue_limit,
+        cue_range: cue_limit.is_some(),
         preview_cue: Schedule::active_cue(schedules).map(|c| cue::Receipt::new(schedules, c)),
         latest_mark: shared
             .iter()
@@ -3275,13 +3277,8 @@ mod tests {
         status.misses = 1;
         let text = monitor(&pair, &Switcher::new(6), &status, &outputs, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
-        let mut example: serde_json::Value =
+        let example: serde_json::Value =
             serde_json::from_str(include_str!("../../desk/monitor-example.json")).unwrap();
-        // Older desk examples predate the optional transport capability.
-        if example.get("cue_limit").is_none() {
-            example["cue_limit"] = serde_json::json!(1500);
-        }
-        example["shared_marks"] = serde_json::json!([]);
         assert_eq!(view, example, "desk snapshot no longer matches monitor");
         assert_eq!(view["inspection"]["tick"], 10);
         assert_eq!(view["inspection"]["preview"]["flow"], CAMERA);

@@ -114,9 +114,12 @@ Only matching source ticks from both delayed feeds are retained, in A/B
 order regardless of routing. The desk caches at most 50 pairs; the open
 review holds its selection independently until closed. Where a proxy
 is missing, both returns show the same camera, or the mark predates the
-cache, some or all samples can be absent. **A/B** cues the entire mark
-from its first frame, not the sample being inspected. **J** or **Esc**
-returns to the monitors. No extra media request is sent when jogging.
+cache, some or all samples can be absent. **I/O** select the displayed
+first and last pictures, both included. **R** restores the full mark.
+**A/B** cues that selection; playback includes all recorded frames in
+between, even those not sampled by the desk. The original shared mark is
+unchanged. **J** or **Esc** discards local edits and returns to the
+monitors. No extra media request is sent when jogging.
 
 **A/B follow the visible recipe.** In Replay and Latest mark they roll
 immediately after the server lead. In Two angles the key selects the
@@ -218,7 +221,8 @@ instead, with its printed `/dev/shm/replay-step-test-XXXXXX` path and
 the laptop test `preview::transport::tests::stepped_preview_transport`.
 Start from a fresh fixture, with no other clients. Stop it the same way.
 Each four control requests advance one synthetic tick, up to 100 ticks.
-The test marks, cues A, cancels, cues B, waits for publication and rolls
-at half speed. It checks every scheduled source tick through the return,
+The test marks `[10,20)`, cues A, cancels, cues `[12,18)` on B, waits for
+publication and rolls at half speed. It checks the original shared mark,
+every scheduled source tick through the return,
 both proxy slots and programme isolation. This exercises transport and
 scheduling without measuring frame rate or storage throughput.

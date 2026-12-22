@@ -34,6 +34,8 @@ struct Snapshot {
     preview_output: Option<output::Report>,
     instant_lead: Option<u64>,
     cue_limit: Option<u64>,
+    #[serde(default)]
+    cue_range: bool,
     preview_cue: Option<preview::Parked>,
     latest_mark: Option<[u64; 3]>,
     shared_marks: Option<Vec<[u64; 3]>>,
@@ -1008,6 +1010,12 @@ impl Snapshot {
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stale = self.remote.as_ref().is_some_and(remote::Progress::stale);
+        if !stale
+            && self.role == Role::Replay
+            && let Some(review) = &mut self.reviewing
+        {
+            review.present();
+        }
         if let Some(c) = &mut self.controls {
             c.bind_keys(
                 self.state

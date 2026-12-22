@@ -14,7 +14,7 @@ pub(super) fn limit(schedules: &[Schedule], switcher: &Switcher) -> Option<u64> 
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Transport {
-    Park(usize, Hold, u64),
+    Park(usize, Hold, u64, std::ops::Range<u64>),
     Play(u64, Speed),
     Cancel(u64),
 }
@@ -36,14 +36,14 @@ impl Receipt {
         Self {
             id: cue.id,
             source: [SOURCE, SOURCE_B][cue.camera],
-            start: cue.mark.start,
-            end: cue.mark.end,
+            start: cue.still.start,
+            end: cue.end,
             until: cue.mark.until,
             at: cue.still.at,
             finish: cue.still.finish().expect("admitted freeze"),
             ready: schedules[cue.camera]
                 .storage
-                .ready(cue.mark.start)
+                .ready(cue.still.start)
                 .is_some(),
         }
     }
@@ -65,7 +65,14 @@ impl Transport {
                 if !(MIN_CUE_TICKS..=LIMIT).contains(&ticks) {
                     return Err("expected 5 to 1500 parked ticks");
                 }
-                Ok(Self::Park(camera, mark, ticks))
+                let range = match parts.next() {
+                    Some(start) => tick(Some(start))?..tick(parts.next())?,
+                    None => mark.start..mark.end,
+                };
+                if range.is_empty() || range.start < mark.start || range.end > mark.end {
+                    return Err("selection outside mark");
+                }
+                Ok(Self::Park(camera, mark, ticks, range))
             }
             "play-cue" => {
                 let id = tick(parts.next())?;
@@ -91,15 +98,15 @@ impl Transport {
             .checked_sub(epoch)
             .ok_or("invalid epoch")?;
         match self {
-            Self::Park(camera, mark, ticks) => {
-                let cue = Schedule::cue_preview(schedules, camera, mark, ticks, last)?;
+            Self::Park(camera, mark, ticks, range) => {
+                let cue = Schedule::cue_range(schedules, camera, mark, range, ticks, last)?;
                 edited(Bus::Preview, camera, cue.still, accepted(cue.still.speed));
                 json(response, &Receipt::new(schedules, cue))
             }
             Self::Play(id, speed) => {
                 let cue = Schedule::active_cue(schedules).ok_or("stale preview cue")?;
                 let moving = Schedule::play_cue(schedules, id, speed, last)?;
-                let still = Clip::freeze(cue.mark.start, cue.still.at, moving.at - cue.still.at)
+                let still = Clip::freeze(cue.still.start, cue.still.at, moving.at - cue.still.at)
                     .expect("play shortened the admitted freeze");
                 let reply = report_timing(
                     Bus::Preview,
@@ -177,6 +184,10 @@ mod tests {
             ("cue-preview", format!("{CAMERA} 1 2 80 50")),
             ("cue-preview", format!("{SOURCE} 1 2 80 0")),
             ("cue-preview", format!("{SOURCE} 1 2 80 4")),
+            ("cue-preview", format!("{SOURCE} 1 8 80 10 3")),
+            ("cue-preview", format!("{SOURCE} 1 8 80 10 0 7")),
+            ("cue-preview", format!("{SOURCE} 1 8 80 10 7 7")),
+            ("cue-preview", format!("{SOURCE} 1 8 80 10 4 9")),
             ("play-cue", "1".into()),
             ("play-cue", "1 --normal".into()),
             ("cancel-cue", "1 extra".into()),
@@ -197,6 +208,7 @@ mod tests {
         let check = |s: &str| crate::control::preview_request(s, 42, 101);
         for body in [
             format!("cue-preview {SOURCE_B} 1 101 3101 1500"),
+            format!("cue-preview {SOURCE_B} 1 101 3101 1500 10 21"),
             "play-cue 1 --quarter".into(),
             "cancel-cue 1".into(),
             "mark-range 1 101 3101".into(),

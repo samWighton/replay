@@ -53,7 +53,7 @@ const USAGE: &str = "usage:
   replay double-feed /dev/shm/SESSION programme|preview FIRST_UUID SECOND_UUID FRAMES [--half|--quarter]
   replay freeze-feed /dev/shm/SESSION programme|preview SOURCE_UUID DURATION
   replay recall /dev/shm/SESSION programme|preview SOURCE_UUID START END UNTIL [--half|--quarter]
-  REPLAY_EXPECT_EPOCH=EPOCH replay cue-preview /dev/shm/SESSION before TICK SOURCE_UUID START END UNTIL TICKS
+  REPLAY_EXPECT_EPOCH=EPOCH replay cue-preview /dev/shm/SESSION before TICK SOURCE_UUID START END UNTIL TICKS [IN EXCLUSIVE_OUT]
   REPLAY_EXPECT_EPOCH=EPOCH replay play-cue /dev/shm/SESSION before TICK ID --half|--quarter
   REPLAY_EXPECT_EPOCH=EPOCH replay cancel-cue /dev/shm/SESSION before TICK ID
     Cue commands require next < TICK <= next + 25. Park for 4 to 1500 ticks, capped by UNTIL.

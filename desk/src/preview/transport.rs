@@ -58,9 +58,15 @@ mod tests {
         };
         let press = |c: &mut Controls, s: &Snapshot, key: &str| -> anyhow::Result<Vec<u8>> {
             c.observe(Some(s));
-            let (action, guard) = c
+            let (mut action, guard) = c
                 .shortcut(key, s)
                 .ok_or_else(|| anyhow::anyhow!("disabled {key} at {}", s.inspection.tick))?;
+            if key == "b"
+                && let Action::Transport(Transport::Park { selection, .. }) = &mut action
+            {
+                *selection = Some([12, 18]);
+                assert!(action.available(s));
+            }
             let cmd = action.command(s.inspection.epoch, guard).unwrap();
             let reply = remote.control(cmd.as_bytes())?;
             eprintln!("{cmd}: {}", String::from_utf8_lossy(&reply));
@@ -89,20 +95,23 @@ mod tests {
         let reply = press(&mut c, &parked, "space")?;
         let booking: serde_json::Value = serde_json::from_slice(&reply)?;
         let at = booking["at"].as_u64().unwrap();
-        let finish = at + 20;
+        assert_eq!(booking["start"], 12);
+        assert_eq!(booking["end"], 18);
+        let finish = at + 12;
         let mut seen = 0;
         for _ in 0..110 {
             let s = sample()?;
             assert!(s.preview_cue.is_none());
+            assert_eq!(s.latest_mark, Some([10, 20, 3030]));
             let tick = s.inspection.tick - 1;
             let published = s.preview_output.as_ref().unwrap().published_input();
             if tick >= finish {
                 assert_eq!(published, Some((1, tick - 10)));
-                assert_eq!(seen, 20);
+                assert_eq!(seen, 12);
                 return Ok(());
             }
             if tick >= at {
-                assert_eq!(published, Some((1, 10 + (tick - at) / 2)));
+                assert_eq!(published, Some((1, 12 + (tick - at) / 2)));
                 if tick == at + seen {
                     seen += 1;
                 }
@@ -301,6 +310,7 @@ pub(super) enum Transport {
     Park {
         source: String,
         mark: [u64; 3],
+        selection: Option<[u64; 2]>,
         ticks: u64,
     },
     Play {
@@ -342,10 +352,13 @@ impl Transport {
             Self::Park {
                 source,
                 mark,
+                selection,
                 ticks,
             } => {
                 s.preview_cue.is_none()
                     && s.has_mark(*mark)
+                    && selection
+                        .is_none_or(|[a, b]| s.cue_range && mark[0] <= a && a < b && b <= mark[1])
                     && s.camera(source) != "?"
                     && *ticks <= limit
                     && *ticks >= 5
@@ -403,8 +416,15 @@ impl Transport {
             Self::Park {
                 source,
                 mark: [a, b, u],
+                selection,
                 ticks,
-            } => format!("cue-preview {source} {a} {b} {u} {ticks}"),
+            } => {
+                let mut body = format!("cue-preview {source} {a} {b} {u} {ticks}");
+                if let Some([start, end]) = selection {
+                    body.push_str(&format!(" {start} {end}"));
+                }
+                body
+            }
             Self::Play { cue, quarter } => format!(
                 "play-cue {} {}",
                 cue.id,
@@ -430,13 +450,15 @@ impl Transport {
             Self::Park {
                 source,
                 mark,
+                selection,
                 ticks,
             } => {
                 let r: Parked = serde_json::from_slice(reply).ok()?;
                 let accepted = r.at.checked_sub(guard.lead)?;
+                let [a, b] = selection.unwrap_or([mark[0], mark[1]]);
                 (r.id > 0
                     && r.source == *source
-                    && r.mark() == *mark
+                    && r.mark() == [a, b, mark[2]]
                     && (guard.tick..guard.expiry).contains(&accepted)
                     && r.finish == r.at.saturating_add(*ticks).min(r.until)
                     && r.finish > r.at)

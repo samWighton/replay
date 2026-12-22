@@ -427,6 +427,7 @@ impl Recipe {
             Mode::Park => Action::Transport(Transport::Park {
                 source,
                 mark: s.latest_mark?,
+                selection: None,
                 ticks: s.cue_limit?.min(1500),
             }),
             Mode::Replay => Action::Cue {
@@ -1018,7 +1019,13 @@ impl Desk {
         true
     }
 
-    fn preview(&mut self, action: Action, epoch: u64, mut guard: Guard, cx: &mut Context<Self>) {
+    fn preview(
+        &mut self,
+        mut action: Action,
+        epoch: u64,
+        mut guard: Guard,
+        cx: &mut Context<Self>,
+    ) {
         if self.role != super::Role::Replay {
             return;
         }
@@ -1053,6 +1060,24 @@ impl Desk {
             || !action.available(snapshot)
         {
             return;
+        }
+        if let Some(review) = &self.reviewing {
+            let Action::Transport(Transport::Park {
+                mark, selection, ..
+            }) = &mut action
+            else {
+                return;
+            };
+            if *mark != review.mark {
+                return;
+            }
+            let range = review.selection();
+            if range != [mark[0], mark[1]] {
+                *selection = Some(range);
+                if !action.available(snapshot) {
+                    return;
+                }
+            }
         }
         let Some(latest) = Guard::for_action(snapshot, &action) else {
             return;

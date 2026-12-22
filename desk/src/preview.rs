@@ -1,9 +1,8 @@
 //! Preview-only controls. Each action is bound to the displayed session
 //! and has an exclusive expiry on the server's 50 Hz timeline.
-use super::{Desk, MINT, MUTED, Snapshot, exchange, query};
+use super::{Desk, Endpoint, MINT, MUTED, Snapshot};
 use gpui::{Context, div, prelude::*, rgb};
 use serde::Deserialize;
-use std::path::PathBuf;
 
 const VALID_TICKS: u64 = 25;
 
@@ -333,7 +332,7 @@ impl Action {
 }
 
 pub struct Controls {
-    path: PathBuf,
+    path: Endpoint,
     pub generation: u64,
     pub pending: bool,
     message: String,
@@ -342,7 +341,7 @@ pub struct Controls {
 }
 
 impl Controls {
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(path: Endpoint) -> Self {
         Self {
             path,
             generation: 0,
@@ -583,6 +582,13 @@ impl Controls {
 
 impl Desk {
     fn preview(&mut self, action: Action, epoch: u64, mut guard: Guard, cx: &mut Context<Self>) {
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(super::remote::Progress::stale)
+        {
+            return;
+        }
         let (Some(c), Ok(snapshot)) = (&mut self.controls, &self.state) else {
             return;
         };
@@ -614,9 +620,10 @@ impl Desk {
             let (result, state) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = exchange(&path, command.as_bytes());
-                    let state = query(&path)
-                        .map_err(|e| format!("Disconnected   /   {}   /   {e}", path.display()));
+                    let result = path.command(command.as_bytes());
+                    let state = path.monitor().map_err(|e| {
+                        format!("Disconnected   /   {}   /   {e}", path.path.display())
+                    });
                     (result, state)
                 })
                 .await;
@@ -641,8 +648,7 @@ impl Desk {
                     c.generation += 1;
                     c.message = message;
                     c.observe(state.as_ref().ok());
-                    desk.state = state;
-                    cx.notify();
+                    desk.replace(state, cx);
                 }
             });
         })
@@ -654,6 +660,55 @@ impl Desk {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[ignore = "requires the isolated Linux remote_fixture session"]
+    fn remote_preview_cue() -> anyhow::Result<()> {
+        let host = std::env::var("REPLAY_TEST_HOST")?;
+        let path = std::env::var("REPLAY_TEST_SESSION")?;
+        anyhow::ensure!(
+            path.starts_with("/dev/shm/replay-bridge-test-") && !path[9..].contains('/'),
+            "test session only"
+        );
+        let remote = crate::remote::Remote::new(&host, &path)?;
+        let before = remote.sample()?;
+        assert_eq!(
+            (
+                before.inspection.epoch,
+                before.inspection.tick,
+                before.delay
+            ),
+            (100, 30, 10)
+        );
+        assert!(before.programme_output.as_ref().unwrap().proxy.is_some());
+        assert!(before.preview_output.as_ref().unwrap().proxy.is_some());
+        assert!(before.next_preview.is_none());
+        let cue = Action::Cue {
+            source: before.inputs[0].as_ref().unwrap().source.clone(),
+            range: Range::Feed(10),
+            playback: Playback::Half,
+        };
+        assert!(cue.available(&before));
+        let guard = Guard::for_action(&before, &cue).unwrap();
+        let cmd = cue.command(before.inspection.epoch, guard).unwrap();
+        let _ = crate::decode(&remote.control(b"monitor")?)?;
+        let receipt = remote.control(cmd.as_bytes())?;
+        assert!(cue.receipt(&receipt, guard).is_some());
+        let after = crate::decode(&remote.control(b"monitor")?)?;
+        assert_eq!(after.next_preview.unwrap().at, 33);
+        let refreshed = remote.sample()?;
+        assert_eq!(refreshed.next_preview.unwrap().finish, 53);
+        assert!(refreshed.next_programme.is_none());
+        assert_eq!(
+            remote.control(b"@100 before 30 clear-current preview 53")?,
+            b"command expired"
+        );
+        assert_eq!(
+            remote.control(b"@100 before 55 clear-current programme 53")?,
+            b"preview edits only"
+        );
+        Ok(())
+    }
 
     #[test]
     fn both_angles_need_coverage_and_a_contiguous_matching_receipt() {

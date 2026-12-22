@@ -40,7 +40,7 @@ pub(crate) struct Still {
     pub(crate) declared: Option<(&'static str, u32)>,
 }
 
-fn image_from_bgra(bgra: Vec<u8>) -> Result<Arc<RenderImage>> {
+pub(crate) fn image_from_bgra(bgra: Vec<u8>) -> Result<Arc<RenderImage>> {
     // RenderImage expects BGRA bytes even though image calls this RGBA.
     let image = RgbaImage::from_raw(PROXY_WIDTH.try_into()?, PROXY_HEIGHT.try_into()?, bgra)
         .context("invalid monitor image")?;
@@ -313,7 +313,7 @@ pub(crate) fn png(first: &Still, second: Option<&Still>, panel: Panel) -> Result
     png_strip(&images)
 }
 
-fn png_strip(images: &[&Arc<RenderImage>]) -> Result<()> {
+pub(crate) fn png_strip(images: &[&Arc<RenderImage>]) -> Result<()> {
     let count = images.len();
     let mut pixels = Vec::with_capacity(count * PROXY_BYTES);
     for y in 0..PROXY_HEIGHT {

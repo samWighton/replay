@@ -8,6 +8,10 @@ use serde::Deserialize;
 pub struct Report {
     #[serde(skip)]
     pub still: Option<crate::compare::Still>,
+    #[serde(skip)]
+    pub proxy: Option<std::sync::Arc<gpui::RenderImage>>,
+    #[serde(skip)]
+    pub proxy_missing: bool,
     latest: Option<Publication>,
     last_miss: Option<Miss>,
     misses: u64,
@@ -185,6 +189,20 @@ impl Report {
             .flex_col()
             .text_color(rgb(if warn { AMBER } else { MUTED }))
             .child(self.label());
+        if let Some(image) = &self.proxy {
+            row = row.child(
+                gpui::img(image.clone())
+                    .w_full()
+                    .h(gpui::px(180.))
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        } else if self.proxy_missing {
+            row = row.child(
+                div()
+                    .text_color(rgb(AMBER))
+                    .child("Proxy unavailable for this publication"),
+            );
+        }
         if let Some(still) = &self.still {
             row = row.child(still.monitor());
         }

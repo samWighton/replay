@@ -2,6 +2,7 @@
 mod compare;
 mod output;
 mod preview;
+mod remote;
 mod saved;
 mod verify;
 use anyhow::{Result, ensure};
@@ -10,11 +11,14 @@ use gpui::{
     px, rgb, size,
 };
 use serde::Deserialize;
+#[cfg(target_os = "linux")]
 use std::{
     os::linux::net::SocketAddrExt,
     os::unix::net::{SocketAddr, UnixDatagram},
-    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+};
+use std::{
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -422,6 +426,12 @@ impl Unready {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn exchange(_: &Path, _: &[u8]) -> Result<Vec<u8>> {
+    anyhow::bail!("local recorder sockets require Linux; use remote mode")
+}
+
+#[cfg(target_os = "linux")]
 fn exchange(session: &Path, request: &[u8]) -> Result<Vec<u8>> {
     // Never reuse a reply address after a timeout.
     static SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -439,8 +449,28 @@ fn exchange(session: &Path, request: &[u8]) -> Result<Vec<u8>> {
     Ok(buf[..n].to_vec())
 }
 
-fn query(session: &Path) -> Result<Snapshot> {
-    decode(&exchange(session, b"monitor")?)
+#[derive(Clone)]
+struct Endpoint {
+    path: PathBuf,
+    remote: Option<std::sync::Arc<remote::Remote>>,
+}
+
+impl Endpoint {
+    fn command(&self, request: &[u8]) -> Result<Vec<u8>> {
+        match &self.remote {
+            Some(remote) => remote.control(request),
+            None => exchange(&self.path, request),
+        }
+    }
+    fn monitor(&self) -> Result<Snapshot> {
+        decode(&self.command(b"monitor")?)
+    }
+    fn sample(&self) -> Result<Snapshot> {
+        match &self.remote {
+            Some(remote) => remote.sample(),
+            None => self.monitor(),
+        }
+    }
 }
 
 fn decode(bytes: &[u8]) -> Result<Snapshot> {
@@ -537,7 +567,32 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
 struct Desk {
     state: Result<Snapshot, String>,
     offline: bool,
+    remote: Option<remote::Progress>,
     controls: Option<preview::Controls>,
+}
+
+impl Desk {
+    fn replace(&mut self, state: Result<Snapshot, String>, cx: &mut Context<Self>) {
+        if let (Some(progress), Ok(s)) = (&mut self.remote, &state) {
+            progress.observe(
+                s.inspection.epoch,
+                s.inspection.tick,
+                std::time::Instant::now(),
+            );
+        }
+        if let Ok(old) = &mut self.state {
+            for output in [&mut old.programme_output, &mut old.preview_output]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(image) = output.proxy.take() {
+                    cx.drop_image(image, None);
+                }
+            }
+        }
+        self.state = state;
+        cx.notify();
+    }
 }
 
 const AMBER: u32 = 0xffad72;
@@ -882,6 +937,7 @@ impl Snapshot {
 
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stale = self.remote.as_ref().is_some_and(remote::Progress::stale);
         let root = div()
             .size_full()
             .bg(rgb(0x0e151e))
@@ -890,13 +946,22 @@ impl Render for Desk {
             .flex_col()
             .gap_5()
             .p_6()
-            .child(div().text_xl().child(if self.offline {
-                "DMF   /   REPLAY      •      Saved snapshot   /   OFFLINE"
-            } else {
-                "DMF   /   REPLAY      •      Monitor"
-            }));
+            .child(
+                div()
+                    .text_xl()
+                    .text_color(rgb(if stale { AMBER } else { 0xebf1f8 }))
+                    .child(if self.offline {
+                        "DMF   /   REPLAY      •      Saved snapshot   /   OFFLINE"
+                    } else if stale {
+                        "DMF   /   REPLAY      •      STALE   /   Waiting for a new publication"
+                    } else if self.remote.is_some() {
+                        "DMF   /   REPLAY      •      Remote monitor   /   SSH proxies"
+                    } else {
+                        "DMF   /   REPLAY      •      Monitor"
+                    }),
+            );
         let root = match &self.controls {
-            Some(c) => root.child(c.view(self.state.as_ref().ok(), cx)),
+            Some(c) => root.child(c.view(self.state.as_ref().ok().filter(|_| !stale), cx)),
             None => root,
         };
         match &self.state {
@@ -948,20 +1013,66 @@ fn main() -> Result<()> {
     {
         return compare::open(clf.as_ref(), frame.as_ref());
     }
-    let (session, snapshot, controls) = match args.as_slice() {
-        [path] if !path.as_encoded_bytes().starts_with(b"--") => (PathBuf::from(path), None, None),
-        [flag, path] if flag == "--snapshot" => {
-            (PathBuf::new(), Some(saved::open(path.as_ref())?), None)
+    let (session, snapshot, edit) = match args.as_slice() {
+        [flag, host, path, extra @ ..]
+            if (flag == "--remote" || flag == "--remote-still")
+                && (extra.is_empty()
+                    || matches!(extra,[mode] if mode=="--png" || (flag=="--remote" && mode=="--preview"))) =>
+        {
+            let remote = std::sync::Arc::new(remote::Remote::new(
+                host.to_str()
+                    .ok_or_else(|| anyhow::anyhow!("invalid host"))?,
+                path.to_str()
+                    .ok_or_else(|| anyhow::anyhow!("invalid path"))?,
+            )?);
+            let still = flag == "--remote-still";
+            if extra.first().is_some_and(|m| m == "--png") {
+                let s = if still {
+                    remote.still()?
+                } else {
+                    remote.sample()?
+                };
+                return remote::export(&s);
+            }
+            let snapshot = if still { Some(remote.still()?) } else { None };
+            (
+                Endpoint {
+                    path: path.into(),
+                    remote: Some(remote),
+                },
+                snapshot,
+                !extra.is_empty(),
+            )
         }
-        [flag, path] if flag == "--preview" => (
-            PathBuf::from(path),
+        [path] if !path.as_encoded_bytes().starts_with(b"--") => (
+            Endpoint {
+                path: path.into(),
+                remote: None,
+            },
             None,
-            Some(preview::Controls::new(path.into())),
+            false,
+        ),
+        [flag, path] if flag == "--snapshot" => (
+            Endpoint {
+                path: PathBuf::new(),
+                remote: None,
+            },
+            Some(saved::open(path.as_ref())?),
+            false,
+        ),
+        [flag, path] if flag == "--preview" => (
+            Endpoint {
+                path: path.into(),
+                remote: None,
+            },
+            None,
+            true,
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk --remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
+    let controls = edit.then(|| preview::Controls::new(session.clone()));
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
         cx.on_window_closed(|cx| {
@@ -981,8 +1092,40 @@ fn main() -> Result<()> {
                         return Desk {
                             state: Ok(snapshot),
                             offline: true,
+                            remote: None,
                             controls: None,
                         };
+                    }
+                    let remote = session.remote.as_ref().map(|_| remote::Progress::default());
+                    if remote.is_some() {
+                        cx.spawn(async move |this, cx| {
+                            loop {
+                                Timer::after(Duration::from_millis(100)).await;
+                                if this
+                                    .update(cx, |desk, cx| {
+                                        if let Some(p) = &mut desk.remote
+                                            && p.mark_stale()
+                                        {
+                                            cx.notify();
+                                        }
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
+                    if edit && session.remote.is_some() {
+                        let warm = session.clone();
+                        cx.background_executor()
+                            .spawn(async move {
+                                if let Err(e) = warm.monitor() {
+                                    eprintln!("Preview link: {e:#}");
+                                }
+                            })
+                            .detach();
                     }
                     cx.spawn(async move |this, cx| {
                         loop {
@@ -992,35 +1135,46 @@ fn main() -> Result<()> {
                                 break;
                             };
                             let path = session.clone();
+                            let start = std::time::Instant::now();
                             let state = cx
                                 .background_executor()
-                                .spawn(async move { query(&path) })
+                                .spawn(async move { path.sample() })
                                 .await
                                 .map_err(|e| {
-                                    format!("Disconnected   /   {}   /   {e}", session.display())
+                                    format!(
+                                        "Disconnected   /   {}   /   {e:#}",
+                                        session.path.display()
+                                    )
                                 });
+                            let interval = if state.is_err() {
+                                Duration::from_secs(1)
+                            } else if session.remote.is_some() {
+                                Duration::from_millis(40)
+                            } else {
+                                Duration::from_millis(250)
+                            };
                             if this
                                 .update(cx, |desk, cx| {
                                     if let Some(c) = &mut desk.controls {
-                                        if Some(c.generation) != generation || c.pending {
+                                        if Some(c.generation) != generation {
                                             return;
                                         }
                                         c.observe(state.as_ref().ok());
                                     }
-                                    desk.state = state;
-                                    cx.notify();
+                                    desk.replace(state, cx);
                                 })
                                 .is_err()
                             {
                                 break;
                             }
-                            Timer::after(Duration::from_millis(250)).await;
+                            Timer::after(interval.saturating_sub(start.elapsed())).await;
                         }
                     })
                     .detach();
                     Desk {
                         state: Err("Connecting…".into()),
                         offline: false,
+                        remote,
                         controls,
                     }
                 })

@@ -173,6 +173,10 @@ capacity. A different read can be first in the queue. This evidence
 survives a later completion or a subsequent miss with another cause.
 Older reports without `reasons` still show the last miss.
 
+For a laptop controlling a separate headless Linux host, see
+[Remote desk over SSH](remote-desk.md). It carries programme and preview
+proxies and supports guarded preview edits without a display on the server.
+
 On a Linux desktop with GPUI's native dependencies (including the
 libxkbcommon-x11 development linker library), run the optional GPUI
 client from the repository root:

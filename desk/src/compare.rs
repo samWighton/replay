@@ -242,15 +242,18 @@ impl Render for Comparison {
                         "Dark 0   ·   Blue 1   ·   Teal 2–4   ·   Amber 5–16   ·   Red 17+",
                     ));
             for (i, label) in ["Y′", "Cb", "Cr"].into_iter().enumerate() {
-                let peak = stats.peak_xy[i].map_or_else(
+                let peak = stats.peak_xy[i].zip(stats.peak_codes[i]).map_or_else(
                     || "unchanged".into(),
-                    |[x, y]| format!("peak {} at ({x}, {y})", stats.maximum[i]),
+                    |([x, y], [a, b])| {
+                        format!("Peak {} at ({x}, {y})   ·   {a} → {b}", stats.maximum[i])
+                    },
                 );
                 panel = panel
                     .child(format!(
-                        "{label}   ·   mean {:.3}   ·   {peak}",
-                        stats.mean[i]
+                        "{label}   ·   mean |Δ| {:.3}   ·   bias {:+.4}",
+                        stats.mean[i], stats.bias[i]
                     ))
+                    .child(div().text_sm().child(peak))
                     .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
                         "{} samples changed by more than 1",
                         stats.over_one[i]

@@ -138,7 +138,10 @@ target/release/replay-lut diff input.v210 < /tmp/opencode/pair.v210
 Each array is ordered Y′, Cb, Cr. `changed` counts samples with any
 difference, `over_one` counts differences greater than one code value,
 and `mean_abs` and `max_abs` give absolute differences in 10-bit codes.
-Means include unchanged samples. Padding bits are ignored. Check both
+`bias` gives the signed mean (candidate minus reference). A positive
+Y′ bias indicates a brighter picture on average. Opposite errors can
+cancel in `bias` while `mean_abs` remains large. Means include unchanged
+samples. Padding bits are ignored. Check both
 the mean and the maximum: even when the average chroma error falls below
 one code value, sharp edges can still differ after repeated filtering.
 
@@ -158,6 +161,9 @@ compares the first frame of each file without temporal alignment.
 `--png` writes the comparison strip and sends the `replay-lut diff`
 report to stderr. `peak_xy` in that report and in `grade --pair` gives
 the first location of each maximum, or null for an unchanged component.
+`peak_codes` gives `[reference, candidate]` at that same location, or
+null. For `--verify-grade`, the reference is the recomputed grade and
+the candidate is the actual published picture.
 Coordinates start at (0, 0) in the upper left of the full 1920×1080
 picture. Chroma positions use the co-sited even luma column.
 

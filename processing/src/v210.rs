@@ -71,7 +71,7 @@ fn samples(src: &[u8], mut visit: impl FnMut(usize, usize, u16)) {
     }
 }
 
-/// Absolute differences of co-located 10-bit samples, excluding word padding.
+/// Differences of co-located 10-bit samples, excluding word padding.
 pub fn difference(reference: &[u8], candidate: &[u8]) -> Result<serde_json::Value> {
     Ok(compare_samples(reference, candidate, None)?.report())
 }
@@ -81,6 +81,10 @@ const SAMPLE_COUNTS: [u32; 3] = [2_073_600, 1_036_800, 1_036_800];
 pub struct Differences {
     pub maximum: [u16; 3],
     pub peak_xy: [Option<[usize; 2]>; 3],
+    /// [reference, candidate] at the first maximum absolute difference.
+    pub peak_codes: [Option<[u16; 2]>; 3],
+    /// Mean signed change (candidate minus reference) in 10-bit codes.
+    pub bias: [f64; 3],
     pub mean: [f64; 3],
     pub changed: [u32; 3],
     pub over_one: [u32; 3],
@@ -90,7 +94,7 @@ impl Differences {
     pub fn report(&self) -> serde_json::Value {
         serde_json::json!({"components":["Y","Cb","Cr"],"samples":SAMPLE_COUNTS,
             "changed":self.changed,"over_one":self.over_one,"max_abs":self.maximum,
-            "peak_xy":self.peak_xy,"mean_abs":self.mean})
+            "peak_xy":self.peak_xy,"peak_codes":self.peak_codes,"mean_abs":self.mean,"bias":self.bias})
     }
 }
 
@@ -106,6 +110,10 @@ fn compare_samples(
     );
     let mut maximum = [0u16; 3];
     let mut peak_xy = [None; 3];
+    let mut peak_codes = [None; 3];
+    // Even full-scale changes across every luma sample fit in i32.
+    const _: () = assert!(SAMPLE_COUNTS[0] * 1023 <= i32::MAX as u32);
+    let mut signed = [0i32; 3];
     let mut total = [0u32; 3];
     let mut changed = [0u32; 3];
     let mut over_one = [0u32; 3];
@@ -119,8 +127,10 @@ fn compare_samples(
         for (i, (x, y)) in unpack_word(a).into_iter().zip(unpack_word(b)).enumerate() {
             let c = COMPONENTS[(3 * n + i) % 4];
             let delta = x.abs_diff(y);
+            signed[c] += i32::from(y) - i32::from(x);
             if delta > maximum[c] {
                 maximum[c] = delta;
+                peak_codes[c] = Some([x, y]);
                 let index = 3 * n + i;
                 let x = (index % (WIDTH * 2)) / 4 * 2 + usize::from(index % 4 == 3);
                 peak_xy[c] = Some([x, index / (WIDTH * 2)]);
@@ -139,6 +149,8 @@ fn compare_samples(
     Ok(Differences {
         maximum,
         peak_xy,
+        peak_codes,
+        bias: std::array::from_fn(|i| f64::from(signed[i]) / f64::from(SAMPLE_COUNTS[i])),
         mean,
         changed,
         over_one,
@@ -484,6 +496,26 @@ mod tests {
         let mut dst = [0xab; ROW_BYTES];
         assert!(t.row(&[0; ROW_BYTES], &mut dst).is_err());
         assert_eq!(dst, [0xab; ROW_BYTES]);
+    }
+
+    #[test]
+    fn opposite_luma_changes_cancel_bias_but_keep_the_first_peak() {
+        let mut reference = vec![0; FRAME_BYTES];
+        let mut other = reference.clone();
+        reference[..4].copy_from_slice(&(450u32 | 107 << 10).to_le_bytes());
+        other[..4].copy_from_slice(&(452u32 | 100 << 10).to_le_bytes());
+        other[4] = 7;
+        let d = difference(&reference, &other).unwrap();
+        assert_eq!(d["bias"], serde_json::json!([0., 2. / 1_036_800., 0.]));
+        assert_eq!(d["mean_abs"][0], 14. / 2_073_600.);
+        assert_eq!(
+            d["peak_codes"],
+            serde_json::json!([[107, 100], [450, 452], null])
+        );
+        assert_eq!(d["peak_xy"][0], serde_json::json!([0, 0]));
+        let reverse = difference(&other, &reference).unwrap();
+        assert_eq!(reverse["bias"][1], -2. / 1_036_800.);
+        assert_eq!(reverse["peak_codes"][0], serde_json::json!([100, 107]));
     }
 
     #[test]

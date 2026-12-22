@@ -1,6 +1,7 @@
 //! Independent MXL colour function. The raw relay and grade share source
 //! time. A missing Grain stays missing; neither output is a playout bus.
 use anyhow::{Context, Result, ensure};
+use replay_app::continuity::{GapRuns, Runs};
 use replay_app::shm::{Budget, external_domain};
 use replay_mxl::{BYTES, FlowId, MAX_CLOCK_INDEX, Reader, Writer, now, until};
 use replay_processing::{
@@ -260,28 +261,67 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
     run(grade, flow, lag)
 }
 
+#[derive(Default, serde::Serialize)]
+struct Continuity {
+    #[serde(with = "GapRuns")]
+    original_gaps: Runs,
+    #[serde(with = "GapRuns")]
+    corrected_gaps: Runs,
+    published_pairs: u64,
+    missing_input: u64,
+    skipped: u64,
+    relay_only: u64,
+}
+
+impl Continuity {
+    fn observe(&mut self, index: u64, jump: u64, publication: &Publication) {
+        self.skipped += jump;
+        self.original_gaps.gap(index - jump..index);
+        self.corrected_gaps.gap(index - jump..index);
+        self.original_gaps
+            .observe(index, matches!(publication, Publication::Missing));
+        self.corrected_gaps
+            .observe(index, !matches!(publication, Publication::Pair));
+        match publication {
+            Publication::Pair => self.published_pairs += 1,
+            Publication::Missing => self.missing_input += 1,
+            Publication::RelayOnly(_) => self.relay_only += 1,
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Stop {
+    kind: &'static str,
+    graded: FlowId,
+    grain_range: [u64; 2],
+    unrecovered_fault: Option<u64>,
+    #[serde(flatten)]
+    stats: Continuity,
+}
+
 fn run(mut grade: Grade, flow: FlowId, lag: u64) -> Result<()> {
-    let (mut next, _) = select(now(), lag, 0)?;
-    let (mut skipped, mut missing, mut published) = (0u64, 0u64, 0u64);
-    let mut relay_only = 0u64;
+    let (start, _) = select(now(), lag, 0)?;
+    let mut next = start;
+    let mut stats = Continuity::default();
     let mut first_fault = None;
     while !STOP.load(Ordering::Relaxed) {
         let (index, jump) = select(now(), lag, next)?;
-        skipped += jump;
-        match grade.step(index)? {
+        let publication = grade.step(index)?;
+        stats.observe(index, jump, &publication);
+        match publication {
             Publication::Pair => {
-                published += 1;
                 if let Some(first) = first_fault.take() {
                     println!(
                         "{}",
                         serde_json::json!({"kind":"grade_recovered","graded":flow,
-                        "first_fault":first,"grain":index,"relay_only":relay_only})
+                        "first_fault":first,"grain":index,"relay_only":stats.relay_only,
+                        "corrected_gap":stats.corrected_gaps.last_range})
                     );
                 }
             }
-            Publication::Missing => missing += 1,
+            Publication::Missing => (),
             Publication::RelayOnly(error) => {
-                relay_only += 1;
                 if first_fault.is_none() {
                     first_fault = Some(index);
                     println!(
@@ -297,11 +337,13 @@ fn run(mut grade: Grade, flow: FlowId, lag: u64) -> Result<()> {
     }
     println!(
         "{}",
-        serde_json::json!({
-            "kind":"grade_stop","graded":flow,"published_pairs":published,
-            "missing_input":missing,"skipped":skipped,"relay_only":relay_only,
-            "unrecovered_fault":first_fault
-        })
+        serde_json::to_string(&Stop {
+            kind: "grade_stop",
+            graded: flow,
+            grain_range: [start, next],
+            unrecovered_fault: first_fault,
+            stats
+        })?
     );
     Ok(())
 }
@@ -310,6 +352,39 @@ fn run(mut grade: Grade, flow: FlowId, lag: u64) -> Result<()> {
 mod tests {
     use super::*;
     use replay_processing::{Cube, clf::Clipping};
+
+    #[test]
+    fn adjacent_faults_and_clock_jumps_have_distinct_flow_coverage() -> Result<()> {
+        let mut stats = Continuity::default();
+        let fault = Publication::RelayOnly(anyhow::anyhow!("invalid transform"));
+        stats.observe(100, 0, &Publication::Pair);
+        stats.observe(101, 0, &Publication::Missing);
+        stats.observe(104, 2, &fault);
+        stats.observe(105, 0, &Publication::Missing);
+        stats.observe(106, 0, &Publication::Pair);
+        assert_eq!(stats.original_gaps.longest_range, Some([101, 104]));
+        assert_eq!(stats.original_gaps.last_range, Some([105, 106]));
+        assert_eq!(stats.corrected_gaps.last_range, Some([101, 106]));
+        assert_eq!(stats.corrected_gaps.current, 0);
+        stats.observe(107, 0, &fault);
+        let report = serde_json::to_value(Stop {
+            kind: "grade_stop",
+            graded: fresh_id()?,
+            grain_range: [100, 108],
+            unrecovered_fault: Some(107),
+            stats,
+        })?;
+        for key in ["missing_input", "skipped", "relay_only", "published_pairs"] {
+            assert_eq!(report[key], 2);
+        }
+        assert_eq!(report["original_gaps"]["consecutive_gaps"], 0);
+        assert_eq!(report["corrected_gaps"]["consecutive_gaps"], 1);
+        assert_eq!(
+            report["corrected_gaps"]["longest_gap_range"],
+            serde_json::json!([101, 106])
+        );
+        Ok(())
+    }
 
     #[test]
     fn second_stage_reads_the_first_grade_and_requires_reciprocal_links() -> Result<()> {
@@ -417,6 +492,7 @@ mod tests {
         let mut corrected = Reader::new(output.path(), b.text())?;
         let mut raw = vec![0; BYTES];
         let mut got = vec![0; BYTES];
+        let mut stats = Continuity::default();
         for index in 100..=102 {
             replay_app::fixture::black(&mut raw);
             if index == 101 {
@@ -426,7 +502,9 @@ mod tests {
                 raw[BYTES / 2..].copy_from_slice(&bars[..BYTES / 2]);
             }
             camera.publish(index, &raw)?;
-            match grade.step(index)? {
+            let result = grade.step(index)?;
+            stats.observe(index, 0, &result);
+            match result {
                 Publication::RelayOnly(error) if index == 101 => {
                     assert!(error.to_string().contains("non-finite"))
                 }
@@ -440,6 +518,9 @@ mod tests {
             ensure!(got == raw, "relay changed Grain {index}");
         }
         assert!(!corrected.try_read(101, &mut got)?);
+        assert_eq!(stats.original_gaps.count, 0);
+        assert_eq!(stats.corrected_gaps.last_range, Some([101, 102]));
+        assert_eq!(stats.corrected_gaps.current, 0);
         Ok(())
     }
 }

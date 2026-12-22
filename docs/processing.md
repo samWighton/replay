@@ -390,6 +390,18 @@ skipped inputs can intervene, so do not infer the number of failures from
 the interval. `relay_only` counts processing failures cumulatively.
 `grade_stop` also reports `published_pairs`, `missing_input`, `skipped`
 and the first fault awaiting recovery (`unrecovered_fault`, otherwise null).
+
+`grain_range` covers the processor's observation window `[first, next)`
+in absolute MXL indices. `original_gaps` and `corrected_gaps` use the
+recorder's gap fields: `gap_runs`, `consecutive_gaps`, `longest_gap`,
+`last_gap_range` and `longest_gap_range`. Missing inputs and skipped
+indices interrupt both outputs. A processing fault interrupts only the
+corrected Flow. Adjacent gaps merge across causes, so `corrected_gap` on
+`grade_recovered` can begin before `first_fault`. For example, with input
+101 missing, 102–103 skipped, a fault on 104 and recovery on 105, the
+original gap is `[101,104)` and the corrected gap is `[101,105)`.
+These describe local publication, not downstream reception.
+
 Stop receivers before pressing Ctrl+C in `grade`; its temporary domain
 is removed at normal shutdown. `--still` and `--pair` require successful
 processing before writing any picture to stdout.

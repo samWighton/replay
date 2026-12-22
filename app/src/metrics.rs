@@ -1,5 +1,6 @@
 //! Session-local measurements. No heap allocation or I/O.
 #![forbid(unsafe_code)]
+pub use replay_app::continuity::{GapRuns, Runs};
 use replay_app::schedule::Output;
 use replay_engine::residency::{Delivery, MAX_FRAMES, SLOTS, WRITES};
 use serde::Serialize;
@@ -282,60 +283,6 @@ pub struct BusReport {
     runs: Runs,
     last_miss: Option<Miss>,
     late: u64,
-}
-
-/// Half-open intervals on a single camera's source clock or bus's output
-/// clock. Changes of cause do not break adjacency; absent evidence does.
-#[derive(Default, Debug, Clone, Copy, Serialize)]
-pub struct Runs {
-    #[serde(rename = "consecutive_misses")]
-    pub current: u64,
-    #[serde(rename = "longest_miss")]
-    pub longest: u64,
-    #[serde(rename = "miss_runs")]
-    pub count: u64,
-    #[serde(rename = "last_miss_range")]
-    pub last_range: Option<[u64; 2]>,
-    #[serde(rename = "longest_miss_range")]
-    pub longest_range: Option<[u64; 2]>,
-}
-
-#[derive(Serialize)]
-#[serde(remote = "Runs")]
-pub struct GapRuns {
-    #[serde(rename = "consecutive_gaps")]
-    current: u64,
-    #[serde(rename = "longest_gap")]
-    longest: u64,
-    #[serde(rename = "gap_runs")]
-    count: u64,
-    #[serde(rename = "last_gap_range")]
-    last_range: Option<[u64; 2]>,
-    #[serde(rename = "longest_gap_range")]
-    longest_range: Option<[u64; 2]>,
-}
-
-impl Runs {
-    pub fn observe(&mut self, tick: u64, failed: bool) {
-        if !failed {
-            self.current = 0;
-            return;
-        }
-        let start = match self.last_range {
-            Some([start, end]) if self.current > 0 && end == tick => start,
-            _ => {
-                self.count += 1;
-                tick
-            }
-        };
-        let end = tick + 1;
-        self.last_range = Some([start, end]);
-        self.current = end - start;
-        if self.current > self.longest {
-            self.longest = self.current;
-            self.longest_range = self.last_range;
-        }
-    }
 }
 
 #[derive(Default, Clone, Copy, Serialize)]

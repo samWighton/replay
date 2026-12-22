@@ -54,6 +54,14 @@ connection sharing and requires an already trusted host key.
 "$desk" --remote "$host" "$session" --preview
 ```
 
+To bind the desk to one recorder run, set `REPLAY_EXPECT_EPOCH` in
+the laptop shell to the decimal epoch from Linux `replay status`.
+This guards both `--check-remote` links, live PNG export and all live
+monitor samples, including reconnects and local sessions. A mismatch
+blocks updates and edits. Recheck the intended epoch before relaunching.
+Unset it to follow the session path across restarts. Saved snapshots,
+remote stills and archive review are independent of the live pin.
+
 Use `replay snapshot "$session" > /tmp/opencode/last.rpl` on Linux to
 create the saved example. `--remote-still` also accepts `--png`. These
 images are compressed proxies; use the original `.rpl` for scopes,

@@ -61,16 +61,24 @@ Check `next` advances, `cameras` is 2 and `delay` is 25. After the initial
 black interval expect replay programme A and preview B. Neither is
 evidence of what a production switcher has taken to air.
 
-On the laptop, substitute the recorder's trusted SSH alias:
+On the laptop, substitute the recorder's trusted SSH alias and enter
+the original epoch from the Linux terminal:
 
 ```sh
 host=user@recorder
 session=/dev/shm/replay-drill
 desk=target/debug/replay-desk
+printf 'Recorder epoch: '
+read -r REPLAY_EXPECT_EPOCH
+export REPLAY_EXPECT_EPOCH
 "$desk" --check-remote "$host" "$session" --preview
 ```
 
-Check both links pass and the epoch matches Linux. Then open the desk:
+Check both links pass and the epoch matches Linux. Then open the desk
+in that same shell. The pin applies to every live sample, including
+after reconnects. A replacement session at the same path cannot supply
+fresh pictures or enable edits. Verify any replacement independently
+before changing the pin and reopening the desk.
 
 ```sh
 "$desk" --remote "$host" "$session" --preview

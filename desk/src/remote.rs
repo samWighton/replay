@@ -234,6 +234,9 @@ impl Remote {
     fn open_with_stderr(&self, mode: &str, stderr: Stdio) -> Result<Link> {
         let (stream, peer) = UnixStream::pair()?;
         let child = Command::new("ssh")
+            // The desk validates live reports locally. Don't forward its
+            // pin to unrelated still and archive commands via SendEnv.
+            .env_remove("REPLAY_EXPECT_EPOCH")
             .args([
                 "-T",
                 "-oBatchMode=yes",

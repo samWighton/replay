@@ -484,6 +484,30 @@ impl Endpoint {
     }
 }
 
+fn expected_epoch() -> Result<Option<u64>> {
+    std::env::var_os("REPLAY_EXPECT_EPOCH")
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| anyhow::anyhow!("invalid REPLAY_EXPECT_EPOCH"))
+        })
+        .transpose()
+}
+
+impl Snapshot {
+    fn check_epoch(&self, expected: Option<u64>) -> Result<()> {
+        if let Some(epoch) = expected {
+            ensure!(
+                epoch == self.inspection.epoch,
+                "Expected epoch {epoch}, found {}. Verify the recorder and restart the desk with the intended epoch.",
+                self.inspection.epoch
+            );
+        }
+        Ok(())
+    }
+}
+
 fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
     ensure!(s.inputs[0].is_some(), "missing primary input");
@@ -1105,7 +1129,7 @@ fn main() -> Result<()> {
             host.to_str().unwrap_or_default(),
             path.to_str().unwrap_or_default(),
         )?
-        .check(!rest.is_empty());
+        .check(!rest.is_empty(), expected_epoch()?);
     }
     if let [flag, host, path, rest @ ..] = args.as_slice()
         && flag == "--review"
@@ -1167,7 +1191,10 @@ fn main() -> Result<()> {
                 let s = if still {
                     remote.still()?
                 } else {
-                    remote.sample()?
+                    let expected = expected_epoch()?;
+                    let s = remote.sample()?;
+                    s.check_epoch(expected)?;
+                    s
                 };
                 return remote::export(&s);
             }
@@ -1208,6 +1235,11 @@ fn main() -> Result<()> {
         _ => anyhow::bail!(
             "usage: replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
+    };
+    let expected = if snapshot.is_none() {
+        expected_epoch()?
+    } else {
+        None
     };
     let role = requested.unwrap_or(if edit || session.remote.is_some() {
         Role::Replay
@@ -1287,6 +1319,10 @@ fn main() -> Result<()> {
                                 .background_executor()
                                 .spawn(async move { path.sample() })
                                 .await
+                                .and_then(|s| {
+                                    s.check_epoch(expected)?;
+                                    Ok(s)
+                                })
                                 .map_err(|e| {
                                     format!(
                                         "Disconnected   /   {}   /   {e:#}",

@@ -25,6 +25,8 @@ fn advice(stderr: &str) -> &'static str {
         "Remote executable: check REPLAY_REMOTE_BIN on the desk"
     } else if text.contains("usage:") || text.contains("unknown command") {
         "Bridge unavailable: check the server version and build with --features bridge"
+    } else if text.contains("session epoch mismatch") {
+        "Recorder session changed: verify the intended epoch and the remote account's REPLAY_EXPECT_EPOCH"
     } else if text.contains("no such file or directory (os error 2)") {
         "Session unavailable: check the recorder is running and copy the current session path"
     } else if text.contains("no such file")
@@ -38,7 +40,7 @@ fn advice(stderr: &str) -> &'static str {
 }
 
 impl Remote {
-    fn probe(&self, preview: bool) -> Result<Snapshot> {
+    fn probe(&self, preview: bool, expected: Option<u64>) -> Result<Snapshot> {
         let mode = if preview { "preview" } else { "pictures" };
         let (mut errors, peer) = UnixStream::pair()?;
         errors.set_nonblocking(true)?;
@@ -59,9 +61,12 @@ impl Remote {
                         packet.images.iter().all(Vec::is_empty),
                         "unexpected preview payload"
                     );
-                    return decode(&packet.report).context("invalid preview monitor");
+                    let s = decode(&packet.report).context("invalid preview monitor")?;
+                    s.check_epoch(expected)?;
+                    return Ok(s);
                 }
                 let s = pictures(packet).context("invalid picture packet")?;
+                s.check_epoch(expected)?;
                 let i = &s.inspection;
                 let (epoch, tick) = *first.get_or_insert((i.epoch, i.tick));
                 ensure!(
@@ -111,12 +116,12 @@ impl Remote {
         result
     }
 
-    pub(crate) fn check(&self, preview: bool) -> Result<()> {
+    pub(crate) fn check(&self, preview: bool, expected: Option<u64>) -> Result<()> {
         println!(
             "Host: {}\nExecutable: {}\nSession: {}",
             self.host, self.binary, self.session
         );
-        let pictures = self.probe(false);
+        let pictures = self.probe(false, expected);
         match &pictures {
             Ok(s) => println!(
                 "PASS pictures: {} camera(s), decoded returns",
@@ -125,7 +130,7 @@ impl Remote {
             Err(e) => println!("FAIL pictures: {e:#}"),
         }
         if preview {
-            let control = self.probe(true).and_then(|s| {
+            let control = self.probe(true, expected).and_then(|s| {
                 if let Ok(p) = &pictures {
                     ensure!(
                         s.inspection.epoch == p.inspection.epoch,
@@ -158,6 +163,20 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_path_new_epoch_requires_an_explicit_pin_change() {
+        let mut s = decode(include_bytes!("../../monitor-example.json")).unwrap();
+        let pin = Some(s.inspection.epoch);
+        s.check_epoch(pin).unwrap();
+        s.inspection.epoch += 1;
+        assert!(
+            s.check_epoch(pin)
+                .unwrap_err()
+                .to_string()
+                .contains("restart the desk")
+        );
+        s.check_epoch(None).unwrap();
+    }
     #[test]
     fn auth_and_session_failures_have_different_recovery_paths() {
         assert!(advice("user@host: Permission denied (publickey).").contains("authentication"));

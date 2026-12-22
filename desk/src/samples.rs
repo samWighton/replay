@@ -128,10 +128,13 @@ impl Samples {
             .is_some_and(|p| p.pairs.iter().any(|pair| (a..b).contains(&pair.tick)))
     }
 
+    pub(crate) fn sample_count(&self, mark: [u64; 3]) -> usize {
+        self.retained(mark)
+            .map_or_else(|| self.recent(mark).count(), |p| p.pairs.len())
+    }
+
     pub(crate) fn comparison_hint(&self, mark: [u64; 3]) -> String {
-        let n = self
-            .retained(mark)
-            .map_or_else(|| self.recent(mark).count(), |p| p.pairs.len());
+        let n = self.sample_count(mark);
         if n == 0 {
             "No A/B samples".into()
         } else {

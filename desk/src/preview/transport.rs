@@ -96,11 +96,43 @@ mod tests {
         press(&mut c, &first, "m")?;
         let marked = sample()?;
         assert_eq!(marked.latest_mark, Some([10, 20, 3030]));
+        let marked = if std::env::var_os("REPLAY_TEST_RESELECT").is_some() {
+            ensure!(
+                std::env::var_os("REPLAY_TEST_EXPIRY").is_some(),
+                "reselect requires expiry drill"
+            );
+            let mut next = sample()?;
+            for _ in 0..4 {
+                if next.inspection.tick > 30 {
+                    break;
+                }
+                next = sample()?;
+            }
+            assert!(next.inspection.tick > 30);
+            press(&mut c, &next, "m")?;
+            let both = sample()?;
+            c.observe(Some(&both));
+            let latest = both.latest_mark.context("missing second mark")?;
+            assert!(latest[1] > 20 && c.pinned_mark(&both) == Some(latest));
+            let generation = c.generation;
+            for key in ["k", "left", "enter"] {
+                c.bind_keys(Some(&both));
+                assert!(c.browse(&both, key));
+                assert!(c.rendered.is_empty());
+            }
+            assert_eq!(generation, c.generation);
+            assert_eq!(c.pinned_mark(&both), Some([10, 20, 3030]));
+            eprintln!("Selected original mark locally; latest remains {latest:?}");
+            both
+        } else {
+            marked
+        };
         press(&mut c, &marked, "a")?;
         let pending = sample()?;
         // Bypass the desk gate deliberately. A direct control client also
         // has to wait for the first publication before it can roll.
         let cue = pending.preview_cue.as_ref().unwrap();
+        assert_eq!(cue.mark(), [10, 20, 3030]);
         assert_eq!(cue.finish - cue.at, if reserved { 50 } else { 1500 });
         assert!(pending.inspection.tick < cue.at);
         let premature = format!(
@@ -140,7 +172,7 @@ mod tests {
                 Some((1, back.inspection.tick - 11))
             );
             press(&mut c, &back, "b")?;
-            return expire_without_roll(&mut c, sample);
+            return expire_without_roll(&mut c, sample, marked.latest_mark.unwrap());
         }
         press(&mut c, &pending, "escape")?;
         let cancelled = sample()?;
@@ -256,7 +288,11 @@ mod tests {
 
     // Let the whole shortened hold elapse using only picture requests.
     // Test both sides of the lead cutoff and the publication boundary.
-    fn expire_without_roll(c: &mut Controls, sample: impl Fn() -> Result<Snapshot>) -> Result<()> {
+    fn expire_without_roll(
+        c: &mut Controls,
+        sample: impl Fn() -> Result<Snapshot>,
+        latest: [u64; 3],
+    ) -> Result<()> {
         let pending = sample()?;
         let cue = pending.preview_cue.context("expected pending B")?;
         assert_eq!(cue.finish - cue.at, 50);
@@ -268,7 +304,8 @@ mod tests {
             c.observe(Some(&s));
             let tick = s.inspection.tick;
             let published = s.preview_output.as_ref().unwrap().published_input();
-            assert_eq!(s.latest_mark, Some([10, 20, 3030]));
+            assert_eq!(s.latest_mark, Some(latest));
+            assert_eq!(c.pinned_mark(&s), Some([10, 20, 3030]));
             if tick > cue.at && tick <= cue.finish {
                 assert_eq!(published, Some((1, 12)));
                 assert!(tick - 1 <= next);

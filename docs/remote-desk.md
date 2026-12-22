@@ -198,6 +198,16 @@ between, even those not sampled by the desk. The original shared mark is
 unchanged. **J**, **Esc** or switching roles discards unconfirmed changes.
 No extra media request is sent when jogging.
 
+**Recover an earlier mark.** With Preview free and at least two confirmed
+shared marks, press **K** or choose **Marks** in the mode menu. Use **←**
+and **→** to browse by source end, then start and expiry. **Enter** pins
+the displayed mark locally in Cue mark mode. It sends no edit. **Esc**
+leaves the previous pin and trim intact. Selecting a different mark clears
+the old local trim and releases its retained samples. Each mark keeps
+its original expiry. If the recorder cannot confirm the full list or the
+displayed mark has changed, go back and reselect. **A/B** cue only after
+you have returned to the controls.
+
 **Check the reverse while parked.** If the published cue matches your
 pinned selection and it contains paired samples, **J Compare A/B** opens
 a read-only comparison of that selection. Arrows move only the local
@@ -419,3 +429,6 @@ then let B expire without sending further edits. The test checks that
 Roll closes while Cancel is still available, that all 50 B still ticks
 match and that delayed B returns after both exits. The two retained
 cue traces must contain no accepted Roll.
+Add `REPLAY_TEST_RESELECT=1` on the client to create a second mark,
+select the first through **K → Left → Enter**, and verify that both cues
+use the original protection while the newer shared mark remains latest.

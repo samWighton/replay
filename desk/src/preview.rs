@@ -3,6 +3,7 @@
 use super::{Desk, Endpoint, MINT, MUTED, Snapshot};
 use gpui::{Context, div, prelude::*, rgb};
 use serde::Deserialize;
+mod marks;
 mod transport;
 mod uncertain;
 pub(super) use transport::Parked;
@@ -429,6 +430,7 @@ enum Field {
     Mode,
     Duration,
     Speed,
+    Marks([u64; 3]),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -554,6 +556,7 @@ pub struct Controls {
     pub(super) interaction: u64,
     missing_preview: bool,
     rendered: Vec<(&'static str, Action, Guard)>,
+    mark_page: Option<marks::Page>,
     message: String,
     epoch: Option<u64>,
     recipe: Recipe,
@@ -666,6 +669,7 @@ impl Controls {
     fn retire_actions(&mut self) {
         self.interaction += 1;
         self.rendered.clear();
+        self.mark_page = None;
     }
 
     pub(super) fn close_menu(&mut self) {
@@ -684,6 +688,7 @@ impl Controls {
             interaction: 0,
             missing_preview: false,
             rendered: Vec::with_capacity(6),
+            mark_page: None,
             refresh: false,
             path,
             generation: 0,
@@ -755,6 +760,7 @@ impl Controls {
     /// veto the command, but cannot retarget it before the next render.
     pub(super) fn bind_keys(&mut self, s: Option<&Snapshot>) {
         self.rendered.clear();
+        self.mark_page = s.and_then(|s| self.page(s));
         if let Some(s) = s {
             for key in ["m", "a", "b", "end", "space", "escape"] {
                 if let Some((action, guard)) = self.shortcut(key, s) {
@@ -1236,6 +1242,7 @@ impl Controls {
             } else {
                 let recipe = self.recipe;
                 let displayed_menu = self.menu;
+                let displayed_page = self.mark_page;
                 let option = |id: usize, label: String, menu: Option<Field>, next: Recipe| {
                     div()
                         .id(("recipe", id))
@@ -1261,6 +1268,12 @@ impl Controls {
                                 && c.epoch == Some(epoch)
                                 && c.recipe == recipe
                             {
+                                if matches!(menu, Some(Field::Marks(_))) {
+                                    if c.mark_page == displayed_page {
+                                        desk.browse_marks("k", cx);
+                                    }
+                                    return;
+                                }
                                 if matches!(c.menu, Some(Field::Mode)) && menu.is_none() && id != 0
                                 {
                                     c.pinned = None;
@@ -1276,7 +1289,21 @@ impl Controls {
                 };
                 if let Some(field) = self.menu {
                     row = row.child(option(0, "‹ Back".into(), None, recipe));
+                    if field == Field::Mode
+                        && let Some(page) = self.mark_page
+                    {
+                        row = row.child(option(
+                            40,
+                            format!("K · Marks ({})", page.count),
+                            Some(Field::Marks(page.mark)),
+                            recipe,
+                        ));
+                    }
                     let choices: Vec<_> = match field {
+                        Field::Marks(_) => {
+                            row = self.mark_choices(row, s, samples, cx);
+                            vec![]
+                        }
                         Field::Mode => [
                             Mode::Replay,
                             Mode::Double,
@@ -1451,6 +1478,9 @@ impl Desk {
             c.close_menu();
             cx.notify();
             return true;
+        }
+        if matches!(key, "k" | "left" | "right" | "enter") && self.reviewing.is_none() {
+            return self.browse_marks(key, cx);
         }
         if self.reviewing.is_none()
             && !self

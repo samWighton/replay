@@ -411,3 +411,11 @@ Set `REPLAY_TEST_BOOKING=1` on the Linux stepped fixture to reserve a
 future A still at tick 145. The full desk drill checks one-second parks
 for both angles instead of the default 30 seconds; the server checks
 that the original future booking survives all edits at shutdown.
+
+For a separate no-Roll drill use `REPLAY_TEST_EXPIRY=1` on **both**
+ends and `REPLAY_TEST_BOOKING=1 REPLAY_TEST_TRACE=1` on Linux. Leave
+the other drill options unset. Cancel A after its first publication,
+then let B expire without sending further edits. The test checks that
+Roll closes while Cancel is still available, that all 50 B still ticks
+match and that delayed B returns after both exits. The two retained
+cue traces must contain no accepted Roll.

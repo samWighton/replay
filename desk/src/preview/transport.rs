@@ -110,6 +110,38 @@ mod tests {
         );
         let rejection = remote.control(premature.as_bytes())?;
         assert_eq!(rejection, b"cue picture not published");
+        if std::env::var_os("REPLAY_TEST_EXPIRY").is_some() {
+            ensure!(
+                reserved && !lose_reply,
+                "expiry drill requires a future booking and normal receipts"
+            );
+            let mut visible = sample()?;
+            for _ in 0..20 {
+                c.observe(Some(&visible));
+                if c.shortcut("space", &visible).is_some() {
+                    break;
+                }
+                visible = sample()?;
+            }
+            assert!(c.shortcut("space", &visible).is_some());
+            press(&mut c, &visible, "escape")?;
+            let mut back = sample()?;
+            for _ in 0..8 {
+                if back.preview_output.as_ref().unwrap().published_input()
+                    == Some((1, back.inspection.tick - 11))
+                {
+                    break;
+                }
+                back = sample()?;
+            }
+            assert!(back.preview_cue.is_none());
+            assert_eq!(
+                back.preview_output.as_ref().unwrap().published_input(),
+                Some((1, back.inspection.tick - 11))
+            );
+            press(&mut c, &back, "b")?;
+            return expire_without_roll(&mut c, sample);
+        }
         press(&mut c, &pending, "escape")?;
         let cancelled = sample()?;
         assert!(cancelled.preview_cue.is_none());
@@ -220,6 +252,59 @@ mod tests {
             }
         }
         anyhow::bail!("no scheduled return")
+    }
+
+    // Let the whole shortened hold elapse using only picture requests.
+    // Test both sides of the lead cutoff and the publication boundary.
+    fn expire_without_roll(c: &mut Controls, sample: impl Fn() -> Result<Snapshot>) -> Result<()> {
+        let pending = sample()?;
+        let cue = pending.preview_cue.context("expected pending B")?;
+        assert_eq!(cue.finish - cue.at, 50);
+        let mut next = cue.at;
+        let mut armed = false;
+        let mut closed = false;
+        for _ in 0..225 {
+            let s = sample()?;
+            c.observe(Some(&s));
+            let tick = s.inspection.tick;
+            let published = s.preview_output.as_ref().unwrap().published_input();
+            assert_eq!(s.latest_mark, Some([10, 20, 3030]));
+            if tick > cue.at && tick <= cue.finish {
+                assert_eq!(published, Some((1, 12)));
+                assert!(tick - 1 <= next);
+                next = tick;
+            }
+            let roll = c.shortcut("space", &s).is_some();
+            let cancel = c.shortcut("escape", &s).is_some();
+            if tick < cue.finish {
+                assert_eq!(s.preview_cue.as_ref().unwrap().id, cue.id);
+                assert!(cancel);
+                let open = tick > cue.at && tick + s.instant_lead.unwrap() < cue.finish;
+                assert_eq!(roll, open);
+                armed |= roll;
+                closed |= armed && !roll;
+            } else {
+                assert!(s.preview_cue.is_none() && !roll && !cancel);
+                assert_eq!(s.next_preview.as_ref().unwrap().at, 145);
+                if tick > cue.finish {
+                    assert!(armed && closed && next == cue.finish);
+                    assert_eq!(published, Some((1, cue.finish - 10)));
+                    assert!(
+                        s.preview_output
+                            .as_ref()
+                            .unwrap()
+                            .return_label(tick)
+                            .is_some()
+                    );
+                    eprintln!(
+                        "B held {}→{}, Roll closed before expiry, delayed B returned without edit",
+                        cue.at, cue.finish
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        anyhow::bail!("missing expiry publication")
     }
 
     fn reconnect_preview(c: &mut Controls, picture: &Snapshot) -> Result<Snapshot> {

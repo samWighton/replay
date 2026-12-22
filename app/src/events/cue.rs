@@ -255,8 +255,45 @@ pub fn cue(path: &Path, id: u64) -> Result<()> {
 }
 
 #[cfg(all(test, feature = "bridge"))]
+fn verify_expiry(segments: &[Segment; 2]) -> Result<()> {
+    for id in [1, 2] {
+        let cue = trace(segments, id)?;
+        let park = cue.park.as_ref().context("missing parked still")?;
+        ensure!(
+            cue.roll.is_none()
+                && park.matched > 0
+                && park.matched == park.finish - park.at
+                && park.first_return == Some(park.finish)
+                && park.return_publication.as_ref().is_some_and(|e| {
+                    let p = e.publication;
+                    p.kind == "present" && p.camera == Some(1) && p.source == Some(park.finish - 10)
+                }),
+            "incomplete parked return for cue {id}"
+        );
+        if id == 1 {
+            ensure!(
+                cue.edits.len() == 2
+                    && cue.edits[1].kind == "cancelled"
+                    && park.finish == cue.edits[1].tick,
+                "expected active cancellation"
+            );
+        } else {
+            ensure!(
+                cue.edits.len() == 1 && park.matched == 50,
+                "expected natural expiry"
+            );
+        }
+        eprintln!("Stepped still trace: {}", serde_json::to_string(&cue)?);
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "bridge"))]
 pub(crate) fn verify_drill(path: &Path, epoch: u64) -> Result<()> {
     let segments = snapshot(path, Some(epoch))?;
+    if std::env::var_os("REPLAY_TEST_EXPIRY").is_some() {
+        return verify_expiry(&segments);
+    }
     for id in [1, 3] {
         let cancelled = trace(&segments, id)?;
         ensure!(

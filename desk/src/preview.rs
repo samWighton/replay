@@ -543,6 +543,12 @@ impl Snapshot {
         }
     }
 
+    fn preview_proxy_missing(&self) -> bool {
+        self.preview_output
+            .as_ref()
+            .is_some_and(|r| r.proxy_missing)
+    }
+
     fn preview_occupied(&self) -> bool {
         self.preview_cue.is_some()
             || self
@@ -935,10 +941,14 @@ impl Controls {
                     })),
             );
         } else if let Some(unknown) = &self.uncertain {
-            row = row.child(format!(
-                "Waiting for fresh Preview at tick {} or later",
-                unknown.expiry
-            ));
+            row = if snapshot.is_some_and(Snapshot::preview_proxy_missing) {
+                row.child("Waiting for Preview picture before acknowledgement")
+            } else {
+                row.child(format!(
+                    "Waiting for fresh Preview at tick {} or later",
+                    unknown.expiry
+                ))
+            };
         }
         if let Some(s) = snapshot.filter(|_| self.enabled()) {
             if s.inputs[1].is_none() || s.delay == 0 {

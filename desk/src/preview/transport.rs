@@ -639,6 +639,16 @@ pub(crate) struct Parked {
 }
 
 impl Parked {
+    pub(super) fn identity(&self, s: &Snapshot) -> String {
+        format!(
+            "cue {} · {} [{}, {})",
+            self.id,
+            s.camera(&self.source),
+            self.start,
+            self.end
+        )
+    }
+
     pub(super) fn roll(&self, quarter: bool) -> Action {
         Action::Transport(Transport::Play {
             cue: self.clone(),
@@ -685,7 +695,7 @@ impl Parked {
             Some("Not buffered")
         } else if !self.published(s) {
             Some("Awaiting publication")
-        } else if s.preview_output.as_ref().is_some_and(|r| r.proxy_missing) {
+        } else if s.preview_proxy_missing() {
             // Local metadata-only desks do not request proxy images.
             Some("Awaiting proxy")
         } else {

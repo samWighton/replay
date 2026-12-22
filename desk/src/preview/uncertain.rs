@@ -57,10 +57,12 @@ impl Controls {
     // it was rendered. Newer pictures on that link are fine.
     pub(super) fn ack_ticket(&self, fresh: Option<&Snapshot>) -> Option<(u64, u64)> {
         let unknown = self.uncertain.as_ref()?;
-        let clock = &fresh?.inspection;
+        let s = fresh?;
+        let clock = &s.inspection;
         (self.linked()
             && !self.pending
             && !self.refresh
+            && !s.preview_proxy_missing()
             && self.epoch == Some(unknown.epoch)
             && clock.epoch == unknown.epoch
             && clock.tick >= unknown.expiry)
@@ -125,10 +127,10 @@ impl Action {
                 let [a, b] = selection.unwrap_or([mark[0], mark[1]]);
                 format!("Cue {} [{a}, {b})", s.camera(source))
             }
-            Self::Transport(Transport::Play { quarter, .. }) => {
-                format!("Play parked cue · {}", speed(*quarter))
+            Self::Transport(Transport::Play { quarter, cue }) => {
+                format!("Roll {} · {}", cue.identity(s), speed(*quarter))
             }
-            Self::Transport(Transport::Cancel(_)) => "Cancel parked cue".into(),
+            Self::Transport(Transport::Cancel(cue)) => format!("Cancel {}", cue.identity(s)),
         }
     }
 }
@@ -206,6 +208,10 @@ mod tests {
         assert!(!c.acknowledge(ticket, Role::Director, Some(&s)));
         assert!(!c.acknowledge(ticket, Role::Engineering, Some(&s)));
         assert!(!c.acknowledge(ticket, Role::Replay, None));
+        s.preview_output.as_mut().unwrap().proxy_missing = true;
+        assert!(c.ack_ticket(Some(&s)).is_none());
+        assert!(!c.acknowledge(ticket, Role::Replay, Some(&s)));
+        s.preview_output.as_mut().unwrap().proxy_missing = false;
         s.inspection.epoch += 1;
         assert!(!c.acknowledge(ticket, Role::Replay, Some(&s)));
         s.inspection.epoch -= 1;
@@ -216,6 +222,24 @@ mod tests {
         assert!(c.acknowledge(ticket, Role::Replay, Some(&s)));
         assert!(c.enabled());
         assert!(!c.acknowledge(ticket, Role::Replay, Some(&s)));
+    }
+
+    #[test]
+    fn unknown_roll_keeps_original_identity_when_preview_is_replaced() {
+        let (mut c, mut s) = session();
+        let cue: super::super::transport::Parked = serde_json::from_value(serde_json::json!({
+            "id": 7, "source": s.inputs[1].as_ref().unwrap().source,
+            "start":1,"end":3,"until":3010,"at":8,"finish":1508,"ready":true
+        }))
+        .unwrap();
+        s.preview_cue = Some(cue.clone());
+        let cancel = Action::Transport(Transport::Cancel(cue.clone()));
+        assert_eq!(cancel.description(&s), "Cancel cue 7 · B [1, 3)");
+        lose(&mut c, &s, cue.roll(true));
+        s.preview_cue = None;
+        c.observe(Some(&s));
+        assert!(c.message.contains("Roll cue 7 · B [1, 3) · ¼×"));
+        assert!(!c.enabled());
     }
 
     #[test]

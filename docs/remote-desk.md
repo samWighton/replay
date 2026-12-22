@@ -215,8 +215,11 @@ return time. Check the new schedule before deciding again. The desk
 disables these actions against older servers without revision support.
 
 If the outcome is unknown, check Preview, its queued shot and any active
-cue. Wait for a fresh monitor sample at or beyond the original command's
-expiry tick. Only then can you acknowledge the warning in Replay. An
+cue. For Roll and Cancel, the warning identifies the original cue number,
+camera and source range even if another operator has replaced the cue.
+Wait for a fresh report at or beyond the original command's expiry tick
+with its Preview picture available. Only then can you acknowledge the
+warning in Replay. An
 expired deadline prevents late admission but does not reveal whether
 the command already ran. Acknowledgement only re-enables controls. If the timeline
 no longer resolves the uncertainty, check the server log before rebooking.

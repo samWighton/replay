@@ -1362,7 +1362,12 @@ fn main() -> Result<()> {
                             };
                             if this
                                 .update(cx, |desk, cx| {
-                                    if desk.controls.as_ref().map(|c| c.generation) != generation {
+                                    // A receipt can supersede a picture taken
+                                    // before the edit, never a link failure.
+                                    if state.is_ok()
+                                        && desk.controls.as_ref().map(|c| c.generation)
+                                            != generation
+                                    {
                                         return;
                                     }
                                     desk.replace(state, start, cx);

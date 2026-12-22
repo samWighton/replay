@@ -7,6 +7,50 @@ pub(super) struct Uncertain {
     pub expiry: u64,
 }
 
+// Only explicit pre-commit refusals are conclusive. In particular, the
+// recorder can fail to serialize a reply *after* applying an edit.
+pub(super) fn rejection(reply: &[u8]) -> Option<&'static str> {
+    Some(match reply {
+        b"command expired" => "Command expired. Check the latest pictures.",
+        b"session epoch mismatch" => "Session changed. Verify the recorder epoch.",
+        b"preview revision changed"
+        | b"replay return changed"
+        | b"replay return tick changed"
+        | b"no current replay"
+        | b"no current insert"
+        | b"no delayed feed at return"
+        | b"expected alternate return camera" => "Preview changed. Check the current return.",
+        b"alternate return grain not available" => "Alternate return picture unavailable.",
+        b"cue picture not ready" => "Wait for the parked picture to be buffered.",
+        b"cue expires before playback" | b"cue too short to play" | b"stale preview cue" => {
+            "Cue changed or expired. Check Preview before cueing again."
+        }
+        b"preview already cued" | b"preview cued; use cancel-cue" => {
+            "Preview already has a parked cue."
+        }
+        b"mark no longer present on all cameras" | b"selection outside mark" => {
+            "Check the protected range on both angles."
+        }
+        b"output overlap" | b"another cut occupies that tick" => {
+            "Another booking occupies that time. Check Preview."
+        }
+        b"timeline full" | b"cut queue full" | b"too many requirements" => {
+            "Schedule full. Check upcoming bookings."
+        }
+        b"range is not fully recorded"
+        | b"insufficient recorded history"
+        | b"feed not started"
+        | b"mark extends beyond elapsed feed" => "Not enough recorded history. Check both angles.",
+        b"hold list full" => "All hold slots are occupied.",
+        b"no room for ingest"
+        | b"insufficient delayed-playout capacity"
+        | b"reads still occupy recording slots" => {
+            "Recording capacity reserved. Check storage pressure."
+        }
+        _ => return None,
+    })
+}
+
 impl Controls {
     // Bind the button to both the edit and the uninterrupted link on which
     // it was rendered. Newer pictures on that link are fine.
@@ -111,6 +155,34 @@ mod tests {
             &action,
             guard,
             Err(anyhow::anyhow!("lost reply")),
+        );
+    }
+
+    #[test]
+    fn arbitrary_text_and_post_commit_errors_cannot_unlock_preview() {
+        for reply in [
+            "response too large",
+            "accepted ",
+            "OK",
+            "null",
+            "command expired?",
+        ] {
+            let (mut c, s) = session();
+            let action = Action::Clear { end: 14 };
+            c.begin(&action, &s);
+            c.finish(
+                s.inspection.epoch,
+                &action,
+                Guard::for_action(&s, &action).unwrap(),
+                Ok(reply.as_bytes().to_vec()),
+            );
+            c.observe(Some(&s));
+            assert!(c.uncertain.is_some() && !c.enabled(), "{reply}");
+        }
+        assert!(
+            rejection(b"preview revision changed")
+                .unwrap()
+                .contains("current return")
         );
     }
 

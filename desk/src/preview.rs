@@ -755,28 +755,12 @@ impl Controls {
                     }
                     (msg, false)
                 }
-                None if reply == b"preview revision changed" => (
-                    format!(
-                        "{} not applied · Preview changed. Check the current return.",
-                        self.message
-                    ),
-                    false,
-                ),
-                None if !reply.is_empty()
-                    && reply != b"accepted"
-                    && reply.len() <= 128
-                    && reply.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
-                    && !reply.starts_with(b"{")
-                    && !reply.starts_with(b"[") =>
-                {
-                    (
-                        format!("Server: {}", String::from_utf8_lossy(&reply)),
-                        false,
-                    )
-                }
-                None => ("Unrecognised reply".into(), true),
+                None => match uncertain::rejection(&reply) {
+                    Some(reason) => (format!("{} not applied · {reason}", self.message), false),
+                    None => ("Unrecognised reply".into(), true),
+                },
             },
-            Err(_) if self.path.remote.is_some() => ("Preview link lost".into(), true),
+            Err(_) if self.path.remote.is_some() => ("Receipt lost".into(), true),
             Err(e) => (format!("No receipt ({e})"), true),
         };
         self.uncertain = uncertain.then_some(Uncertain {

@@ -249,6 +249,13 @@ for eight seconds. The desk only offers an angle with enough consecutive recorde
 at the elapsed feed edge. `monitor.inputs[].feed_range` gives that full
 half-open run, or null if the last elapsed picture is missing or there
 is no elapsed delayed feed. A gap resets the count for that angle alone.
+`feed_break` describes the tick just before this run, or the last
+elapsed tick when the run is empty. It is absent when history reaches
+the start of the session. The desk shows a pending write, known capture
+gap or the source tick of the replacement write (`evicted_by`) when
+known. Each camera retains the most recent 64 eviction pairs; older
+missing pictures may have no identified cause. A failed replacement
+does not restore the previous picture.
 `protectable_feed_frames` is the longest suffix of that run that fits
 the camera's disk budget. A hold or insert already covering part of the
 suffix can make it larger than `additional_frames`. For example, with

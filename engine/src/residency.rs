@@ -9,6 +9,7 @@ pub const READS: usize = 8;
 pub const SLOTS: usize = WRITES + READS;
 pub const MAX_FRAMES: usize = 1800;
 pub const MAX_HOLDS: usize = 16;
+const EVICTION_HISTORY: usize = 64;
 
 /// Disk protection only. A hold never requests a delivery buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +110,7 @@ pub struct Residency {
     last_capture: Option<u64>,
     stored: usize,
     evicted: u64,
+    recent_evictions: [(u64, u64); EVICTION_HISTORY],
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -144,6 +146,7 @@ impl Residency {
             last_capture: None,
             stored: 0,
             evicted: 0,
+            recent_evictions: [(0, 0); EVICTION_HISTORY],
         }
     }
     pub fn stored(&self) -> usize {
@@ -324,6 +327,14 @@ impl Residency {
     }
     pub fn evicted(&self) -> u64 {
         self.evicted
+    }
+
+    /// Source tick which reclaimed this Grain's slot, if still in the
+    /// bounded history. Replacement can fail after the old Grain is lost.
+    pub fn evicted_by(&self, source: u64) -> Option<u64> {
+        self.recent_evictions
+            .iter()
+            .find_map(|&(old, new)| (old == source && new > old).then_some(new))
     }
     pub fn inflight(&self) -> usize {
         self.buffers
@@ -570,6 +581,9 @@ impl Residency {
         let disk = candidate?;
         let evicted = if let Cell::Recorded(previous) = self.disk[disk] {
             self.stored -= 1;
+            let slot = usize::try_from(self.evicted % EVICTION_HISTORY as u64)
+                .expect("bounded eviction slot");
+            self.recent_evictions[slot] = (previous, source);
             self.evicted += 1;
             Some(previous)
         } else {

@@ -784,6 +784,15 @@ struct Availability<'a> {
 }
 
 #[derive(Serialize)]
+struct FeedBreak {
+    source_tick: u64,
+    #[serde(flatten)]
+    state: DeliveryView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evicted_by: Option<u64>,
+}
+
+#[derive(Serialize)]
 struct Unready {
     source_tick: u64,
     deadline: u64,
@@ -1156,6 +1165,19 @@ fn queued(schedules: &[Schedule], bus: Bus, next: u64) -> Option<Entry> {
         .min_by_key(|shot| shot.at)
 }
 
+#[derive(Serialize)]
+struct MonitorCamera {
+    source: &'static str,
+    flow: FlowId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grade: Option<replay_mxl::Grade>,
+    feed_range: Option<[u64; 2]>,
+    protectable_feed_frames: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feed_break: Option<FeedBreak>,
+    pressure: Pressure,
+    capture: Option<crate::metrics::CaptureSummary>,
+}
 fn monitor<'a>(
     schedules: &[Schedule],
     switcher: &Switcher,
@@ -1163,17 +1185,6 @@ fn monitor<'a>(
     outputs: &[crate::metrics::OutputHealth; 2],
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
-    #[derive(Serialize)]
-    struct Camera {
-        source: &'static str,
-        flow: FlowId,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        grade: Option<replay_mxl::Grade>,
-        feed_range: Option<[u64; 2]>,
-        protectable_feed_frames: u64,
-        pressure: Pressure,
-        capture: Option<crate::metrics::CaptureSummary>,
-    }
     #[derive(Serialize)]
     struct Monitor {
         inspection: Inspection,
@@ -1185,7 +1196,7 @@ fn monitor<'a>(
         programme_cut: Option<Route>,
         preview_cut: Option<Route>,
         delay: usize,
-        inputs: [Option<Camera>; 2],
+        inputs: [Option<MonitorCamera>; 2],
         misses: u64,
         capture_gaps: u64,
         late_outputs: u64,
@@ -1203,11 +1214,16 @@ fn monitor<'a>(
             let run = feed_end
                 .map(|end| s.storage.recorded_suffix(end))
                 .unwrap_or_default();
-            Camera {
+            MonitorCamera {
                 source: [SOURCE, SOURCE_B][i],
                 flow: status.input_flows[i].expect("configured input"),
                 grade: status.input_grades[i],
                 feed_range: (!run.is_empty()).then_some([run.start, run.end]),
+                feed_break: run.start.checked_sub(1).map(|source_tick| FeedBreak {
+                    source_tick,
+                    state: delivery_view(s, status, i, source_tick),
+                    evicted_by: s.storage.evicted_by(source_tick),
+                }),
                 protectable_feed_frames: s.protectable_suffix(run),
                 pressure: Pressure::snapshot(s, i, status),
                 capture: status.input_health[i].as_ref().map(|h| h.capture_summary()),
@@ -1862,6 +1878,25 @@ mod tests {
     }
 
     #[test]
+    fn feed_break_identifies_the_replacement_write_after_storage_wraps() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(16, 10).unwrap());
+        advance_desk(&mut pair, 18);
+        let view: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
+        let a = &view["inputs"][0];
+        assert_eq!(a["feed_range"], serde_json::json!([2, 8]));
+        assert_eq!(
+            a["feed_break"],
+            serde_json::json!({
+                "source_tick":1,"delivery":"missing","capture_pending":false,"evicted_by":17
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
     fn two_second_desk_cue_books_eight_seconds_on_preview() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut metrics = crate::metrics::Metrics::default();
@@ -2226,6 +2261,8 @@ mod tests {
                     query(pair, Some(camera), 0)
                 );
             }
+            assert_eq!(view["inputs"][1]["feed_break"]["source_tick"], 6);
+            assert_eq!(view["inputs"][1]["feed_break"]["delivery"], "missing");
         };
         check_monitor(&pair);
         assert_eq!(query(&pair, None, 0), serde_json::json!([7, 10]));

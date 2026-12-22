@@ -118,9 +118,35 @@ struct Input {
     flow: String,
     feed_range: Option<[u64; 2]>,
     protectable_feed_frames: Option<u64>,
+    feed_break: Option<FeedBreak>,
     grade: Option<Grade>,
     pressure: Pressure,
     capture: Option<Capture>,
+}
+
+#[derive(Deserialize)]
+struct FeedBreak {
+    source_tick: u64,
+    delivery: String,
+    capture_pending: Option<bool>,
+    capture_gap: Option<String>,
+    evicted_by: Option<u64>,
+}
+
+impl FeedBreak {
+    fn label(&self) -> String {
+        let cause = self.evicted_by.map_or_else(
+            || {
+                delivery_label(
+                    &self.delivery,
+                    self.capture_pending,
+                    self.capture_gap.as_deref(),
+                )
+            },
+            |n| format!("evicted by tick {n}"),
+        );
+        format!("History break at tick {}   ·   {cause}", self.source_tick)
+    }
 }
 
 impl Input {
@@ -303,6 +329,16 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
         );
     }
     for input in s.inputs.iter().flatten() {
+        if let Some(gap) = &input.feed_break {
+            let boundary = input
+                .feed_range
+                .map(|r| r[0])
+                .or_else(|| i.tick.checked_sub(s.delay));
+            ensure!(
+                s.delay > 0 && boundary.and_then(|n| n.checked_sub(1)) == Some(gap.source_tick),
+                "inconsistent feed history break"
+            );
+        }
         ensure!(
             input.cue_frames() <= input.feed_frames(),
             "invalid protectable feed length"
@@ -504,6 +540,9 @@ impl Snapshot {
             }
             if self.delay > 0 {
                 card = card.child(format!("{} continuous feed frames", input.feed_frames()));
+                if let Some(gap) = &input.feed_break {
+                    card = card.child(div().text_sm().text_color(rgb(MUTED)).child(gap.label()));
+                }
                 if input.cue_frames() < input.feed_frames() {
                     card = card.child(div().text_sm().text_color(rgb(AMBER)).child(format!(
                         "Disk budget covers the last {} feed frames",

@@ -134,6 +134,20 @@ fn first_unready_includes_sparse_and_failed_demand_until_ready_or_expiry() {
 }
 
 #[test]
+fn eviction_history_forgets_old_entries_without_inventing_an_eviction_for_a_gap() {
+    let mut s = Residency::new(5);
+    assert_eq!(s.evicted_by(0), None);
+    for n in (0..70).map(|n| n * 2) {
+        record(&mut s, n);
+    }
+    assert_eq!(s.evicted_by(0), None);
+    assert_eq!(s.evicted_by(2), Some(12));
+    assert_eq!(s.evicted_by(127), None);
+    assert_eq!(s.evicted_by(128), Some(138));
+    assert_eq!(s.evicted_by(130), None);
+}
+
+#[test]
 fn eviction_skips_pinned_grains_and_a_failed_replacement_leaves_a_hole() {
     let mut s = Residency::new(WRITES + 2);
     for n in 0..6 {
@@ -158,6 +172,7 @@ fn eviction_skips_pinned_grains_and_a_failed_replacement_leaves_a_hole() {
     assert_eq!(old, None);
     s.complete(w.buffer, true);
     assert_eq!(s.evicted(), 1);
+    assert_eq!(s.evicted_by(2), Some(6));
     s.complete(read.buffer, true);
     assert_eq!(s.occupancy().oldest_evictable, Some(1));
     s.advance_to(7);

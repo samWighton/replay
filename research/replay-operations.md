@@ -70,6 +70,43 @@ second angle; a continuous cut from wide to tight is a different edit.
 | Cue, Play / Roll, speed lever (T-bar) | Park at the start, start transport, then vary playback speed or hold. Speed is independent of jog. |
 | PGM / PRV, channel select, Take | Prepare a second shot without disturbing the first. An internal replay Take changes the replay feed, not necessarily the show's programme. |
 | Stop / Dump, clear, clip banks and playlists | End a run, discard a selection, save or assemble highlights. Stopping an on-air source before the switcher leaves can expose a freeze. |
+| Talk | Where the intercom is integrated, hold a physical key to offer a shot without taking a hand off the controller. |
+
+### What the director sees depends on the routing
+
+Before assigning keys, ask the switching director: **“Do you want two
+separately switchable replay returns, or one return with me chaining
+the angles?”** These lead to different working arrangements:
+
+* **Independent X and Y.** The switcher sees two sources. Roll X, keep Y
+  parked, then roll Y if called. The vision mixer decides the transition
+  between them. Ganging the two transports would remove that independence.
+* **One return with internal preview.** The switcher sees X. The operator
+  prepares the next angle in private preview and uses the replay panel's
+  Take to change what X carries. If X is on air, that internal change is
+  visible immediately. Agree who owns the sequence.
+
+Riedel documents [output selection and ganging](https://manuals.riedel.net/simplylive/2.1/working-with-program-outputs)
+and the [internal Take](https://manuals.riedel.net/simplylive/2.1/using-the-take-key).
+Its Take guidance warns that a stored clip can stop at Out while the
+switcher is still on the replay. A record train can provide moving
+pictures beyond the intended end. Agree whether a roll will carry on,
+hold, or return to feed, and tell the director about hard stops.
+DMF's scheduled return is to the **delayed** feed, not the live edge.
+
+### Four distinctions to preserve in a remote controller
+
+* [Jog versus T-bar](https://manuals.riedel.net/simplylive/2.1/t-bar-and-jog):
+  changing the search position and changing output speed have different
+  consequences. Changing speed also changes the time left to call out.
+* [Mark versus Last Cue](https://manuals.riedel.net/simplylive/2.1/using-cues-and-marks):
+  a remembered point can refer to a live input, an output or a historical
+  review position. “Cue” can mean a bookmark on some panels.
+* [Live versus All Live](https://manuals.riedel.net/simplylive/2.1/going-to-live):
+  returning an output need not lose the operator's search position.
+* [Talk](https://manuals.riedel.net/simplylive/2.1/using-the-talk-key)
+  is an intercom function. An offer over talkback neither starts transport
+  nor changes the switcher. Tally should come back from the switcher.
 
 References: [EVS LSM-VIA remote, viewer and MultiReview](https://evs.com/products/live-replays-storytelling/lsm-via),
 [EVS LSM-VIA manual, sections 3–5](https://manuals.plus/m/1a89a3f312fc035b67694920a3062351a4fed84e55a6b43bc8bc4152d3f1fae2.pdf),

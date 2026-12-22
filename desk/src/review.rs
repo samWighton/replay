@@ -11,6 +11,7 @@ use replay_processing::proxy::{Review, Selection};
 use std::{ffi::OsString, io::Cursor, sync::Arc};
 mod cut;
 mod grid;
+mod history;
 mod timeline;
 use cut::{Cut, Mark};
 
@@ -89,6 +90,7 @@ fn render_image(mut pixels: RgbaImage) -> Arc<RenderImage> {
 }
 
 struct Viewer {
+    history: history::History,
     focus: gpui::FocusHandle,
     remote: Arc<Remote>,
     archive: Arc<Review>,
@@ -327,6 +329,15 @@ impl Viewer {
         if target == self.shown.selection && !matches!(action, Action::Retry) {
             return;
         }
+        if !matches!(action, Action::Retry) {
+            if self.shown.orient(target) {
+                return;
+            }
+            if let Some(pair) = self.history.take(target) {
+                self.replace_pair(pair, cx);
+                return;
+            }
+        }
         self.pending = true;
         let remote = self.remote.clone();
         let archive = self.archive.clone();
@@ -343,17 +354,22 @@ impl Viewer {
                 }
                 match result {
                     Err(e) => view.error = Some(format!("{e:#}")),
-                    Ok(pair) => {
-                        let old = std::mem::replace(&mut view.shown, pair);
-                        for image in old.images.into_iter().flatten() {
-                            cx.drop_image(image, None);
-                        }
-                    }
+                    Ok(pair) => view.replace_pair(pair, cx),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn replace_pair(&mut self, pair: Displayed, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.shown, pair);
+        for image in old.images.iter().flatten() {
+            cx.drop_image(image.clone(), None);
+        }
+        if !old.matches(self.shown.selection) {
+            self.history.keep(old);
+        }
     }
 }
 
@@ -557,6 +573,7 @@ pub fn open(remote: Remote, args: &[OsString]) -> Result<()> {
     }
     Application::new().run(move |cx: &mut App| {
         let viewer = Viewer {
+            history: history::History::default(),
             picker: None,
             pick_target: None,
             marks: vec![],

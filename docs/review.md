@@ -25,6 +25,9 @@ original proxy resolution (requires matching dimensions).
   and position. Choosing the
   opposite angle swaps the panels, as does **S**. Pictures and their tick labels update together.
   While a request is pending the desk keeps just the latest destination.
+  Swapping the displayed pair is local. A window retains up to twelve
+  recent complete pairs (24 MiB of decoded pixels maximum) for reverse
+  jogging within the immutable archive. Missing images are not cached.
   **Reload** retries the requested pair. Missing images have their own
   placeholder; a connection failure leaves the previous pair labelled.
 * **M** marks the displayed instant across cameras, even when another

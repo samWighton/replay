@@ -29,6 +29,7 @@ const MAX: usize = 512;
 const COMMANDS_PER_TURN: usize = 4;
 const SHOTS: usize = 4;
 const RESPONSE: usize = 8192;
+const GUARD_TICKS: u64 = 25;
 const STALE: &str = "session epoch mismatch";
 const EXPECT_EPOCH: &str = "REPLAY_EXPECT_EPOCH";
 
@@ -114,7 +115,7 @@ enum Command {
     Monitor,
     Metrics,
     Inspect(Option<u64>),
-    Clear(Bus, Option<u64>),
+    Clear(Bus, Option<u64>, Option<u64>),
     Play(Bus, usize, Clip),
     Instant(Bus, usize, InstantSource, Speed),
     Cue(cue::Transport),
@@ -124,7 +125,7 @@ enum Command {
     Roll(Bus, u64, u64),
     Timeline(Bus),
     Cut(Bus, Cut),
-    ReturnCut(Bus, Cut),
+    ReturnCut(Bus, Cut, Option<u64>),
     Revise(Bus, Cut, Option<u64>),
     ReviseTake([usize; 2], u64, Option<u64>),
     Take(u64),
@@ -288,7 +289,7 @@ impl Command {
                 .checked_sub(*start)
                 .and_then(|span| span.checked_sub(1))
                 .and_then(|offset| at.checked_add(offset)),
-            Self::Cut(_, cut) | Self::ReturnCut(_, cut) => Some(cut.at),
+            Self::Cut(_, cut) | Self::ReturnCut(_, cut, _) => Some(cut.at),
             Self::Revise(_, _, Some(at)) | Self::ReviseTake(_, _, Some(at)) | Self::Take(at) => {
                 Some(*at)
             }
@@ -469,9 +470,9 @@ fn command_header<'a>(
     parts: &mut std::str::SplitAsciiWhitespace<'a>,
     epoch: u64,
     next: u64,
-) -> Result<(Option<&'a str>, bool), &'static str> {
+) -> Result<(Option<&'a str>, Option<u64>), &'static str> {
     let mut verb = parts.next();
-    let mut guarded = false;
+    let mut remaining = None;
     if let Some(expected) = verb.and_then(|v| v.strip_prefix('@')) {
         if expected.is_empty() || !expected.bytes().all(|b| b.is_ascii_digit()) {
             return Err("invalid session epoch");
@@ -491,11 +492,11 @@ fn command_header<'a>(
             if next >= expiry {
                 return Err("command expired");
             }
-            guarded = expiry - next <= 25;
+            remaining = Some(expiry - next);
             verb = parts.next();
         }
     }
-    Ok((verb, guarded))
+    Ok((verb, remaining))
 }
 
 fn parse_packet(
@@ -510,7 +511,8 @@ fn parse_packet(
     let mut parts = std::str::from_utf8(bytes)
         .map_err(|_| "invalid UTF-8")?
         .split_ascii_whitespace();
-    let (verb, guarded) = command_header(&mut parts, epoch, next)?;
+    let (verb, remaining) = command_header(&mut parts, epoch, next)?;
+    let guarded = remaining.is_some_and(|ticks| ticks <= GUARD_TICKS);
     let cmd = match verb {
         Some(op @ ("cue-preview" | "play-cue" | "cancel-cue")) => {
             Command::Cue(cue::Transport::parse(op, &mut parts)?)
@@ -563,7 +565,7 @@ fn parse_packet(
         Some(op @ ("available" | "hold" | "holds" | "release")) => source_command(op, &mut parts)?,
         Some("play") => Command::Play(Bus::Programme, camera(parts.next())?, clip(&mut parts)?),
         Some("preview") => Command::Play(Bus::Preview, camera(parts.next())?, clip(&mut parts)?),
-        Some(op) => bus_command(op, &mut parts)?,
+        Some(op) => bus_command(op, &mut parts, remaining)?,
         None => return Err("unknown command"),
     };
     if !guarded && (require_guard || matches!(cmd, Command::Cue(_))) {
@@ -610,9 +612,33 @@ fn instant_command(
     Ok(Command::Instant(bus, first, source, speed))
 }
 
+fn block_revision(
+    bus: Bus,
+    parts: &mut std::str::SplitAsciiWhitespace<'_>,
+    remaining: Option<u64>,
+) -> Result<Option<u64>, &'static str> {
+    // Bare and epoch-only CLI requests retain the tick-only contract.
+    let (Bus::Preview, Some(ticks)) = (bus, remaining) else {
+        return Ok(None);
+    };
+    if ticks > GUARD_TICKS {
+        return Err("expected a current guarded preview command");
+    }
+    if parts.next() != Some("if-revision") {
+        return Err("expected if-revision");
+    }
+    parts
+        .next()
+        .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|n| n.parse::<u64>().ok())
+        .map(Some)
+        .ok_or("invalid preview revision")
+}
+
 fn bus_command(
     op: &str,
     parts: &mut std::str::SplitAsciiWhitespace<'_>,
+    remaining: Option<u64>,
 ) -> Result<Command, &'static str> {
     let bus = bus_name(parts.next())?;
     Ok(match op {
@@ -639,7 +665,9 @@ fn bus_command(
             Command::Revise(bus, old, new)
         }
         "cut" => Command::Cut(bus, cut(parts)?),
-        "return-cut" => Command::ReturnCut(bus, cut(parts)?),
+        "return-cut" => {
+            Command::ReturnCut(bus, cut(parts)?, block_revision(bus, parts, remaining)?)
+        }
         "replace" => Command::Replace(
             bus,
             camera(parts.next())?,
@@ -647,8 +675,12 @@ fn bus_command(
             clip(parts)?,
         ),
         "timeline" => Command::Timeline(bus),
-        "clear" => Command::Clear(bus, None),
-        "clear-current" => Command::Clear(bus, Some(tick(parts.next())?)),
+        "clear" => Command::Clear(bus, None, None),
+        "clear-current" => Command::Clear(
+            bus,
+            Some(tick(parts.next())?),
+            block_revision(bus, parts, remaining)?,
+        ),
         "trim" | "angle" | "speed" | "pause" | "resume" | "extend-pause" => {
             let from = camera(parts.next())?;
             let at = tick(parts.next())?;
@@ -1292,6 +1324,7 @@ struct Monitor<'a> {
     programme_output: crate::metrics::BusReport,
     preview_output: Option<crate::metrics::BusReport>,
     instant_lead: u64,
+    preview_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     cue_limit: Option<u64>,
     cue_range: bool,
@@ -1394,6 +1427,7 @@ fn monitor<'a>(
         programme_output: outputs[0].report(),
         preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
         instant_lead: replay_app::schedule::INSTANT_LEAD,
+        preview_revision: switcher.preview_revision(schedules),
         cue_limit,
         cue_range: cue_limit.is_some(),
         preview_cue: Schedule::active_cue(schedules).map(|c| cue::Receipt::new(schedules, c)),
@@ -1596,7 +1630,7 @@ fn route(
 ) -> Result<&'static str, &'static str> {
     let next = schedules[0].next();
     match cmd {
-        Command::ReturnCut(bus, cut) => switcher.return_cut(schedules, bus, cut)?,
+        Command::ReturnCut(bus, cut, _) => switcher.return_cut(schedules, bus, cut)?,
         Command::Revise(bus, old, new) => switcher.revise(bus, old, new, next)?,
         Command::ReviseTake(cameras, old, new) => switcher.revise_take(cameras, old, new, next)?,
         Command::Take(at) => switcher.take_at(at, next)?,
@@ -1641,8 +1675,13 @@ fn schedule_command<'a>(
     rolled: &mut impl FnMut(Bus, u64, u64),
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
+    if let Command::Clear(_, _, Some(expected)) | Command::ReturnCut(_, _, Some(expected)) = cmd
+        && switcher.preview_revision(schedules) != expected
+    {
+        return Err("preview revision changed");
+    }
     match cmd {
-        Command::Clear(bus, end) => clear(schedules, bus, end, edited, response),
+        Command::Clear(bus, end, _) => clear(schedules, bus, end, edited, response),
         Command::Cue(transport) => {
             cue::limit(schedules, switcher).ok_or("requires delayed mode")?;
             transport.apply(schedules, status.epoch, edited, response)
@@ -1897,8 +1936,8 @@ pub fn preview_request(command: &str, epoch: u64, next: u64) -> Result<(), &'sta
         | Command::Cue(_)
         | Command::Instant(Bus::Preview, _, InstantSource::Feed(_) | InstantSource::Marked(_), _)
         | Command::DoubleFeed(Bus::Preview, ..)
-        | Command::ReturnCut(Bus::Preview, _)
-        | Command::Clear(Bus::Preview, Some(_)) => Ok(()),
+        | Command::ReturnCut(Bus::Preview, _, Some(_))
+        | Command::Clear(Bus::Preview, Some(_), Some(_)) => Ok(()),
         _ => Err("preview edits only"),
     }
 }
@@ -1961,6 +2000,32 @@ mod tests {
         ] {
             assert!(parse(bad.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn only_deadline_bound_preview_block_edits_require_a_revision() {
+        for body in [
+            "clear-current preview 20".to_owned(),
+            format!("return-cut preview {SOURCE} 20"),
+        ] {
+            assert!(parse(body.as_bytes()).is_ok());
+            assert!(parse(format!("@42 {body}").as_bytes()).is_ok());
+            assert!(parse(format!("{body} if-revision 3").as_bytes()).is_err());
+            let guarded = format!("@42 before 20 {body}");
+            assert!(parse(format!("{guarded} if-revision {}", u64::MAX).as_bytes()).is_ok());
+            for suffix in [
+                "",
+                "3",
+                "if-revision",
+                "if-revision +1",
+                "if-revision 18446744073709551616",
+                "if-revision 1 extra",
+            ] {
+                assert!(parse(format!("{guarded} {suffix}").as_bytes()).is_err());
+            }
+            assert!(parse(format!("@42 before 26 {body}").as_bytes()).is_err());
+        }
+        assert!(parse(b"@42 before 20 clear-current programme 20").is_ok());
     }
 
     #[test]
@@ -2125,6 +2190,97 @@ mod tests {
     }
 
     #[test]
+    fn preview_revision_rejects_same_end_edits_but_survives_the_shot_boundary() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        let bus = Bus::Preview;
+        let first = Clip::freeze(10, 30, 4).unwrap();
+        let second = Clip::freeze(12, 34, 4).unwrap();
+        Schedule::sequence(&mut pair, bus, &[(0, first), (1, second)]).unwrap();
+        let monitor = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        let original = monitor(request(&mut pair, "monitor")?)["preview_revision"]
+            .as_u64()
+            .unwrap();
+        let clear = |rev| format!("@42 before 38 clear-current preview 38 if-revision {rev}");
+        let reroute =
+            |rev| format!("@42 before 38 return-cut preview {SOURCE} 38 if-revision {rev}");
+        // An edit and undo on the second camera restore every visible field.
+        Schedule::replace(&mut pair, bus, 1, 1, Clip::freeze(13, 34, 4).unwrap()).unwrap();
+        Schedule::replace(&mut pair, bus, 1, 1, second).unwrap();
+        for command in [clear(original), reroute(original)] {
+            assert_eq!(request(&mut pair, &command)?, "preview revision changed");
+        }
+        let restored = monitor(request(&mut pair, "monitor")?);
+        assert!(restored["preview_cut"].is_null());
+        let rev = restored["preview_revision"].as_u64().unwrap();
+        // Even a byte-identical replacement is a new booking.
+        Schedule::replace(&mut pair, bus, 0, 0, first).unwrap();
+        assert_eq!(request(&mut pair, &clear(rev))?, "preview revision changed");
+        let current = monitor(request(&mut pair, "monitor")?)["preview_revision"]
+            .as_u64()
+            .unwrap();
+        advance_desk(&mut pair, 4);
+        assert_eq!(request(&mut pair, &reroute(current))?, "accepted");
+        assert_eq!(
+            request(&mut pair, &clear(current))?,
+            "preview revision changed"
+        );
+        let routed = monitor(request(&mut pair, "monitor")?)["preview_revision"]
+            .as_u64()
+            .unwrap();
+        assert!(request(&mut pair, &clear(routed))?.starts_with('{'));
+        assert!(pair[1].timeline(bus).next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn preview_revision_tracks_hidden_routes_and_only_committed_changes() {
+        let mut pair = [0, 1].map(|_| Schedule::delayed(15, 10).unwrap());
+        advance_desk(&mut pair, 12);
+        let mut switcher = Switcher::new(10);
+        let bus = Bus::Preview;
+        let still = Clip::freeze(4, 12, 6).unwrap();
+        let tail = Clip {
+            start: 5,
+            end: 7,
+            at: 18,
+            speed: Speed::Normal,
+        };
+        // Camera A prepares successfully but B cannot admit two frames.
+        assert_eq!(
+            Schedule::sequence(&mut pair, bus, &[(0, still), (1, tail)]),
+            Err("insufficient delayed-playout capacity")
+        );
+        assert_eq!(switcher.preview_revision(&pair), 1);
+        pair[0].book_on(bus, still).unwrap();
+        let cut = Cut { camera: 0, at: 14 };
+        switcher.cut(Bus::Programme, cut, 12).unwrap();
+        assert_eq!(switcher.preview_revision(&pair), 3);
+        switcher.cut(bus, cut, 12).unwrap();
+        let before = switcher.preview_revision(&pair);
+        assert_eq!(before, 5);
+        switcher.cut(bus, cut, 12).unwrap();
+        assert!(switcher.revise(bus, cut, Some(11), 12).is_err());
+        assert!(switcher.revise_take([0, 1], 14, None, 12).is_err());
+        assert_eq!(switcher.preview_revision(&pair), before);
+        advance_desk(&mut pair, 2);
+        assert_eq!(switcher.preview_revision(&pair), before ^ 1);
+        switcher.select(&pair, bus);
+        assert_eq!(switcher.preview_revision(&pair), before ^ 1);
+        let next = Cut { camera: 1, at: 16 };
+        switcher.cut(bus, next, 14).unwrap();
+        switcher.revise(bus, next, None, 14).unwrap();
+        assert_eq!(switcher.preview_revision(&pair), 8);
+        switcher.take_at(16, 14).unwrap();
+        assert_eq!(switcher.preview_revision(&pair), 10);
+        switcher.revise_take([0, 0], 16, Some(17), 14).unwrap();
+        assert_eq!(switcher.preview_revision(&pair), 12);
+    }
+
+    #[test]
     fn stale_block_edits_cannot_target_a_replacement_cue_with_the_same_return() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut metrics = crate::metrics::Metrics::default();
@@ -2134,7 +2290,7 @@ mod tests {
         pair[0]
             .book_on(Bus::Preview, Clip::freeze(10, 30, 8).unwrap())
             .unwrap();
-        let clear = "@42 before 38 clear-current preview 38";
+        let clear = "@42 before 38 clear-current preview 38 if-revision 3";
         assert!(request(&mut pair, clear)?.starts_with('{'));
         request(&mut pair, "@42 before 38 mark-range 10 20 38")?;
         request(
@@ -2144,9 +2300,11 @@ mod tests {
         advance_desk(&mut pair, 4);
         let cue = Schedule::active_cue(&pair).unwrap();
         assert_eq!(cue.still.finish(), Some(38));
-        let reroute = format!("@42 before 38 return-cut preview {SOURCE} 38");
+        let reroute = format!("@42 before 38 return-cut preview {SOURCE} 38 if-revision 3");
         for command in [clear, &reroute] {
-            assert_eq!(request(&mut pair, command)?, "preview cued; use cancel-cue");
+            assert_eq!(request(&mut pair, command)?, "preview revision changed");
+            let fresh = command.replace("if-revision 3", "if-revision 7");
+            assert_eq!(request(&mut pair, &fresh)?, "preview cued; use cancel-cue");
         }
         let monitor: serde_json::Value = serde_json::from_str(&request(&mut pair, "monitor")?)?;
         assert!(monitor["preview_cut"].is_null());
@@ -2318,7 +2476,10 @@ mod tests {
             "command expired"
         );
         assert_eq!(schedules[1].timeline(Bus::Preview).count(), 1);
-        let reroute = format!("@42 before 53 return-cut preview {SOURCE} 53");
+        let reroute = format!(
+            "@42 before 53 return-cut preview {SOURCE} 53 if-revision {}",
+            active["preview_revision"]
+        );
         assert_eq!(
             request(&mut schedules, &reroute)?,
             "alternate return grain not available"
@@ -2327,11 +2488,11 @@ mod tests {
         assert_eq!(request(&mut schedules, &reroute)?, "accepted");
         assert_eq!(
             request(&mut schedules, &reroute)?,
-            "another cut occupies that tick"
+            "preview revision changed"
         );
         let cleared: serde_json::Value = serde_json::from_str(&request(
             &mut schedules,
-            "@42 before 58 clear-current preview 53",
+            "@42 before 58 clear-current preview 53 if-revision 5",
         )?)?;
         assert_eq!(cleared, serde_json::json!({"at":47,"removed":1}));
         assert_eq!(schedules[1].timeline(Bus::Preview).count(), 0);
@@ -2661,6 +2822,8 @@ mod tests {
             }
         }
         assert!(Schedule::sequence(&mut pair, bus, &shots[..n]).is_err());
+        let switcher = Switcher::new(0);
+        assert_eq!(switcher.preview_revision(&pair), 1);
         for s in &mut pair {
             assert_eq!(s.timeline(bus).count(), 0);
             assert_eq!(s.storage.occupancy().protected, 0);
@@ -2668,7 +2831,9 @@ mod tests {
         let w = pair[1].storage.capture(4).unwrap();
         pair[1].storage.complete(w.buffer, true);
         Schedule::sequence(&mut pair, bus, &shots[..n]).unwrap();
+        assert_eq!(switcher.preview_revision(&pair), 5);
         let promoted: Vec<_> = Schedule::promote(&mut pair, 20, 76, 100).unwrap().collect();
+        assert_eq!(switcher.preview_revision(&pair), 5);
         assert_eq!(promoted[1], (0, Clip::freeze(2, 102, 50).unwrap()));
         assert_eq!(promoted[2].1.finish(), Some(156));
         for invalid in [
@@ -3173,8 +3338,11 @@ mod tests {
         }
         Schedule::cue_preview(&mut pair, 1, mark, 9, u64::MAX).unwrap();
         let text = monitor(&pair, &switcher, &status, &outputs, &mut response).unwrap();
+        // Reserve enough room for a full-width revision as well.
+        assert!(text.len() + 19 <= RESPONSE);
         let short = text.len() - 1;
         let mut view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert!(view["preview_revision"].is_u64());
         assert_eq!(view["shared_marks"].as_array().unwrap().len(), MAX_HOLDS);
         assert_eq!(view["preview_cue"]["finish"], 22);
         assert_eq!(view["next_preview"]["at"], 13);

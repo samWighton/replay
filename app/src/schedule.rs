@@ -241,6 +241,7 @@ pub struct Schedule {
     capture_lag: u64,
     pub storage: Residency,
     clips: [Timeline; 2],
+    preview_edits: u64,
     cue: Option<Cue>,
     // The first camera issues IDs for both angles, including same-tick re-cues.
     last_cue_id: u64,
@@ -257,6 +258,7 @@ impl Schedule {
             capture_lag: 0,
             storage: Residency::new(frames),
             clips: [Timeline([None; MAX_CLIPS], None); 2],
+            preview_edits: 0,
             cue: None,
             last_cue_id: 0,
             lookahead: READS as u64,
@@ -1160,8 +1162,12 @@ impl Schedule {
             first[bus as usize].insert(clip)?;
             schedules[from].apply(first)?;
             // Even a byte-identical replacement is a new booking.
-            if bus == Bus::Preview && schedules[from].cue.is_some_and(|cue| cue.still == old) {
-                schedules[from].cue = None;
+            if bus == Bus::Preview && clip == old {
+                let s = &mut schedules[from];
+                s.preview_edits = s.preview_edits.wrapping_add(1);
+                if s.cue.is_some_and(|cue| cue.still == old) {
+                    s.cue = None;
+                }
             }
             return Ok(());
         }
@@ -1181,6 +1187,12 @@ impl Schedule {
     }
 
     fn commit_clips(&mut self, proposed: [Timeline; 2]) {
+        // Only committed changes to unpublished bookings count. Expiry in
+        // advance() and the outgoing boundary cache are not operator edits.
+        let preview = Bus::Preview as usize;
+        if self.clips[preview].0 != proposed[preview].0 {
+            self.preview_edits = self.preview_edits.wrapping_add(1);
+        }
         self.clips = proposed;
         if let Some(cue) = self.cue
             && !self.timeline(Bus::Preview).any(|clip| clip == cue.still)
@@ -1390,6 +1402,7 @@ pub struct Decision {
 pub struct Switcher {
     selected: [usize; 2],
     pending: [[Option<Cut>; MAX_CLIPS]; 2],
+    preview_route_edits: u64,
     delay: usize,
 }
 
@@ -1398,6 +1411,7 @@ impl Switcher {
         Self {
             selected: [0, 1],
             pending: [[None; MAX_CLIPS]; 2],
+            preview_route_edits: 0,
             delay,
         }
     }
@@ -1411,6 +1425,17 @@ impl Switcher {
     pub fn cuts(&self, bus: Bus) -> impl Iterator<Item = Cut> + '_ {
         self.pending[bus as usize].iter().flatten().copied()
     }
+
+    /// Session-local guard for Preview block edits. The upper 63 bits count
+    /// edits across both cameras and routing, including edits later undone.
+    /// The low bit tracks the feed End would reveal, even under an insert.
+    pub fn preview_revision(&self, schedules: &[Schedule]) -> u64 {
+        let edits = schedules.iter().fold(self.preview_route_edits, |n, s| {
+            n.wrapping_add(s.preview_edits)
+        });
+        (edits << 1) | self.planned_camera(Bus::Preview, schedules[0].next()) as u64
+    }
+
     pub fn cut(&mut self, bus: Bus, cut: Cut, next: u64) -> Result<(), &'static str> {
         if self.delay == 0 {
             return Err("requires delayed mode");
@@ -1423,6 +1448,9 @@ impl Switcher {
         }
         let entries = &mut self.pending[bus as usize];
         let i = entries.partition_point(|c| c.is_some_and(|c| c.at < cut.at));
+        if entries.get(i) == Some(&Some(cut)) {
+            return Ok(());
+        }
         if !entries
             .get(i)
             .is_some_and(|c| c.is_some_and(|c| c.at == cut.at))
@@ -1433,6 +1461,9 @@ impl Switcher {
             entries[i..].rotate_right(1);
         }
         entries[i] = Some(cut);
+        if bus == Bus::Preview {
+            self.preview_route_edits = self.preview_route_edits.wrapping_add(1);
+        }
         Ok(())
     }
 
@@ -1495,6 +1526,9 @@ impl Switcher {
             .iter()
             .position(|entry| *entry == Some(old))
             .ok_or("no matching pending cut")?;
+        if new == Some(old.at) {
+            return Ok(());
+        }
         entries[i] = None;
         entries[i..].rotate_left(1);
         if let Some(at) = new {
@@ -1502,6 +1536,8 @@ impl Switcher {
                 return Err("another cut occupies that tick");
             }
             proposal.cut(bus, Cut { at, ..old }, next)?;
+        } else if bus == Bus::Preview {
+            proposal.preview_route_edits = proposal.preview_route_edits.wrapping_add(1);
         }
         *self = proposal;
         Ok(())

@@ -369,13 +369,26 @@ mod tests {
             let booked: serde_json::Value = serde_json::from_slice(&edit(path, &request)?.report)?;
             assert_eq!(booked["at"], 33);
             assert_eq!(
-                edit(path, "@100 before 30 clear-current preview 53")?.report,
+                edit(
+                    path,
+                    "@100 before 30 clear-current preview 53 if-revision 3"
+                )?
+                .report,
                 b"command expired"
             );
             writers[1].publish(131, &vec![0; BYTES])?;
             let updated = source.sample(path)?;
             let report: serde_json::Value = serde_json::from_slice(&updated.report)?;
             assert_eq!(report["next_preview"]["at"], 33);
+            assert_eq!(report["preview_revision"], 3);
+            assert_eq!(
+                edit(
+                    path,
+                    "@100 before 55 clear-current preview 53 if-revision 1"
+                )?
+                .report,
+                b"preview revision changed"
+            );
             assert_eq!(updated.images[0], pair.images[0]);
             assert!(updated.images[1].is_empty());
             control::send_exact(path, "stop")?;
@@ -385,10 +398,14 @@ mod tests {
 
     #[test]
     fn rejects_unbounded_or_non_preview_edits() {
-        let check = |s| control::preview_request(s, 100, 10);
-        assert!(check("@100 before 35 clear-current preview 20").is_ok());
+        let check = |s: &str| control::preview_request(s, 100, 10);
+        assert!(check("@100 before 35 clear-current preview 20 if-revision 3").is_ok());
+        let reroute = format!("@100 before 20 return-cut preview {} 20", control::SOURCE);
+        assert!(check(&format!("{reroute} if-revision 3")).is_ok());
+        assert!(check(&reroute).is_err());
         for bad in [
-            "@100 before 36 clear-current preview 20",
+            "@100 before 35 clear-current preview 20",
+            "@100 before 36 clear-current preview 20 if-revision 3",
             "@100 before 10 clear-current preview 20",
             "@100 before 20 clear programme",
             "@100 before 20 clear-current programme 20",

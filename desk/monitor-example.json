@@ -66,6 +66,7 @@
   },
   "delay": 6,
   "instant_lead": 3,
+  "preview_revision": 3,
   "cue_limit": 1500,
   "cue_range": true,
   "shared_marks": [],

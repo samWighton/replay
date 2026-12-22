@@ -322,26 +322,29 @@ pub fn thumbnail(src: &[u8], dst: &mut [u8]) -> Result<()> {
         src.len() == FRAME_BYTES && dst.len() == PROXY_BYTES,
         "expected v210 frame and 320×180 BGRA destination"
     );
-    let mut row = [0.; WIDTH * 2];
     for (band, output) in src
         .as_chunks::<{ 6 * ROW_BYTES }>()
         .0
         .iter()
         .zip(dst.as_chunks_mut::<{ 4 * PROXY_WIDTH }>().0)
     {
-        let mut sums = [[0.; 3]; PROXY_WIDTH];
+        let mut sums = [[0u32; 3]; PROXY_WIDTH];
         for line in band.as_chunks::<ROW_BYTES>().0 {
-            unpack(line, &mut row);
-            for (block, sum) in row.as_chunks::<12>().0.iter().zip(&mut sums) {
-                for [cb, y0, cr, y1] in block.as_chunks::<4>().0 {
-                    sum[0] += y0 + y1;
-                    sum[1] += cb;
-                    sum[2] += cr;
-                }
+            for (block, sum) in line.as_chunks::<16>().0.iter().zip(&mut sums) {
+                // One v210 group spans exactly one proxy column. Drop
+                // padding before adding; the largest sum is 36 × 1023.
+                let words = block.as_chunks::<4>().0;
+                let [a, b, c, d] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
+                let lo = |v: u32| v & 1023;
+                let mid = |v: u32| (v >> 10) & 1023;
+                let hi = |v: u32| (v >> 20) & 1023;
+                sum[0] += mid(a) + lo(b) + hi(b) + mid(c) + lo(d) + hi(d);
+                sum[1] += lo(a) + mid(b) + hi(c);
+                sum[2] += hi(a) + lo(c) + mid(d);
             }
         }
         for ([y, cb, cr], pixel) in sums.into_iter().zip(output.as_chunks_mut::<4>().0) {
-            let [r, g, b] = to_rgb(y / 36., cb / 18., cr / 18.).map(|v| {
+            let [r, g, b] = to_rgb(y as f32 / 36., cb as f32 / 18., cr as f32 / 18.).map(|v| {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let code = ((v * 1023. - 64.) * (255. / 876.)).round().clamp(0., 255.) as u8;
                 code
@@ -644,6 +647,40 @@ mod tests {
             l.bins.each_ref().map(|b| b.iter().sum::<u32>()),
             [2073600, 1036800, 1036800]
         );
+    }
+
+    #[test]
+    fn packed_thumbnail_matches_full_row_reference_including_noisy_padding() {
+        let mut seed = 321u32;
+        let mut src = vec![0; FRAME_BYTES];
+        for word in src.as_chunks_mut::<4>().0 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *word = seed.to_le_bytes();
+        }
+        let mut proxy = vec![0; PROXY_BYTES];
+        thumbnail(&src, &mut proxy).unwrap();
+        let mut row = [0.; WIDTH * 2];
+        for (band, pixels) in src
+            .as_chunks::<{ 6 * ROW_BYTES }>()
+            .0
+            .iter()
+            .zip(proxy.as_chunks::<{ 4 * PROXY_WIDTH }>().0)
+        {
+            let mut sums = [[0.; 3]; PROXY_WIDTH];
+            for line in band.as_chunks::<ROW_BYTES>().0 {
+                unpack(line, &mut row);
+                for (i, [cb, y0, cr, y1]) in row.as_chunks::<4>().0.iter().enumerate() {
+                    sums[i / 3][0] += y0 + y1;
+                    sums[i / 3][1] += cb;
+                    sums[i / 3][2] += cr;
+                }
+            }
+            for ([y, cb, cr], pixel) in sums.into_iter().zip(pixels.as_chunks::<4>().0) {
+                let [r, g, b] = to_rgb(y / 36., cb / 18., cr / 18.)
+                    .map(|v| ((v * 1023. - 64.) * (255. / 876.)).round().clamp(0., 255.));
+                assert_eq!(pixel.map(f32::from), [b, g, r, 255.]);
+            }
+        }
     }
 
     #[test]

@@ -45,3 +45,16 @@ add isolated test rates as if all eight cores were available twice.
 
 These short, warm, repeated stills cannot establish sustained capacity,
 latency tails, multi-camera performance or a safe admission threshold.
+
+## Proxy follow-up
+
+`target/release/examples/frame_cost --proxy < input.v210` isolates the
+thumbnail step. Compare the full-row float unpacker with direct integer
+accumulation over four packed words per proxy column, same release settings
+and 40 samples. Original frame: **2.324 → 1.660 ms** mean, **2.343 → 1.680**
+ms p95. Warm frame, reverse run order: **2.277 → 1.623 ms** mean,
+**2.283 → 1.639** ms p95. About 29% less elapsed time for this step; the
+400-picture/s arithmetic now corresponds to ~66% of one core. This excludes
+JPEG and SSH. The new path is used by the picture bridge. A separate
+full-picture test checks every BGRA byte against the old unpack-and-average
+method with nonzero padding and varying luma and chroma codes.

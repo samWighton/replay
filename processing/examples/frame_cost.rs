@@ -81,16 +81,19 @@ fn parallel(transform: &Transform, src: &[u8], reference: &[u8], workers: usize)
 fn main() -> Result<()> {
     let path = std::env::args_os()
         .nth(1)
-        .context("usage: frame_cost FILE.clf < input.v210")?;
-    let transform = clf::load(Path::new(&path))?;
+        .context("usage: frame_cost FILE.clf | --proxy < input.v210")?;
     let mut src = vec![0; FRAME_BYTES];
     io::stdin().lock().read_exact(&mut src)?;
     let mut proxy = vec![0; PROXY_BYTES];
-    let mut reference = vec![0; FRAME_BYTES];
-    println!("ProcessList {} edge={}", transform.id, transform.edge());
     measure("thumbnail", || {
         v210::thumbnail(black_box(&src), black_box(&mut proxy))
     })?;
+    if path == "--proxy" {
+        return Ok(());
+    }
+    let transform = clf::load(Path::new(&path))?;
+    let mut reference = vec![0; FRAME_BYTES];
+    println!("ProcessList {} edge={}", transform.id, transform.edge());
     measure("grade/1", || {
         transform.frame(black_box(&src), black_box(&mut reference))
     })?;

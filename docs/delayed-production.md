@@ -118,6 +118,14 @@ the first revised frame. Use **[** / **]** to nudge by one frame (Shift
 for ten). The presentation clock stays fixed while the model recalculates
 which work survives the change.
 
+**Shift-click** to inspect a frame without moving the edit. The pink line
+tracks inspection. **M** cycles through misses, **,** and **.** step by
+one frame, and **Esc** returns to strategy comparisons. The inspector
+shows session ticks for HQ availability, render start and completion
+alongside the latest safe start, handoff and presentation. A dash marks an
+unreached stage. With `--sample`, the result monitor follows inspection;
+the copied recipe and CLI export still use the edit point.
+
 **Copy recipe** and **Paste** (Ctrl/Cmd+C and Ctrl/Cmd+V) transfer all
 settings, including the edit frame and failures. Invalid codes leave the
 current scenario intact. To reopen a recipe or inspect it without a window:

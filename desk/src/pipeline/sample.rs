@@ -84,7 +84,7 @@ pub(super) struct Pictures {
 }
 
 impl Pictures {
-    pub fn panel(&self, s: Scenario, model: Option<&Model>) -> gpui::Div {
+    pub fn panel(&self, s: Scenario, model: Option<&Model>, inspect: Option<usize>) -> gpui::Div {
         let monitor = |label: &str, picture: Option<&Arc<RenderImage>>, color| {
             div()
                 .flex()
@@ -99,13 +99,18 @@ impl Pictures {
                         .when_some(picture, |el, p| el.child(img(p.clone()).size_full())),
                 )
         };
+        let at = inspect.unwrap_or(s.at);
         let (candidate, stage) = match s.change {
+            _ if at < s.at => (&self.a, "Original A".to_owned()),
             Change::Angle => (&self.b, "Cut to B".to_owned()),
             Change::Grade => (&self.graded, format!("Grade A · {}³ CLF", self.edge)),
         };
         let (label, image, color) = match model {
             None => ("Edit refused", None, AMBER),
-            Some(m) if m.report.frames[s.at].revised_output() != Some(s.change) => {
+            Some(m)
+                if m.report.frames[at].finished.is_none()
+                    || (at >= s.at && m.report.frames[at].revised_output() != Some(s.change)) =>
+            {
                 ("Missed handoff", None, AMBER)
             }
             Some(_) => ("HQ result · scaled", Some(candidate), MINT),
@@ -124,7 +129,7 @@ impl Pictures {
                     .gap_1()
                     .child(text("REPEATED STILLS", MUTED))
                     .child(stage)
-                    .child(format!("Frame {} → +{} s", s.at, s.delay_seconds)),
+                    .child(format!("Frame {at} → +{} s", s.delay_seconds)),
             )
             .child(monitor(label, image, color))
     }

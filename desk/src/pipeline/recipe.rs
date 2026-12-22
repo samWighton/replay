@@ -144,7 +144,10 @@ pub(super) fn chart(s: Scenario, cx: &Context<Lab>) -> gpui::Div {
                 }
                 let fraction = (event.position.x - b.origin.x) / b.size.width;
                 let at = ((fraction.clamp(0., 1.) * FRAMES as f32) as usize).min(FRAMES - 1);
-                lab.replace(Scenario { at, ..s });
+                lab.inspect = event.modifiers.shift.then_some(at);
+                if lab.inspect.is_none() {
+                    lab.replace(Scenario { at, ..s });
+                }
                 cx.notify();
             }),
         )
@@ -153,13 +156,14 @@ pub(super) fn chart(s: Scenario, cx: &Context<Lab>) -> gpui::Div {
                 .absolute()
                 .size_full(),
         )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(relative(s.at as f32 / FRAMES as f32))
-                .w(px(2.))
-                .h_full()
-                .bg(rgb(0xffffff)),
-        )
+}
+
+pub(super) fn marker(at: usize, color: u32) -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .left(relative(at as f32 / FRAMES as f32))
+        .w(px(2.))
+        .h_full()
+        .bg(rgb(color))
 }

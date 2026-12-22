@@ -36,6 +36,7 @@ const HELP: [&str; 9] = [
 
 struct Lab {
     sample: Option<sample::Pictures>,
+    inspect: Option<usize>,
     focus: gpui::FocusHandle,
     field: usize,
     draft: Scenario,
@@ -156,6 +157,7 @@ impl Lab {
     fn replace(&mut self, draft: Scenario) {
         self.notice = None;
         if self.draft != draft {
+            self.inspect = None;
             self.model = Model::new(draft);
             self.draft = draft;
         }
@@ -179,6 +181,23 @@ impl Lab {
         let mut draft = self.draft;
         let step = if key.modifiers.shift { 10 } else { 1 };
         match event.keystroke.key.as_str() {
+            "escape" => self.inspect = None,
+            "," | "." if self.model.is_some() => {
+                let at = self.inspect.unwrap_or(draft.at);
+                self.inspect = Some(if key.key == "," {
+                    at.saturating_sub(1)
+                } else {
+                    (at + 1).min(FRAMES - 1)
+                });
+            }
+            "m" => {
+                if let Some(model) = &self.model {
+                    let start = self.inspect.map_or(0, |i| i + 1);
+                    self.inspect = (start..FRAMES)
+                        .chain(0..start)
+                        .find(|&i| model.report.frames[i].finished.is_none());
+                }
+            }
             "up" => self.field = self.field.saturating_sub(1),
             "down" => self.field = (self.field + 1).min(FIELDS.len() - 1),
             "left" | "right" => adjust(&mut draft, self.field, event.keystroke.key == "right"),
@@ -248,8 +267,12 @@ impl Lab {
     }
 }
 
-fn results(s: Scenario, model: &Model, cx: &Context<Lab>) -> gpui::Div {
-    let report = &model.report;
+fn lead_chart(
+    s: Scenario,
+    report: &Report,
+    inspect: Option<usize>,
+    cx: &Context<Lab>,
+) -> gpui::Div {
     let mut bars = recipe::chart(s, cx)
         .flex()
         .items_end()
@@ -281,7 +304,12 @@ fn results(s: Scenario, model: &Model, cx: &Context<Lab>) -> gpui::Div {
                 .bg(rgb(color)),
         );
     }
-    let (color, summary, hint) = if report.misses == 0 {
+    bars.child(recipe::marker(s.at, 0xffffff))
+        .when_some(inspect, |el, at| el.child(recipe::marker(at, 0xee82ff)))
+}
+
+fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
+    if report.misses == 0 {
         (
             MINT,
             format!("{FRAMES} / {FRAMES} on time"),
@@ -324,7 +352,12 @@ fn results(s: Scenario, model: &Model, cx: &Context<Lab>) -> gpui::Div {
                 report.misses - unavailable
             ),
         )
-    };
+    }
+}
+
+fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>) -> gpui::Div {
+    let report = &model.report;
+    let (color, summary, hint) = summary(s, report);
     let mut panel = div()
         .flex_1()
         .min_w(px(0.))
@@ -338,7 +371,7 @@ fn results(s: Scenario, model: &Model, cx: &Context<Lab>) -> gpui::Div {
                 .child(text("LEAD   /   0–50 frames", MUTED))
                 .child(text("Amber = missed", AMBER)),
         )
-        .child(bars)
+        .child(lead_chart(s, report, inspect, cx))
         .child(
             row()
                 .child(text("0", BLUE))
@@ -355,7 +388,14 @@ fn results(s: Scenario, model: &Model, cx: &Context<Lab>) -> gpui::Div {
             ),
             MUTED,
         ))
-        .child(text("SAME INPUTS   /   MISSES", BLUE).pt_2());
+        .child(text(
+            "Shift-click to inspect   ·   M next miss   ·   , . step",
+            BLUE,
+        ));
+    if let Some(i) = inspect {
+        return inspection(panel, report, i, cx);
+    }
+    panel = panel.child(text("SAME INPUTS   /   MISSES", MUTED).pt_1());
     for (label, misses) in [
         "Just in time",
         "Current lead at 50 fps",
@@ -372,11 +412,53 @@ fn results(s: Scenario, model: &Model, cx: &Context<Lab>) -> gpui::Div {
     panel
 }
 
+fn inspection(panel: gpui::Div, report: &Report, i: usize, cx: &Context<Lab>) -> gpui::Div {
+    let f = report.frames[i];
+    let p = f.plan;
+    let tick = |t: Option<u64>| t.map_or_else(|| "—".to_string(), |n| n.to_string());
+    let state = match (f.resident, f.finished) {
+        (None, _) => "HQ unavailable by latest start".to_string(),
+        (_, None) => "No render start in time".to_string(),
+        (_, Some(t)) if t == p.render_by => "Ready at deadline".to_string(),
+        (_, Some(t)) => format!("Ready {} ms early", (p.render_by - t) * 20),
+    };
+    panel
+        .child(
+            row()
+                .child(text(
+                    format!("Frame {i}   ·   {state}"),
+                    if f.finished.is_some() { MINT } else { AMBER },
+                ))
+                .child(
+                    text("Esc · Close", BLUE)
+                        .id("close-inspection")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|lab, _, _, cx| {
+                            lab.inspect = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(format!(
+            "HQ ready {}   →   Start {}   →   Finish {}",
+            tick(f.resident),
+            tick(f.started),
+            tick(f.finished)
+        ))
+        .child(text(
+            format!(
+                "Start by {}   ·   Hand off {}   ·   Present {}",
+                p.delivery, p.render_by, p.decision.presentation
+            ),
+            MUTED,
+        ))
+}
+
 impl Render for Lab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.draft;
         let report = match &self.model {
-            Some(model) => results(s, model, cx),
+            Some(model) => results(s, model, self.inspect, cx),
             None if s.notice >= s.minimum_notice() => {
                 text("Model capacity exceeded. Reset the scenario.", AMBER)
             }
@@ -418,7 +500,7 @@ impl Render for Lab {
             .child(div().p_4().flex().flex_col().gap_3()
                 .child(self.header(cx))
                 .child(if let Some(sample) = &self.sample {
-                    sample.panel(s, self.model.as_ref())
+                    sample.panel(s, self.model.as_ref(), self.inspect)
                 } else { div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
                     .child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
                     .child(format!("HQ    →    Store    →    {} at frame {}    →    Render    →    Programme +{} s", value(s, 5), s.at, s.delay_seconds)) })
@@ -449,6 +531,7 @@ fn open(draft: Scenario, sample: Option<sample::Pictures>) -> anyhow::Result<()>
                 window.focus(&focus);
                 cx.new(|_| Lab {
                     sample,
+                    inspect: None,
                     focus,
                     field: 2,
                     draft,

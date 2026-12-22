@@ -725,6 +725,14 @@ impl Controls {
                 self.close_menu();
             }
         } else {
+            if matches!(self.menu, Some(Field::Marks(_)))
+                && !self.pending
+                && self.uncertain.is_none()
+            {
+                self.message =
+                    "Monitor interrupted · mark browser closed · check selection before cueing"
+                        .into();
+            }
             self.refresh |= self.uncertain.is_some();
             self.invalidate_link();
         }

@@ -222,7 +222,10 @@ the displayed mark locally in Cue mark mode. It sends no edit. **Esc**
 leaves the previous pin and trim intact. Selecting a different mark clears
 the old local trim and releases its retained samples. Each mark keeps
 its original expiry. If the recorder cannot confirm the full list or the
-displayed mark has changed, go back and reselect. **A/B** cue only after
+displayed mark has changed, go back and reselect. A monitor interruption
+closes the browser. Check the pin and available comparisons when pictures
+resume. The selector shows whether **Enter** keeps or clears a confirmed
+trim. **A/B** cue only after
 you have returned to the controls.
 
 **Check the reverse while parked.** If the published cue matches your

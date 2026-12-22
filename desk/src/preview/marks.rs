@@ -252,6 +252,7 @@ mod tests {
         assert!(!c.browse(&s, "enter"));
         c.observe(None);
         assert!(c.menu.is_none());
+        assert!(c.message.contains("mark browser closed"));
         assert_eq!(c.pinned_mark(&s), Some(LAST));
         assert_eq!(c.trim(&s), Some([2, 4]));
     }

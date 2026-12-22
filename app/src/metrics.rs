@@ -192,10 +192,31 @@ pub enum MissReason {
     NotRecorded,
     WritePending,
     NotDispatched,
+    ReadPoolFull,
     ReadPending,
     Retiring,
     Withheld,
     ReadFailed,
+}
+
+impl MissReason {
+    pub fn diagnose(
+        storage: &replay_engine::residency::Residency,
+        source: u64,
+        withheld: bool,
+    ) -> Self {
+        match storage.delivery(source) {
+            Delivery::Missing => Self::NotRecorded,
+            Delivery::Writing => Self::WritePending,
+            Delivery::Recorded if storage.read_blocked(source) => Self::ReadPoolFull,
+            Delivery::Recorded => Self::NotDispatched,
+            Delivery::Reading => Self::ReadPending,
+            Delivery::Retiring => Self::Retiring,
+            Delivery::Failed if withheld => Self::Withheld,
+            Delivery::Failed => Self::ReadFailed,
+            Delivery::Ready => unreachable!("ready frame reported as missed"),
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, Serialize)]
@@ -203,6 +224,7 @@ pub struct MissCounts {
     not_recorded: u64,
     write_pending: u64,
     not_dispatched: u64,
+    read_pool_full: u64,
     read_pending: u64,
     retiring: u64,
     withheld: u64,
@@ -215,6 +237,7 @@ impl MissCounts {
             MissReason::NotRecorded => &mut self.not_recorded,
             MissReason::WritePending => &mut self.write_pending,
             MissReason::NotDispatched => &mut self.not_dispatched,
+            MissReason::ReadPoolFull => &mut self.read_pool_full,
             MissReason::ReadPending => &mut self.read_pending,
             MissReason::Retiring => &mut self.retiring,
             MissReason::Withheld => &mut self.withheld,
@@ -254,6 +277,7 @@ struct Publication {
 pub struct BusReport {
     latest: Option<Publication>,
     misses: u64,
+    reasons: MissCounts,
     #[serde(flatten)]
     runs: Runs,
     last_miss: Option<Miss>,
@@ -367,6 +391,7 @@ impl OutputHealth {
         BusReport {
             latest: self.latest,
             misses: self.misses,
+            reasons: self.reasons,
             runs: self.runs,
             last_miss: self.last_miss,
             late: self.late,
@@ -386,7 +411,7 @@ impl OutputHealth {
         camera: usize,
         output: Output,
         late: bool,
-        delivery: impl FnOnce(u64) -> (Delivery, bool, Option<Gap>),
+        diagnose: impl FnOnce(u64) -> (MissReason, Option<Gap>),
     ) -> Option<MissReason> {
         assert_eq!(
             self.cameras[0].present + self.cameras[1].present + self.black + self.misses,
@@ -410,18 +435,8 @@ impl OutputHealth {
             Output::Frame { .. } => self.cameras[camera].present += 1,
             Output::Miss { source } => {
                 self.misses += 1;
-                let (state, withheld, capture_gap) = delivery(source);
-                assert!(capture_gap.is_none() || state == Delivery::Missing);
-                let reason = match (state, withheld) {
-                    (Delivery::Missing, _) => MissReason::NotRecorded,
-                    (Delivery::Writing, _) => MissReason::WritePending,
-                    (Delivery::Recorded, _) => MissReason::NotDispatched,
-                    (Delivery::Reading, _) => MissReason::ReadPending,
-                    (Delivery::Retiring, _) => MissReason::Retiring,
-                    (Delivery::Failed, true) => MissReason::Withheld,
-                    (Delivery::Failed, false) => MissReason::ReadFailed,
-                    (Delivery::Ready, _) => unreachable!("ready frame reported as missed"),
-                };
+                let (reason, capture_gap) = diagnose(source);
+                assert!(capture_gap.is_none() || reason == MissReason::NotRecorded);
                 self.reasons.record(reason);
                 self.cameras[camera].observe(reason, capture_gap);
                 self.last_miss = Some(Miss {
@@ -626,7 +641,7 @@ mod tests {
         let mut h = OutputHealth::default();
         for tick in 0..2 {
             let reason = h.publish(tick, 0, Output::Miss { source: 12 }, tick == 1, |_| {
-                (Delivery::Failed, false, None)
+                (MissReason::ReadFailed, None)
             });
             assert_eq!(reason, Some(MissReason::ReadFailed));
         }
@@ -639,7 +654,7 @@ mod tests {
         assert_eq!(black["consecutive_misses"], 0);
         assert_eq!(black["last_miss"]["tick"], 1);
         h.publish(3, 1, Output::Miss { source: 14 }, false, |_| {
-            (Delivery::Failed, true, None)
+            (MissReason::Withheld, None)
         });
         assert_eq!((h.misses, h.black, h.late), (3, 1, 1));
         assert_eq!((h.runs.longest, h.runs.current), (2, 1));
@@ -650,7 +665,7 @@ mod tests {
         assert_eq!((h.cameras[0].miss, h.cameras[1].miss), (2, 1));
         assert_eq!(h.cameras[0].unknown_gap, 0);
         h.publish(4, 0, Output::Miss { source: 1 }, false, |_| {
-            (Delivery::Missing, false, Some(Gap::Disk))
+            (MissReason::NotRecorded, Some(Gap::Disk))
         });
         let report = serde_json::to_value(h.report()).unwrap();
         assert_eq!(report["last_miss_range"], serde_json::json!([3, 5]));
@@ -670,7 +685,7 @@ mod tests {
         assert_eq!(input.gap_at(4), None);
         let mut output = OutputHealth::default();
         output.publish(0, 1, Output::Miss { source: 2 }, false, |n| {
-            (Delivery::Missing, false, input.gap_at(n))
+            (MissReason::NotRecorded, input.gap_at(n))
         });
         for n in 4..MAX_FRAMES as u64 + 3 {
             input.gap(n, if n % 2 == 0 { Gap::Input } else { Gap::Disk });
@@ -680,7 +695,7 @@ mod tests {
         assert_eq!(miss["capture_gap"], "input");
         assert_eq!(miss["reason"], "not_recorded");
         output.publish(1, 1, Output::Miss { source: 2 }, false, |n| {
-            (Delivery::Missing, false, input.gap_at(n))
+            (MissReason::NotRecorded, input.gap_at(n))
         });
         output.publish(
             2,

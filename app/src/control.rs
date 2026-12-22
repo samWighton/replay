@@ -2632,8 +2632,7 @@ mod tests {
                     true,
                     |_| {
                         (
-                            Delivery::Missing,
-                            false,
+                            crate::metrics::MissReason::NotRecorded,
                             Some(crate::metrics::Gap::WriteBuffer),
                         )
                     },
@@ -2655,6 +2654,7 @@ mod tests {
 
     #[test]
     fn blocked_read_reports_only_completed_buffer_expiries() {
+        use crate::metrics::MissReason;
         use replay_engine::residency::{READS, Requirement, Window};
         let mut s = Schedule::dual(32);
         let plan: Vec<_> = (0..=READS as u64)
@@ -2672,14 +2672,39 @@ mod tests {
             })
             .collect();
         s.storage.replace(&plan).unwrap();
+        let waiting_source = READS as u64;
+        assert_eq!(
+            MissReason::diagnose(&s.storage, waiting_source, false),
+            MissReason::NotDispatched
+        );
         let reads = std::array::from_fn::<_, READS, _>(|_| s.storage.prefetch().unwrap());
         let pressure = |s: &Schedule| {
             serde_json::to_value(Pressure::snapshot(s, 0, &Status::default())).unwrap()
         };
         let pending = pressure(&s);
+        assert_eq!(
+            MissReason::diagnose(&s.storage, waiting_source, false),
+            MissReason::ReadPoolFull
+        );
+        assert_eq!(
+            MissReason::diagnose(&s.storage, 0, false),
+            MissReason::ReadPending
+        );
+        assert_eq!(
+            MissReason::diagnose(&s.storage, 99, false),
+            MissReason::NotRecorded
+        );
         assert_eq!(pending["blocked_read"]["source_tick"], READS);
         assert!(pending.get("next_read_release").is_none());
         s.storage.complete(reads[2].buffer, false);
+        assert_eq!(
+            MissReason::diagnose(&s.storage, 2, true),
+            MissReason::Withheld
+        );
+        assert_eq!(
+            MissReason::diagnose(&s.storage, 2, false),
+            MissReason::ReadFailed
+        );
         s.storage.complete(reads[3].buffer, true);
         let waiting = pressure(&s);
         assert_eq!(waiting["blocked_read"], pending["blocked_read"]);
@@ -2710,7 +2735,7 @@ mod tests {
                     },
                 };
                 output.publish(tick, camera, picture, false, |_| {
-                    (Delivery::Reading, false, None)
+                    (crate::metrics::MissReason::ReadPending, None)
                 });
             }
         }

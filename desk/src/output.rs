@@ -11,6 +11,7 @@ pub struct Report {
     latest: Option<Publication>,
     last_miss: Option<Miss>,
     misses: u64,
+    reasons: Option<std::collections::BTreeMap<String, u64>>,
     consecutive_misses: u64,
     miss_runs: Option<u64>,
     longest_miss: Option<u64>,
@@ -45,6 +46,19 @@ struct Miss {
 }
 
 impl Report {
+    fn reason_line(&self) -> Option<String> {
+        let counts = self.reasons.as_ref()?;
+        let mut reasons: Vec<_> = counts.iter().filter(|(_, n)| **n > 0).collect();
+        reasons.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        (!reasons.is_empty()).then(|| {
+            reasons
+                .into_iter()
+                .map(|(key, n)| format!("{} {n}", key.replace('_', " ")))
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        })
+    }
+
     pub fn published_input(&self) -> Option<(usize, u64)> {
         match self.latest.as_ref()?.picture {
             Picture::Present { camera, source } => Some((camera, source)),
@@ -98,6 +112,16 @@ impl Report {
 
     pub fn validate(&self, next: u64, cameras: usize) -> Result<()> {
         self.validate_runs(next)?;
+        if let Some(counts) = &self.reasons {
+            ensure!(
+                counts.values().copied().try_fold(0u64, u64::checked_add) == Some(self.misses)
+                    && self
+                        .last_miss
+                        .as_ref()
+                        .is_none_or(|m| counts.get(&m.reason).is_some_and(|&n| n > 0)),
+                "inconsistent miss causes"
+            );
+        }
         ensure!(
             self.latest.as_ref().map(|p| p.tick) == next.checked_sub(1),
             "stale publication"
@@ -176,6 +200,9 @@ impl Report {
                 ["A", "B"][m.camera],
                 m.source
             ));
+            if let Some(line) = self.reason_line() {
+                row = row.child(format!("Miss totals   ·   {line}"));
+            }
             if let (Some(count), Some([a, b]), Some([x, y])) = (
                 self.miss_runs,
                 self.last_miss_range,
@@ -201,6 +228,7 @@ mod tests {
             serde_json::from_str(include_str!("../monitor-example.json")).unwrap();
         let p = &mut data["programme_output"];
         p["misses"] = 4.into();
+        p["reasons"] = serde_json::json!({"read_pending":1,"read_pool_full":3,"read_failed":0});
         p["miss_runs"] = 2.into();
         p["longest_miss"] = 3.into();
         p["last_miss"] =
@@ -213,6 +241,15 @@ mod tests {
                 .validate(10, 2)
         };
         validate(p).unwrap();
+        let report = serde_json::from_value::<super::Report>(p.clone()).unwrap();
+        assert_eq!(
+            report.reason_line().as_deref(),
+            Some("read pool full 3  ·  read pending 1")
+        );
+        p["reasons"]["read_pending"] = 0.into();
+        p["reasons"]["read_pool_full"] = 4.into();
+        assert!(validate(p).is_err());
+        p["reasons"] = serde_json::Value::Null;
         for invalid in [[5, 8], [6, 9], [3, 5]] {
             p["longest_miss_range"] = serde_json::json!(invalid);
             assert!(validate(p).is_err());

@@ -581,15 +581,20 @@ mod tests {
         let spare = dir.path().join("events.jsonl.1");
         std::fs::write(
             &spare,
-            row(2, 41, "read_failed") + &row(3, 43, "not_recorded"),
+            row(2, 41, "read_failed") + &row(3, 43, "not_recorded") + &row(4, 44, "read_pool_full"),
         )?;
         let p = summarize(&snapshot(dir.path(), None)?)?.programme;
-        assert_eq!((p.miss, p.runs.longest, p.unreported_ticks), (3, 2, 1));
-        assert_eq!(p.runs.last_range, Some([43, 44]));
+        assert_eq!((p.miss, p.runs.longest, p.unreported_ticks), (4, 2, 1));
+        assert_eq!(p.runs.last_range, Some([43, 45]));
         assert_eq!(p.runs.longest_range, Some([40, 42]));
         assert_eq!(p.runs.count, 2);
         let counts = serde_json::to_value(p.reasons)?;
-        for reason in ["read_pending", "read_failed", "not_recorded"] {
+        for reason in [
+            "read_pending",
+            "read_failed",
+            "not_recorded",
+            "read_pool_full",
+        ] {
             assert_eq!(counts[reason], 1);
         }
         std::fs::write(spare, row(2, 41, "unknown"))?;

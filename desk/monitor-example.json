@@ -177,6 +177,7 @@
   "programme_output": {
     "latest": {"tick": 9, "kind": "present", "camera": 0, "source": 3, "late": false},
     "misses": 0,
+    "reasons": {"not_recorded":0,"write_pending":0,"not_dispatched":0,"read_pool_full":0,"read_pending":0,"retiring":0,"withheld":0,"read_failed":0},
     "consecutive_misses": 0,
     "miss_runs": 0,
     "longest_miss": 0,
@@ -188,6 +189,7 @@
   "preview_output": {
     "latest": {"tick": 9, "kind": "miss", "late": false},
     "misses": 1,
+    "reasons": {"not_recorded":0,"write_pending":0,"not_dispatched":0,"read_pool_full":0,"read_pending":1,"retiring":0,"withheld":0,"read_failed":0},
     "consecutive_misses": 1,
     "miss_runs": 1,
     "longest_miss": 1,

@@ -57,11 +57,14 @@ fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
     s.replace(&[replacement]).unwrap();
     assert_eq!(s.occupancy().retired, READS);
     assert_eq!(s.occupancy().next_read_release, None);
+    assert!(s.read_blocked(replacement.source));
+    assert!(!s.read_blocked(old[0].source));
     assert_eq!(s.first_unready(), Some(replacement));
     assert_eq!(s.next_recorded_read(), Some(replacement));
     assert_eq!(s.next_prefetch(), None);
     assert!(s.prefetch().is_none());
     s.complete(reads[0].buffer, true);
+    assert!(!s.read_blocked(replacement.source));
     assert_eq!(s.next_prefetch(), Some(replacement));
     let dispatched = s.prefetch().unwrap();
     assert_eq!(dispatched.source, replacement.source);

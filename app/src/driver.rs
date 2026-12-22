@@ -1,7 +1,7 @@
 use crate::{
     control::{self, CAMERA, FlowId, PROGRAM, Status},
     fixture,
-    metrics::{Gap, InputHealth, Metrics},
+    metrics::{Gap, InputHealth, Metrics, MissReason},
     telemetry::{Event, Log, SEGMENTS},
 };
 use anyhow::{Context, Result, ensure};
@@ -969,11 +969,12 @@ impl Driver {
                 out,
                 lag > 0,
                 |n| {
-                    let state = schedule.storage.delivery(n);
-                    if state == replay_engine::residency::Delivery::Missing {
+                    let reason =
+                        MissReason::diagnose(&schedule.storage, n, self.withhold == Some(n));
+                    if reason == MissReason::NotRecorded {
                         row.capture_gap = self.inputs[camera].health.gap_at(n);
                     }
-                    (state, self.withhold == Some(n), row.capture_gap)
+                    (reason, row.capture_gap)
                 },
             );
             if out == Output::Black {

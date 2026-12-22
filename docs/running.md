@@ -166,6 +166,13 @@ not split a continuous run of substituted black. Equal longest runs keep
 the first interval. Multiply the interval length by 20 ms at 50 Hz.
 Successful local publication does not confirm downstream reception.
 
+Each bus's `reasons` counts substitutions by delivery state at publication.
+The desk lists nonzero totals in descending order, including
+`read_pool_full` for an eligible recorded Grain waiting on read-buffer
+capacity. A different read can be first in the queue. This evidence
+survives a later completion or a subsequent miss with another cause.
+Older reports without `reasons` still show the last miss.
+
 On a Linux desktop with GPUI's native dependencies (including the
 libxkbcommon-x11 development linker library), run the optional GPUI
 client from the repository root:
@@ -1274,7 +1281,8 @@ may have fallen out of history.
 |---|---|
 | `not_recorded` | No recorded Grain or pending write |
 | `write_pending` | Capture has not completed |
-| `not_dispatched` | Recorded but no read issued |
+| `read_pool_full` | Recorded and eligible at publication, but every read buffer was occupied |
+| `not_dispatched` | Recorded but no read issued, without evidence of read-buffer blockage |
 | `read_pending` | Read issued, no terminal completion observed |
 | `retiring` | A cancelled read still owns the slot |
 | `read_failed` | Read completed with an error |

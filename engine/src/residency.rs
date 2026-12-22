@@ -643,6 +643,14 @@ impl Residency {
         (w.deadline.unwrap_or(u64::MAX), w.expiry, source)
     }
 
+    /// The specific Grain could be dispatched except for buffer capacity.
+    /// This also covers candidates behind the head of the queue.
+    pub fn read_blocked(&self, source: u64) -> bool {
+        self.free(WRITES..SLOTS).is_none()
+            && lookup(&self.active, source).is_some_and(|w| w.contains(self.next))
+            && self.delivery(source) == Delivery::Recorded
+    }
+
     pub fn read_queue(&self) -> ReadQueue {
         let mut q = ReadQueue::default();
         if !self.idle && !self.active.is_empty() {

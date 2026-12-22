@@ -65,7 +65,7 @@ pub fn open(path: &Path) -> Result<Snapshot> {
     }
 }
 
-pub fn export(path: &Path) -> Result<()> {
+pub fn export(path: &Path, waveform: bool) -> Result<()> {
     let snapshot = open(path)?;
     let a = snapshot
         .programme_output
@@ -76,7 +76,7 @@ pub fn export(path: &Path) -> Result<()> {
         .preview_output
         .as_ref()
         .and_then(|r| r.still.as_ref());
-    compare::png(a, b)
+    compare::png(a, b, waveform)
 }
 
 #[cfg(test)]

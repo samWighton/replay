@@ -29,6 +29,7 @@ raw file against the same picture processed through the LUT:
 ```sh
 target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210
 target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210 --png > /tmp/opencode/comparison.png
+target/debug/replay-desk --compare /tmp/opencode/mono.clf input.v210 --waveform > /tmp/opencode/scope.png
 ```
 
 The original is on the left. `--png` exports the same two 320×180
@@ -37,6 +38,14 @@ extrema to stderr. For the monochrome example both output chroma ranges
 should read 512–512. Each thumbnail pixel averages a 6×6 block and maps
 studio black and white to display black and white. Use the extrema to
 check headroom and footroom that the thumbnails cannot show.
+
+`--waveform` exports the desk's Y′ scopes in the same left/right order.
+Each column combines six adjacent picture columns across all 1,080 lines.
+The vertical axis covers code 0 at the bottom through 1023 at the top,
+with guides at 64 and 940. Brighter green means more samples on a
+logarithmic scale. Amber means at least one sample outside 64–940,
+even when it shares a display bin with nominal samples. This is a
+narrow-range guide independent of the LUT's selected clipping mode.
 
 ### Correct a known colour cast through MXL
 

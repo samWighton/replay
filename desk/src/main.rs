@@ -643,15 +643,15 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let [flag, path, mode] = args.as_slice()
         && flag == "--snapshot"
-        && mode == "--png"
+        && (mode == "--png" || mode == "--waveform")
     {
-        return saved::export(path.as_ref());
+        return saved::export(path.as_ref(), mode == "--waveform");
     }
     if let [flag, clf, frame, mode] = args.as_slice()
         && flag == "--compare"
-        && mode == "--png"
+        && (mode == "--png" || mode == "--waveform")
     {
-        return compare::export(clf.as_ref(), frame.as_ref());
+        return compare::export(clf.as_ref(), frame.as_ref(), mode == "--waveform");
     }
     if let [flag, clf, frame] = args.as_slice()
         && flag == "--compare"
@@ -669,7 +669,7 @@ fn main() -> Result<()> {
             Some(preview::Controls::new(path.into())),
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png] | --compare FILE.clf FRAME.v210 [--png]"
+            "usage: replay-desk [--preview] SESSION | --snapshot FILE [--png|--waveform] | --compare FILE.clf FRAME.v210 [--png|--waveform]"
         ),
     };
     Application::new().run(move |cx: &mut App| {

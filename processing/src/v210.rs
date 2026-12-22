@@ -53,22 +53,70 @@ impl Levels {
     }
 }
 
-pub fn levels(src: &[u8]) -> Result<Levels> {
-    ensure!(src.len() == FRAME_BYTES, "expected 1080p v210 frame");
-    let mut result = Levels {
-        bins: [[0; 1024]; 3],
-    };
-    for block in src.as_chunks::<16>().0 {
+fn samples(src: &[u8], mut visit: impl FnMut(usize, usize, u16)) {
+    for (block_id, block) in src.as_chunks::<16>().0.iter().enumerate() {
         for (n, word) in block.as_chunks::<4>().0.iter().enumerate() {
             let packed = u32::from_le_bytes(*word);
             for i in 0..3 {
                 let component = [1, 0, 2, 0][(3 * n + i) % 4];
                 let sample = u16::try_from((packed >> (10 * i)) & 1023).unwrap();
-                result.bins[component][usize::from(sample)] += 1;
+                visit(block_id % PROXY_WIDTH, component, sample);
             }
         }
     }
+}
+
+pub fn levels(src: &[u8]) -> Result<Levels> {
+    ensure!(src.len() == FRAME_BYTES, "expected 1080p v210 frame");
+    let mut result = Levels {
+        bins: [[0; 1024]; 3],
+    };
+    samples(src, |_, component, sample| {
+        result.bins[component][usize::from(sample)] += 1
+    });
     Ok(result)
+}
+
+fn scope_row(code: u16) -> usize {
+    PROXY_HEIGHT - 1 - usize::from(code) * PROXY_HEIGHT / 1024
+}
+
+/// Full-resolution Y′ density in 6-pixel columns, opaque BGRA8.
+/// Flag excursions before quantizing to display rows: a lone excursion
+/// must remain visible even if it shares a bin with nominal samples.
+pub fn waveform(src: &[u8], dst: &mut [u8]) -> Result<()> {
+    ensure!(
+        src.len() == FRAME_BYTES && dst.len() == PROXY_BYTES,
+        "expected v210 frame and 320×180 BGRA destination"
+    );
+    #[derive(Clone, Copy, Default)]
+    struct Bin {
+        hits: u16,
+        outside: bool,
+    }
+    let mut bins = vec![Bin::default(); PROXY_WIDTH * PROXY_HEIGHT];
+    let [(lo, hi), _] = Clipping::NarrowClip.limits();
+    samples(src, |x, component, code| {
+        if component == 0 {
+            let bin = &mut bins[scope_row(code) * PROXY_WIDTH + x];
+            bin.hits += 1; // at most 6 × 1080
+            bin.outside |= !(lo..=hi).contains(&code);
+        }
+    });
+    for (i, (pixel, bin)) in dst.as_chunks_mut::<4>().0.iter_mut().zip(bins).enumerate() {
+        let row = i / PROXY_WIDTH;
+        *pixel = if bin.outside {
+            [67, 161, 255, 255]
+        } else if bin.hits > 0 {
+            let intensity = 75 + 15 * u8::try_from(bin.hits.ilog2()).unwrap();
+            [intensity - intensity / 4, intensity, intensity / 3, 255]
+        } else if row == scope_row(lo) || row == scope_row(hi) {
+            [113, 95, 79, 255]
+        } else {
+            [30, 21, 14, 255]
+        };
+    }
+    Ok(())
 }
 
 pub fn extrema(src: &[u8]) -> Result<[(u16, u16); 3]> {
@@ -221,6 +269,36 @@ impl Transform {
 mod tests {
     use super::*;
     use crate::{Cube, POINTS};
+
+    #[test]
+    fn scope_preserves_single_excursions_at_both_edges_and_ignores_chroma() {
+        let mut frame = vec![0; FRAME_BYTES];
+        let mut row = [0.; WIDTH * 2];
+        for pair in row.as_chunks_mut::<4>().0 {
+            *pair = [0., 64., 1023., 940.];
+        }
+        for line in frame.as_chunks_mut::<ROW_BYTES>().0 {
+            pack(&row, line, &Clipping::NoClip);
+        }
+        row[1] = 63.;
+        row[WIDTH * 2 - 1] = 941.;
+        pack(
+            &row,
+            &mut frame[FRAME_BYTES - ROW_BYTES..],
+            &Clipping::NoClip,
+        );
+        let mut dst = vec![0; PROXY_BYTES];
+        waveform(&frame, &mut dst).unwrap();
+        let at = |x: usize, code| dst.as_chunks::<4>().0[scope_row(code) * PROXY_WIDTH + x];
+        assert_eq!(at(0, 63), [67, 161, 255, 255]);
+        assert_eq!(at(PROXY_WIDTH - 1, 941), [67, 161, 255, 255]);
+        for code in [64, 940] {
+            let [_, g, r, _] = at(1, code);
+            assert!(g > r);
+        }
+        assert_eq!(at(1, 0), at(1, 1023));
+        assert_eq!(at(1, 0), [30, 21, 14, 255]);
+    }
 
     #[test]
     fn excursion_counts_respect_inclusive_limits_and_chroma_subsampling() {

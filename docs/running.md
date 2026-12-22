@@ -199,6 +199,7 @@ snapshot while Replay is running:
 replay snapshot "$session" > /tmp/opencode/last.rpl
 target/debug/replay-desk --snapshot /tmp/opencode/last.rpl
 target/debug/replay-desk --snapshot /tmp/opencode/last.rpl --png > /tmp/opencode/last.png
+target/debug/replay-desk --snapshot /tmp/opencode/last.rpl --waveform > /tmp/opencode/last-scope.png
 ```
 
 The CLI reads the last published programme and, in dual mode, preview
@@ -216,6 +217,9 @@ the publication reports. `--png` exports just the thumbnails, programme
 on the left. To avoid saving full frames, pipe `replay snapshot "$session"`
 into `target/debug/replay-desk --snapshot - --png > /tmp/opencode/last.png`.
 Plain JSON snapshots remain readable but have no pictures to export.
+`--waveform` exports the [full-frame luma scopes](processing.md#compare-a-picture-on-the-desk)
+instead of thumbnails. Both planned black and black substitution produce
+a flat trace at code 64; use the publication report to tell them apart.
 
 For a full-resolution LUT check, extract a saved picture without the
 desk or a running session:

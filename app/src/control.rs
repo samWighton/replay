@@ -1197,18 +1197,29 @@ fn inspection(
     })
 }
 
+#[derive(Serialize)]
+struct Queued {
+    #[serde(flatten)]
+    shot: Entry,
+    first_delivery: &'static str,
+}
+
 /// First future shot across both angles. A shot starting on `next`
 /// already belongs to the inspected picture, not the queue.
-fn queued(schedules: &[Schedule], bus: Bus, next: u64) -> Option<Entry> {
-    schedules
+fn queued(schedules: &[Schedule], bus: Bus, next: u64) -> Option<Queued> {
+    let (camera, clip) = schedules
         .iter()
         .enumerate()
         .filter_map(|(camera, s)| {
             s.timeline(bus)
                 .find(|clip| clip.at > next)
-                .map(|clip| entry(camera, clip))
+                .map(|clip| (camera, clip))
         })
-        .min_by_key(|shot| shot.at)
+        .min_by_key(|(_, clip)| clip.at)?;
+    Some(Queued {
+        shot: entry(camera, clip),
+        first_delivery: delivery_name(schedules[camera].storage.delivery(clip.start)),
+    })
 }
 
 #[derive(Serialize)]
@@ -1232,8 +1243,8 @@ struct Monitor {
     instant_lead: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_mark: Option<[u64; 3]>,
-    next_programme: Option<Entry>,
-    next_preview: Option<Entry>,
+    next_programme: Option<Queued>,
+    next_preview: Option<Queued>,
     programme_cut: Option<Route>,
     preview_cut: Option<Route>,
     delay: usize,
@@ -1914,7 +1925,15 @@ mod tests {
                 "source":SOURCE_B,"start":10,"end":20,"at":33,"finish":53,"speed":"half"
             })
         );
-        let queued: serde_json::Value = serde_json::from_str(&request(&mut schedules, "monitor")?)?;
+        let mut queued: serde_json::Value =
+            serde_json::from_str(&request(&mut schedules, "monitor")?)?;
+        assert_eq!(
+            queued["next_preview"]
+                .as_object_mut()
+                .unwrap()
+                .remove("first_delivery"),
+            Some(serde_json::json!("recorded"))
+        );
         assert_eq!(queued["next_preview"], receipt);
         assert!(queued["next_programme"].is_null());
         advance_desk(&mut schedules, 3);
@@ -1971,6 +1990,36 @@ mod tests {
             })
         );
         Ok(())
+    }
+
+    #[test]
+    fn queued_readiness_tracks_the_next_angle_even_for_the_same_source_tick() {
+        let mut pair = [Schedule::dual(8), Schedule::dual(8)];
+        for (camera, s) in pair.iter_mut().enumerate() {
+            let write = s.storage.capture(0).unwrap();
+            s.storage.complete(write.buffer, true);
+            s.advance();
+            let at = if camera == 0 { 5 } else { 3 };
+            s.book_on(Bus::Preview, Clip::freeze(0, at, 2).unwrap())
+                .unwrap();
+        }
+        let first = |pair: &[Schedule; 2]| {
+            let q = queued(pair, Bus::Preview, pair[0].next()).unwrap();
+            (q.shot.source, q.first_delivery)
+        };
+        assert_eq!(first(&pair), (SOURCE_B, "recorded"));
+        let read = pair[1].storage.prefetch().unwrap();
+        assert_eq!(first(&pair), (SOURCE_B, "reading"));
+        pair[1].storage.complete(read.buffer, true);
+        assert_eq!(first(&pair), (SOURCE_B, "ready"));
+        for s in &mut pair {
+            s.advance();
+            s.advance();
+        }
+        assert_eq!(first(&pair), (SOURCE, "recorded"));
+        let read = pair[0].storage.prefetch().unwrap();
+        pair[0].storage.complete(read.buffer, false);
+        assert_eq!(first(&pair), (SOURCE, "failed"));
     }
 
     #[test]
@@ -2082,7 +2131,9 @@ mod tests {
             view["latest_mark"],
             serde_json::json!([first.start, first.end, first.until])
         );
-        assert_eq!(view["next_preview"], booked);
+        let mut expected = booked;
+        expected["first_delivery"] = "recorded".into();
+        assert_eq!(view["next_preview"], expected);
         assert!(view["next_programme"].is_null());
         Ok(())
     }

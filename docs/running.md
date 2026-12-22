@@ -321,7 +321,11 @@ the accepted preview booking protects its own media even after expiry.
 
 `next_programme` and `next_preview` in `monitor` show the earliest
 future insert on each bus across both cameras. A shot starting now is
-in `inspection` instead. The desk marks a speed busy if the selected length
+in `inspection` instead. `first_delivery` is the current storage state of
+the Grain at `start` on that shot's camera. The desk shows the source
+interval and highlights an unready first Grain in amber one tick before
+the shot. A ready first Grain does not guarantee the rest of the shot.
+The desk marks a speed busy if the selected length
 would overlap the next preview shot after the advertised `instant_lead`.
 For instance, with ten frames at tick 10, a three-tick lead and a booking at 33,
 half speed fits exactly `[13,33)` while quarter speed does not.

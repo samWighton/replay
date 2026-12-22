@@ -47,6 +47,9 @@ struct Route {
 #[derive(Deserialize)]
 struct Queued {
     source: String,
+    start: u64,
+    end: u64,
+    first_delivery: Option<String>,
     at: u64,
     finish: u64,
     speed: String,
@@ -434,7 +437,10 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
     }
     for shot in [&s.next_programme, &s.next_preview].into_iter().flatten() {
         ensure!(
-            shot.at > i.tick && shot.finish > shot.at && s.camera(&shot.source) != "?",
+            shot.at > i.tick
+                && shot.finish > shot.at
+                && shot.start < shot.end
+                && s.camera(&shot.source) != "?",
             "inconsistent queued shot"
         );
     }
@@ -570,6 +576,17 @@ impl Snapshot {
                 shot.at,
                 shot.at - self.inspection.tick
             )));
+            if let Some(state) = &shot.first_delivery {
+                let colour = match state.as_str() {
+                    "ready" => MINT,
+                    "recorded" | "reading" if shot.at - self.inspection.tick > 1 => MUTED,
+                    _ => AMBER,
+                };
+                card = card.child(div().text_sm().text_color(rgb(colour)).child(format!(
+                    "Source [{}, {})   ·   first Grain {state}",
+                    shot.start, shot.end
+                )));
+            }
         }
         let Some(p) = picture else {
             return card.child("Scheduled black");

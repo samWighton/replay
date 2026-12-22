@@ -675,6 +675,9 @@ mod tests {
         }
         assert!(cue.available(&s));
         s.next_preview = Some(crate::Queued {
+            start: 0,
+            end: 1,
+            first_delivery: None,
             source: a.clone(),
             at: 73,
             finish: 74,
@@ -817,6 +820,9 @@ mod tests {
         s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(100);
         assert!(action.available(&s));
         s.next_preview = Some(crate::Queued {
+            start: 0,
+            end: 1,
+            first_delivery: None,
             source: source.clone(),
             at: 508,
             finish: 550,
@@ -861,6 +867,9 @@ mod tests {
         assert!(cue.available(&s));
         assert_eq!(cue.selected_length(), Some(50));
         s.next_preview = Some(crate::Queued {
+            start: 0,
+            end: 1,
+            first_delivery: None,
             source: source.clone(),
             at: 63,
             finish: 70,
@@ -899,6 +908,9 @@ mod tests {
             range: Range::Feed(10),
         };
         s.next_preview = Some(crate::Queued {
+            start: 0,
+            end: 1,
+            first_delivery: None,
             source: source.clone(),
             at: 33,
             finish: 60,

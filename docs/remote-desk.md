@@ -244,7 +244,11 @@ from a known gap. Neither a booking receipt nor buffer coverage proves
 that a picture was published.
 
 Replay and Director show the parked source length separately from the
-hold expiry. When the next shot limits the two speeds differently,
+hold expiry. **Expiry →** shows what is scheduled if the still runs out
+without a Roll or Cancel. An adjacent insert starts immediately; in that
+case the eventual feed return is not the expiry destination. The desk
+omits the prediction until the schedule confirms the boundary.
+When the next shot limits the two speeds differently,
 **Windows** counts down the time left for Linux to accept each speed.
 **Only ½×** means quarter speed would overlap the next booking. A common
 **Roll window** appears in the final two seconds before admission closes.

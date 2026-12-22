@@ -233,7 +233,31 @@ impl Snapshot {
                 format!("{} source   ·   {window}", seconds(cue.source_frames())),
                 if warn { AMBER } else { MUTED },
             ));
-            timing.next_picture = None;
+            // An adjacent booking takes precedence over the eventual
+            // return. Never attach a later feed's readiness to that shot.
+            let expiry = cue.finish();
+            let ret = picture
+                .and_then(|p| p.return_point.as_ref())
+                .filter(|r| r.at == expiry && r.output_grain.is_some());
+            timing.next_picture = if let Some(q) = queued.filter(|q| q.at == expiry) {
+                timing.return_picture = None;
+                Some((
+                    format!(
+                        "Expiry → {} {} insert",
+                        self.camera(&q.source),
+                        speed(&q.speed)
+                    ),
+                    MINT,
+                ))
+            } else if let Some(r) = ret {
+                Some(match &r.source {
+                    Some(source) => (format!("Expiry → delayed {}", self.camera(source)), MUTED),
+                    None => ("Expiry → BLACK".into(), AMBER),
+                })
+            } else {
+                timing.return_picture = None;
+                None
+            };
         } else if !stale && picture.is_none_or(|p| p.insert.is_none()) {
             let output = if index == 0 {
                 &self.programme_output
@@ -534,6 +558,33 @@ mod tests {
         assert!(second.emphasis);
         assert!(second.next_picture.is_none());
         assert_eq!(seconds(53), "1.06 s");
+    }
+
+    #[test]
+    fn parked_expiry_distinguishes_feed_from_adjacent_insert_and_later_return() {
+        let (mut s, p, mut q) = two_angles();
+        let at = p.return_point.as_ref().unwrap().at;
+        s.preview_cue = Some(
+            serde_json::from_value(serde_json::json!({
+                "id":1,"source":p.grain.source,"start":2,"end":3,"until":300,
+                "at":10,"finish":at,"ready":true
+            }))
+            .unwrap(),
+        );
+        let feed = s.bus_timing(1, Some(&p), None, false);
+        assert_eq!(feed.next_picture.unwrap().0, "Expiry → delayed B");
+        assert_eq!(feed.return_picture.unwrap().0, "Return: awaiting capture");
+        q.at = at;
+        q.finish = at + 100;
+        let mut p = p;
+        p.return_point.as_mut().unwrap().at = q.finish;
+        let adjacent = s.bus_timing(1, Some(&p), Some(&q), false);
+        assert_eq!(adjacent.next_picture.unwrap().0, "Expiry → B ½× insert");
+        assert!(adjacent.return_picture.is_none());
+        let stale = s.bus_timing(1, Some(&p), Some(&q), true);
+        assert!(stale.next_picture.is_none() && stale.return_picture.is_none());
+        let unknown = s.bus_timing(1, Some(&p), None, false);
+        assert!(unknown.next_picture.is_none() && unknown.return_picture.is_none());
     }
 
     #[test]

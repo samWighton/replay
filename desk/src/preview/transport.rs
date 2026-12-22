@@ -1092,6 +1092,10 @@ impl Parked {
     pub(crate) fn source_frames(&self) -> u64 {
         self.end - self.start
     }
+
+    pub(crate) fn finish(&self) -> u64 {
+        self.finish
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

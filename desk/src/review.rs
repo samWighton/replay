@@ -12,6 +12,7 @@ use std::{ffi::OsString, io::Cursor, sync::Arc};
 mod cut;
 mod grid;
 mod history;
+mod proof;
 mod timeline;
 use cut::{Cut, Mark};
 
@@ -103,6 +104,7 @@ struct Viewer {
     picker: Option<(u64, grid::Grid)>,
     pick_target: Option<usize>,
     marks: Vec<u64>,
+    proof: Option<proof::Proof>,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +121,7 @@ enum Action {
     Pick(usize),
     Close,
     Bookmark,
+    Proof,
 }
 
 fn navigate(mut s: Selection, r: &Review, action: Action) -> Selection {
@@ -155,9 +158,22 @@ impl Viewer {
         if m.platform || m.control || m.alt {
             return;
         }
+        if self.proof.is_some() {
+            match key.key.as_str() {
+                "escape" | "v" if !event.is_held => self.request(Action::Close, cx),
+                "1" | "2" | "3" | "4" if !event.is_held => {
+                    let index = usize::from(key.key.as_bytes()[0] - b'1');
+                    self.open_boundary(index, cx);
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
         let step = if m.shift { 10 } else { 1 };
         let c = self.cut;
         let action = match key.key.as_str() {
+            "v" if !event.is_held => Action::Proof,
             "m" if m.shift => match self.marks.last() {
                 Some(t) => Action::Seek(*t),
                 None => return,
@@ -206,6 +222,16 @@ impl Viewer {
         cx.stop_propagation();
     }
     fn request(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.proof.is_some() {
+            if matches!(action, Action::Close) {
+                self.close_proof(cx);
+            }
+            return;
+        }
+        if matches!(action, Action::Proof) {
+            self.show_proof(cx);
+            return;
+        }
         self.notice.clear();
         cx.notify();
         if let Action::Pick(slot) = action {
@@ -375,8 +401,13 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(proof) = &self.proof {
+            return proof.view(self, cx);
+        }
         let r = &self.archive;
         let shown = self.visible();
+        let rendered_cut = self.cut;
+        let picker = self.pick_target;
         let button = |id: usize, label: String, active: bool, action: Action| {
             div()
                 .id(id)
@@ -387,7 +418,11 @@ impl Render for Viewer {
                 .bg(rgb(if active { 0x24665e } else { 0x223243 }))
                 .hover(|s| s.bg(rgb(0x305164)))
                 .child(label)
-                .on_click(cx.listener(move |v, _, _, cx| v.request(action, cx)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if v.visible() == shown && v.cut == rendered_cut && v.pick_target == picker {
+                        v.request(action, cx);
+                    }
+                }))
         };
         let row = || div().flex().items_center().gap_2().flex_wrap();
         let mut pictures = div().flex().gap_4();
@@ -407,7 +442,11 @@ impl Render for Viewer {
             let mut screen = div()
                 .id(("picture", slot))
                 .cursor_pointer()
-                .on_click(cx.listener(move |v, _, _, cx| v.request(Action::Pick(slot), cx)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if v.pick_target.is_none() && v.visible() == shown {
+                        v.request(Action::Pick(slot), cx);
+                    }
+                }))
                 .w_full()
                 .h(px(288.))
                 .bg(rgb(0x060a10))
@@ -497,16 +536,20 @@ impl Render for Viewer {
         };
         root = root.child(
             div()
-                .h(px(24.))
+                .min_h(px(24.))
                 .text_sm()
                 .text_color(rgb(if self.error.is_some() { AMBER } else { MUTED }))
                 .child(status),
         );
         let c = self.cut;
+        if self.pick_target.is_some() {
+            return root;
+        }
+        let group = || div().flex().items_center().gap_2().flex_none();
         let edit = row()
             .justify_between()
             .child(
-                row()
+                group()
                     .child(button(50, "I   In".into(), false, Action::Mark(Mark::In)))
                     .child(button(
                         51,
@@ -517,7 +560,10 @@ impl Render for Viewer {
                     .child(button(52, "O   Out".into(), false, Action::Mark(Mark::Out))),
             )
             .child(
-                row()
+                group()
+                    .when(!self.pending, |row| {
+                        row.child(button(62, "V   Check cut".into(), false, Action::Proof))
+                    })
                     .child(button(60, "Copy cut".into(), false, Action::Copy))
                     .child(button(61, "Paste cut".into(), false, Action::Paste)),
             );
@@ -577,6 +623,7 @@ pub fn open(remote: Remote, args: &[OsString]) -> Result<()> {
             picker: None,
             pick_target: None,
             marks: vec![],
+            proof: None,
             focus: cx.focus_handle(),
             cut: cut.unwrap_or_else(|| Cut::new(&archive, wanted)),
             notice: String::new(),

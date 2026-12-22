@@ -45,6 +45,12 @@ original proxy resolution (requires matching dimensions).
   first if the new In would pass the current cut. The two shots must
   each contain at least one frame. Use Shift with I, C or O to recall
   both angles and that position.
+* **Check cut** (`V`) shows the In, last outgoing, first incoming and
+  Out pictures in one sheet. It uses the cameras saved by **Set Cut**
+  even if you have since changed views. Click a picture or press **1–4**
+  to open that boundary with both cameras. **Esc** or **V** goes back
+  without moving the playhead. Missing pictures are labelled. This
+  checks the four boundaries only, not every frame between them.
 * **Copy cut** copies a short code. Save it as text or send it to another
   operator using the same archive. **Paste cut** validates the archive
   ID, named angles and range before restoring it. Unsaved changes are

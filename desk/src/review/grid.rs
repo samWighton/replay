@@ -23,7 +23,7 @@ pub(super) fn picker(
             shown.tick
         )));
     for (y, group) in tiles.chunks(4).enumerate() {
-        let mut line = div().flex().gap_2();
+        let mut line = div().flex().flex_none().gap_2();
         for (x, tile) in group.iter().enumerate() {
             let i = y * 4 + x;
             let mut panel = div()
@@ -31,6 +31,7 @@ pub(super) fn picker(
                 .flex_1()
                 .relative()
                 .h(px(136.))
+                .overflow_hidden()
                 .bg(rgb(0x060a10))
                 .cursor_pointer()
                 .border_1()
@@ -40,7 +41,11 @@ pub(super) fn picker(
                     0x223243
                 }))
                 .hover(|s| s.border_color(rgb(0xffffff)))
-                .on_click(cx.listener(move |v, _, _, cx| v.request(Action::Angle(slot, i), cx)));
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if v.pick_target == Some(slot) && v.picker.is_some() && v.visible() == shown {
+                        v.request(Action::Angle(slot, i), cx);
+                    }
+                }));
             if let Some(image) = tile {
                 panel = panel.child(
                     img(image.clone())

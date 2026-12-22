@@ -1,5 +1,5 @@
 //! A portable editorial decision, never a command to the recorder.
-use super::{Pair, Remote, Review, Selection};
+use super::{Remote, Review, Selection, decode};
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
 
@@ -99,18 +99,54 @@ impl Cut {
         );
         Ok(edit)
     }
+    pub fn boundaries(self) -> [(u64, usize); 4] {
+        let [a, b] = self.angles;
+        [
+            (self.first, a),
+            (self.switch - 1, a),
+            (self.switch, b),
+            (self.last, b),
+        ]
+    }
+
+    /// The four visible boundaries share one bounded review transaction.
+    /// Decode only the camera actually used on each side of the switch.
+    pub fn pictures(self, remote: &Remote, r: &Review) -> Result<Vec<Option<RgbaImage>>> {
+        let [a, b] = self.angles;
+        let points = self.boundaries();
+        let mut requests = Vec::with_capacity(4);
+        for (tick, _) in points {
+            r.validate(self.at(tick))?;
+            requests.push(format!("pair {} {tick} {a} {b}", r.id));
+        }
+        remote
+            .review_batch(&requests)?
+            .into_iter()
+            .zip(points)
+            .map(|(mut packet, (tick, camera))| {
+                ensure!(
+                    serde_json::from_slice::<Selection>(&packet.report)? == self.at(tick),
+                    "wrong cut boundary at {tick}"
+                );
+                let bytes = std::mem::take(&mut packet.images[usize::from(camera == b)]);
+                Ok(decode(bytes)?.map(|source| {
+                    image::imageops::resize(
+                        &source,
+                        640,
+                        360,
+                        image::imageops::FilterType::Triangle,
+                    )
+                }))
+            })
+            .collect()
+    }
+
     pub fn storyboard(self, remote: &Remote, r: &Review) -> Result<()> {
         let mut sheet = RgbaImage::new(1280, 720);
-        for (i, tick) in [self.first, self.switch - 1, self.switch, self.last]
-            .into_iter()
-            .enumerate()
-        {
-            let mut pair = Pair::fetch(remote, r, self.at(tick))?;
-            let image = pair.images[i / 2]
-                .take()
-                .with_context(|| format!("Missing angle at tick {tick}"))?;
+        for (i, image) in self.pictures(remote, r)?.into_iter().enumerate() {
+            let (tick, camera) = self.boundaries()[i];
             let tile =
-                image::imageops::resize(&image, 640, 360, image::imageops::FilterType::Triangle);
+                image.with_context(|| format!("Missing {} at tick {tick}", r.angles[camera]))?;
             image::imageops::replace(
                 &mut sheet,
                 &tile,
@@ -151,6 +187,7 @@ mod tests {
         assert!(c.mark(Mark::In, c.at(20)).is_err());
         assert_eq!(code, "DMF1:test:10:20:20:high:tight");
         assert_eq!(Cut::parse(&code, &r)?, c);
+        assert_eq!(c.boundaries(), [(10, 2), (19, 2), (20, 1), (20, 1)]);
         r.angles.swap(2, 0);
         assert_eq!(Cut::parse(&code, &r)?.angles, [0, 1]);
         for bad in [

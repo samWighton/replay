@@ -102,8 +102,8 @@ pub struct InputHealth {
     #[serde(skip)]
     history: CaptureHistory,
     omitted_gap_runs: u64,
-    consecutive_gaps: u64,
-    longest_gap: u64,
+    #[serde(flatten, with = "GapRuns")]
+    runs: Runs,
 }
 
 impl InputHealth {
@@ -114,7 +114,7 @@ impl InputHealth {
             recorded: self.recorded,
             newest_recorded: self.newest_recorded,
             gaps: self.gaps(),
-            consecutive_gaps: self.consecutive_gaps,
+            runs: self.runs,
             last_run: self.recent_gaps.0[0],
         }
     }
@@ -150,8 +150,7 @@ impl InputHealth {
         self.attempted += 1;
         self.last_gap = Some(source);
         self.omitted_gap_runs += u64::from(self.recent_gaps.push(source, cause));
-        self.consecutive_gaps += 1;
-        self.longest_gap = self.longest_gap.max(self.consecutive_gaps);
+        self.runs.observe(source, true);
         let (counter, kind) = match cause {
             Gap::Input => (&mut self.input_gaps, "input_gap"),
             Gap::WriteBuffer => (&mut self.write_buffer_gaps, "capture_gap"),
@@ -166,7 +165,7 @@ impl InputHealth {
         self.history.set(source, None);
         self.attempted += 1;
         self.queued += 1;
-        self.consecutive_gaps = 0;
+        self.runs.observe(source, false);
         assert_eq!(self.attempted, self.queued + self.gaps());
     }
 
@@ -182,7 +181,8 @@ pub struct CaptureSummary {
     recorded: u64,
     newest_recorded: Option<u64>,
     gaps: u64,
-    consecutive_gaps: u64,
+    #[serde(flatten, with = "GapRuns")]
+    runs: Runs,
     last_run: Option<GapRun>,
 }
 
@@ -255,41 +255,61 @@ pub struct BusReport {
     latest: Option<Publication>,
     misses: u64,
     #[serde(flatten)]
-    runs: MissRuns,
+    runs: Runs,
     last_miss: Option<Miss>,
     late: u64,
 }
 
-/// Half-open output intervals. Adjacency is per bus, independent of
-/// the requested camera, Grain or miss reason.
-#[derive(Default, Clone, Copy, Serialize)]
-pub struct MissRuns {
-    pub consecutive_misses: u64,
-    pub longest_miss: u64,
-    pub miss_runs: u64,
-    pub last_miss_range: Option<[u64; 2]>,
-    pub longest_miss_range: Option<[u64; 2]>,
+/// Half-open intervals on a single camera's source clock or bus's output
+/// clock. Changes of cause do not break adjacency; absent evidence does.
+#[derive(Default, Debug, Clone, Copy, Serialize)]
+pub struct Runs {
+    #[serde(rename = "consecutive_misses")]
+    pub current: u64,
+    #[serde(rename = "longest_miss")]
+    pub longest: u64,
+    #[serde(rename = "miss_runs")]
+    pub count: u64,
+    #[serde(rename = "last_miss_range")]
+    pub last_range: Option<[u64; 2]>,
+    #[serde(rename = "longest_miss_range")]
+    pub longest_range: Option<[u64; 2]>,
 }
 
-impl MissRuns {
-    pub fn observe(&mut self, tick: u64, missed: bool) {
-        if !missed {
-            self.consecutive_misses = 0;
+#[derive(Serialize)]
+#[serde(remote = "Runs")]
+pub struct GapRuns {
+    #[serde(rename = "consecutive_gaps")]
+    current: u64,
+    #[serde(rename = "longest_gap")]
+    longest: u64,
+    #[serde(rename = "gap_runs")]
+    count: u64,
+    #[serde(rename = "last_gap_range")]
+    last_range: Option<[u64; 2]>,
+    #[serde(rename = "longest_gap_range")]
+    longest_range: Option<[u64; 2]>,
+}
+
+impl Runs {
+    pub fn observe(&mut self, tick: u64, failed: bool) {
+        if !failed {
+            self.current = 0;
             return;
         }
-        let start = match self.last_miss_range {
-            Some([start, end]) if self.consecutive_misses > 0 && end == tick => start,
+        let start = match self.last_range {
+            Some([start, end]) if self.current > 0 && end == tick => start,
             _ => {
-                self.miss_runs += 1;
+                self.count += 1;
                 tick
             }
         };
         let end = tick + 1;
-        self.last_miss_range = Some([start, end]);
-        self.consecutive_misses = end - start;
-        if self.consecutive_misses > self.longest_miss {
-            self.longest_miss = self.consecutive_misses;
-            self.longest_miss_range = self.last_miss_range;
+        self.last_range = Some([start, end]);
+        self.current = end - start;
+        if self.current > self.longest {
+            self.longest = self.current;
+            self.longest_range = self.last_range;
         }
     }
 }
@@ -339,7 +359,7 @@ pub struct OutputHealth {
     reasons: MissCounts,
     last_miss: Option<Miss>,
     #[serde(flatten)]
-    runs: MissRuns,
+    runs: Runs,
 }
 
 impl OutputHealth {
@@ -622,10 +642,10 @@ mod tests {
             (Delivery::Failed, true, None)
         });
         assert_eq!((h.misses, h.black, h.late), (3, 1, 1));
-        assert_eq!((h.runs.longest_miss, h.runs.consecutive_misses), (2, 1));
-        assert_eq!(h.runs.last_miss_range, Some([3, 4]));
-        assert_eq!(h.runs.longest_miss_range, Some([0, 2]));
-        assert_eq!(h.runs.miss_runs, 2);
+        assert_eq!((h.runs.longest, h.runs.current), (2, 1));
+        assert_eq!(h.runs.last_range, Some([3, 4]));
+        assert_eq!(h.runs.longest_range, Some([0, 2]));
+        assert_eq!(h.runs.count, 2);
         assert_eq!((h.reasons.read_failed, h.reasons.withheld), (2, 1));
         assert_eq!((h.cameras[0].miss, h.cameras[1].miss), (2, 1));
         assert_eq!(h.cameras[0].unknown_gap, 0);
@@ -756,7 +776,10 @@ mod tests {
             serde_json::json!({"start":2,"end":3,"cause":"disk"})
         );
         assert_eq!(status["omitted_gap_runs"], 2);
-        assert_eq!((h.gaps(), h.longest_gap, h.consecutive_gaps), (12, 9, 3));
+        assert_eq!((h.gaps(), h.runs.longest, h.runs.current), (12, 9, 3));
+        assert_eq!(status["gap_runs"], 2);
+        assert_eq!(status["last_gap_range"], serde_json::json!([10, 13]));
+        assert_eq!(status["longest_gap_range"], serde_json::json!([0, 9]));
     }
 
     #[test]
@@ -769,12 +792,12 @@ mod tests {
         h.gap(3, Gap::WriteBuffer);
         h.record(0);
         assert_eq!(h.newest_recorded, Some(1));
-        assert_eq!(h.consecutive_gaps, 2);
+        assert_eq!(h.runs.current, 2);
         h.queue(4);
-        assert_eq!(h.consecutive_gaps, 0);
+        assert_eq!(h.runs.current, 0);
         h.gap(5, Gap::Disk);
         assert_eq!((h.attempted, h.queued, h.recorded, h.gaps()), (6, 3, 2, 3));
-        assert_eq!((h.longest_gap, h.last_gap), (2, Some(5)));
+        assert_eq!((h.runs.longest, h.last_gap), (2, Some(5)));
     }
     #[test]
     fn percentiles_cover_boundaries_and_outliers() {

@@ -190,6 +190,10 @@ struct Capture {
     newest_recorded: Option<u64>,
     gaps: u64,
     consecutive_gaps: u64,
+    gap_runs: Option<u64>,
+    longest_gap: Option<u64>,
+    last_gap_range: Option<[u64; 2]>,
+    longest_gap_range: Option<[u64; 2]>,
     last_run: Option<GapRun>,
 }
 
@@ -201,6 +205,64 @@ struct GapRun {
 }
 
 impl Capture {
+    fn validate(&self, next: u64) -> Result<()> {
+        let Some(count) = self.gap_runs else {
+            ensure!(
+                self.last_gap_range.is_none()
+                    && self.longest_gap_range.is_none()
+                    && self.longest_gap.is_none(),
+                "partial capture interval evidence"
+            );
+            return Ok(());
+        };
+        if count == 0 {
+            ensure!(
+                self.gaps == 0
+                    && self.consecutive_gaps == 0
+                    && self.last_run.is_none()
+                    && self.last_gap_range.is_none()
+                    && self.longest_gap_range.is_none()
+                    && self.longest_gap == Some(0),
+                "unexpected capture gap evidence"
+            );
+            return Ok(());
+        }
+        let (Some([a, b]), Some([x, y]), Some(run)) =
+            (self.last_gap_range, self.longest_gap_range, &self.last_run)
+        else {
+            anyhow::bail!("missing capture interval");
+        };
+        ensure!(
+            a <= run.start
+                && run.start < b
+                && run.end == b
+                && b <= next
+                && x < y
+                && ((x, y) == (a, b) || (count > 1 && y < a)),
+            "invalid capture interval"
+        );
+        ensure!(
+            self.longest_gap == Some(y - x)
+                && b - a <= y - x
+                && (self.consecutive_gaps == 0 || self.consecutive_gaps == b - a)
+                && count <= self.gaps
+                && y - x <= self.gaps - (count - 1)
+                && self.gaps <= count.saturating_mul(y - x),
+            "inconsistent capture gap totals"
+        );
+        Ok(())
+    }
+
+    fn intervals(&self) -> Option<String> {
+        let [a, b] = self.last_gap_range?;
+        let [x, y] = self.longest_gap_range?;
+        let mut line = format!("Interruptions: {}   ·   latest [{a}, {b})", self.gap_runs?);
+        if (a, b) != (x, y) {
+            line.push_str(&format!("   ·   longest [{x}, {y})"));
+        }
+        Some(line)
+    }
+
     fn gap_line(&self) -> String {
         let Some(run) = &self.last_run else {
             return "No capture gaps".into();
@@ -377,6 +439,9 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
         );
     }
     for input in s.inputs.iter().flatten() {
+        if let Some(h) = &input.capture {
+            h.validate(i.tick)?;
+        }
         let p = &input.pressure;
         if let Some((at, count)) = p.next_read_release {
             ensure!(
@@ -648,7 +713,10 @@ impl Snapshot {
                             .text_sm()
                             .text_color(rgb(if h.consecutive_gaps > 0 { AMBER } else { MUTED }))
                             .child(h.gap_line()),
-                    );
+                    )
+                    .when_some(h.intervals(), |card, line| {
+                        card.child(div().text_sm().text_color(rgb(MUTED)).child(line))
+                    });
             }
             if let Some(pending) = &p.first_unready {
                 if let Some(b) = &p.backlog {
@@ -922,6 +990,23 @@ mod tests {
             p.blocked_read.as_mut().unwrap().deadline = Some(due);
             assert!(p.release_label().unwrap().contains(label));
         }
+    }
+
+    #[test]
+    fn capture_interruption_can_span_more_than_one_cause() {
+        let mut data: serde_json::Value =
+            serde_json::from_str(include_str!("../monitor-example.json")).unwrap();
+        data["inputs"][0]["capture"] = serde_json::json!({
+            "recorded":2,"newest_recorded":3,"gaps":5,"gap_runs":2,"longest_gap":3,
+            "consecutive_gaps":3,"longest_gap_range":[4,7],"last_gap_range":[4,7],
+            "last_run":{"start":6,"end":7,"cause":"disk"}
+        });
+        let s = decode(data.to_string().as_bytes()).unwrap();
+        let h = s.inputs[0].as_ref().unwrap().capture.as_ref().unwrap();
+        assert!(h.intervals().unwrap().contains("[4, 7)"));
+        assert!(h.gap_line().contains("disk [6, 7)"));
+        data["inputs"][0]["capture"]["last_run"]["end"] = 6.into();
+        assert!(decode(data.to_string().as_bytes()).is_err());
     }
 
     #[test]

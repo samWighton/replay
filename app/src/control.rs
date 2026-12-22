@@ -2728,6 +2728,7 @@ mod tests {
             view["inputs"][0]["capture"],
             serde_json::json!({
                 "recorded":6,"newest_recorded":6,"gaps":1,"consecutive_gaps":0,
+                "gap_runs":1,"longest_gap":1,"last_gap_range":[4,5],"longest_gap_range":[4,5],
                 "last_run":{"start":4,"end":5,"cause":"disk"}
             })
         );

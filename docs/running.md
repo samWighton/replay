@@ -596,6 +596,15 @@ separate unavailable pictures from write pool and disk pressure. `last_gap`
 is a source tick; `consecutive_gaps` resets at the next accepted write and
 `longest_gap` reports the largest run across all causes.
 
+`gap_runs` counts continuous capture interruptions. `last_gap_range`
+and `longest_gap_range` are half-open source tick intervals, null before
+the first gap. Equal longest runs keep the first. These fields also
+appear in `monitor.inputs[].capture` and retained `events --summary`
+input reports. For example, an input gap at 22 followed by a disk gap
+at 23 gives one interruption `[22,24)` but the desk's `last_run` only
+describes the disk gap `[23,24)`. An unreported source tick breaks a
+retained run. An out-of-order write completion never extends or ends one.
+
 `recent_gaps` lists up to eight missing source intervals per camera,
 newest first. Each row gives `start`, exclusive `end` and `cause`
 (`input`, `write_buffer` or `disk`). A change of cause or an accepted

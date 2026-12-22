@@ -1,5 +1,5 @@
 //! Read the two retained segments after playout has stopped.
-use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason, MissRuns};
+use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason, Runs};
 use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES, SEGMENTS};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};
@@ -178,9 +178,8 @@ struct Capture {
     input_gaps: u64,
     write_buffer_gaps: u64,
     disk_gaps: u64,
-    longest_gap: u64,
-    #[serde(skip)]
-    consecutive_gaps: u64,
+    #[serde(flatten, with = "crate::metrics::GapRuns")]
+    runs: Runs,
 }
 
 impl Capture {
@@ -232,24 +231,17 @@ impl Capture {
             ensure!(source > last, "duplicate or unordered capture attempt");
             let absent = source - last - 1;
             self.unreported_sources += absent;
-            if absent > 0 {
-                self.consecutive_gaps = 0;
-            }
         }
+        ensure!(source < u64::MAX, "capture source overflow");
+        self.runs.observe(source, gap.is_some());
         self.first_source.get_or_insert(source);
         self.last_source = Some(source);
         match gap {
-            None => {
-                self.queued += 1;
-                self.consecutive_gaps = 0;
-                return Ok(());
-            }
+            None => self.queued += 1,
             Some(Gap::Input) => self.input_gaps += 1,
             Some(Gap::WriteBuffer) => self.write_buffer_gaps += 1,
             Some(Gap::Disk) => self.disk_gaps += 1,
         }
-        self.consecutive_gaps += 1;
-        self.longest_gap = self.longest_gap.max(self.consecutive_gaps);
         Ok(())
     }
 }
@@ -266,7 +258,7 @@ struct Output {
     first_miss: Option<u64>,
     reasons: MissCounts,
     #[serde(flatten)]
-    runs: MissRuns,
+    runs: Runs,
 }
 
 impl Output {
@@ -455,9 +447,12 @@ mod tests {
         assert_eq!((a.evictions, a.last_evicted_source), (2, Some(0)));
         assert_eq!((b.evictions, b.last_evicted_source), (1, Some(0)));
         assert_eq!((a.input_gaps, a.write_buffer_gaps, a.disk_gaps), (1, 1, 1));
-        assert_eq!((a.longest_gap, a.unreported_sources), (2, 1));
+        assert_eq!((a.runs.longest, a.unreported_sources), (2, 1));
+        assert_eq!(a.runs.count, 2);
+        assert_eq!(a.runs.longest_range, Some([22, 24]));
+        assert_eq!(a.runs.last_range, Some([25, 26]));
         assert!(a.first_write_error.is_none());
-        assert_eq!((b.input_gaps, b.longest_gap, b.write_errors), (1, 1, 2));
+        assert_eq!((b.input_gaps, b.runs.longest, b.write_errors), (1, 1, 2));
         let first = b.first_write_error.unwrap();
         assert_eq!((first.seq, first.source, first.code), (10, 21, 28));
         assert_eq!((b.first_source, b.last_source), (Some(20), Some(21)));
@@ -589,10 +584,10 @@ mod tests {
             row(2, 41, "read_failed") + &row(3, 43, "not_recorded"),
         )?;
         let p = summarize(&snapshot(dir.path(), None)?)?.programme;
-        assert_eq!((p.miss, p.runs.longest_miss, p.unreported_ticks), (3, 2, 1));
-        assert_eq!(p.runs.last_miss_range, Some([43, 44]));
-        assert_eq!(p.runs.longest_miss_range, Some([40, 42]));
-        assert_eq!(p.runs.miss_runs, 2);
+        assert_eq!((p.miss, p.runs.longest, p.unreported_ticks), (3, 2, 1));
+        assert_eq!(p.runs.last_range, Some([43, 44]));
+        assert_eq!(p.runs.longest_range, Some([40, 42]));
+        assert_eq!(p.runs.count, 2);
         let counts = serde_json::to_value(p.reasons)?;
         for reason in ["read_pending", "read_failed", "not_recorded"] {
             assert_eq!(counts[reason], 1);

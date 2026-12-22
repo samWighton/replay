@@ -102,6 +102,10 @@ No recorder, files, SSH or MXL endpoints are opened by the model.
    the model refuses the edit and removes the previous result.
 4. Reset and set **HQ arrival** equal to **Output delay**. Even 100 fps
    cannot make the deadlines. Increase the delay to recover.
+5. Reset. Increase **Read time** to 180 ms. The new cut requires 11
+   frames of notice. Press **Enter** to set that minimum and expose a separate
+   problem: even after admission the eight read slots cannot sustain
+   nine ticks per read at one picture per tick.
 
 The chart runs from frame 0 to 199. Height shows how many ticks early each
 result finished, blue before the edit and green after. Peak ready counts
@@ -142,13 +146,23 @@ capacity `r > 1` takes at least `ceil(n / (r − 1))` ticks while output
 continues. Variance can consume savings; faster processing cannot fix source
 material that misses the last dispatch instant.
 
-These are deterministic model outcomes, not machine speeds. The model
-assumes sufficient read bandwidth with just-in-time prefetch for each start,
-no extra contention, and no temporal dependencies between pictures. One
-handoff test exercises real residency logic with synthetic completions.
-Before live use, account for outstanding cancelled reads, downstream queue
-limits, temporal effects and clock uncertainty; verify actual publication
-independently of command acceptance.
+These are deterministic model outcomes, not machine speeds. Each rehearsal
+uses two instances of the recorder's portable `replay-residency` state machine
+with synthetic completions, eight read buffers per camera and enough disk
+slots for the four-second sample. **Read pressure** counts ticks when at
+least one eligible recorded Grain is waiting for a slot after dispatch.
+Pressure alone is not a miss. Stalled renderers can fill the input buffers
+even when storage is fast. **No HQ** counts missed handoffs without a
+resident input by the last render start; **No render** counts misses where
+the input was available. These describe the stage reached, not a root cause.
+
+The model releases read demand when a render starts, assumes instantaneous
+input transfer to private processing memory and uses a fixed latency per
+read. A recut revises both Flows together. Cancelled reads still own slots
+until completion. Same-Flow grade changes can reuse eligible resident inputs
+but never prior output renders. No device bandwidth ceiling, other workloads,
+temporal dependencies or downstream jitter are simulated. Verify actual
+publication independently of command acceptance.
 
 ## Exercise one real picture
 

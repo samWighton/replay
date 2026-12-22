@@ -21,3 +21,9 @@ gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 
 [profile.dev.package.replay-processing]
 opt-level = 2
+
+[profile.dev.package.replay-residency]
+opt-level = 2
+
+[profile.dev.package.replay-pipeline]
+opt-level = 2

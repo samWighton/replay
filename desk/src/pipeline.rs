@@ -8,7 +8,7 @@ use replay_pipeline::rehearsal::{CUT, Change, FRAMES, Report, Scenario};
 
 const PANEL: u32 = 0x172331;
 const BLUE: u32 = 0x87caff;
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "HQ arrival",
     "Output delay",
     "Render ahead",
@@ -16,15 +16,17 @@ const FIELDS: [&str; 7] = [
     "Interruption",
     "Edit",
     "Edit notice",
+    "Read time",
 ];
-const HELP: [&str; 7] = [
+const HELP: [&str; 8] = [
     "Time from capture to recorded HQ. Proxy delivery runs independently.",
     "Time from capture to transmission. More delay allows later HQ arrivals.",
     "Maximum prepared lead. Each extra frame costs 5.53 MB per output.",
     "Render starts per second under load. Output stays at 50 fps.",
     "Two worker stalls start 25 frames apart. Prepared pictures cover the gap.",
     "At frame 100, switch camera or change the grade on the same camera.",
-    "How early the change arrives. Less than 3 frames misses the read deadline.",
+    "Allow the read time plus one frame to render and one for handoff.",
+    "Each read occupies one of eight slots per camera until consumed.",
 ];
 
 struct Lab {
@@ -101,6 +103,7 @@ fn adjust(s: &mut Scenario, field: usize, up: bool) {
         4 => s.stall = step(s.stall, 1, 0, 25),
         5 => s.change = if up { Change::Grade } else { Change::Angle },
         6 => s.notice = step(s.notice, 1, 0, 60),
+        7 => s.read_ticks = step(s.read_ticks, 1, 1, 16),
         _ => unreachable!(),
     }
 }
@@ -118,6 +121,7 @@ fn value(s: Scenario, field: usize) -> String {
         }
         .into(),
         6 => format!("{} frames", s.notice),
+        7 => format!("{} ms", u16::from(s.read_ticks) * 20),
         _ => unreachable!(),
     }
 }
@@ -131,6 +135,14 @@ fn row() -> gpui::Div {
 }
 
 impl Lab {
+    fn allow_read(&mut self) {
+        self.field = 6;
+        self.replace(Scenario {
+            notice: self.draft.read_ticks + 2,
+            ..self.draft
+        });
+    }
+
     fn replace(&mut self, draft: Scenario) {
         if self.draft != draft {
             self.model = Model::new(draft);
@@ -139,6 +151,11 @@ impl Lab {
     }
 
     fn key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "enter" && self.draft.notice < self.draft.read_ticks + 2 {
+            self.allow_read();
+            cx.notify();
+            return;
+        }
         let mut draft = self.draft;
         match event.keystroke.key.as_str() {
             "up" => self.field = self.field.saturating_sub(1),
@@ -242,10 +259,19 @@ fn results(s: Scenario, model: &Model) -> gpui::Div {
             .iter()
             .position(|f| f.finished.is_none())
             .unwrap();
-        let advice = if u16::from(s.delay_seconds) * 50 < s.arrival + 3 {
-            "Increase output delay or reduce HQ arrival time."
+        let unavailable = report
+            .frames
+            .iter()
+            .filter(|f| f.resident.is_none())
+            .count();
+        let advice = if u16::from(s.delay_seconds) * 50 < s.arrival + u16::from(s.read_ticks) + 2 {
+            "HQ arrives too late. Increase output delay."
+        } else if unavailable > 0 && s.read_ticks > 8 {
+            "Read time exceeds the 8-slot budget. Try ≤160 ms."
         } else if s.capacity_fps < 50 {
-            "Capacity is below the output rate. Increase it to at least 50 fps."
+            "Below output rate. Try at least 50 fps."
+        } else if unavailable > 0 {
+            "Shorten reads or reduce contention."
         } else if s.capacity_fps < 100 && s.ahead >= s.stall {
             "Increase capacity to rebuild lead between stalls."
         } else {
@@ -254,7 +280,10 @@ fn results(s: Scenario, model: &Model) -> gpui::Div {
         (
             AMBER,
             format!("{} missed / {FRAMES}", report.misses),
-            format!("First miss at frame {first}. {advice}"),
+            format!(
+                "First miss: {first}   ·   No HQ: {unavailable}   ·   No render: {}\n{advice}",
+                report.misses - unavailable
+            ),
         )
     };
     let mut panel = div()
@@ -279,8 +308,8 @@ fn results(s: Scenario, model: &Model) -> gpui::Div {
         )
         .child(text(
             format!(
-                "Peak ready: {} frames   ·   {} renders discarded by edit",
-                report.peak_ready, report.invalidated
+                "Peak ready: {}   ·   Discarded: {}   ·   Read pressure: {} ticks",
+                report.peak_ready, report.invalidated, report.pressure_ticks
             ),
             MUTED,
         ))
@@ -306,21 +335,44 @@ impl Render for Lab {
         let s = self.draft;
         let report = match &self.model {
             Some(model) => results(s, model),
+            None if s.notice >= s.read_ticks + 2 => {
+                text("Model capacity exceeded. Reset the scenario.", AMBER)
+            }
             None => div()
                 .flex_1()
+                .min_w(px(0.))
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(text("Edit too late", AMBER).text_2xl())
-                .child("Allow at least 3 frames: one each to read, render and hand off.")
-                .child(text(
-                    "Increase Edit notice. No revised output simulated.",
-                    MUTED,
-                )),
+                .child(format!(
+                    "{} frames needed: {} read + 1 render + 1 handoff",
+                    s.read_ticks + 2,
+                    s.read_ticks
+                ))
+                .child(text("No revised output simulated.", MUTED))
+                .child(
+                    text(
+                        format!("Enter · Set notice to {} frames", s.read_ticks + 2),
+                        MINT,
+                    )
+                    .id("allow-read")
+                    .rounded_md()
+                    .p_2()
+                    .bg(rgb(PANEL))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(move |lab, _, _, cx| {
+                        if lab.draft == s {
+                            lab.allow_read();
+                            cx.notify();
+                        }
+                    })),
+                ),
         };
         div().id("pipeline").size_full().overflow_y_scroll().track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key)).bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
-            .child(div().p_5().flex().flex_col().gap_4()
+            .child(div().p_4().flex().flex_col().gap_3()
                 .child(row().child(div().text_2xl().child("Pipeline rehearsal"))
                     .child(text("OFFLINE MODEL   /   50 fps", BLUE)))
                 .child(div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()

@@ -56,11 +56,52 @@ fn same_input_grade_change_still_discards_old_results() {
         assert_eq!(frame.plan.production.flow, 3);
         assert_eq!(frame.plan.decision.transform, u128::from(i >= CUT));
         if i >= CUT {
-            assert!(frame.started.unwrap() > 590);
+            assert!(frame.started.unwrap() >= 590);
+            assert!(frame.resident.unwrap() <= frame.started.unwrap());
         }
     }
+    // Re-read the already rendered cut; a later Grain in the same Flow
+    // can finish its original read exactly when the grade changes.
+    assert!(report.frames[CUT].started.unwrap() > 590);
+    assert!(report.frames[CUT..].iter().any(|f| f.started == Some(590)));
     assert_eq!(
         Scenario { notice: 2, ..grade }.run().unwrap_err(),
+        Refusal::Late
+    );
+}
+
+#[test]
+fn read_slots_limit_delivery_even_when_the_renderer_is_idle() {
+    let s = Scenario {
+        read_ticks: 8,
+        ahead: 0,
+        notice: 30,
+        stall: 0,
+        ..Scenario::default()
+    };
+    let fits = s.run().unwrap();
+    assert_eq!((fits.pressure_ticks, fits.misses), (0, 0));
+    let full = Scenario { read_ticks: 9, ..s }.run().unwrap();
+    assert!(full.pressure_ticks > 0);
+    assert!(full.misses > 0);
+    assert_eq!(
+        full.frames.iter().position(|f| f.finished.is_none()),
+        Some(8)
+    );
+    assert!(
+        full.frames
+            .iter()
+            .filter(|f| f.finished.is_none())
+            .all(|f| f.resident.is_none())
+    );
+    assert_eq!(
+        Scenario {
+            read_ticks: 9,
+            notice: 10,
+            ..s
+        }
+        .run()
+        .unwrap_err(),
         Refusal::Late
     );
 }

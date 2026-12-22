@@ -1,6 +1,8 @@
 //! Deterministic, tick-stepped capacity model. No pictures or live endpoints.
 use crate::renders::{Lease, Pool};
 use crate::{Budget, Decision, Pair, Plan, Refusal};
+mod inputs;
+use inputs::Inputs;
 
 pub const FRAMES: usize = 200;
 pub const CUT: usize = 100;
@@ -35,6 +37,8 @@ pub struct Scenario {
     pub stall: u8,
     /// Fixed source-to-local-recording delay, independent of the proxy.
     pub arrival: u16,
+    /// Fixed dispatch-to-completion latency in session ticks.
+    pub read_ticks: u8,
 }
 
 impl Default for Scenario {
@@ -47,6 +51,7 @@ impl Default for Scenario {
             notice: 10,
             stall: 12,
             arrival: 50,
+            read_ticks: 1,
         }
     }
 }
@@ -54,6 +59,7 @@ impl Default for Scenario {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub plan: Plan,
+    pub resident: Option<u64>,
     pub started: Option<u64>,
     pub finished: Option<u64>,
 }
@@ -64,6 +70,7 @@ pub struct Report {
     pub invalidated: usize,
     pub misses: usize,
     pub peak_ready: usize,
+    pub pressure_ticks: usize,
 }
 
 impl Scenario {
@@ -84,7 +91,7 @@ impl Scenario {
 
     fn budget(self) -> Budget {
         Budget {
-            read: 1,
+            read: self.read_ticks.into(),
             process: 1,
             publish: 1,
             eager: self.ahead.into(),
@@ -107,19 +114,20 @@ impl Scenario {
         };
         Ok(Outcome {
             plan: self.budget().plan(now, pair, decision)?,
+            resident: None,
             started: None,
             finished: None,
         })
     }
 
-    /// One read tick and one render tick. A stall gates render starts only.
-    /// Simulate an independent input prefetch one tick before each eligible
-    /// start, never retaining a decoded picture in a storage buffer.
+    /// Rendering takes one tick. Starts take independent ownership so that
+    /// read buffers can be released before the next dispatch.
     pub fn run(self) -> Result<Report, Refusal> {
         if !(10..=30).contains(&self.delay_seconds)
             || self.ahead > 50
             || !(1..=100).contains(&self.capacity_fps)
             || self.stall > 25
+            || !(1..=16).contains(&self.read_ticks)
         {
             return Err(Refusal::Budget);
         }
@@ -136,13 +144,20 @@ impl Scenario {
         let mut pool = Pool::new(std::iter::repeat_n(0usize, usize::from(self.ahead) + 1));
         let mut workers: [Option<Lease<usize>>; 2] = [None, None];
         let mut credit = 0;
-        for tick in edit.min(frames[0].plan.earliest)..=frames[FRAMES - 1].plan.render_by {
+        let mut inputs = Inputs::new();
+        let begin = edit.min(frames[0].plan.earliest);
+        let last = frames[FRAMES - 1].plan.render_by;
+        for tick in begin..=last {
+            inputs.advance(tick, self);
             pool.advance_to(tick);
             if tick == edit {
                 invalidated = pool.invalidate_from(frames[CUT].plan.decision.presentation);
                 for (i, frame) in frames.iter_mut().enumerate().skip(CUT) {
                     *frame = self.frame(i, true, tick)?;
                 }
+            }
+            if tick == edit || tick == begin {
+                inputs.revise(&frames, tick)?;
             }
             for job in workers.iter_mut().filter_map(Option::take) {
                 assert!(pool.complete(job, true).is_ok());
@@ -156,34 +171,54 @@ impl Scenario {
                 }
             }
             peak_ready = peak_ready.max(pool.ready());
-            let mut lanes = self.starts(tick.saturating_sub(first), &mut credit);
-            // Increasing presentation order is earliest-deadline-first here.
-            for (index, frame) in frames.iter_mut().enumerate() {
-                if lanes == 0 {
-                    break;
-                }
-                let plan = frame.plan;
-                if plan.render_by <= tick || frame.started.is_some() {
-                    continue;
-                }
-                let recorded = plan.production.timestamp + u64::from(self.arrival);
-                if tick > plan.earliest.max(recorded) {
-                    let mut job = pool
-                        .start(plan, plan.production)
-                        .map_err(|_| Refusal::Budget)?;
-                    *job.pixels_mut() = index;
-                    frame.started = Some(tick);
-                    lanes -= 1;
-                    workers[usize::from(lanes)] = Some(job);
-                }
-            }
+            let lanes = self.starts(tick.saturating_sub(first), &mut credit);
+            dispatch(
+                tick,
+                &mut frames,
+                &mut inputs,
+                &mut pool,
+                &mut workers[..usize::from(lanes)],
+            )?;
+            inputs.dispatch(tick, self.read_ticks);
         }
+        inputs.drain(last, self.read_ticks);
         let misses = frames.iter().filter(|f| f.finished.is_none()).count();
         Ok(Report {
             frames,
             invalidated,
             misses,
             peak_ready,
+            pressure_ticks: inputs.pressure_ticks,
         })
     }
+}
+
+fn dispatch(
+    tick: u64,
+    frames: &mut [Outcome],
+    inputs: &mut Inputs,
+    pool: &mut Pool<usize>,
+    workers: &mut [Option<Lease<usize>>],
+) -> Result<(), Refusal> {
+    let mut started = 0;
+    for (index, frame) in frames.iter_mut().enumerate() {
+        let plan = frame.plan;
+        if plan.render_by <= tick || frame.started.is_some() || !inputs.ready(plan.production) {
+            continue;
+        }
+        frame.resident.get_or_insert(tick);
+        if let Some(worker) = workers.get_mut(started) {
+            let mut job = pool
+                .start(plan, plan.production)
+                .map_err(|_| Refusal::Budget)?;
+            *job.pixels_mut() = index;
+            frame.started = Some(tick);
+            *worker = Some(job);
+            started += 1;
+        }
+    }
+    if started > 0 {
+        inputs.revise(frames, tick)?;
+    }
+    Ok(())
 }

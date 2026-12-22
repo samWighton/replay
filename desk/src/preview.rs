@@ -1175,6 +1175,9 @@ impl Controls {
                                     .child(format!("{} out", crate::operator::seconds(n))),
                             );
                         }
+                        // Wrap both angle choices together when a long trim
+                        // range leaves room for only one on the first line.
+                        let mut angles = div().flex().items_center().gap_2().max_w_full();
                         for (i, label) in labels.into_iter().enumerate() {
                             let Some(action) = self.camera_action(s, i) else {
                                 continue;
@@ -1182,10 +1185,10 @@ impl Controls {
                             if action.available(s)
                                 && let Some(guard) = Guard::for_action(s, &action)
                             {
-                                row = row.child(button(label, action, guard));
+                                angles = angles.child(button(label, action, guard));
                             } else {
                                 let reason = recipe.blocked(s, i);
-                                row = row.child(
+                                angles = angles.child(
                                     div()
                                         .text_sm()
                                         .text_color(rgb(MUTED))
@@ -1193,6 +1196,7 @@ impl Controls {
                                 );
                             }
                         }
+                        row = row.child(angles);
                     }
                 }
             }

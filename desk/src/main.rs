@@ -123,6 +123,10 @@ struct Picture {
 struct Insert {
     speed: String,
     source: Option<String>,
+    start: Option<u64>,
+    end: Option<u64>,
+    at: Option<u64>,
+    finish: Option<u64>,
 }
 
 #[derive(Deserialize)]

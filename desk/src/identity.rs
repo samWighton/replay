@@ -146,6 +146,43 @@ mod tests {
     }
 
     #[test]
+    fn parked_preview_must_agree_with_the_freeze_not_just_the_camera() {
+        let mut data: Value =
+            serde_json::from_str(include_str!("../monitor-example.json")).unwrap();
+        let valid = |v: &Value| crate::decode(&serde_json::to_vec(v).unwrap()).is_ok();
+        data["preview_cue"] = json!({
+            "id":7,"source":data["inputs"][0]["source"],"start":2,"end":4,
+            "at":10,"finish":14,"until":500,"ready":false
+        });
+        assert!(valid(&data));
+        for (field, value) in [
+            ("/preview_cue/ready", json!(true)),
+            ("/preview_cue/start", json!(1)),
+            ("/preview_cue/finish", json!(13)),
+            ("/inspection/preview/insert/speed", json!("half")),
+            ("/inspection/preview/insert/at", json!(9)),
+            ("/inspection/preview/insert/end", json!(4)),
+            ("/inspection/preview/insert", Value::Null),
+        ] {
+            let mut changed = data.clone();
+            *changed.pointer_mut(field).unwrap() = value;
+            assert!(!valid(&changed), "{field}");
+        }
+        data["next_preview"] = data["inspection"]["preview"]["insert"].clone();
+        data["inspection"]["preview"] = Value::Null;
+        data["preview_cue"]["at"] = json!(13);
+        data["preview_cue"]["finish"] = json!(63);
+        data["next_preview"]["at"] = json!(13);
+        data["next_preview"]["finish"] = json!(63);
+        data["next_preview"]["duration"] = json!(50);
+        assert!(valid(&data));
+        data["next_preview"]["source"] = data["inputs"][1]["source"].clone();
+        assert!(!valid(&data));
+        data["next_preview"] = Value::Null;
+        assert!(!valid(&data));
+    }
+
+    #[test]
     fn reject_crossed_angles_and_clocks_even_when_the_return_tick_matches() {
         let example: Value = serde_json::from_str(include_str!("../monitor-example.json")).unwrap();
         let a = &example["inputs"][0];

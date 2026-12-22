@@ -79,7 +79,10 @@ it independently requests a monitor report through the control link, even
 if pictures fail. When both respond, the desk compares the recorder
 epoch, delay, edit lead, and each camera's Source and Flow. The control
 sample must not predate the preceding picture sample. The same identity
-checks apply when the live desk reconnects its control channel. The check
+checks apply when the live desk reconnects its control channel. A parked
+cue must agree with the Preview freeze in the same monitor report,
+including its Source, first picture and scheduled interval. An earlier
+queued shot can precede the cue, but cannot overlap it. The check
 also lists available Mark lengths in frames or reports a busy Preview.
 It sends no edit. A failed check exits nonzero. If it
 cannot confirm advancement, check the recorder clock before retrying;

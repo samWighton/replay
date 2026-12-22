@@ -993,6 +993,41 @@ impl Parked {
                     .is_some_and(|limit| self.finish - self.at <= limit),
             "invalid parked preview"
         );
+        // A matching last publication alone cannot establish that the
+        // inspected Preview schedule still owns this exact freeze.
+        if self.at <= s.inspection.tick {
+            ensure!(
+                s.inspection.preview.as_ref().is_some_and(|p| {
+                    p.grain.source == self.source
+                        && p.grain.source_tick == self.start
+                        && (p.grain.delivery == "ready") == self.ready
+                        && p.insert.as_ref().is_some_and(|i| {
+                            i.speed == "freeze"
+                                && i.start == Some(self.start)
+                                && i.end == Some(self.start + 1)
+                                && i.at == Some(self.at)
+                                && i.finish == Some(self.finish)
+                        })
+                        && p.return_point.as_ref().is_some_and(|r| r.at >= self.finish)
+                }) && s.next_preview.as_ref().is_none_or(|q| q.at >= self.finish),
+                "parked cue disagrees with active Preview"
+            );
+        } else {
+            // Only the first future insert is visible. A separate shot
+            // may finish before the cue during its retrieval lead.
+            ensure!(
+                s.next_preview.as_ref().is_some_and(|q| {
+                    q.finish <= self.at
+                        || (q.at == self.at
+                            && q.finish == self.finish
+                            && q.speed == "freeze"
+                            && q.source == self.source
+                            && q.start == self.start
+                            && q.end == self.start + 1)
+                }),
+                "parked cue disagrees with queued Preview"
+            );
+        }
         Ok(())
     }
     fn published(&self, s: &Snapshot) -> bool {

@@ -1,0 +1,339 @@
+//! Offline design desk. Changes recompute the model, never send a command.
+use crate::{AMBER, MINT, MUTED};
+use gpui::{
+    App, Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
+    rgb, size,
+};
+use replay_pipeline::rehearsal::{CUT, Change, FRAMES, Report, Scenario};
+
+const PANEL: u32 = 0x172331;
+const BLUE: u32 = 0x87caff;
+const FIELDS: [&str; 7] = [
+    "HQ arrival",
+    "Output delay",
+    "Render ahead",
+    "Capacity",
+    "Interruption",
+    "Edit",
+    "Edit notice",
+];
+const HELP: [&str; 7] = [
+    "Time from capture to recorded HQ. Proxy delivery runs independently.",
+    "Time from capture to transmission. More delay allows later HQ arrivals.",
+    "Maximum prepared lead. Each extra frame costs 5.53 MB per output.",
+    "Render starts per tick. Spare capacity rebuilds lead after a stall.",
+    "Two worker stalls start 25 frames apart. Prepared pictures cover the gap.",
+    "At frame 100, switch camera or change the grade on the same camera.",
+    "How early the change arrives. Less than 3 frames misses the read deadline.",
+];
+
+struct Lab {
+    focus: gpui::FocusHandle,
+    field: usize,
+    draft: Scenario,
+    model: Option<Model>,
+}
+
+struct Model {
+    report: Report,
+    misses: [usize; 3],
+}
+
+impl Model {
+    fn new(s: Scenario) -> Option<Self> {
+        let report = s.run().ok()?;
+        let count = |variant: Scenario| {
+            if variant == s {
+                Some(report.misses)
+            } else {
+                Some(variant.run().ok()?.misses)
+            }
+        };
+        let misses = [
+            count(Scenario { ahead: 0, ..s })?,
+            count(Scenario { lanes: 1, ..s })?,
+            count(Scenario { lanes: 2, ..s })?,
+        ];
+        Some(Self { report, misses })
+    }
+}
+
+fn adjust(s: &mut Scenario, field: usize, up: bool) {
+    let step = |value: u8, by, low, high| {
+        if up {
+            value.saturating_add(by)
+        } else {
+            value.saturating_sub(by)
+        }
+        .clamp(low, high)
+    };
+    match field {
+        0 => {
+            s.arrival = if up {
+                (s.arrival + 50).min(1500)
+            } else {
+                s.arrival.saturating_sub(50)
+            }
+        }
+        1 => s.delay_seconds = step(s.delay_seconds, 5, 10, 30),
+        2 => s.ahead = step(s.ahead, 5, 0, 50),
+        3 => s.lanes = step(s.lanes, 1, 1, 2),
+        4 => s.stall = step(s.stall, 1, 0, 25),
+        5 => s.change = if up { Change::Grade } else { Change::Angle },
+        6 => s.notice = step(s.notice, 1, 0, 60),
+        _ => unreachable!(),
+    }
+}
+
+fn value(s: Scenario, field: usize) -> String {
+    match field {
+        0 => format!("{} s", s.arrival / 50),
+        1 => format!("{} s", s.delay_seconds),
+        2 => format!("{} frames", s.ahead),
+        3 => format!("{}×", s.lanes),
+        4 => format!("2 × {} fr", s.stall),
+        5 => match s.change {
+            Change::Angle => "A → B",
+            Change::Grade => "Grade",
+        }
+        .into(),
+        6 => format!("{} frames", s.notice),
+        _ => unreachable!(),
+    }
+}
+
+fn text(label: impl Into<String>, color: u32) -> gpui::Div {
+    div().text_color(rgb(color)).child(label.into())
+}
+
+fn row() -> gpui::Div {
+    div().flex().items_center().justify_between().gap_2()
+}
+
+impl Lab {
+    fn replace(&mut self, draft: Scenario) {
+        if self.draft != draft {
+            self.model = Model::new(draft);
+            self.draft = draft;
+        }
+    }
+
+    fn key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let mut draft = self.draft;
+        match event.keystroke.key.as_str() {
+            "up" => self.field = self.field.saturating_sub(1),
+            "down" => self.field = (self.field + 1).min(FIELDS.len() - 1),
+            "left" | "right" => adjust(&mut draft, self.field, event.keystroke.key == "right"),
+            "r" => draft = Scenario::default(),
+            _ => return,
+        }
+        self.replace(draft);
+        cx.notify();
+    }
+
+    fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let draft = self.draft;
+        let mut list = div().w(px(302.)).flex_shrink_0().flex().flex_col().gap_1();
+        for (i, label) in FIELDS.iter().enumerate() {
+            let mut next = draft;
+            adjust(&mut next, i, true);
+            let mut prev = draft;
+            adjust(&mut prev, i, false);
+            let arrow = |up: bool, target: Scenario| {
+                let enabled = target != draft;
+                text(
+                    if up { "›" } else { "‹" },
+                    if enabled { BLUE } else { 0x526071 },
+                )
+                .id(20 + i * 2 + usize::from(up))
+                .text_xl()
+                .w(px(28.))
+                .text_center()
+                .rounded_md()
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|el| el.bg(rgb(0x36526b)))
+                        .on_click(cx.listener(move |lab, _, _, cx| {
+                            if lab.draft == draft {
+                                lab.field = i;
+                                lab.replace(target);
+                                cx.notify();
+                            }
+                        }))
+                })
+            };
+            list = list.child(
+                row()
+                    .rounded_md()
+                    .px_2()
+                    .py_1()
+                    .bg(rgb(if i == self.field { 0x25435b } else { PANEL }))
+                    .child(
+                        div()
+                            .id(i)
+                            .flex_1()
+                            .cursor_pointer()
+                            .child(*label)
+                            .on_click(cx.listener(move |lab, _, _, cx| {
+                                lab.field = i;
+                                cx.notify();
+                            })),
+                    )
+                    .child(arrow(false, prev))
+                    .child(div().w(px(80.)).text_center().child(value(draft, i)))
+                    .child(arrow(true, next)),
+            );
+        }
+        list.child(text(HELP[self.field], MUTED).pt_2())
+    }
+}
+
+fn results(s: Scenario, model: &Model) -> gpui::Div {
+    let report = &model.report;
+    let mut bars = div()
+        .flex()
+        .items_end()
+        .w_full()
+        .h(px(74.))
+        .bg(rgb(0x0b1420));
+    for (i, frame) in report.frames.iter().enumerate() {
+        let (height, color) = match frame.finished {
+            None => (74., AMBER),
+            Some(tick) => (
+                4. + (frame.plan.render_by - tick) as f32 * 1.4,
+                if i < CUT { BLUE } else { MINT },
+            ),
+        };
+        bars = bars.child(div().flex_1().h(px(height)).bg(rgb(color)));
+    }
+    let (color, summary, hint) = if report.misses == 0 {
+        (
+            MINT,
+            format!("{FRAMES} / {FRAMES} on time"),
+            format!(
+                "{} ms prepared at peak. {:.1} MB of ready pictures.",
+                report.peak_ready * 20,
+                report.peak_ready as f64 * 5.5296
+            ),
+        )
+    } else {
+        let first = report
+            .frames
+            .iter()
+            .position(|f| f.finished.is_none())
+            .unwrap();
+        let advice = if u16::from(s.delay_seconds) * 50 < s.arrival + 3 {
+            "Increase output delay or reduce HQ arrival time."
+        } else if s.lanes == 1 && s.ahead >= s.stall {
+            "Try 2× capacity to rebuild lead between stalls."
+        } else {
+            "Increase render ahead or shorten the interruption."
+        };
+        (
+            AMBER,
+            format!("{} missed / {FRAMES}", report.misses),
+            format!("First miss at frame {first}. {advice}"),
+        )
+    };
+    let mut panel = div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(text(summary, color).text_2xl())
+        .child(text(hint, MUTED).min_h(px(44.)))
+        .child(
+            row()
+                .child(text("LEAD   /   0–50 frames", MUTED))
+                .child(text("Amber = missed", AMBER)),
+        )
+        .child(bars)
+        .child(
+            row()
+                .child(text("0   Camera A", BLUE))
+                .child(text(format!("100   {}", value(s, 5)), MINT))
+                .child(text("199", MUTED)),
+        )
+        .child(text(
+            format!(
+                "Peak ready: {} frames   ·   {} renders discarded by edit",
+                report.peak_ready, report.invalidated
+            ),
+            MUTED,
+        ))
+        .child(text("SAME INPUTS   /   MISSES", BLUE).pt_2());
+    for (label, misses) in ["Just in time", "Current lead at 1×", "Current lead at 2×"]
+        .into_iter()
+        .zip(model.misses)
+    {
+        panel = panel.child(row().child(label).child(text(
+            misses.to_string(),
+            if misses == 0 { MINT } else { AMBER },
+        )));
+    }
+    panel
+}
+
+impl Render for Lab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.draft;
+        let report = match &self.model {
+            Some(model) => results(s, model),
+            None => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(text("Edit too late", AMBER).text_2xl())
+                .child("Allow at least 3 frames: one each to read, render and hand off.")
+                .child(text(
+                    "Increase Edit notice. No revised output simulated.",
+                    MUTED,
+                )),
+        };
+        div().id("pipeline").size_full().overflow_y_scroll().track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key)).bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
+            .child(div().p_5().flex().flex_col().gap_4()
+                .child(row().child(div().text_2xl().child("Pipeline rehearsal"))
+                    .child(text("OFFLINE MODEL   /   50 fps", BLUE)))
+                .child(div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
+                    .child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
+                    .child(format!("HQ    →    Store    →    {} at frame 100    →    Render    →    Programme +{} s", value(s, 5), s.delay_seconds)))
+                .child(div().flex().gap_5().child(self.inspector(cx)).child(report))
+                .child(row().child(text("↑ ↓  Select      ← →  Adjust      Recalculates on change", MUTED))
+                    .child(text("R   Reset", BLUE).id("reset").cursor_pointer()
+                        .on_click(cx.listener(|lab, _, _, cx| { lab.replace(Scenario::default()); cx.notify(); })))))
+    }
+}
+
+pub fn open() -> anyhow::Result<()> {
+    Application::new().run(|cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(940.), px(660.)), cx);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus);
+                cx.new(|_| Lab {
+                    focus,
+                    field: 2,
+                    draft: Scenario::default(),
+                    model: Model::new(Scenario::default()),
+                })
+            },
+        )
+        .expect("open pipeline rehearsal");
+        cx.activate(true);
+    });
+    Ok(())
+}

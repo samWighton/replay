@@ -51,6 +51,31 @@ source-local stages before a cut; defer expensive angle-dependent composites
 until likely to survive. Deadline work precedes speculation. Stop speculative
 dispatch when a required read, proxy or output would lose its reservation.
 
+## Pipeline rehearsal
+
+`cargo run --locked --manifest-path desk/Cargo.toml -- --pipeline`
+
+Use **↑ ↓** to select a setting and **← →** or the chevrons to change it.
+The diagram and model update together. **R** restores the default scenario.
+No recorder, files, SSH or MXL endpoints are opened by the model.
+
+1. Start at **Render ahead**. Press **↓ ←** to remove spare capacity.
+   Note the first missed frame and compare the two capacity rows.
+2. Press **↑** and reduce lead to zero. Compare the amber spans against
+   the just-in-time row. A short bar means little time in reserve; amber
+   means no completed render at handoff.
+3. Reset. Switch **Edit** to Grade. Notice that the input stays on A but
+   some renders are still discarded. Reduce **Edit notice** to two frames:
+   the model refuses the edit and removes the previous result.
+4. Reset and set **HQ arrival** equal to **Output delay**. Even two lanes
+   cannot make the deadlines. Increase the delay to recover.
+
+The chart runs from frame 0 to 199. Height shows how many ticks early each
+result finished, blue before the edit and green after. Peak ready counts
+completed results held ahead of handoff, excluding the one due now. Memory
+is a payload estimate, not a measurement. The comparison rows keep all
+other settings fixed.
+
 ## Reproduce the scheduling experiment
 
 `cargo test --offline --locked --release -p replay-pipeline`

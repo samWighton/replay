@@ -6,6 +6,10 @@ For a complete recorder-to-laptop drill and fault checklist, see
 For frame stepping, camera comparisons and sharing cut decisions from
 archived proxy sequences, see [two-angle review](review.md).
 
+For an offline experiment with HQ arrival, render lead and time-specific
+edits, launch [Pipeline rehearsal](delayed-production.md#pipeline-rehearsal)
+with `replay-desk --pipeline`. No SSH session is needed.
+
 Run the recorder and MXL functions on Linux. Run the native GPUI desk on
 the operator's Mac or Linux workstation. No display, forwarded GUI, web
 server or new listening port is required on the recorder. The SSH account
@@ -22,7 +26,7 @@ cd ~/projects/replay_mxl
 cargo build --release --locked -p replay-app --features bridge --bin replay
 ```
 
-On **the laptop**, use a matching checkout, including `processing/`. The
+On **the laptop**, use a matching checkout, including `processing/` and `pipeline/`. The
 desk has its own lockfile and does not link the Linux engine or MXL SDK.
 macOS uses GPUI's `runtime_shaders` feature. Add `--offline` to builds
 when all locked dependencies are cached.

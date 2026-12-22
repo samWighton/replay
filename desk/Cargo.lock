@@ -4318,10 +4318,15 @@ dependencies = [
  "anyhow",
  "gpui",
  "image",
+ "replay-pipeline",
  "replay-processing",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "replay-pipeline"
+version = "0.1.0"
 
 [[package]]
 name = "replay-processing"

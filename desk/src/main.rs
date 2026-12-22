@@ -3,6 +3,7 @@ mod compare;
 mod identity;
 mod operator;
 mod output;
+mod pipeline;
 mod preview;
 mod remote;
 mod review;
@@ -1157,6 +1158,9 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(args.as_slice(), [flag] if flag == "--pipeline") {
+        return pipeline::open();
+    }
     if let [flag, host, path, rest @ ..] = args.as_slice()
         && flag == "--check-remote"
         && (rest.is_empty() || matches!(rest,[arg] if arg=="--preview"))
@@ -1269,7 +1273,7 @@ fn main() -> Result<()> {
             true,
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk --pipeline\n       replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
     let expected = if snapshot.is_none() {

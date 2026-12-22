@@ -2,7 +2,7 @@
 //! for the Linux I/O ring. No file descriptors and no picture allocations.
 use super::{A, B, FRAMES, Outcome, Refusal, Scenario};
 use crate::Grain;
-use replay_residency::{READS, Requirement, Residency, WRITES, Window};
+use replay_residency::{READS, Requirement, Residency, WRITES};
 
 struct Camera {
     store: Residency,
@@ -86,14 +86,7 @@ impl Inputs {
         for frame in frames {
             let p = frame.plan;
             if frame.started.is_none() && p.expiry > tick {
-                self.cameras[camera(p.production)].plan.push(Requirement {
-                    source: p.production.timestamp,
-                    window: Window {
-                        earliest: p.earliest,
-                        deadline: Some(p.delivery),
-                        expiry: p.expiry,
-                    },
-                });
+                self.cameras[camera(p.production)].plan.push(p.demand());
             }
         }
         let [a, b] = &mut self.cameras;

@@ -54,6 +54,21 @@ pub struct Plan {
     pub render_by: u64,
 }
 
+impl Plan {
+    /// Route the result to the store for `production.flow`. Neither the
+    /// proxy nor the editorial instruction crosses the storage boundary.
+    pub fn demand(&self) -> replay_residency::Requirement {
+        replay_residency::Requirement {
+            source: self.production.timestamp,
+            window: replay_residency::Window {
+                earliest: self.earliest,
+                deadline: Some(self.delivery),
+                expiry: self.expiry,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Identity,

@@ -22,14 +22,7 @@ fn held_sequence() -> (Residency, Vec<Requirement>) {
             },
         )
         .unwrap();
-        requirements.push(Requirement {
-            source,
-            window: Window {
-                earliest: plan.earliest,
-                deadline: Some(plan.delivery),
-                expiry: plan.expiry,
-            },
-        });
+        requirements.push(plan.demand());
     }
     store
         .hold(Hold {
@@ -132,16 +125,7 @@ fn read_ahead_is_bounded_even_with_ten_seconds_of_delay() {
     let mut store = Residency::new(16);
     let write = store.capture(plan.production.timestamp).unwrap();
     store.complete(write.buffer, true);
-    store
-        .replace(&[Requirement {
-            source: plan.production.timestamp,
-            window: Window {
-                earliest: plan.earliest,
-                deadline: Some(plan.delivery),
-                expiry: plan.expiry,
-            },
-        }])
-        .unwrap();
+    store.replace(&[plan.demand()]).unwrap();
     store.advance_to(591);
     assert!(store.prefetch().is_none());
     store.advance_to(592);

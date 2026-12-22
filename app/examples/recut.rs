@@ -1,7 +1,7 @@
 //! One offline source picture, one proxy decision, one revised HQ handoff.
 //! No clock, disk I/O service, MXL publisher or network.
 use anyhow::{Context, Result, ensure};
-use replay_engine::residency::{Requirement, Residency, Window};
+use replay_engine::residency::Residency;
 use replay_pipeline::{Budget, Decision, Grain, Pair, Plan, renders::Pool};
 use replay_processing::{
     clf,
@@ -25,17 +25,6 @@ const BUDGET: Budget = Budget {
     publish: 1,
     eager: 20,
 };
-
-fn demand(plan: Plan) -> Requirement {
-    Requirement {
-        source: plan.production.timestamp,
-        window: Window {
-            earliest: plan.earliest,
-            deadline: Some(plan.delivery),
-            expiry: plan.expiry,
-        },
-    }
-}
 
 fn options() -> Result<(clf::Transform, u64)> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -132,7 +121,7 @@ fn prepare(
         .context("no write slot")?;
     store.complete(write.buffer, true);
     store
-        .replace(&[demand(initial)])
+        .replace(&[initial.demand()])
         .map_err(anyhow::Error::msg)?;
     store.advance_to(initial.earliest);
     let read = store.prefetch().context("no read")?;
@@ -164,7 +153,7 @@ fn revise<'a>(
     let source = revised.production.timestamp;
     store.advance_to(edit);
     store
-        .replace(&[demand(revised)])
+        .replace(&[revised.demand()])
         .map_err(anyhow::Error::msg)?;
     ensure!(
         store.ready(source) == Some(buffer),

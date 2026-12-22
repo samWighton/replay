@@ -4,6 +4,7 @@
 use anyhow::{Result, ensure};
 
 pub mod clf;
+pub mod proxy;
 pub mod rgb;
 pub mod v210;
 

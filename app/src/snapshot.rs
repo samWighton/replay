@@ -10,16 +10,16 @@ use std::{
 
 const MAGIC: &[u8] = b"REPLAY-V210-1\n";
 const MAX_HEADER: usize = 65536;
-const BUSES: [(&str, &str); 2] = [
+pub(super) const BUSES: [(&str, &str); 2] = [
     ("programme_output", control::PROGRAM),
     ("preview_output", control::PREVIEW),
 ];
 
-struct Header {
-    data: Value,
-    epoch: u64,
-    index: u64,
-    count: usize,
+pub(super) struct Header {
+    pub data: Value,
+    pub epoch: u64,
+    pub index: u64,
+    pub count: usize,
 }
 
 pub fn export(session: &Path) -> Result<()> {
@@ -39,7 +39,7 @@ pub fn export(session: &Path) -> Result<()> {
     )
 }
 
-fn header(report: &[u8]) -> Result<Header> {
+pub(super) fn header(report: &[u8]) -> Result<Header> {
     ensure!(report.len() < MAX_HEADER, "oversized snapshot header");
     let data: Value = serde_json::from_slice(report).context("invalid monitor response")?;
     let inspection = &data["inspection"];
@@ -151,7 +151,7 @@ fn capture(
     Ok(())
 }
 
-fn unpack(bytes: &[u8], expected: Option<u64>) -> Result<(Header, &[u8])> {
+pub(super) fn unpack(bytes: &[u8], expected: Option<u64>) -> Result<(Header, &[u8])> {
     let body = bytes
         .strip_prefix(MAGIC)
         .context("expected REPLAY-V210-1 snapshot")?;

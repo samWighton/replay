@@ -1743,6 +1743,28 @@ pub fn expected_epoch() -> Result<Option<u64>> {
         .transpose()
 }
 
+#[cfg(feature = "bridge")]
+pub fn preview_request(command: &str, epoch: u64, next: u64) -> Result<(), &'static str> {
+    let mut parts = command.split_ascii_whitespace();
+    if parts
+        .next()
+        .and_then(|x| x.strip_prefix('@'))
+        .and_then(|n| n.parse::<u64>().ok())
+        != Some(epoch)
+        || parts.next() != Some("before")
+        || tick(parts.next())? > next.saturating_add(25)
+    {
+        return Err("expected a current guarded preview command");
+    }
+    match parse_request(command.as_bytes(), epoch, next)? {
+        Command::Instant(Bus::Preview, _, InstantSource::Feed(_) | InstantSource::Marked(_), _)
+        | Command::DoubleFeed(Bus::Preview, ..)
+        | Command::ReturnCut(Bus::Preview, _)
+        | Command::Clear(Bus::Preview, Some(_)) => Ok(()),
+        _ => Err("preview edits only"),
+    }
+}
+
 pub fn send(session: &Path, command: &str) -> Result<String> {
     let guarded;
     let command = if let Some(expected) = expected_epoch()? {
@@ -1751,8 +1773,14 @@ pub fn send(session: &Path, command: &str) -> Result<String> {
     } else {
         command
     };
+    send_exact(session, command)
+}
+
+pub(super) fn send_exact(session: &Path, command: &str) -> Result<String> {
     ensure!(command.len() <= MAX, "command too large");
-    let name = format!("replay-{}", std::process::id());
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("replay-{}-{serial}", std::process::id());
     let socket = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;

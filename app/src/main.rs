@@ -1,3 +1,5 @@
+#[cfg(feature = "bridge")]
+mod bridge;
 mod control;
 mod driver;
 mod events;
@@ -30,6 +32,8 @@ const USAGE: &str = "usage:
   replay status|metrics|stop /dev/shm/SESSION
   replay inspect /dev/shm/SESSION [AT]
   replay monitor /dev/shm/SESSION
+  replay bridge SESSION pictures|preview  (build with --features bridge)
+  replay bridge FILE.rpl still
   replay snapshot /dev/shm/SESSION > picture.rpl
   replay picture FILE.rpl programme|preview > frame.v210
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
@@ -203,8 +207,11 @@ fn main() -> Result<()> {
     let [op, path, rest @ ..] = args.as_slice() else {
         bail!("{USAGE}")
     };
-    let session = Path::new(path);
-    match (op.as_str(), rest) {
+    dispatch(op, Path::new(path), rest)
+}
+
+fn dispatch(op: &str, session: &Path, rest: &[String]) -> Result<()> {
+    match (op, rest) {
         ("plan", options) => driver::plan(session, options),
         ("inputs", options) => driver::inputs(session, options),
         ("events", []) => events::export(session),
@@ -212,6 +219,8 @@ fn main() -> Result<()> {
         ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),
         ("verify", args) => verify(session, args),
         ("snapshot", []) => snapshot::export(session),
+        #[cfg(feature = "bridge")]
+        ("bridge", [mode]) => bridge::serve(session, mode),
         ("picture", [bus]) => snapshot::picture(session, bus),
         ("status" | "metrics" | "monitor", []) => print_json(&control::send(session, op)?, '{'),
         ("stop", []) => {

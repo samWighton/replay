@@ -1,0 +1,332 @@
+//! SSH stdio sidecar. No listener, recorder thread changes or disk subscription.
+use crate::{control, snapshot};
+use anyhow::{Context, Result, ensure};
+use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+use replay_mxl::{BYTES, Reader};
+use replay_processing::{
+    proxy::{MAX_REQUEST, Packet},
+    v210,
+};
+use std::{
+    io::{self, BufRead, IsTerminal, Read, Write},
+    path::Path,
+};
+
+struct Pictures {
+    epoch: Option<u64>,
+    readers: Vec<Reader>,
+    frames: Vec<Vec<u8>>,
+}
+
+fn encode(frame: &[u8]) -> Result<Vec<u8>> {
+    let mut pixels = vec![0; v210::PROXY_BYTES];
+    v210::thumbnail(frame, &mut pixels)?;
+    for i in 0..pixels.len() / 4 {
+        let [b, g, r, _] = pixels.as_chunks::<4>().0[i];
+        pixels[3 * i..3 * i + 3].copy_from_slice(&[r, g, b]);
+    }
+    pixels.truncate(pixels.len() / 4 * 3);
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 78).encode(
+        &pixels,
+        v210::PROXY_WIDTH.try_into()?,
+        v210::PROXY_HEIGHT.try_into()?,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok(jpeg)
+}
+
+fn status(path: &Path) -> Result<(u64, u64)> {
+    let s: serde_json::Value = serde_json::from_str(&control::send(path, "status")?)?;
+    Ok((
+        s["epoch"].as_u64().context("missing epoch")?,
+        s["next"].as_u64().context("missing tick")?,
+    ))
+}
+
+impl Pictures {
+    fn sample(&mut self, path: &Path) -> Result<Packet> {
+        let report = control::send(path, "monitor")?.into_bytes();
+        let h = snapshot::header(&report)?;
+        if self.epoch != Some(h.epoch) {
+            self.readers.clear();
+            self.frames.resize_with(h.count, || vec![0; BYTES]);
+            for (_, flow) in &snapshot::BUSES[..h.count] {
+                self.readers.push(Reader::new(&path.join("domain"), flow)?);
+            }
+            // Once attached the readers remain on these mappings. Never pair
+            // an old monitor reply with a newly restarted domain.
+            ensure!(status(path)?.0 == h.epoch, "session changed during attach");
+            self.epoch = Some(h.epoch);
+        }
+        ensure!(self.readers.len() == h.count, "bus count changed");
+        let mut packet = Packet {
+            report,
+            ..Packet::default()
+        };
+        // Copy both short-lived publications before spending time on either
+        // JPEG. Never substitute the previous frame for a missing Grain.
+        let mut present = [false; 2];
+        for (i, reader) in self.readers.iter_mut().enumerate() {
+            present[i] = reader.try_read(h.index, &mut self.frames[i])?;
+        }
+        for (i, frame) in self.frames.iter().enumerate() {
+            if present[i] {
+                packet.images[i] = encode(frame)?;
+            }
+        }
+        Ok(packet)
+    }
+}
+
+fn still(path: &Path) -> Result<Packet> {
+    let mut bytes = vec![];
+    std::fs::File::open(path)?
+        .take(u64::try_from(2 * BYTES + 65536 + 16)?)
+        .read_to_end(&mut bytes)?;
+    let (h, frames) = snapshot::unpack(&bytes, control::expected_epoch()?)?;
+    let mut packet = Packet {
+        report: serde_json::to_vec(&h.data)?,
+        ..Packet::default()
+    };
+    for (frame, jpeg) in frames.as_chunks::<BYTES>().0.iter().zip(&mut packet.images) {
+        *jpeg = encode(frame)?;
+    }
+    Ok(packet)
+}
+
+fn edit(path: &Path, request: &str) -> Result<Packet> {
+    let reply = if request == "monitor" {
+        control::send(path, "monitor")?
+    } else {
+        let (epoch, next) = status(path)?;
+        match control::preview_request(request, epoch, next) {
+            Ok(()) => control::send_exact(path, request)?,
+            Err(reason) => reason.to_owned(),
+        }
+    };
+    Ok(Packet {
+        report: reply.into_bytes(),
+        ..Packet::default()
+    })
+}
+
+fn serve_stream(
+    mut input: impl BufRead,
+    mut out: impl Write,
+    mut reply: impl FnMut(&str) -> Result<Packet>,
+) -> Result<()> {
+    loop {
+        let mut request = String::new();
+        let n = input
+            .by_ref()
+            .take(u64::try_from(MAX_REQUEST + 2)?)
+            .read_line(&mut request)?;
+        if n == 0 {
+            return Ok(());
+        }
+        ensure!(
+            n <= MAX_REQUEST + 1 && request.ends_with('\n'),
+            "invalid bridge request"
+        );
+        request.pop();
+        reply(&request)?.write(&mut out)?;
+    }
+}
+
+pub fn serve(path: &Path, mode: &str) -> Result<()> {
+    ensure!(!io::stdout().is_terminal(), "bridge requires a binary pipe");
+    let input = io::stdin().lock();
+    let output = io::stdout().lock();
+    match mode {
+        "pictures" => {
+            let mut source = Pictures {
+                epoch: None,
+                readers: vec![],
+                frames: vec![],
+            };
+            serve_stream(input, output, |request| {
+                ensure!(request == "pictures", "read-only picture channel");
+                source.sample(path)
+            })
+        }
+        "preview" => serve_stream(input, output, |request| edit(path, request)),
+        "still" => still(path)?.write(output),
+        _ => anyhow::bail!("expected pictures, preview or still"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_app::schedule::{Bus, Output, Schedule, Switcher};
+    use std::time::Duration;
+
+    fn fixture(
+        path: &Path,
+    ) -> Result<(
+        [replay_mxl::Writer; 2],
+        control::Status,
+        [Schedule; 2],
+        crate::metrics::Metrics,
+    )> {
+        let domain = path.join("domain");
+        std::fs::create_dir(&domain)?;
+        std::fs::write(
+            domain.join("options.json"),
+            r#"{"urn:x-mxl:option:history_duration/v1.0":40000000}"#,
+        )?;
+        let mut writers = [
+            replay_mxl::Writer::new(&domain, control::PROGRAM)?,
+            replay_mxl::Writer::new(&domain, control::PREVIEW)?,
+        ];
+        let mut schedules = [
+            Schedule::delayed(64, 10).unwrap(),
+            Schedule::delayed(64, 10).unwrap(),
+        ];
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut frame = vec![0; BYTES];
+        for (camera, s) in schedules.iter_mut().enumerate() {
+            for tick in 0..30 {
+                let write = s.storage.capture(tick).unwrap();
+                s.storage.complete(write.buffer, true);
+                s.advance();
+                let output = if tick < 10 {
+                    Output::Black
+                } else {
+                    Output::Frame {
+                        buffer: 0,
+                        source: tick - 10,
+                    }
+                };
+                metrics.outputs[camera].publish(tick, camera, output, false, |_| unreachable!());
+            }
+            replay_app::fixture::generate(&mut frame, 129 + camera as u64);
+            writers[camera].publish(129, &frame)?;
+        }
+        let status = control::Status {
+            epoch: 100,
+            next: 30,
+            cameras: 2,
+            delay: 10,
+            input_flows: [control::CAMERA, control::CAMERA_B]
+                .map(|id| Some(control::FlowId::parse(id).unwrap())),
+            ..Default::default()
+        };
+        Ok((writers, status, schedules, metrics))
+    }
+
+    #[test]
+    #[ignore = "manual two-host desk test; fixed Grains, no running media clock"]
+    fn remote_fixture() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("replay-bridge-test-")
+            .tempdir_in("/dev/shm")?;
+        let path = dir.path();
+        let (_writers, status, mut schedules, mut metrics) = fixture(path)?;
+        let server = control::listen(path)?;
+        server.set_nonblocking(false)?;
+        server.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut switcher = Switcher::new(10);
+        eprintln!("Fixed test session: {}", path.display());
+        if let Ok(file) = std::env::var("REPLAY_TEST_RENDEZVOUS") {
+            std::fs::File::create_new(file)?.write_all(path.as_os_str().as_encoded_bytes())?;
+        }
+        for _ in 0..60 {
+            if control::service(
+                &server,
+                &mut schedules,
+                &mut switcher,
+                &status,
+                |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                |_, _, _| unreachable!(),
+                &mut metrics,
+            )? {
+                assert!(
+                    schedules
+                        .iter()
+                        .all(|s| s.timeline(Bus::Programme).next().is_none())
+                );
+                assert_eq!(schedules[0].timeline(Bus::Preview).next().unwrap().at, 33);
+                return Ok(());
+            }
+        }
+        anyhow::bail!("fixture expired")
+    }
+
+    #[test]
+    fn same_grain_pair_and_guarded_edit_through_real_control_socket() -> Result<()> {
+        let dir = tempfile::tempdir_in("/dev/shm")?;
+        let path = dir.path();
+        let (mut writers, status, mut schedules, mut metrics) = fixture(path)?;
+        let server = control::listen(path)?;
+        server.set_nonblocking(false)?;
+        server.set_read_timeout(Some(Duration::from_millis(100)))?;
+        let mut switcher = Switcher::new(10);
+        std::thread::scope(|scope| -> Result<()> {
+            let job = scope.spawn(move || -> Result<()> {
+                for _ in 0..32 {
+                    if control::service(
+                        &server,
+                        &mut schedules,
+                        &mut switcher,
+                        &status,
+                        |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                        |_, _, _| unreachable!(),
+                        &mut metrics,
+                    )? {
+                        assert_eq!(schedules[0].timeline(Bus::Programme).count(), 0);
+                        return Ok(());
+                    }
+                }
+                anyhow::bail!("fixture did not stop")
+            });
+            let mut source = Pictures {
+                epoch: None,
+                readers: vec![],
+                frames: vec![],
+            };
+            let pair = source.sample(path)?;
+            for jpeg in &pair.images {
+                let image = image::load_from_memory(jpeg)?;
+                assert_eq!((image.width(), image.height()), (320, 180));
+            }
+            let request = format!(
+                "@100 before 55 instant-feed preview {} 10 --half",
+                control::SOURCE
+            );
+            let booked: serde_json::Value = serde_json::from_slice(&edit(path, &request)?.report)?;
+            assert_eq!(booked["at"], 33);
+            assert_eq!(
+                edit(path, "@100 before 30 clear-current preview 53")?.report,
+                b"command expired"
+            );
+            writers[1].publish(131, &vec![0; BYTES])?;
+            let updated = source.sample(path)?;
+            let report: serde_json::Value = serde_json::from_slice(&updated.report)?;
+            assert_eq!(report["next_preview"]["at"], 33);
+            assert_eq!(updated.images[0], pair.images[0]);
+            assert!(updated.images[1].is_empty());
+            control::send_exact(path, "stop")?;
+            job.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn rejects_unbounded_or_non_preview_edits() {
+        let check = |s| control::preview_request(s, 100, 10);
+        assert!(check("@100 before 35 clear-current preview 20").is_ok());
+        for bad in [
+            "@100 before 36 clear-current preview 20",
+            "@100 before 10 clear-current preview 20",
+            "@100 before 20 clear programme",
+            "@100 before 20 clear-current programme 20",
+            "@100 before 20 stop",
+            "@100 before 20 take",
+            "@100 clear-current preview 20",
+            "@101 before 20 clear-current preview 20",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+}

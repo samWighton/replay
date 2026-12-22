@@ -19,6 +19,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rustix = {version="1", features=["fs","process"]}
 
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+replay-processing = { path = "../processing", optional = true }
+
+[features]
+bridge = ["dep:image", "dep:replay-processing"]
+
 [dev-dependencies]
 replay-processing = { path = "../processing" }
 tempfile = "3"

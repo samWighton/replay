@@ -331,7 +331,12 @@ no longer resolves the uncertainty, check the server log before rebooking.
 * **Pictures:** a persistent SSH process runs `replay bridge SESSION pictures`.
   One `pictures` request samples the latest monitor state. The bridge
   copies both MXL outputs at `epoch + tick - 1` before encoding each as
-  320×180 BT.709-derived JPEG. Readers are reused across samples and
+  320×180 BT.709-derived JPEG. When both pictures are present, the sidecar
+  encodes Preview on one persistent helper while encoding programme on the
+  requesting thread. It collects both results before accepting another
+  request. If helper creation fails it encodes serially. The separate
+  Preview **control** channel never waits for the JPEG worker.
+  Readers are reused across samples and
   reattached on an epoch change. An unavailable publication has an empty
   image slot, never the previous picture. A missing proxy is not evidence
   that playout missed its deadline.

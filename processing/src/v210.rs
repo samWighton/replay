@@ -11,6 +11,7 @@ pub const FRAME_BYTES: usize = ROW_BYTES * 1080;
 pub const PROXY_WIDTH: usize = WIDTH / 6;
 pub const PROXY_HEIGHT: usize = 1080 / 6;
 pub const PROXY_BYTES: usize = PROXY_WIDTH * PROXY_HEIGHT * 4;
+pub const PROXY_RGB_BYTES: usize = PROXY_WIDTH * PROXY_HEIGHT * 3;
 
 /// Full frame, before monitor scaling. Chroma is counted once per pair.
 pub struct Levels {
@@ -322,11 +323,30 @@ pub fn thumbnail(src: &[u8], dst: &mut [u8]) -> Result<()> {
         src.len() == FRAME_BYTES && dst.len() == PROXY_BYTES,
         "expected v210 frame and 320×180 BGRA destination"
     );
+    downsample(src, dst.as_chunks_mut::<4>().0, |[r, g, b]| [b, g, r, 255]);
+    Ok(())
+}
+
+/// Same code-space average as the desk, packed directly for RGB encoders.
+pub fn thumbnail_rgb(src: &[u8], dst: &mut [u8]) -> Result<()> {
+    ensure!(
+        src.len() == FRAME_BYTES && dst.len() == PROXY_RGB_BYTES,
+        "expected v210 frame and 320×180 RGB destination"
+    );
+    downsample(src, dst.as_chunks_mut::<3>().0, |rgb| rgb);
+    Ok(())
+}
+
+fn downsample<const N: usize>(
+    src: &[u8],
+    dst: &mut [[u8; N]],
+    format: impl Fn([u8; 3]) -> [u8; N],
+) {
     for (band, output) in src
         .as_chunks::<{ 6 * ROW_BYTES }>()
         .0
         .iter()
-        .zip(dst.as_chunks_mut::<{ 4 * PROXY_WIDTH }>().0)
+        .zip(dst.as_chunks_mut::<PROXY_WIDTH>().0)
     {
         let mut sums = [[0u32; 3]; PROXY_WIDTH];
         for line in band.as_chunks::<ROW_BYTES>().0 {
@@ -343,16 +363,15 @@ pub fn thumbnail(src: &[u8], dst: &mut [u8]) -> Result<()> {
                 sum[2] += hi(a) + lo(c) + mid(d);
             }
         }
-        for ([y, cb, cr], pixel) in sums.into_iter().zip(output.as_chunks_mut::<4>().0) {
+        for ([y, cb, cr], pixel) in sums.into_iter().zip(output) {
             let [r, g, b] = to_rgb(y as f32 / 36., cb as f32 / 18., cr as f32 / 18.).map(|v| {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let code = ((v * 1023. - 64.) * (255. / 876.)).round().clamp(0., 255.) as u8;
                 code
             });
-            *pixel = [b, g, r, 255];
+            *pixel = format([r, g, b]);
         }
     }
-    Ok(())
 }
 
 fn unpack(src: &[u8], row: &mut [f32; WIDTH * 2]) {
@@ -659,6 +678,12 @@ mod tests {
         }
         let mut proxy = vec![0; PROXY_BYTES];
         thumbnail(&src, &mut proxy).unwrap();
+        let mut rgb = vec![0; PROXY_RGB_BYTES];
+        thumbnail_rgb(&src, &mut rgb).unwrap();
+        for (bgra, pixel) in proxy.as_chunks::<4>().0.iter().zip(rgb.as_chunks::<3>().0) {
+            let [b, g, r, _] = *bgra;
+            assert_eq!(*pixel, [r, g, b]);
+        }
         let mut row = [0.; WIDTH * 2];
         for (band, pixels) in src
             .as_chunks::<{ 6 * ROW_BYTES }>()

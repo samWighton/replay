@@ -1,5 +1,6 @@
 //! SSH stdio sidecar. No listener, recorder thread changes or disk subscription.
 use crate::{control, snapshot};
+mod returns;
 mod review;
 use anyhow::{Context, Result, ensure};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
@@ -8,6 +9,7 @@ use replay_processing::{
     proxy::{MAX_REQUEST, Packet},
     v210,
 };
+use returns::Encoder;
 use std::{
     io::{self, BufRead, IsTerminal, Read, Write},
     path::Path,
@@ -17,19 +19,15 @@ struct Pictures {
     epoch: Option<u64>,
     readers: Vec<Reader>,
     frames: Vec<Vec<u8>>,
+    encoder: Encoder,
 }
 
-fn encode(frame: &[u8]) -> Result<Vec<u8>> {
-    let mut pixels = vec![0; v210::PROXY_BYTES];
-    v210::thumbnail(frame, &mut pixels)?;
-    for i in 0..pixels.len() / 4 {
-        let [b, g, r, _] = pixels.as_chunks::<4>().0[i];
-        pixels[3 * i..3 * i + 3].copy_from_slice(&[r, g, b]);
-    }
-    pixels.truncate(pixels.len() / 4 * 3);
-    let mut jpeg = Vec::new();
+fn encode(frame: &[u8], pixels: &mut Vec<u8>) -> Result<Vec<u8>> {
+    pixels.resize(v210::PROXY_RGB_BYTES, 0);
+    v210::thumbnail_rgb(frame, pixels)?;
+    let mut jpeg = Vec::with_capacity(16 * 1024);
     JpegEncoder::new_with_quality(&mut jpeg, 78).encode(
-        &pixels,
+        pixels,
         v210::PROXY_WIDTH.try_into()?,
         v210::PROXY_HEIGHT.try_into()?,
         ExtendedColorType::Rgb8,
@@ -46,6 +44,15 @@ fn status(path: &Path) -> Result<(u64, u64)> {
 }
 
 impl Pictures {
+    fn new(encoder: Encoder) -> Self {
+        Self {
+            epoch: None,
+            readers: vec![],
+            frames: vec![],
+            encoder,
+        }
+    }
+
     fn sample(&mut self, path: &Path) -> Result<Packet> {
         let report = control::send(path, "monitor")?.into_bytes();
         let h = snapshot::header(&report)?;
@@ -71,11 +78,7 @@ impl Pictures {
         for (i, reader) in self.readers.iter_mut().enumerate() {
             present[i] = reader.try_read(h.index, &mut self.frames[i])?;
         }
-        for (i, frame) in self.frames.iter().enumerate() {
-            if present[i] {
-                packet.images[i] = encode(frame)?;
-            }
-        }
+        packet.images = self.encoder.images(&mut self.frames, present)?;
         Ok(packet)
     }
 }
@@ -90,8 +93,9 @@ fn still(path: &Path) -> Result<Packet> {
         report: serde_json::to_vec(&h.data)?,
         ..Packet::default()
     };
+    let mut rgb = Vec::new();
     for (frame, jpeg) in frames.as_chunks::<BYTES>().0.iter().zip(&mut packet.images) {
-        *jpeg = encode(frame)?;
+        *jpeg = encode(frame, &mut rgb)?;
     }
     Ok(packet)
 }
@@ -140,17 +144,13 @@ pub fn serve(path: &Path, mode: &str) -> Result<()> {
     let input = io::stdin().lock();
     let output = io::stdout().lock();
     match mode {
-        "pictures" => {
-            let mut source = Pictures {
-                epoch: None,
-                readers: vec![],
-                frames: vec![],
-            };
+        "pictures" => Encoder::with_worker(|encoder| {
+            let mut source = Pictures::new(encoder);
             serve_stream(input, output, |request| {
                 ensure!(request == "pictures", "read-only picture channel");
                 source.sample(path)
             })
-        }
+        }),
         "preview" => serve_stream(input, output, |request| edit(path, request)),
         "still" => still(path)?.write(output),
         "review" => review::serve(path, input, output),
@@ -163,6 +163,56 @@ mod tests {
     use super::*;
     use replay_app::schedule::{Bus, Output, Schedule, Switcher};
     use std::time::Duration;
+
+    #[test]
+    #[ignore = "manual release proxy pair measurement; set REPLAY_PROXY_FRAME"]
+    fn proxy_pair_cost() -> Result<()> {
+        let mut first = vec![0; BYTES];
+        std::fs::File::open(
+            std::env::var_os("REPLAY_PROXY_FRAME").context("set REPLAY_PROXY_FRAME")?,
+        )?
+        .read_exact(&mut first)?;
+        eprintln!("serial");
+        measure(&mut Encoder::default(), first.clone())?;
+        eprintln!("paired");
+        Encoder::with_worker(|mut encoder| {
+            ensure!(
+                encoder.paired(),
+                "paired measurement requires helper thread"
+            );
+            measure(&mut encoder, first)
+        })
+    }
+
+    fn measure(encoder: &mut Encoder, first: Vec<u8>) -> Result<()> {
+        use std::{hint::black_box, time::Instant};
+        let mut frames = [first.clone(), first];
+        let mut sample = || -> Result<_> {
+            let start = Instant::now();
+            let [a, b] = encoder.images(black_box(&mut frames), [true, true])?;
+            let elapsed = start.elapsed();
+            ensure!(a == b && !a.is_empty(), "inconsistent return images");
+            Ok((elapsed, a))
+        };
+        let (_, expected) = sample()?;
+        let mut times = [Duration::ZERO; 100];
+        for t in &mut times {
+            let (elapsed, image) = sample()?;
+            ensure!(image == expected, "inconsistent JPEG");
+            *t = elapsed;
+        }
+        times.sort_unstable();
+        eprintln!(
+            "proxy pairs n=100 bytes/image={} mean={:?} p50={:?} p95={:?} p99={:?} max={:?}",
+            expected.len(),
+            times.iter().sum::<Duration>() / 100,
+            times[49],
+            times[94],
+            times[98],
+            times[99]
+        );
+        Ok(())
+    }
 
     fn fixture(
         path: &Path,
@@ -419,11 +469,7 @@ mod tests {
                 }
                 anyhow::bail!("fixture did not stop")
             });
-            let mut source = Pictures {
-                epoch: None,
-                readers: vec![],
-                frames: vec![],
-            };
+            let mut source = Pictures::new(Encoder::default());
             let pair = source.sample(path)?;
             for jpeg in &pair.images {
                 let image = image::load_from_memory(jpeg)?;

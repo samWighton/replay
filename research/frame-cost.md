@@ -58,3 +58,29 @@ ms p95. Warm frame, reverse run order: **2.277 → 1.623 ms** mean,
 JPEG and SSH. The new path is used by the picture bridge. A separate
 full-picture test checks every BGRA byte against the old unpack-and-average
 method with nonzero padding and varying luma and chroma codes.
+
+## Picture bridge: pair latency
+
+```sh
+REPLAY_PROXY_FRAME=input.v210 cargo test --offline --locked --release -p replay-app --features bridge --bin replay proxy_pair_cost -- --ignored --nocapture --test-threads=1
+```
+
+Two independent buffers containing the same original frame 510, one warm
+pair then 100 pairs. Includes thumbnail conversion to RGB, JPEG at quality
+78 and returning both buffers. Excludes MXL copy, control, SSH, desk decode
+and display. Both buses must return the same nonempty JPEG throughout.
+
+| Two returns | Mean ms | p50 | p95 | p99 | Max |
+|---|---:|---:|---:|---:|---:|
+| Serial, reusable RGB scratch | 6.441 | 6.402 | 6.611 | 6.631 | 6.632 |
+| Concurrent, one persistent helper | 3.298 | 3.284 | 3.320 | 3.405 | 4.811 |
+
+About 49% lower mean **pair latency**, not half the CPU work. Direct RGB
+conversion alone made little difference in a separate run (6.84 vs 6.92 ms)
+but avoids expanding then compacting a 230,400-byte BGRA intermediate per
+bus. The helper exchanges ownership of the existing copied Preview buffer
+using zero-capacity channels. No speculative reads or additional frames
+in flight. At the current 40 ms request interval, 13,512 bytes per JPEG
+would be 5.40 Mbit/s for both pictures before report and protocol bytes.
+Content changes that figure. A 40 ms request interval is not a 40 ms
+glass-to-glass latency guarantee.

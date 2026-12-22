@@ -189,6 +189,8 @@ struct Pressure {
     first_unready: Option<Unready>,
     backlog: Option<Backlog>,
     next_prefetch: Option<NextRead>,
+    free_read_buffers: Option<usize>,
+    blocked_read: Option<NextRead>,
 }
 
 impl Pressure {
@@ -543,14 +545,25 @@ impl Snapshot {
                         .child(pending.label(s.tick)),
                 );
             }
-            if let Some(read) = &p.next_prefetch {
+            if let Some(read) = p.blocked_read.as_ref().or(p.next_prefetch.as_ref()) {
+                let blocked = p.blocked_read.is_some();
+                let label = if blocked {
+                    "Waiting for read buffer"
+                } else {
+                    "Next eligible read"
+                };
                 let due = read
                     .deadline
                     .map_or_else(|| "best effort".into(), |tick| format!("deadline {tick}"));
-                card = card.child(div().text_sm().child(format!(
-                    "Next eligible read   ·   tick {}   ·   {due}",
-                    read.source_tick
-                )));
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(if blocked { AMBER } else { MUTED }))
+                        .child(format!(
+                            "{label}   ·   tick {}   ·   {due}",
+                            read.source_tick
+                        )),
+                );
             }
             storage = storage.child(
                 card.child(format!(
@@ -566,8 +579,13 @@ impl Snapshot {
                     p.held_and_demanded, p.io_only
                 ))
                 .child(format!(
-                    "Reading {}   Ready {}   Retired {}   Failed {}",
-                    p.reading, p.ready, p.retired, p.failed
+                    "{}Reading {}   Ready {}   Retired {}   Failed {}",
+                    p.free_read_buffers
+                        .map_or(String::new(), |n| format!("Free {n}   ")),
+                    p.reading,
+                    p.ready,
+                    p.retired,
+                    p.failed
                 )),
             );
         }

@@ -809,6 +809,9 @@ struct NextRead {
 struct Pressure {
     empty: usize,
     free_write_buffers: usize,
+    free_read_buffers: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked_read: Option<NextRead>,
     oldest_evictable: Option<u64>,
     evicted: u64,
     writing: usize,
@@ -832,6 +835,17 @@ impl Pressure {
     fn snapshot(schedule: &Schedule, camera: usize, status: &Status) -> Self {
         let used = schedule.storage.occupancy();
         let backlog = schedule.storage.backlog();
+        let free_read_buffers = replay_engine::residency::READS
+            - (used.reading + used.ready + used.retired + used.failed);
+        let read = schedule.storage.next_recorded_read().map(|req| NextRead {
+            source_tick: req.source,
+            deadline: req.window.deadline,
+        });
+        let (blocked_read, next_prefetch) = if free_read_buffers == 0 {
+            (read, None)
+        } else {
+            (None, read)
+        };
         Self {
             empty: used.empty,
             free_write_buffers: replay_engine::residency::WRITES - used.writing,
@@ -854,10 +868,9 @@ impl Pressure {
                 due: backlog.due,
                 upcoming: backlog.upcoming,
             },
-            next_prefetch: schedule.storage.next_prefetch().map(|req| NextRead {
-                source_tick: req.source,
-                deadline: req.window.deadline,
-            }),
+            free_read_buffers,
+            blocked_read,
+            next_prefetch,
             first_unready: backlog.first.map(|req| Unready {
                 source_tick: req.source,
                 deadline: req.window.deadline.expect("hard deadline"),

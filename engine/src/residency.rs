@@ -610,10 +610,16 @@ impl Residency {
     /// Observe what prefetch could actually dispatch, without reserving a
     /// buffer or changing the idle hint. Missing demand does not block reads.
     pub fn next_prefetch(&self) -> Option<Requirement> {
+        self.free(WRITES..SLOTS)?;
+        self.next_recorded_read()
+    }
+
+    /// Highest priority recorded demand, ignoring read-buffer availability.
+    /// An occupied pool alone does not imply a blocked read.
+    pub fn next_recorded_read(&self) -> Option<Requirement> {
         if self.idle || self.active.is_empty() {
             return None;
         }
-        self.free(WRITES..SLOTS)?;
         self.read_candidate()
             .map(|(_, source, window)| Requirement { source, window })
     }

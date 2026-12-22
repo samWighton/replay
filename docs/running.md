@@ -291,6 +291,12 @@ tick 4 but can still read tick 5 for deadline 11. A null `next_prefetch`
 means no read can be dispatched now, including when all read buffers are
 occupied. A null deadline on an eligible read means best effort.
 
+`free_read_buffers` excludes reads still owned by the kernel, including
+cancelled reads, and ready or failed deliveries retained until expiry.
+When that count reaches zero, `blocked_read` appears only if a recorded
+Grain would otherwise be dispatchable. The desk highlights that Grain in
+amber. A fully occupied pool with no waiting read is normal.
+
 `protected` is the sum of `held_only`, `demanded_only`, `held_and_demanded`
 and `io_only`. These count recorded disk slots once each. Demand includes
 future residency windows. An `io_only` slot has neither a hold nor demand:

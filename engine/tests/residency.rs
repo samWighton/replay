@@ -53,9 +53,11 @@ fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
     record(&mut s, replacement.source);
     s.replace(&old).unwrap();
     let reads = old.map(|_| s.prefetch().unwrap());
+    assert_eq!(s.next_recorded_read(), None);
     s.replace(&[replacement]).unwrap();
     assert_eq!(s.occupancy().retired, READS);
     assert_eq!(s.first_unready(), Some(replacement));
+    assert_eq!(s.next_recorded_read(), Some(replacement));
     assert_eq!(s.next_prefetch(), None);
     assert!(s.prefetch().is_none());
     s.complete(reads[0].buffer, true);
@@ -63,6 +65,7 @@ fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
     let dispatched = s.prefetch().unwrap();
     assert_eq!(dispatched.source, replacement.source);
     assert_eq!(dispatched.buffer, reads[0].buffer);
+    assert_eq!(s.next_recorded_read(), None);
     assert_eq!(s.next_prefetch(), None);
 }
 

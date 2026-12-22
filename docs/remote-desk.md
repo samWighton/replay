@@ -84,6 +84,11 @@ cue must agree with the Preview freeze in the same monitor report,
 including its Source, first picture and scheduled interval. An earlier
 queued shot can precede the cue, but cannot overlap it. The check
 also lists available Mark lengths in frames or reports a busy Preview.
+For a handover, compare the picture sample with the later read-only
+control sample. The check identifies a changed cue, the scheduled hold
+end or OUT, the next Preview booking and the latest shared protection.
+The control channel carries no picture. A changed cue alone cannot tell
+you whether someone rolled, cancelled or let the still expire.
 It sends no edit. A failed check exits nonzero. If it
 cannot confirm advancement, check the recorder clock before retrying;
 four samples can fall on the same tick. A PASS does not prove sustained

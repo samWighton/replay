@@ -29,15 +29,77 @@ fn picture_evidence(s: &Snapshot) -> Vec<String> {
             None => "WARN review: no matched A/B pair in this sample; check delayed feed routing and inserts".into(),
         });
     }
+    if let Some(cue) = &s.preview_cue {
+        lines.push(format!(
+            "Picture sample: cue {} · {} · {}",
+            cue.id(),
+            cue.label(s),
+            cue.roll_window(s).0
+        ));
+    }
+    lines
+}
+
+// The control sample is later than the pictures and carries no images.
+// Describe its schedule without implying a proxy was decoded for it.
+fn handoff(picture: Option<&Snapshot>, control: &Snapshot) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(picture) = picture {
+        let before = picture.preview_cue.as_ref().map(|c| c.id());
+        let after = control.preview_cue.as_ref().map(|c| c.id());
+        if before != after {
+            let label =
+                |id: Option<u64>| id.map_or_else(|| "no cue".to_owned(), |id| format!("cue {id}"));
+            lines.push(format!(
+                "WARN Preview changed between samples: {} → {}. Check fresh pictures.",
+                label(before),
+                label(after)
+            ));
+        }
+    }
+    if let Some([a, b, until]) = control.latest_mark {
+        let count = control.shared_marks.as_ref().map_or_else(
+            || "full list unavailable".into(),
+            |m| format!("{} confirmed", m.len()),
+        );
+        lines.push(format!(
+            "Shared marks: {count} · latest [{a}, {b}) protected until tick {until}"
+        ));
+    }
+    if let Some(q) = &control.next_preview {
+        lines.push(format!(
+            "Next Preview booking: {} {} · ticks [{}, {})",
+            control.camera(&q.source),
+            q.speed,
+            q.at,
+            q.finish
+        ));
+    }
     lines
 }
 
 fn mark_evidence(s: &Snapshot) -> String {
     if let Some(cue) = &s.preview_cue {
-        return format!("Preview occupied: {}", cue.identity(s));
+        return format!(
+            "Preview occupied: {} · hold ends at tick {}",
+            cue.identity(s),
+            cue.finish()
+        );
     }
-    if s.preview_occupied() {
-        return "Preview occupied: wait for the current replay to return before marking".into();
+    if let Some(ret) = s
+        .inspection
+        .preview
+        .as_ref()
+        .and_then(|p| p.return_point.as_ref())
+    {
+        let destination = ret
+            .source
+            .as_ref()
+            .map_or("black", |source| s.camera(source));
+        return format!(
+            "Preview occupied: OUT at tick {} → {destination}. Wait for return before marking.",
+            ret.at
+        );
     }
     if let Some(reason) = s.hold_shortfall() {
         return format!("WARN Mark unavailable: {reason}");
@@ -206,6 +268,9 @@ impl Remote {
                     println!("WARN reduced preview controls: check server version");
                 }
                 if s.cue_limit.is_some() {
+                    for line in handoff(pictures.as_ref().ok(), &s) {
+                        println!("{line}");
+                    }
                     println!("{}", mark_evidence(&s));
                 }
                 Ok(())
@@ -223,6 +288,31 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handoff_reports_replaced_cues_without_assuming_why_they_changed() {
+        let sample = || decode(include_bytes!("../../monitor-example.json")).unwrap();
+        let cue = |id| {
+            serde_json::from_value(serde_json::json!({
+                "id":id,"source":sample().inputs[0].as_ref().unwrap().source,"start":2,"end":4,
+                "at":10,"finish":14,"ready":false,"until":100
+            }))
+            .unwrap()
+        };
+        let mut picture = sample();
+        let mut control = sample();
+        assert!(mark_evidence(&control).contains("OUT at tick 14 → B"));
+        picture.preview_cue = Some(cue(5));
+        control.preview_cue = Some(cue(6));
+        control.latest_mark = Some([2, 4, 100]);
+        control.shared_marks = None;
+        let lines = handoff(Some(&picture), &control);
+        assert!(lines[0].contains("cue 5 → cue 6"));
+        assert!(lines[1].contains("full list unavailable"));
+        assert!(mark_evidence(&control).contains("hold ends at tick 14"));
+        control.preview_cue = None;
+        assert!(handoff(Some(&picture), &control)[0].contains("cue 5 → no cue"));
+        assert_eq!(handoff(None, &control).len(), 1);
+    }
     #[test]
     fn a_decoded_black_substitution_is_not_a_review_pair() {
         let s = decode(include_bytes!("../../monitor-example.json")).unwrap();

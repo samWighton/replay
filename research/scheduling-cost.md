@@ -81,3 +81,12 @@ investigate scaling, time prefetch, advance/replanning and capture separately
 before changing residency scans or plan construction. Add a matched 1,500-tick
 feed-only control and vary burst size to separate insert playback from edit
 admission. Check real publication deadlines independently on deployment hardware.
+
+## Repeat: 23 December 2026, Sydney
+
+At `b3f685b` on the same Ryzen model, the 1,500-tick (30 s) mixed case
+measured 296.35 µs p99 between bursts and 451.91 µs p99 during edit bursts.
+The worst observation was 828.81 µs between bursts. The maximum-delay feed
+without edits measured 200.42 µs p99. This run took 2.29 s. The edit burst
+p99 was 2.26% of one 20 ms period. These are **scheduling** costs, not
+the time left for the picture processor: I/O, publication and IPC are absent.

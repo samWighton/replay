@@ -4,7 +4,8 @@
 subset of [SMPTE ST 2136-10:2026](https://smpte.io/doc/st2136-10/20261116-pub/).
 It reads the first uncompressed picture on stdin and writes one picture
 on stdout. The result is separate from the captured media. This path makes
-no real-time throughput claim.
+no real-time throughput claim. See the [bounded CPU measurements](../research/frame-cost.md)
+for serial and parallel row processing and proxy generation.
 
 ```sh
 cargo run --offline --locked --release -p replay-processing --example mono > /tmp/opencode/mono.clf

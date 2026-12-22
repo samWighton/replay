@@ -1,0 +1,47 @@
+# Is there enough compute to recover lost lead?
+
+23 December 2026 · Ryzen 7 3700X, Linux x86-64, release defaults, processing
+code at `b3f685b`. The single-worker reference grade cannot sustain even one
+50 Hz programme here. Eight workers achieved about **1.67×** on these stills,
+not the **2×** idealisation in the [rehearsal](../docs/delayed-production.md).
+
+```sh
+cargo build --offline --locked --release -p replay-processing --example frame_cost
+prlimit --cpu=60:60 target/release/examples/frame_cost look.clf < input.v210
+```
+
+One packed 1080p50 picture in memory, three warmups then 40 unpaced
+wall-clock samples per case. Each multi-worker case splits one frame into
+horizontal bands on persistent threads, includes dispatch and joining the
+results, and checks the final 5,529,600 bytes against the serial reference.
+No frame-level parallelism. No CPU pinning. No input read, CLF load, thread
+creation, output comparison, JPEG coding, storage, MXL, or network in the
+measurements. The proxy case produces 320×180 BGRA. Percentiles are nearest
+rank; fps is 1,000 / mean milliseconds.
+
+| Fixture | Operation | Mean ms | p50 | p95 | Max | >20 ms | fps |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Warm frame 510 | Proxy | 2.312 | 2.323 | 2.345 | 2.396 | 0 | 432.45 |
+| Correction 33³ | Serial | 62.859 | 62.663 | 63.354 | 65.273 | 40 | 15.91 |
+| Correction 33³ | 4 workers | 17.378 | 16.872 | 20.369 | 22.981 | 3 | 57.55 |
+| Correction 33³ | 8 workers | 11.896 | 11.905 | 12.003 | 12.505 | 0 | 84.06 |
+| Original frame 510 | Proxy | 2.353 | 2.342 | 2.433 | 2.509 | 0 | 425.01 |
+| Highlights 65³ | Serial | 63.795 | 63.552 | 64.607 | 65.888 | 40 | 15.68 |
+| Highlights 65³ | 4 workers | 17.146 | 17.086 | 17.220 | 19.327 | 0 | 58.32 |
+| Highlights 65³ | 8 workers | 11.999 | 11.786 | 13.165 | 15.372 | 0 | 83.34 |
+
+Both inputs are from basketball rehearsal media. ProcessList UUIDs:
+`2f3d2168-0b67-48c7-822d-61c237d6d4ac` and
+`274c4888-347c-4d2b-b8ba-d81d1621d0ac`, respectively. Different inputs and
+looks: this does not isolate the cost of changing cube size.
+
+At 84 fps, replacing 12 lost frames while sending 50 fps takes at least
+353 ms on average (12 / 34). At 57.55 fps it takes 1.59 s. A 10 s delay
+only helps if the frames have already arrived and the decision remains valid.
+At 400 pictures/s for eight cameras the slower measured proxy mean alone
+consumes about 94% of one core, before encoding or transport. Budget proxy
+generation separately and avoid grading every ISO speculatively. Do not
+add isolated test rates as if all eight cores were available twice.
+
+These short, warm, repeated stills cannot establish sustained capacity,
+latency tails, multi-camera performance or a safe admission threshold.

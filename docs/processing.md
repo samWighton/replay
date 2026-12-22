@@ -69,15 +69,34 @@ running camera is needed. `cmp` checks the MXL result against direct
 processing. Comparing against the pre-cast input instead can show differences
 from rounding, clipping and repeated 4:2:2 chroma filtering.
 
+### Try both optional LUT1D stages
+
+The `tone` example uses a shared nine-point contrast curve before the
+monochrome cube. Three independent five-point output curves then give
+shadows a cool tint and highlights a warm tint.
+
+```sh
+cargo run --offline --locked --release -q -p replay-processing --example tone > /tmp/opencode/tone.clf
+target/release/replay-lut check /tmp/opencode/tone.clf
+target/release/examples/grade --still /tmp/opencode/tone.clf < input.v210 > /tmp/opencode/tone.v210
+target/debug/replay-desk --compare /tmp/opencode/tone.clf input.v210 --png > /tmp/opencode/tone.png
+```
+
+`check`, `grade_open` and `grade_still` report `curves` in input/output
+order. `[[9,1],[5,3]]` means nine shared samples before the cube and five
+RGB triplets afterwards. A null entry means the stage is absent. The
+comparison window shows the chain alongside the ProcessList ID.
+
 ### Processing limits
 
 Supported: `Live_Broadcast_LUT33`, BT.709 primaries, transfer and coding
 both ways, narrow input and output only. Validate the mandatory noClamp
 Range pair but skip their scaling per Annex B. Interpolate co-sited
-chroma to 4:4:4, convert to R′G′B′, sample the blue-fastest cube using
-tetrahedral interpolation, convert back and low-pass chroma with a
-centred 1:2:1 filter before decimation. Clamp cube coordinates to its
-domain; keep footroom and headroom inside that domain. Apply the declared
+chroma to 4:4:4, convert to R′G′B′, apply the optional input curve,
+sample the blue-fastest cube using tetrahedral interpolation and apply
+the optional output curve. Each LUT clamps its input coordinates to
+0–1, including footroom and headroom inside that domain. Convert back and
+low-pass chroma with a centred 1:2:1 filter before decimation. Apply the declared
 clipping after filtering (ST 2136-10 tables 2 and 3). Signal characteristics
 must follow the sequence in Figure 3 and use the default SMPTE Labels
 Register scope in Figure 4, either implicit or explicit.
@@ -93,7 +112,9 @@ Even identity processing
 can change sharp chroma edges; true bypass should copy bytes.
 
 This is not a schema validator or a complete profile implementation.
-Other colour spaces, shapers and full-range video
+Each optional LUT1D must be 32f with linear interpolation, 2–65,536
+entries and either one shared channel or three RGB channels. Half-domain,
+raw-half and hue-adjusted curves, other colour spaces and full-range video
 are outside this path. The caller must know the input range. XML is
 limited to 4 MiB and 8,192 nodes; DTDs are disabled.
 

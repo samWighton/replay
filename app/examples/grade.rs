@@ -111,6 +111,7 @@ fn still(transform: Transform, mut src: impl Read, mut dst: impl Write) -> Resul
         serde_json::json!({
             "kind":"grade_still","grain":index,"original":parent,"graded":flow,
             "inverse_of":grade.transform.inverse_of,
+            "curves":grade.transform.curves(),
             "process_list":grade.transform.id,"relay_verified":true,
             "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
         })
@@ -154,6 +155,7 @@ fn main() -> Result<()> {
         serde_json::json!({
             "kind":"grade_open","domain":out.path(),"original":parent,"graded":flow,
             "inverse_of":grade.transform.inverse_of,
+            "curves":grade.transform.curves(),
             "process_list":grade.transform.id,"input_lag":lag,
             "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
         })
@@ -202,12 +204,11 @@ mod tests {
         let b = "dad2bb46-4d21-4e82-82ef-5ba40d81f051";
         let mut camera = Writer::new(input.path(), a)?;
         let source = Reader::new(input.path(), a)?;
-        let transform = Transform {
-            inverse_of: None,
-            id: "test-black".into(),
-            clipping: Clipping::SdiClip,
-            cube: Cube::new(vec![[64. / 1023.; 3]; 33 * 33 * 33].into())?,
-        };
+        let transform = Transform::from_cube(
+            "test-black".into(),
+            Clipping::SdiClip,
+            Cube::new(vec![[64. / 1023.; 3]; 33 * 33 * 33].into())?,
+        );
         let mut grade = Grade::new(source, output.path(), FlowId::parse(b)?, transform)?;
         let mut original = Reader::new(output.path(), a)?;
         let mut corrected = Reader::new(output.path(), b)?;

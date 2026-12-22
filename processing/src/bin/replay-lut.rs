@@ -24,6 +24,7 @@ fn main() -> Result<()> {
             serde_json::json!({
                 "process_list":transform.id, "profile":clf::PROFILE,
                 "inverse_of":transform.inverse_of,
+                "curves":transform.curves(),
                 "input":"BT709 SDR NARROW", "output":"BT709 SDR NARROW",
                 "luma_codes":y, "chroma_codes":c, "warning":warning
             })

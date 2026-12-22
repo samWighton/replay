@@ -145,8 +145,8 @@ impl Transform {
                 (row[i] + row[j]) * 0.5,
                 (row[i + 2] + row[j + 2]) * 0.5,
             );
-            let a = from_rgb(self.cube.apply(even));
-            let b = from_rgb(self.cube.apply(odd));
+            let a = from_rgb(self.apply(even));
+            let b = from_rgb(self.apply(odd));
             let prev = last_odd.unwrap_or(a);
             // Low-pass before decimation, centred on the even sample.
             let filter = |k: usize| (prev[k] + 2. * a[k] + b[k]) * 0.25;
@@ -237,12 +237,11 @@ mod tests {
                 [i / 1089, i / 33 % 33, i % 33].map(|v| f32::from(u8::try_from(v).unwrap()) / 32.)
             })
             .collect();
-        let mut t = Transform {
-            inverse_of: None,
-            id: "identity".into(),
-            clipping: Clipping::NoClip,
-            cube: Cube::new(points).unwrap(),
-        };
+        let mut t = Transform::from_cube(
+            "identity".into(),
+            Clipping::NoClip,
+            Cube::new(points).unwrap(),
+        );
         let mut input = [0; ROW_BYTES];
         let words = [
             512u32 | 512 << 20,

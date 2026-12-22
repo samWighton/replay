@@ -12,6 +12,7 @@ fn generate(out: impl Write) -> io::Result<()> {
         "0c7f59a3-d106-4c83-9912-d9771b5d92cb",
         None,
         "monochrome demonstration",
+        ["", ""],
         |[r, g, b]| [0.2126 * r + 0.7152 * g + 0.0722 * b; 3],
     )
 }
@@ -37,8 +38,8 @@ mod tests {
         let unlabelled = xml.replace("urn:uuid:0c7f59a3-d106-4c83-9912-d9771b5d92cb", "old-name");
         assert!(!parse(&unlabelled).unwrap().has_uuid_syntax());
         assert_eq!(t.clipping, Clipping::SdiClip);
-        assert_eq!(t.cube.apply([1., 0., 0.]), [0.2126; 3]);
-        assert_eq!(t.cube.apply([0., 0., 1.]), [0.0722; 3]);
+        assert_eq!(t.apply([1., 0., 0.]), [0.2126; 3]);
+        assert_eq!(t.apply([0., 0., 1.]), [0.0722; 3]);
         for (from, to) in [
             ("tetrahedral", "trilinear"),
             ("LUT33", "LUT65"),

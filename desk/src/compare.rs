@@ -62,6 +62,14 @@ impl Comparison {
             .context("expected at least one 1920×1080 v210 picture")?;
         let mut dst = vec![0; FRAME_BYTES];
         transform.frame(&src, &mut dst)?;
+        let [before, after] = transform
+            .curves()
+            .map(|curve| curve.map_or(String::new(), |[n, c]| format!("1D {n}×{c}")));
+        let chain = [before, "3D 33³".into(), after]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" → ");
         let warning = if transform.has_uuid_syntax() {
             ""
         } else {
@@ -70,7 +78,10 @@ impl Comparison {
         Ok(Self {
             original: Still::new(&src)?,
             graded: Still::new(&dst)?,
-            description: format!("{}   /   {:?}{warning}", transform.id, transform.clipping),
+            description: format!(
+                "{}   /   {chain}   /   {:?}{warning}",
+                transform.id, transform.clipping
+            ),
         })
     }
 }

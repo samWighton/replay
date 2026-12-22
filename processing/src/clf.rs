@@ -1,6 +1,6 @@
 //! A deliberately narrow SMPTE ST 2136-10:2026 profile 1 reader.
-//! Only narrow-range BT.709 → BT.709 with no optional shapers.
-use crate::{Cube, POINTS};
+//! Narrow-range BT.709 → BT.709 with optional linear LUT1D curves.
+use crate::{Cube, POINTS, Rgb};
 use anyhow::{Context, Result, ensure};
 use roxmltree::{Document, Node, ParsingOptions};
 
@@ -35,10 +35,36 @@ pub struct Transform {
     /// Declared companion ProcessList; not a guarantee of exact inversion.
     pub inverse_of: Option<String>,
     pub clipping: Clipping,
-    pub cube: Cube,
+    before: Option<Curve>,
+    cube: Cube,
+    after: Option<Curve>,
 }
 
 impl Transform {
+    pub fn from_cube(id: String, clipping: Clipping, cube: Cube) -> Self {
+        Self {
+            id,
+            inverse_of: None,
+            clipping,
+            before: None,
+            cube,
+            after: None,
+        }
+    }
+
+    /// Dimensions of the optional input and output curves, in CLF order.
+    pub fn curves(&self) -> [Option<[usize; 2]>; 2] {
+        [self.before.as_ref(), self.after.as_ref()]
+            .map(|curve| curve.map(|c| [c.samples.len(), c.channels]))
+    }
+
+    /// Apply the entire narrow-range chain in normalized code space.
+    pub fn apply(&self, rgb: Rgb) -> Rgb {
+        let input = self.before.as_ref().map_or(rgb, |c| c.apply(rgb));
+        let output = self.cube.apply(input);
+        self.after.as_ref().map_or(output, |c| c.apply(output))
+    }
+
     /// Annex C.1: warn on a malformed UUID, but still allow processing.
     pub fn has_uuid_syntax(&self) -> bool {
         let raw = self.id.as_bytes();
@@ -58,6 +84,68 @@ impl Transform {
                     b.is_ascii_hexdigit()
                 }
             })
+    }
+}
+
+struct Curve {
+    samples: Box<[Rgb]>,
+    channels: usize,
+}
+
+impl Curve {
+    fn apply(&self, rgb: Rgb) -> Rgb {
+        let last = self.samples.len() - 1;
+        let scale = f32::from(u16::try_from(last).expect("bounded LUT1D"));
+        std::array::from_fn(|i| {
+            let pos = rgb[i].clamp(0., 1.) * scale;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let lo = pos as usize;
+            let mix = pos.fract();
+            (1. - mix) * self.samples[lo][i] + mix * self.samples[(lo + 1).min(last)][i]
+        })
+    }
+
+    fn parse(node: Node<'_, '_>) -> Result<Self> {
+        ensure!(
+            node.attribute("interpolation").unwrap_or("linear") == "linear",
+            "expected linear LUT1D"
+        );
+        for key in ["halfDomain", "rawHalf", "rawHalfs", "hueAdjust"] {
+            ensure!(!node.has_attribute(key), "unsupported LUT1D {key}");
+        }
+        let array = children(node, &["Array"])?[0];
+        let mut dims = array
+            .attribute("dim")
+            .context("missing LUT1D dimensions")?
+            .split_ascii_whitespace();
+        let count: usize = dims.next().context("missing LUT1D length")?.parse()?;
+        let channels: usize = dims
+            .next()
+            .context("missing LUT1D channel count")?
+            .parse()?;
+        ensure!(
+            (2..=65536).contains(&count) && matches!(channels, 1 | 3) && dims.next().is_none(),
+            "expected LUT1D with 2–65536 entries and 1 or 3 channels"
+        );
+        let values = text(array)?;
+        let mut iter = values.split_ascii_whitespace();
+        let mut samples = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut row = [0f32; 3];
+            for v in &mut row[..channels] {
+                *v = iter.next().context("truncated LUT1D")?.parse()?;
+                ensure!(v.is_finite(), "non-finite LUT1D value");
+            }
+            if channels == 1 {
+                row = [row[0]; 3];
+            }
+            samples.push(row);
+        }
+        ensure!(iter.next().is_none(), "extra LUT1D samples");
+        Ok(Self {
+            samples: samples.into_boxed_slice(),
+            channels,
+        })
     }
 }
 
@@ -207,36 +295,53 @@ pub fn parse(xml: &str) -> Result<Transform> {
             "invalid inverseOf length"
         );
     }
-    Ok(Transform {
-        id: id.to_owned(),
-        inverse_of: inverse_of.map(str::to_owned),
-        clipping,
-        cube: parse_cube(&list)?,
-    })
+    let mut transform = parse_chain(&list, id.to_owned(), clipping)?;
+    transform.inverse_of = inverse_of.map(str::to_owned);
+    Ok(transform)
 }
 
-fn parse_cube(list: &[Node<'_, '_>]) -> Result<Cube> {
+fn parse_chain(list: &[Node<'_, '_>], id: String, clipping: Clipping) -> Result<Transform> {
+    let [first, middle @ .., last] = list else {
+        anyhow::bail!("missing broadcast ranges")
+    };
     ensure!(
-        list.len() == 3,
-        "expected Range, LUT3D, Range without optional shapers"
+        first.has_tag_name((CORE, "Range")) && last.has_tag_name((CORE, "Range")),
+        "expected outer Range pair"
     );
-    for (n, tag) in list.iter().zip(["Range", "LUT3D", "Range"]) {
+    for n in list {
         ensure!(
-            n.has_tag_name((CORE, tag))
-                && n.attribute("inBitDepth") == Some("32f")
-                && n.attribute("outBitDepth") == Some("32f"),
-            "expected 32f {tag}"
+            n.attribute("inBitDepth") == Some("32f") && n.attribute("outBitDepth") == Some("32f"),
+            "expected 32f process node"
         );
     }
     // Annex B: validate both mandatory nodes but skip them for narrow I/O.
     let (black, white) = (64. / 1023., 940. / 1023.);
-    range(list[0], [0., 1., black, white])?;
-    range(list[2], [black, white, 0., 1.])?;
+    range(*first, [0., 1., black, white])?;
+    range(*last, [black, white, 0., 1.])?;
+    let mut nodes = middle.iter().copied().peekable();
+    let before = nodes.next_if(|n| n.has_tag_name((CORE, "LUT1D")));
+    let cube = nodes
+        .next()
+        .filter(|n| n.has_tag_name((CORE, "LUT3D")))
+        .context("expected LUT3D")?;
+    let after = nodes.next_if(|n| n.has_tag_name((CORE, "LUT1D")));
+    ensure!(nodes.next().is_none(), "unexpected process node after cube");
+    Ok(Transform {
+        id,
+        clipping,
+        inverse_of: None,
+        before: before.map(Curve::parse).transpose()?,
+        cube: parse_cube(cube)?,
+        after: after.map(Curve::parse).transpose()?,
+    })
+}
+
+fn parse_cube(node: Node<'_, '_>) -> Result<Cube> {
     ensure!(
-        list[1].attribute("interpolation") == Some("tetrahedral"),
+        node.attribute("interpolation") == Some("tetrahedral"),
         "expected tetrahedral interpolation"
     );
-    let array = children(list[1], &["Array"])?[0];
+    let array = children(node, &["Array"])?[0];
     ensure!(
         array
             .attribute("dim")

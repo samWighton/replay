@@ -6,6 +6,7 @@ pub fn write(
     uuid: &'static str,
     inverse: Option<&'static str>,
     description: &'static str,
+    [before, after]: [&'static str; 2],
     transform: impl Fn([f64; 3]) -> [f64; 3],
 ) -> io::Result<()> {
     let link = inverse.map_or_else(String::new, |id| format!(r#" inverseOf="urn:uuid:{id}""#));
@@ -36,7 +37,7 @@ pub fn write(
     <minInValue>0.000000</minInValue><maxInValue>1.000000</maxInValue>
     <minOutValue>0.06256109481915934</minOutValue><maxOutValue>0.91886608015640270</maxOutValue>
   </Range>
-  <LUT3D interpolation="tetrahedral" inBitDepth="32f" outBitDepth="32f">
+{before}  <LUT3D interpolation="tetrahedral" inBitDepth="32f" outBitDepth="32f">
     <Array dim="33 33 33 3">"#
     )?;
     for r in 0..=32 {
@@ -51,7 +52,7 @@ pub fn write(
         out,
         r#"    </Array>
   </LUT3D>
-  <Range inBitDepth="32f" outBitDepth="32f" style="noClamp">
+{after}  <Range inBitDepth="32f" outBitDepth="32f" style="noClamp">
     <minInValue>0.06256109481915934</minInValue><maxInValue>0.91886608015640270</maxInValue>
     <minOutValue>0.000000</minOutValue><maxOutValue>1.000000</maxOutValue>
   </Range>

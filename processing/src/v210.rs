@@ -53,17 +53,56 @@ impl Levels {
     }
 }
 
+fn unpack_word(word: &[u8; 4]) -> [u16; 3] {
+    let packed = u32::from_le_bytes(*word);
+    [0, 10, 20].map(|shift| u16::try_from((packed >> shift) & 1023u32).unwrap())
+}
+
+const COMPONENTS: [usize; 4] = [1, 0, 2, 0];
+
 fn samples(src: &[u8], mut visit: impl FnMut(usize, usize, u16)) {
     for (block_id, block) in src.as_chunks::<16>().0.iter().enumerate() {
         for (n, word) in block.as_chunks::<4>().0.iter().enumerate() {
-            let packed = u32::from_le_bytes(*word);
-            for i in 0..3 {
-                let component = [1, 0, 2, 0][(3 * n + i) % 4];
-                let sample = u16::try_from((packed >> (10 * i)) & 1023).unwrap();
+            for (i, sample) in unpack_word(word).into_iter().enumerate() {
+                let component = COMPONENTS[(3 * n + i) % 4];
                 visit(block_id % PROXY_WIDTH, component, sample);
             }
         }
     }
+}
+
+/// Absolute differences of co-located 10-bit samples, excluding word padding.
+pub fn difference(reference: &[u8], candidate: &[u8]) -> Result<serde_json::Value> {
+    ensure!(
+        reference.len() == FRAME_BYTES && candidate.len() == FRAME_BYTES,
+        "expected two 1080p v210 frames"
+    );
+    let mut maximum = [0u16; 3];
+    let mut total = [0u32; 3];
+    let mut changed = [0u32; 3];
+    let mut over_one = [0u32; 3];
+    for (n, (a, b)) in reference
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(candidate.as_chunks::<4>().0)
+        .enumerate()
+    {
+        for (i, (x, y)) in unpack_word(a).into_iter().zip(unpack_word(b)).enumerate() {
+            let c = COMPONENTS[(3 * n + i) % 4];
+            let delta = x.abs_diff(y);
+            maximum[c] = maximum[c].max(delta);
+            total[c] += u32::from(delta);
+            changed[c] += u32::from(delta != 0);
+            over_one[c] += u32::from(delta > 1);
+        }
+    }
+    let counts = [2_073_600u32, 1_036_800, 1_036_800];
+    let mean: [f64; 3] = std::array::from_fn(|i| f64::from(total[i]) / f64::from(counts[i]));
+    Ok(
+        serde_json::json!({"components":["Y","Cb","Cr"],"samples":counts,
+        "changed":changed,"over_one":over_one,"max_abs":maximum,"mean_abs":mean}),
+    )
 }
 
 pub fn levels(src: &[u8]) -> Result<Levels> {
@@ -269,6 +308,30 @@ impl Transform {
 mod tests {
     use super::*;
     use crate::{Cube, POINTS};
+
+    #[test]
+    fn difference_excludes_padding_and_tracks_component_phase_across_words() {
+        let reference = vec![0; FRAME_BYTES];
+        let mut other = reference.clone();
+        for word in other.as_chunks_mut::<4>().0 {
+            *word = (3u32 << 30).to_le_bytes();
+        }
+        let tail = &mut other[FRAME_BYTES - 16..];
+        for (word, value) in tail.as_chunks_mut::<4>().0.iter_mut().zip([
+            1u32 | 2 << 10 | 3 << 20,
+            4 | 5 << 10 | 6 << 20,
+            7 | 8 << 10 | 9 << 20,
+            10 | 11 << 10 | 12 << 20,
+        ]) {
+            *word = value.to_le_bytes();
+        }
+        let d = difference(&reference, &other).unwrap();
+        assert_eq!(d["changed"], serde_json::json!([6, 3, 3]));
+        assert_eq!(d["over_one"], serde_json::json!([6, 2, 3]));
+        assert_eq!(d["max_abs"], serde_json::json!([12, 9, 11]));
+        assert_eq!(d["mean_abs"][0], 42. / 2_073_600.);
+        assert!(difference(&reference, &other[1..]).is_err());
+    }
 
     #[test]
     fn scope_preserves_single_excursions_at_both_edges_and_ignores_chroma() {

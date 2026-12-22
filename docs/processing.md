@@ -95,6 +95,22 @@ Flow's parent and ProcessList tag, and the downstream component limits.
 The `grade_pair` receipt contains both `stages` in order; the first
 `graded` UUID is the second `original` UUID.
 
+`from_original.intermediate` compares the second stage's MXL input to
+the original picture. `from_original.final` compares the final downstream
+picture to that same original. Reproduce each comparison offline:
+
+```sh
+target/release/replay-lut diff input.v210 < /tmp/opencode/warm.v210
+target/release/replay-lut diff input.v210 < /tmp/opencode/pair.v210
+```
+
+Each array is ordered Y′, Cb, Cr. `changed` counts samples with any
+difference, `over_one` counts differences greater than one code value,
+and `mean_abs` and `max_abs` give absolute differences in 10-bit codes.
+Means include unchanged samples. Padding bits are ignored. Check both
+the mean and the maximum: even when the average chroma error falls below
+one code value, sharp edges can still differ after repeated filtering.
+
 ### Try both optional LUT1D stages
 
 The `tone` example uses a shared nine-point contrast curve before the

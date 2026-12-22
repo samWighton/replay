@@ -2,13 +2,21 @@
 use anyhow::Result;
 use replay_processing::{
     clf,
-    v210::{FRAME_BYTES, levels},
+    v210::{FRAME_BYTES, difference, levels},
 };
 use std::io::{Read, Write};
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (check, path) = match args.as_slice() {
+        [flag, path] if flag == "diff" => {
+            let mut reference = vec![0; FRAME_BYTES];
+            let mut candidate = vec![0; FRAME_BYTES];
+            std::fs::File::open(path)?.read_exact(&mut reference)?;
+            std::io::stdin().lock().read_exact(&mut candidate)?;
+            println!("{}", difference(&reference, &candidate)?);
+            return Ok(());
+        }
         [flag] if flag == "levels" => {
             let mut frame = vec![0; FRAME_BYTES];
             std::io::stdin().lock().read_exact(&mut frame)?;
@@ -18,7 +26,7 @@ fn main() -> Result<()> {
         [flag, path] if flag == "check" => (true, path),
         [path] if path != "check" => (false, path),
         _ => anyhow::bail!(
-            "usage: replay-lut levels < input.v210 | replay-lut check FILE.clf | replay-lut FILE.clf < input.v210 > output.v210"
+            "usage: replay-lut diff REFERENCE.v210 < candidate.v210 | replay-lut levels < input.v210 | replay-lut check FILE.clf | replay-lut FILE.clf < input.v210 > output.v210"
         ),
     };
     let transform = clf::load(path.as_ref())?;

@@ -5,7 +5,7 @@ use replay_app::shm::{Budget, external_domain};
 use replay_mxl::{BYTES, FlowId, MAX_CLOCK_INDEX, Reader, Writer, now, until};
 use replay_processing::{
     clf::{self, Transform},
-    v210::FRAME_BYTES,
+    v210::{FRAME_BYTES, difference},
 };
 use std::{
     fs::File,
@@ -154,11 +154,15 @@ fn still(
     let mut camera = Writer::new(input.path(), parent.text())?;
     let reader = Reader::new(input.path(), parent.text())?;
     camera.publish(STILL_INDEX, &picture)?;
-    let (_first, graded, first) = stage(reader, output.path(), transform, &mut picture)?;
+    let (producer, graded, first) = stage(reader, output.path(), transform, &mut picture)?;
     let receipt = if let Some(other) = companion {
         let final_domain = fixture_domain()?;
-        let (_second, _, second) = stage(graded, final_domain.path(), other, &mut picture)?;
-        serde_json::json!({"kind":"grade_pair","grain":STILL_INDEX,"stages":[first,second]})
+        let (consumer, _, second) = stage(graded, final_domain.path(), other, &mut picture)?;
+        serde_json::json!({"kind":"grade_pair","grain":STILL_INDEX,"stages":[first,second],
+        "from_original":{
+            "intermediate":difference(&producer.raw,&consumer.raw)?,
+            "final":difference(&producer.raw,&picture)?
+        }})
     } else {
         first
     };

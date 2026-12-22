@@ -664,7 +664,7 @@ fn routes<'a>(
 }
 
 const PAGE: usize = 128;
-const _: () = assert!(PAGE * 44 + 1024 <= RESPONSE);
+const _: () = assert!(PAGE * 44 + 1536 <= RESPONSE);
 
 #[derive(Serialize)]
 struct CoveragePage<'a> {
@@ -773,6 +773,14 @@ struct Availability<'a> {
 }
 
 #[derive(Serialize)]
+struct Unready {
+    source_tick: u64,
+    deadline: u64,
+    expiry: u64,
+    delivery: &'static str,
+}
+
+#[derive(Serialize)]
 struct Pressure {
     empty: usize,
     writing: usize,
@@ -787,6 +795,7 @@ struct Pressure {
     ready: usize,
     retired: usize,
     failed: usize,
+    first_unready: Option<Unready>,
 }
 
 impl From<&Schedule> for Pressure {
@@ -806,6 +815,12 @@ impl From<&Schedule> for Pressure {
             ready: used.ready,
             retired: used.retired,
             failed: used.failed,
+            first_unready: schedule.storage.first_unready().map(|req| Unready {
+                source_tick: req.source,
+                deadline: req.window.deadline.expect("hard deadline"),
+                expiry: req.window.expiry,
+                delivery: delivery_name(schedule.storage.delivery(req.source)),
+            }),
         }
     }
 }

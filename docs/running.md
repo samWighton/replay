@@ -171,6 +171,14 @@ after a gap means capture resumed. Save your own with
 `replay monitor SESSION > snapshot.json`. Saved snapshots are labelled
 offline and never contact a control socket.
 
+`available` and each `monitor` pressure snapshot show `first_unready`:
+the earliest hard deadline among open residency windows whose Grain is
+not ready. It reports source tick, deadline, exclusive expiry and delivery
+state. Future windows and best-effort requests do not compete here. A
+deadline can be in the past while the Grain is still useful. A demand
+can also be for an underlying feed hidden by an insert; compare with the
+actual bus before treating it as an on-air fault.
+
 `protected` is the sum of `held_only`, `demanded_only`, `held_and_demanded`
 and `io_only`. These count recorded disk slots once each. Demand includes
 future residency windows. An `io_only` slot has neither a hold nor demand:

@@ -132,6 +132,29 @@ struct Pressure {
     ready: usize,
     retired: usize,
     failed: usize,
+    first_unready: Option<Unready>,
+}
+
+#[derive(Deserialize)]
+struct Unready {
+    source_tick: u64,
+    deadline: u64,
+    expiry: u64,
+    delivery: String,
+}
+
+impl Unready {
+    fn label(&self, now: u64) -> String {
+        let due = match self.deadline.cmp(&now) {
+            std::cmp::Ordering::Less => format!("{} ticks overdue", now - self.deadline),
+            std::cmp::Ordering::Equal => "due now".into(),
+            std::cmp::Ordering::Greater => format!("due in {} ticks", self.deadline - now),
+        };
+        format!(
+            "Tick {}  ·  {}  ·  {due}  ·  expires {}",
+            self.source_tick, self.delivery, self.expiry
+        )
+    }
 }
 
 fn query(session: &Path, serial: u64) -> Result<Snapshot> {
@@ -300,6 +323,18 @@ impl Snapshot {
                             .text_color(rgb(if h.consecutive_gaps > 0 { AMBER } else { MUTED }))
                             .child(h.gap_line()),
                     );
+            }
+            if let Some(pending) = &p.first_unready {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(if pending.deadline <= s.tick {
+                            AMBER
+                        } else {
+                            MUTED
+                        }))
+                        .child(pending.label(s.tick)),
+                );
             }
             storage = storage.child(
                 card.child(format!(

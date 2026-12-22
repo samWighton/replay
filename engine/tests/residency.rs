@@ -17,6 +17,35 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn first_unready_includes_sparse_and_failed_demand_until_ready_or_expiry() {
+    let mut s = Residency::new(12);
+    record(&mut s, 7);
+    record(&mut s, 9);
+    let current = need(9, 0, Some(1), 4);
+    let future = need(9, 6, Some(6), 8);
+    let absent = need(2, 0, Some(2), 5);
+    s.replace(&[need(7, 0, None, 8), current, future, absent])
+        .unwrap();
+    assert_eq!(s.first_unready(), Some(current));
+    let r = s.prefetch().unwrap();
+    assert_eq!(r.source, 9);
+    assert_eq!(s.first_unready(), Some(current));
+    s.complete(r.buffer, true);
+    assert_eq!(s.first_unready(), Some(absent));
+    s.advance_to(3);
+    assert_eq!(s.first_unready(), Some(absent));
+    s.advance_to(5);
+    assert_eq!(s.first_unready(), None);
+    s.advance_to(6);
+    let r = s.prefetch().unwrap();
+    assert_eq!(r.source, 9);
+    s.complete(r.buffer, false);
+    assert_eq!(s.first_unready(), Some(future));
+    s.advance_to(8);
+    assert_eq!(s.first_unready(), None);
+}
+
+#[test]
 fn protection_follows_ownership_even_after_cancellation() {
     let mut s = Residency::new(12);
     for n in 0..4 {

@@ -81,7 +81,13 @@
         "reading": 0,
         "ready": 0,
         "retired": 0,
-        "failed": 0
+        "failed": 0,
+        "first_unready": {
+          "source_tick": 4,
+          "deadline": 10,
+          "expiry": 11,
+          "delivery": "missing"
+        }
       },
       "capture": {
         "recorded": 6,
@@ -111,7 +117,13 @@
         "reading": 0,
         "ready": 0,
         "retired": 0,
-        "failed": 0
+        "failed": 0,
+        "first_unready": {
+          "source_tick": 4,
+          "deadline": 10,
+          "expiry": 11,
+          "delivery": "missing"
+        }
       },
       "capture": {
         "recorded": 6,

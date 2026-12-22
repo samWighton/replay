@@ -622,6 +622,18 @@ impl Residency {
             _ => None,
         })
     }
+    /// The earliest hard deadline in an open window without a ready
+    /// delivery, even if the Grain has not arrived or a read already failed.
+    /// This observes demand, not dispatch eligibility or an on-air miss.
+    pub fn first_unready(&self) -> Option<Requirement> {
+        self.active
+            .iter()
+            .filter(|r| r.window.contains(self.next) && r.window.deadline.is_some())
+            .filter(|r| self.ready(r.source).is_none())
+            .min_by_key(|r| (r.window.deadline, r.window.expiry, r.source))
+            .copied()
+    }
+
     pub fn delivery(&self, source: u64) -> Delivery {
         for &buffer in &self.buffers {
             match buffer {

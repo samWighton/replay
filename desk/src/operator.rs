@@ -64,7 +64,7 @@ impl Timing {
     }
 
     fn view(self, director: bool) -> gpui::Div {
-        let mut row = div().flex().flex_wrap().gap_4().text_sm();
+        let mut row = div().flex().flex_wrap().gap_x_3().gap_y_1().text_sm();
         let details = self.return_picture.is_some() || self.next_picture.is_some();
         if let Some((label, colour)) = self.return_picture {
             row = row.child(div().text_color(rgb(colour)).child(label));
@@ -313,6 +313,22 @@ impl Snapshot {
 
     pub fn operator(&self, stale: bool, pinned: Option<[u64; 3]>, layout: Layout) -> gpui::Div {
         let i = &self.inspection;
+        // Keep both pictures level and leave room for the second angle's
+        // timing, buffer evidence and an independent feed cut.
+        let stacked = !stale
+            && [
+                (&i.programme, &self.next_programme),
+                (&i.preview, &self.next_preview),
+            ]
+            .into_iter()
+            .any(|(picture, next)| {
+                picture.as_ref().is_some_and(|p| p.insert.is_some()) && next.is_some()
+            });
+        let height = if stacked {
+            (layout.replay - 40.).max(112.)
+        } else {
+            layout.replay
+        };
         let mut buses = div().flex().gap_3();
         for (index, (title, colour, report, picture, queued, route)) in [
             (
@@ -338,9 +354,9 @@ impl Snapshot {
             if index == 1 && self.inputs[1].is_none() {
                 break;
             }
-            let mut card = panel(title.into(), colour).min_w(px(0.));
+            let mut card = panel(title.into(), colour).min_w(px(0.)).py_3().gap_1();
             if let Some(report) = report {
-                card = card.child(report.monitor(layout.replay));
+                card = card.child(report.monitor(height));
             }
             if stale {
                 card = card.child(stale_banner());
@@ -360,7 +376,7 @@ impl Snapshot {
         }
         let warn =
             self.misses > 0 || self.capture_gaps > 0 || self.late_outputs > 0 || self.dropped > 0;
-        let mut coverage = div().flex().flex_wrap().gap_3().text_sm();
+        let mut coverage = div().flex().flex_wrap().gap_x_3().gap_y_1().text_sm();
         if !stale {
             for input in self.inputs.iter().flatten() {
                 let n = input.cue_frames();
@@ -383,7 +399,7 @@ impl Snapshot {
                 ));
             }
         }
-        div().flex().flex_col().gap_3().child(buses)
+        div().flex().flex_col().gap_2().child(buses)
             .when(!stale,|row|row.child(coverage))
             .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Epoch {}    ·    Tick {}    ·    Sampled server timing    ·    Switcher tally unavailable",i.epoch,i.tick)))
             .when(warn,|row|row.child(div().text_color(rgb(AMBER)).child(format!("Session: {} misses   ·   {} capture gaps   ·   {} late outputs   ·   {} telemetry drops",self.misses,self.capture_gaps,self.late_outputs,self.dropped))))

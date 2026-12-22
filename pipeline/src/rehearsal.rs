@@ -26,8 +26,8 @@ pub struct Scenario {
     pub delay_seconds: u8,
     /// Maximum completed pictures held ahead of the output handoff.
     pub ahead: u8,
-    /// Maximum render starts in one tick.
-    pub lanes: u8,
+    /// Aggregate render starts per second under backlog, not worker count.
+    pub capacity_fps: u8,
     pub change: Change,
     /// Notice for a decision effective at picture 100.
     pub notice: u8,
@@ -42,7 +42,7 @@ impl Default for Scenario {
         Self {
             delay_seconds: 10,
             ahead: 20,
-            lanes: 2,
+            capacity_fps: 100,
             change: Change::Angle,
             notice: 10,
             stall: 12,
@@ -67,6 +67,21 @@ pub struct Report {
 }
 
 impl Scenario {
+    // Carry fractional service between ticks, never unused whole starts.
+    // A stalled processor accrues no credit for recovery.
+    fn starts(self, elapsed: u64, credit: &mut u8) -> u8 {
+        if [35, 60]
+            .into_iter()
+            .any(|start| (start..start + u64::from(self.stall)).contains(&elapsed))
+        {
+            return 0;
+        }
+        *credit += self.capacity_fps;
+        let available = *credit / 50;
+        *credit %= 50;
+        available
+    }
+
     fn budget(self) -> Budget {
         Budget {
             read: 1,
@@ -103,7 +118,7 @@ impl Scenario {
     pub fn run(self) -> Result<Report, Refusal> {
         if !(10..=30).contains(&self.delay_seconds)
             || self.ahead > 50
-            || !(1..=2).contains(&self.lanes)
+            || !(1..=100).contains(&self.capacity_fps)
             || self.stall > 25
         {
             return Err(Refusal::Budget);
@@ -120,6 +135,7 @@ impl Scenario {
         // just their reported count. The index survives worker ownership.
         let mut pool = Pool::new(std::iter::repeat_n(0usize, usize::from(self.ahead) + 1));
         let mut workers: [Option<Lease<usize>>; 2] = [None, None];
+        let mut credit = 0;
         for tick in edit.min(frames[0].plan.earliest)..=frames[FRAMES - 1].plan.render_by {
             pool.advance_to(tick);
             if tick == edit {
@@ -140,22 +156,18 @@ impl Scenario {
                 }
             }
             peak_ready = peak_ready.max(pool.ready());
-            let mut lanes = if [first + 35, first + 60]
-                .into_iter()
-                .any(|start| (start..start + u64::from(self.stall)).contains(&tick))
-            {
-                0
-            } else {
-                self.lanes
-            };
+            let mut lanes = self.starts(tick.saturating_sub(first), &mut credit);
             // Increasing presentation order is earliest-deadline-first here.
             for (index, frame) in frames.iter_mut().enumerate() {
+                if lanes == 0 {
+                    break;
+                }
                 let plan = frame.plan;
                 if plan.render_by <= tick || frame.started.is_some() {
                     continue;
                 }
                 let recorded = plan.production.timestamp + u64::from(self.arrival);
-                if lanes != 0 && tick > plan.earliest.max(recorded) {
+                if tick > plan.earliest.max(recorded) {
                     let mut job = pool
                         .start(plan, plan.production)
                         .map_err(|_| Refusal::Budget)?;

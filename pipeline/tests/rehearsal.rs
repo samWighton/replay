@@ -6,7 +6,10 @@ use replay_pipeline::{
 #[test]
 fn spare_capacity_rebuilds_lead_between_stalls_without_speeding_up_output() {
     let two = Scenario::default();
-    let one = Scenario { lanes: 1, ..two };
+    let one = Scenario {
+        capacity_fps: 50,
+        ..two
+    };
     let just_in_time = Scenario { ahead: 0, ..two };
     let fast = two.run().unwrap();
     assert_eq!(fast.misses, 0);
@@ -20,6 +23,25 @@ fn spare_capacity_rebuilds_lead_between_stalls_without_speeding_up_output() {
         assert_eq!(frame.plan.production.flow, if i < CUT { 3 } else { 6 });
         assert!(frame.finished.unwrap() <= frame.plan.render_by);
     }
+}
+
+#[test]
+fn fractional_recovery_cannot_bank_unused_starts_during_stalls() {
+    let run = |capacity_fps| {
+        Scenario {
+            capacity_fps,
+            ..Scenario::default()
+        }
+        .run()
+        .unwrap()
+    };
+    let slow = run(57);
+    let faster = run(84);
+    assert!((2..=3).contains(&slow.misses));
+    assert_eq!(faster.misses, 0);
+    let serial = run(16);
+    assert!(serial.misses > 120);
+    assert!(serial.peak_ready <= 20);
 }
 
 #[test]

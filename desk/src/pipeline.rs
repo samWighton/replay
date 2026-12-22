@@ -21,7 +21,7 @@ const HELP: [&str; 7] = [
     "Time from capture to recorded HQ. Proxy delivery runs independently.",
     "Time from capture to transmission. More delay allows later HQ arrivals.",
     "Maximum prepared lead. Each extra frame costs 5.53 MB per output.",
-    "Render starts per tick. Spare capacity rebuilds lead after a stall.",
+    "Render starts per second under load. Output stays at 50 fps.",
     "Two worker stalls start 25 frames apart. Prepared pictures cover the gap.",
     "At frame 100, switch camera or change the grade on the same camera.",
     "How early the change arrives. Less than 3 frames misses the read deadline.",
@@ -51,8 +51,14 @@ impl Model {
         };
         let misses = [
             count(Scenario { ahead: 0, ..s })?,
-            count(Scenario { lanes: 1, ..s })?,
-            count(Scenario { lanes: 2, ..s })?,
+            count(Scenario {
+                capacity_fps: 50,
+                ..s
+            })?,
+            count(Scenario {
+                capacity_fps: 100,
+                ..s
+            })?,
         ];
         Some(Self { report, misses })
     }
@@ -77,7 +83,21 @@ fn adjust(s: &mut Scenario, field: usize, up: bool) {
         }
         1 => s.delay_seconds = step(s.delay_seconds, 5, 10, 30),
         2 => s.ahead = step(s.ahead, 5, 0, 50),
-        3 => s.lanes = step(s.lanes, 1, 1, 2),
+        3 => {
+            let rates = [16, 50, 57, 65, 75, 84, 90, 100];
+            s.capacity_fps = if up {
+                rates
+                    .into_iter()
+                    .find(|&n| n > s.capacity_fps)
+                    .unwrap_or(100)
+            } else {
+                rates
+                    .into_iter()
+                    .rev()
+                    .find(|&n| n < s.capacity_fps)
+                    .unwrap_or(16)
+            };
+        }
         4 => s.stall = step(s.stall, 1, 0, 25),
         5 => s.change = if up { Change::Grade } else { Change::Angle },
         6 => s.notice = step(s.notice, 1, 0, 60),
@@ -90,7 +110,7 @@ fn value(s: Scenario, field: usize) -> String {
         0 => format!("{} s", s.arrival / 50),
         1 => format!("{} s", s.delay_seconds),
         2 => format!("{} frames", s.ahead),
-        3 => format!("{}×", s.lanes),
+        3 => format!("{} fps", s.capacity_fps),
         4 => format!("2 × {} fr", s.stall),
         5 => match s.change {
             Change::Angle => "A → B",
@@ -224,8 +244,10 @@ fn results(s: Scenario, model: &Model) -> gpui::Div {
             .unwrap();
         let advice = if u16::from(s.delay_seconds) * 50 < s.arrival + 3 {
             "Increase output delay or reduce HQ arrival time."
-        } else if s.lanes == 1 && s.ahead >= s.stall {
-            "Try 2× capacity to rebuild lead between stalls."
+        } else if s.capacity_fps < 50 {
+            "Capacity is below the output rate. Increase it to at least 50 fps."
+        } else if s.capacity_fps < 100 && s.ahead >= s.stall {
+            "Increase capacity to rebuild lead between stalls."
         } else {
             "Increase render ahead or shorten the interruption."
         };
@@ -263,9 +285,13 @@ fn results(s: Scenario, model: &Model) -> gpui::Div {
             MUTED,
         ))
         .child(text("SAME INPUTS   /   MISSES", BLUE).pt_2());
-    for (label, misses) in ["Just in time", "Current lead at 1×", "Current lead at 2×"]
-        .into_iter()
-        .zip(model.misses)
+    for (label, misses) in [
+        "Just in time",
+        "Current lead at 50 fps",
+        "Current lead at 100 fps",
+    ]
+    .into_iter()
+    .zip(model.misses)
     {
         panel = panel.child(row().child(label).child(text(
             misses.to_string(),

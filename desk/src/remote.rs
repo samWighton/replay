@@ -343,7 +343,7 @@ impl Remote {
     }
 
     pub fn sample(&self) -> Result<Snapshot> {
-        pictures(self.request(&self.pictures, "pictures", b"pictures")?)
+        live_pictures(self.request(&self.pictures, "pictures", b"pictures")?)
     }
 
     pub fn review(&self, line: &str) -> Result<Packet> {
@@ -375,6 +375,21 @@ impl Remote {
 }
 
 fn pictures(packet: Packet) -> Result<Snapshot> {
+    let s = live_pictures(packet)?;
+    for (name, output) in [
+        ("Programme", &s.programme_output),
+        ("Preview", &s.preview_output),
+    ] {
+        if let Some(error) = output.as_ref().and_then(|r| r.proxy_error.as_ref()) {
+            anyhow::bail!("{name} proxy: {error}");
+        }
+    }
+    Ok(s)
+}
+
+// The packet is already framed. One broken JPEG cannot change the
+// association of its neighbour with the validated publication report.
+fn live_pictures(packet: Packet) -> Result<Snapshot> {
     let mut snapshot = decode(&packet.report)?;
     ensure!(
         snapshot.inspection.tick > 0
@@ -394,20 +409,30 @@ fn pictures(packet: Packet) -> Result<Snapshot> {
             report.proxy_missing = true;
             continue;
         }
-        let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes))?;
-        ensure!(
-            decoder.dimensions() == (PROXY_WIDTH.try_into()?, PROXY_HEIGHT.try_into()?),
-            "invalid proxy dimensions"
-        );
-        let mut pixels = image::DynamicImage::from_decoder(decoder)?
-            .into_rgba8()
-            .into_raw();
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
+        match decode_proxy(bytes) {
+            Ok(image) => report.proxy = Some(image),
+            Err(error) => {
+                report.proxy_missing = true;
+                report.proxy_error = Some(error.to_string());
+            }
         }
-        report.proxy = Some(compare::image_from_bgra(pixels)?);
     }
     Ok(snapshot)
+}
+
+fn decode_proxy(bytes: Vec<u8>) -> Result<std::sync::Arc<gpui::RenderImage>> {
+    let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes))?;
+    ensure!(
+        decoder.dimensions() == (PROXY_WIDTH.try_into()?, PROXY_HEIGHT.try_into()?),
+        "invalid proxy dimensions"
+    );
+    let mut pixels = image::DynamicImage::from_decoder(decoder)?
+        .into_rgba8()
+        .into_raw();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    compare::image_from_bgra(pixels)
 }
 
 pub fn export(s: &Snapshot) -> Result<()> {
@@ -473,6 +498,43 @@ mod tests {
         p.observe(10, 48, now);
         assert!(!p.stale());
         assert!(p.fault.is_none());
+    }
+    #[test]
+    fn damaged_jpeg_only_blanks_the_affected_live_bus() {
+        let mut good = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut good)
+            .encode(
+                &vec![0; PROXY_WIDTH * PROXY_HEIGHT * 3],
+                PROXY_WIDTH as u32,
+                PROXY_HEIGHT as u32,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        for bad in 0..2 {
+            let mut images = [good.clone(), good.clone()];
+            images[bad].truncate(12);
+            let packet = || Packet {
+                report: include_bytes!("../monitor-example.json").to_vec(),
+                images: images.clone(),
+            };
+            assert!(pictures(packet()).is_err());
+            let s = live_pictures(packet()).unwrap();
+            let buses = [
+                s.programme_output.as_ref().unwrap(),
+                s.preview_output.as_ref().unwrap(),
+            ];
+            assert!(buses[bad].proxy_missing && buses[bad].proxy_error.is_some());
+            assert!(buses[bad].proxy.is_none());
+            assert!(buses[1 - bad].proxy.is_some() && !buses[1 - bad].proxy_missing);
+            assert!(s.matched_source_tick().is_none());
+        }
+        assert!(
+            live_pictures(Packet {
+                report: vec![],
+                images: [good.clone(), good]
+            })
+            .is_err()
+        );
     }
     #[test]
     fn rejects_remote_shell_syntax_and_untrusted_sizes() {

@@ -12,6 +12,8 @@ pub struct Report {
     pub proxy: Option<std::sync::Arc<gpui::RenderImage>>,
     #[serde(skip)]
     pub proxy_missing: bool,
+    #[serde(skip)]
+    pub proxy_error: Option<String>,
     latest: Option<Publication>,
     last_return: Option<Publication>,
     last_miss: Option<Miss>,
@@ -273,7 +275,9 @@ impl Report {
                 div()
                     .text_sm()
                     .text_color(rgb(if self.proxy_missing { AMBER } else { MUTED }))
-                    .child(if self.proxy_missing {
+                    .child(if self.proxy_error.is_some() {
+                        "Invalid proxy image"
+                    } else if self.proxy_missing {
                         "Proxy unavailable for this publication"
                     } else {
                         "No picture in this report"

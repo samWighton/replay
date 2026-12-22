@@ -73,8 +73,14 @@ that the clock advances and the expected proxies decode. Read the
 publication lines too: a decoded JPEG can show scheduled black or a black
 substitution. Late pictures and black are flagged separately from link
 failure. On delayed dual sessions the check reports whether this sample
-has both angles at the same delayed source tick. It does not seed the
-live desk's review cache. With `--preview`
+has both angles at the same delayed source tick. In the live desk a bad
+JPEG blanks only its own panel; the other picture and publication reports
+remain visible. Invalid Preview images block parked Roll, and an incomplete
+pair cannot enter comparison history. Packet framing or metadata failures
+still invalidate the entire update. The check and remote still commands
+reject malformed images.
+
+The check does not seed the live desk's review cache. With `--preview`
 it independently requests a monitor report through the control link, even
 if pictures fail. When both respond, the desk compares the recorder
 epoch, delay, edit lead, and each camera's Source and Flow. The control

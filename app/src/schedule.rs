@@ -4,6 +4,9 @@
 use replay_engine::residency::{Hold, MAX_HOLDS};
 use replay_engine::residency::{MAX_FRAMES, READS, Requirement, Residency, WRITES, Window};
 
+mod park;
+pub use park::Cue;
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Bus {
     Programme,
@@ -238,6 +241,9 @@ pub struct Schedule {
     capture_lag: u64,
     pub storage: Residency,
     clips: [Timeline; 2],
+    cue: Option<Cue>,
+    // The first camera issues IDs for both angles, including same-tick re-cues.
+    last_cue_id: u64,
     lookahead: u64,
     plan: Vec<Requirement>,
     delay: usize,
@@ -251,6 +257,8 @@ impl Schedule {
             capture_lag: 0,
             storage: Residency::new(frames),
             clips: [Timeline([None; MAX_CLIPS], None); 2],
+            cue: None,
+            last_cue_id: 0,
             lookahead: READS as u64,
             plan: Vec::with_capacity(MAX_FRAMES),
             delay: 0,
@@ -545,11 +553,13 @@ impl Schedule {
         old: Hold,
         range: std::ops::Range<u64>,
     ) -> Result<Hold, &'static str> {
-        match schedules {
+        let new = match schedules {
             [a] => a.storage.trim_hold(None, old, range),
             [a, b] => a.storage.trim_hold(Some(&mut b.storage), old, range),
             _ => unreachable!("one or two cameras"),
-        }
+        }?;
+        Self::invalidate_mark(schedules, old);
+        Ok(new)
     }
 
     pub fn revise_mark(
@@ -561,7 +571,9 @@ impl Schedule {
             [a] => a.storage.revise_hold(None, old, until),
             [a, b] => a.storage.revise_hold(Some(&mut b.storage), old, until),
             _ => unreachable!("one or two cameras"),
-        }
+        }?;
+        Self::invalidate_mark(schedules, old);
+        Ok(())
     }
 
     // Reserve the full sliding delay even if it currently overlaps a hold
@@ -1145,7 +1157,12 @@ impl Schedule {
         }
         if from == to {
             first[bus as usize].insert(clip)?;
-            return schedules[from].apply(first);
+            schedules[from].apply(first)?;
+            // Even a byte-identical replacement is a new booking.
+            if bus == Bus::Preview && schedules[from].cue.is_some_and(|cue| cue.still == old) {
+                schedules[from].cue = None;
+            }
+            return Ok(());
         }
         if schedules[to].conflicts(bus, clip) {
             return Err("output overlap");
@@ -1158,8 +1175,17 @@ impl Schedule {
     fn apply(&mut self, proposed: [Timeline; 2]) -> Result<(), &'static str> {
         self.prepare(&proposed)?;
         self.storage.replace(&self.plan)?;
-        self.clips = proposed;
+        self.commit_clips(proposed);
         Ok(())
+    }
+
+    fn commit_clips(&mut self, proposed: [Timeline; 2]) {
+        self.clips = proposed;
+        if let Some(cue) = self.cue
+            && !self.timeline(Bus::Preview).any(|clip| clip == cue.still)
+        {
+            self.cue = None;
+        }
     }
 
     fn prepare(&mut self, proposed: &[Timeline; 2]) -> Result<(), &'static str> {
@@ -1277,8 +1303,8 @@ impl Schedule {
             &mut incoming.storage,
             &incoming.plan,
         )?;
-        outgoing.clips = first;
-        incoming.clips = second;
+        outgoing.commit_clips(first);
+        incoming.commit_clips(second);
         Ok(())
     }
 
@@ -1325,6 +1351,12 @@ impl Schedule {
         self.storage.advance_to(self.next);
         for timeline in &mut self.clips {
             timeline.expire(self.next);
+        }
+        if self
+            .cue
+            .is_some_and(|cue| exclusive_end(cue.still) <= self.next)
+        {
+            self.cue = None;
         }
         if self.delay != 0 {
             let clips = self.clips;

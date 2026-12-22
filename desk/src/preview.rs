@@ -516,6 +516,10 @@ pub struct Controls {
     uncertain: Option<Uncertain>,
     link: Link,
     probe_generation: u64,
+    // Local navigation retires old listeners without discarding pictures
+    // in flight or restarting the independent Preview probe.
+    interaction: u64,
+    missing_preview: bool,
     rendered: Vec<(&'static str, Action, Guard)>,
     message: String,
     epoch: Option<u64>,
@@ -602,9 +606,14 @@ impl Snapshot {
 }
 
 impl Controls {
+    fn retire_actions(&mut self) {
+        self.interaction += 1;
+        self.rendered.clear();
+    }
+
     pub(super) fn close_menu(&mut self) {
         self.menu = None;
-        self.rendered.clear();
+        self.retire_actions();
     }
     pub fn new(path: Endpoint) -> Self {
         Self {
@@ -615,6 +624,8 @@ impl Controls {
             },
             uncertain: None,
             probe_generation: 0,
+            interaction: 0,
+            missing_preview: false,
             rendered: Vec::with_capacity(6),
             refresh: false,
             path,
@@ -642,8 +653,14 @@ impl Controls {
                 self.menu = None;
             }
             self.epoch = Some(s.inspection.epoch);
-            if s.preview_occupied() {
-                self.menu = None;
+            // The metadata link can stay healthy across a proxy gap. Do not
+            // revive a pre-gap Roll or acknowledgement on the next image.
+            if s.preview_proxy_missing() != self.missing_preview {
+                self.missing_preview = s.preview_proxy_missing();
+                self.retire_actions();
+            }
+            if s.preview_occupied() && self.menu.is_some() {
+                self.close_menu();
             }
         } else {
             self.refresh |= self.uncertain.is_some();
@@ -747,7 +764,7 @@ impl Controls {
         if self.displayed_mark(s).is_none() || self.trim(s).is_none() {
             return false;
         }
-        self.rendered.clear();
+        self.retire_actions();
         self.confirmed_trim = None;
         self.message = "Full mark selected".into();
         true
@@ -802,7 +819,7 @@ impl Controls {
         }
         self.recipe.quarter = !self.recipe.quarter;
         // Space cannot use the new speed until the operator has seen it.
-        self.rendered.clear();
+        self.retire_actions();
         true
     }
 
@@ -902,7 +919,7 @@ impl Controls {
     }
 
     fn begin(&mut self, action: &Action, snapshot: &Snapshot) {
-        self.rendered.clear();
+        self.retire_actions();
         self.pending = true;
         self.generation += 1;
         // Capture camera names and the final reviewed selection at dispatch.
@@ -919,7 +936,7 @@ impl Controls {
         result: anyhow::Result<Vec<u8>>,
     ) {
         self.pending = false;
-        self.rendered.clear();
+        self.retire_actions();
         self.generation += 1;
         if self.epoch != Some(epoch) {
             return;
@@ -1022,7 +1039,7 @@ impl Controls {
                 return row.child("Cue controls require a delayed two-camera session");
             }
             let epoch = s.inspection.epoch;
-            let ticket = (self.generation, self.probe_generation);
+            let ticket = self.interaction;
             if s.instant_lead.is_none() {
                 return row.child("Session does not advertise cue timing");
             }
@@ -1041,7 +1058,7 @@ impl Controls {
                             && desk
                                 .controls
                                 .as_ref()
-                                .is_some_and(|c| ticket == (c.generation, c.probe_generation))
+                                .is_some_and(|c| ticket == c.interaction)
                         {
                             desk.preview(action.clone(), epoch, guard, cx)
                         }
@@ -1082,8 +1099,7 @@ impl Controls {
                                             && displayed.available(current)
                                     })
                                     && desk.controls.as_ref().is_some_and(|c| {
-                                        ticket == (c.generation, c.probe_generation)
-                                            && c.recipe.quarter == quarter
+                                        ticket == c.interaction && c.recipe.quarter == quarter
                                     })
                                 {
                                     desk.preview_key("s", cx);
@@ -1154,7 +1170,7 @@ impl Controls {
                                     .is_some_and(super::remote::Progress::stale)
                                 && desk.state.as_ref().is_ok_and(|s| !s.preview_occupied())
                                 && let Some(c) = &mut desk.controls
-                                && ticket == (c.generation, c.probe_generation)
+                                && ticket == c.interaction
                                 && c.menu == displayed_menu
                                 && c.enabled()
                                 && c.epoch == Some(epoch)
@@ -1166,7 +1182,7 @@ impl Controls {
                                     c.confirmed_trim = None;
                                     desk.samples.retain_mark(None);
                                 }
-                                c.rendered.clear();
+                                c.retire_actions();
                                 c.menu = menu;
                                 c.recipe = next;
                                 cx.notify();
@@ -1346,7 +1362,8 @@ impl Desk {
         let (Some(c), Ok(s)) = (&mut self.controls, &self.state) else {
             return false;
         };
-        if key == "escape" && c.menu.take().is_some() {
+        if key == "escape" && c.menu.is_some() {
+            c.close_menu();
             cx.notify();
             return true;
         }

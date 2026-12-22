@@ -55,7 +55,7 @@ pub(super) fn rejection(reply: &[u8]) -> Option<&'static str> {
 impl Controls {
     // Bind the button to both the edit and the uninterrupted link on which
     // it was rendered. Newer pictures on that link are fine.
-    pub(super) fn ack_ticket(&self, fresh: Option<&Snapshot>) -> Option<(u64, u64)> {
+    pub(super) fn ack_ticket(&self, fresh: Option<&Snapshot>) -> Option<u64> {
         let unknown = self.uncertain.as_ref()?;
         let s = fresh?;
         let clock = &s.inspection;
@@ -66,12 +66,12 @@ impl Controls {
             && self.epoch == Some(unknown.epoch)
             && clock.epoch == unknown.epoch
             && clock.tick >= unknown.expiry)
-            .then_some((self.generation, self.probe_generation))
+            .then_some(self.interaction)
     }
 
     pub(super) fn acknowledge(
         &mut self,
-        ticket: (u64, u64),
+        ticket: u64,
         role: Role,
         fresh: Option<&Snapshot>,
     ) -> bool {
@@ -79,6 +79,7 @@ impl Controls {
             return false;
         }
         self.uncertain = None;
+        self.retire_actions();
         self.message = "Outcome acknowledged · no edit retried".into();
         true
     }
@@ -222,6 +223,40 @@ mod tests {
         assert!(c.acknowledge(ticket, Role::Replay, Some(&s)));
         assert!(c.enabled());
         assert!(!c.acknowledge(ticket, Role::Replay, Some(&s)));
+    }
+
+    #[test]
+    fn proxy_recovery_cannot_reactivate_a_pre_gap_acknowledgement() {
+        let (mut c, mut s) = session();
+        lose(&mut c, &s, Action::Clear { end: 14 });
+        s.inspection.tick = 14;
+        c.observe(Some(&s));
+        let old = c.ack_ticket(Some(&s)).unwrap();
+        s.preview_output.as_mut().unwrap().proxy_missing = true;
+        c.observe(Some(&s));
+        assert!(c.ack_ticket(Some(&s)).is_none());
+        s.preview_output.as_mut().unwrap().proxy_missing = false;
+        c.observe(Some(&s));
+        assert!(!c.acknowledge(old, Role::Replay, Some(&s)));
+        let current = c.ack_ticket(Some(&s)).unwrap();
+        assert!(c.acknowledge(current, Role::Replay, Some(&s)));
+    }
+
+    #[test]
+    fn returning_to_replay_requires_a_new_acknowledgement_listener() {
+        let (mut c, mut s) = session();
+        lose(&mut c, &s, Action::Clear { end: 14 });
+        s.inspection.tick = 14;
+        c.observe(Some(&s));
+        let old = c.ack_ticket(Some(&s)).unwrap();
+        let links = (c.generation, c.probe_generation);
+        c.close_menu(); // Leaving Replay, even without an open menu.
+        c.close_menu(); // Returning to the same monitor snapshot.
+        assert_eq!(links, (c.generation, c.probe_generation));
+        assert!(!c.acknowledge(old, Role::Replay, Some(&s)));
+        assert!(!c.enabled());
+        let fresh = c.ack_ticket(Some(&s)).unwrap();
+        assert!(c.acknowledge(fresh, Role::Replay, Some(&s)));
     }
 
     #[test]

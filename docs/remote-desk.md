@@ -91,8 +91,11 @@ cadence or guarantee that the recorder will admit a particular edit.
 Use the header or **1**, **2**, **3**. **Tab** switches between the last
 two views, useful when one person is covering several roles. The desk
 keeps the same monitor session, pictures and preview settings. A role
-change closes any open settings menu. An already submitted preview edit
-can finish in the background; return to Replay to see its receipt.
+change closes any open settings menu or comparison and discards unconfirmed
+trims. After switching back, use the newly displayed controls. A click from
+the previous view cannot submit or acknowledge an edit, even if the same
+cue is still parked. An already submitted preview edit can finish in the
+background; return to Replay to see its receipt.
 
 | Key | View | What it shows |
 | --- | --- | --- |

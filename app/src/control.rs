@@ -1132,6 +1132,8 @@ fn monitor<'a>(
         instant_lead: u64,
         next_programme: Option<Entry>,
         next_preview: Option<Entry>,
+        programme_cut: Option<Route>,
+        preview_cut: Option<Route>,
         delay: usize,
         inputs: [Option<Camera>; 2],
         misses: u64,
@@ -1140,6 +1142,12 @@ fn monitor<'a>(
         dropped: u64,
     }
     let feed_end = Schedule::feed_end(schedules).ok();
+    let next_cut = |bus| {
+        switcher.cuts(bus).next().map(|cut| Route {
+            source: [SOURCE, SOURCE_B][cut.camera],
+            at: cut.at,
+        })
+    };
     let inputs = std::array::from_fn(|i| {
         schedules.get(i).map(|s| Camera {
             source: [SOURCE, SOURCE_B][i],
@@ -1160,6 +1168,8 @@ fn monitor<'a>(
             instant_lead: replay_app::schedule::INSTANT_LEAD,
             next_programme: queued(schedules, Bus::Programme, status.next),
             next_preview: queued(schedules, Bus::Preview, status.next),
+            programme_cut: next_cut(Bus::Programme),
+            preview_cut: next_cut(Bus::Preview),
             delay: switcher.delay(),
             inputs,
             misses: status.misses,
@@ -1690,38 +1700,47 @@ mod tests {
         }
     }
 
+    fn desk_client(
+        dir: &Path,
+        metrics: &mut crate::metrics::Metrics,
+    ) -> Result<impl FnMut(&mut [Schedule; 2], &str) -> Result<String>> {
+        let server = listen(dir)?;
+        let name = format!("replay-desk-test-{}", std::process::id());
+        let client = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
+        client.connect(dir.join("control"))?;
+        client.set_nonblocking(true)?;
+        let mut switcher = Switcher::new(10);
+        Ok(
+            move |pair: &mut [Schedule; 2], message: &str| -> Result<String> {
+                client.send(message.as_bytes())?;
+                let status = Status {
+                    epoch: 42,
+                    next: pair[0].next(),
+                    input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
+                    ..Default::default()
+                };
+                assert!(!service(
+                    &server,
+                    pair,
+                    &mut switcher,
+                    &status,
+                    |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                    |_, _, _| panic!(),
+                    metrics
+                )?);
+                let mut bytes = [0; RESPONSE];
+                let len = client.recv(&mut bytes)?;
+                Ok(std::str::from_utf8(&bytes[..len])?.to_owned())
+            },
+        )
+    }
+
     #[test]
     fn guarded_desk_edits_only_preview_and_rejects_an_expired_clear() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let server = listen(dir.path())?;
-        let name = format!("replay-desk-test-{}", std::process::id());
-        let client = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
-        client.connect(dir.path().join("control"))?;
-        client.set_nonblocking(true)?;
-        let mut schedules = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
-        let mut switcher = Switcher::new(10);
         let mut metrics = crate::metrics::Metrics::default();
-        let mut request = |pair: &mut [Schedule; 2], message: &str| -> Result<String> {
-            client.send(message.as_bytes())?;
-            let status = Status {
-                epoch: 42,
-                next: pair[0].next(),
-                input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
-                ..Default::default()
-            };
-            assert!(!service(
-                &server,
-                pair,
-                &mut switcher,
-                &status,
-                |bus, _, _, _| assert_eq!(bus, Bus::Preview),
-                |_, _, _| panic!(),
-                &mut metrics
-            )?);
-            let mut bytes = [0; RESPONSE];
-            let len = client.recv(&mut bytes)?;
-            Ok(std::str::from_utf8(&bytes[..len])?.to_owned())
-        };
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut schedules = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
         let advance = |pair: &mut [Schedule; 2], count| {
             for _ in 0..count {
                 for s in &mut *pair {
@@ -1752,13 +1771,31 @@ mod tests {
             "command expired"
         );
         assert_eq!(schedules[1].timeline(Bus::Preview).count(), 1);
+        let reroute = format!("@42 before 53 return-cut preview {SOURCE} 53");
+        assert_eq!(
+            request(&mut schedules, &reroute)?,
+            "alternate return grain not available"
+        );
+        advance(&mut schedules, 14);
+        assert_eq!(request(&mut schedules, &reroute)?, "accepted");
+        assert_eq!(
+            request(&mut schedules, &reroute)?,
+            "another cut occupies that tick"
+        );
         let cleared: serde_json::Value = serde_json::from_str(&request(
             &mut schedules,
             "@42 before 58 clear-current preview 53",
         )?)?;
-        assert_eq!(cleared, serde_json::json!({"at":33,"removed":1}));
+        assert_eq!(cleared, serde_json::json!({"at":47,"removed":1}));
         assert_eq!(schedules[1].timeline(Bus::Preview).count(), 0);
-        assert_eq!(metrics.control.rejected, 1);
+        let after: serde_json::Value = serde_json::from_str(&request(&mut schedules, "monitor")?)?;
+        assert_eq!(
+            after["preview_cut"],
+            serde_json::json!({"at":53,"source":SOURCE})
+        );
+        assert!(after["programme_cut"].is_null());
+        drop(request);
+        assert_eq!(metrics.control.rejected, 3);
         Ok(())
     }
 
@@ -2331,6 +2368,32 @@ mod tests {
             ..Default::default()
         };
         (pair, status)
+    }
+
+    #[test]
+    fn dual_monitor_fits_with_two_active_replays_queued_shots_cuts_and_escaped_grades() {
+        let (mut pair, mut status) = lagged_preview_with_gaps();
+        status.input_grades = [replay_mxl::Grade::from_definition(&serde_json::json!({
+            "parents": [CAMERA], "tags": { (replay_mxl::CLF_TAG): ["\"".repeat(256)] }
+        })); 2];
+        pair[1]
+            .book_on(Bus::Programme, Clip::freeze(1, 10, 4).unwrap())
+            .unwrap();
+        let mut switcher = Switcher::new(6);
+        for (camera, bus) in [Bus::Programme, Bus::Preview].into_iter().enumerate() {
+            pair[camera]
+                .book_on(bus, Clip::freeze(3, 14, 8).unwrap())
+                .unwrap();
+            switcher.cut(bus, Cut { camera, at: 22 }, 10).unwrap();
+        }
+        let mut response = [0; RESPONSE];
+        let text = monitor(&pair, &switcher, &status, &mut response).unwrap();
+        let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        for name in ["programme", "preview"] {
+            assert_eq!(view["inspection"][name]["return_point"]["at"], 22);
+            assert_eq!(view[format!("next_{name}")]["at"], 14);
+            assert_eq!(view[format!("{name}_cut")]["at"], 22);
+        }
     }
 
     #[test]

@@ -22,6 +22,8 @@ struct Snapshot {
     instant_lead: Option<u64>,
     next_programme: Option<Queued>,
     next_preview: Option<Queued>,
+    programme_cut: Option<Route>,
+    preview_cut: Option<Route>,
     #[serde(default)]
     delay: u64,
     inputs: [Option<Input>; 2],
@@ -29,6 +31,12 @@ struct Snapshot {
     capture_gaps: u64,
     late_outputs: u64,
     dropped: u64,
+}
+
+#[derive(Deserialize)]
+struct Route {
+    source: String,
+    at: u64,
 }
 
 #[derive(Deserialize)]
@@ -220,6 +228,12 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
     ensure!(s.inputs[0].is_some(), "missing primary input");
     let i = &s.inspection;
+    for route in [&s.programme_cut, &s.preview_cut].into_iter().flatten() {
+        ensure!(
+            route.at >= i.tick && s.camera(&route.source) != "?",
+            "inconsistent pending cut"
+        );
+    }
     for shot in [&s.next_programme, &s.next_preview].into_iter().flatten() {
         ensure!(
             shot.at > i.tick && shot.finish > shot.at && s.camera(&shot.source) != "?",
@@ -314,8 +328,17 @@ impl Snapshot {
         colour: u32,
         picture: Option<&Picture>,
         queued: Option<&Queued>,
+        cut: Option<&Route>,
     ) -> gpui::Div {
         let mut card = panel(title.into(), colour);
+        if let Some(route) = cut {
+            card = card.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                "Feed cut to {} at {}   ·   in {} ticks",
+                self.camera(&route.source),
+                route.at,
+                route.at - self.inspection.tick
+            )));
+        }
         if let Some(shot) = queued {
             card = card.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
                 "Next: {} {} at {}   ·   in {} ticks",
@@ -389,6 +412,7 @@ impl Snapshot {
             AMBER,
             s.programme.as_ref(),
             self.next_programme.as_ref(),
+            self.programme_cut.as_ref(),
         ));
         if self.inputs[1].is_some() {
             buses = buses.child(self.bus(
@@ -396,6 +420,7 @@ impl Snapshot {
                 MINT,
                 s.preview.as_ref(),
                 self.next_preview.as_ref(),
+                self.preview_cut.as_ref(),
             ));
         }
         let mut storage = div().flex().gap_3();

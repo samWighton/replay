@@ -31,7 +31,7 @@ impl Guard {
                     expiry = expiry.min(next.at.checked_sub(span)?.checked_add(1)?);
                 }
             }
-            Action::Clear { end } => expiry = expiry.min(*end),
+            Action::Clear { end } | Action::ReturnCut { end, .. } => expiry = expiry.min(*end),
         }
         (tick < expiry).then_some(Self {
             tick,
@@ -46,9 +46,32 @@ impl Guard {
 enum Action {
     Cue { source: String, quarter: bool },
     Clear { end: u64 },
+    ReturnCut { end: u64, source: String },
 }
 
 impl Action {
+    fn alternate(s: &Snapshot) -> Option<Self> {
+        let point = s.inspection.preview.as_ref()?.return_point.as_ref()?;
+        let alt = point.alternate.as_ref()?;
+        let feed = point.feed.as_ref()?;
+        if point.cut_blocked_by.is_some()
+            || point.output_grain.is_none()
+            || point.source.as_deref() != Some(&feed.source)
+            || feed.source == alt.source
+            || s.camera(&alt.source) == "?"
+            || s.camera(&feed.source) == "?"
+            || feed.source_tick != alt.source_tick
+            || point.at.checked_sub(s.delay) != Some(alt.source_tick)
+            || !matches!(alt.delivery.as_str(), "recorded" | "reading" | "ready")
+        {
+            return None;
+        }
+        Some(Self::ReturnCut {
+            end: point.at,
+            source: alt.source.clone(),
+        })
+    }
+
     fn available(&self, snapshot: &Snapshot) -> bool {
         let returning = snapshot
             .inspection
@@ -66,22 +89,27 @@ impl Action {
                         .any(|input| input.source == *source && input.feed_frames() >= FRAMES)
             }
             Self::Clear { end } => returning == Some(*end),
+            Self::ReturnCut { .. } => Self::alternate(snapshot).as_ref() == Some(self),
         }
     }
 
     fn command(&self, epoch: u64, guard: Guard) -> Option<String> {
         let Guard { tick, expiry, .. } = guard;
+        if let Self::Cue { source, .. } | Self::ReturnCut { source, .. } = self
+            && (source.len() != 36 || !source.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        {
+            return None;
+        }
         let body = match self {
             Self::Cue { source, quarter } => {
-                if source.len() != 36 || !source.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-                {
-                    return None;
-                }
                 let speed = if *quarter { "--quarter" } else { "--half" };
                 format!("instant-feed preview {source} {FRAMES} {speed}")
             }
             Self::Clear { end } if *end > tick => format!("clear-current preview {end}"),
-            Self::Clear { .. } => return None,
+            Self::ReturnCut { end, source } if *end > tick => {
+                format!("return-cut preview {source} {end}")
+            }
+            _ => return None,
         };
         Some(format!("@{epoch} before {expiry} {body}"))
     }
@@ -103,6 +131,9 @@ impl Action {
         }
         let valid = guard.tick..guard.expiry;
         match self {
+            Self::ReturnCut { end, .. } => {
+                (reply == b"accepted").then(|| format!("Preview feed cut booked at {end}"))
+            }
             Self::Cue { source, quarter } => {
                 let b: Booking = serde_json::from_slice(reply).ok()?;
                 let (speed, span) = if *quarter {
@@ -194,6 +225,16 @@ impl Controls {
                 let action = Action::Clear { end: r.at };
                 if let Some(guard) = Guard::for_action(s, &action) {
                     row = row.child(button("End current replay", action, guard));
+                }
+                if let Some(action) = Action::alternate(s)
+                    && let Action::ReturnCut { source, .. } = &action
+                    && let Some(guard) = Guard::for_action(s, &action)
+                {
+                    let label = match s.camera(source) {
+                        "A" => "Return to A",
+                        _ => "Return to B",
+                    };
+                    row = row.child(button(label, action, guard));
                 }
             } else if tick >= s.delay.saturating_add(FRAMES) {
                 row = row.child(format!("Last {FRAMES} feed frames"));
@@ -329,6 +370,39 @@ mod tests {
         s.inspection.preview = None;
         assert!(a.available(&s));
         assert!(!b.available(&s));
+    }
+
+    #[test]
+    fn return_cut_tracks_the_admitted_alternate_and_expires_on_return() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        assert!(Action::alternate(&s).is_none());
+        fn point(s: &mut Snapshot) -> &mut crate::Return {
+            s.inspection
+                .preview
+                .as_mut()
+                .unwrap()
+                .return_point
+                .as_mut()
+                .unwrap()
+        }
+        point(&mut s).cut_blocked_by = None;
+        assert!(Action::alternate(&s).is_none());
+        let alt = point(&mut s).alternate.as_mut().unwrap();
+        alt.delivery = "recorded".into();
+        alt.capture_pending = None;
+        let source = alt.source.clone();
+        let action = Action::alternate(&s).unwrap();
+        let guard = Guard::for_action(&s, &action).unwrap();
+        assert_eq!(
+            action.command(100, guard).unwrap(),
+            format!("@100 before 14 return-cut preview {source} 14")
+        );
+        assert!(action.receipt(b"accepted", guard).is_some());
+        point(&mut s).cut_blocked_by = Some("cut queue full".into());
+        assert!(!action.available(&s));
+        point(&mut s).cut_blocked_by = None;
+        point(&mut s).alternate.as_mut().unwrap().source_tick += 1;
+        assert!(!action.available(&s));
     }
 
     #[test]

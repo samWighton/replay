@@ -183,7 +183,12 @@ This sampled history does not reserve media or guarantee admission. The
 engine resolves the range at command acceptance and books it three ticks
 ahead. During a replay, **End current replay** requests `clear-current`
 with the return tick seen on screen. Later separate bookings survive.
-Neither action edits programme. Counters and the monitor describe sampled
+**Return to A** or **Return to B** appears when the alternate angle has
+a recorded return picture and the engine admits a `return-cut`. This
+changes the delayed feed at the scheduled return tick. Ending a replay
+early does **not** move or cancel that cut. `programme_cut` and `preview_cut`
+show the first pending feed selection on each bus, even under an insert.
+All desk edits target preview. Counters and the monitor describe sampled
 state; a booking receipt is not proof of successful playout.
 
 `next_programme` and `next_preview` in `monitor` show the earliest

@@ -1,7 +1,9 @@
 //! Read the two retained segments after playout has stopped.
+mod cue;
 use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason, Origin, Runs};
 use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES, SEGMENTS};
 use anyhow::{Context, Result, ensure};
+pub use cue::cue;
 use rustix::fs::{Mode, OFlags, openat};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -88,6 +90,9 @@ pub fn export(path: &Path) -> Result<()> {
 
 #[derive(serde::Deserialize)]
 struct Record<'a> {
+    cue: Option<crate::control::CueTrace>,
+    tick: Option<u64>,
+    finish: Option<u64>,
     epoch: u64,
     seq: u64,
     dropped: u64,
@@ -389,6 +394,13 @@ struct Summary {
 }
 
 fn summarize(segments: &[Segment; 2]) -> Result<Summary> {
+    inspect(segments, |_| Ok(()))
+}
+
+fn inspect(
+    segments: &[Segment; 2],
+    mut visit: impl FnMut(&Record<'_>) -> Result<()>,
+) -> Result<Summary> {
     let mut report = Summary::default();
     for segment in segments {
         report.partial_tails += usize::from(segment.partial_tail);
@@ -420,6 +432,7 @@ fn summarize(segments: &[Segment; 2]) -> Result<Summary> {
                     _ => anyhow::bail!("invalid output bus at sequence {}", row.seq),
                 }
             }
+            visit(&row)?;
         }
     }
     Ok(report)

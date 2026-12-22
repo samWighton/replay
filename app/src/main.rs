@@ -20,7 +20,7 @@ const USAGE: &str = "usage:
   replay doctor /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
   replay plan RECORDING_ROOT [--dual [--delay TICKS]] [--lag TICKS]
   replay inputs DOMAIN FLOW_A [FLOW_B] [--lag TICKS]
-  replay events /dev/shm/SESSION [--summary]
+  replay events /dev/shm/SESSION [--summary | --cue ID]
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay return-cut /dev/shm/SESSION programme|preview ALTERNATE_SOURCE_UUID EXPECTED_RETURN
@@ -223,6 +223,7 @@ fn dispatch(op: &str, session: &Path, rest: &[String]) -> Result<()> {
         ("inputs", options) => driver::inputs(session, options),
         ("events", []) => events::export(session),
         ("events", [flag]) if flag == "--summary" => events::summary(session),
+        ("events", [flag, id]) if flag == "--cue" => events::cue(session, id.parse()?),
         ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),
         ("verify", args) => verify(session, args),
         ("snapshot", []) => snapshot::export(session),

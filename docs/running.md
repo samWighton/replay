@@ -1498,6 +1498,36 @@ draining the telemetry queue, even if no later row could report them.
 After a write error the worker tries to truncate a partial row back to
 the last complete newline and counts subsequent events as dropped.
 
+### Preview cue evidence
+
+After shutdown, `replay events SESSION --cue ID` checks both retained
+segments. Pin `REPLAY_EXPECT_EPOCH` because cue IDs restart each session.
+The JSON report includes the retained Preview transport edits in sequence
+order, the selected camera and source range `[start,end)`, and the log's
+drop, gap and partial-tail evidence. If no matching edit remains, the
+command exits nonzero. A retained park without a Roll row gives `roll:
+null`; that alone cannot distinguish expiry from a missing edit record.
+
+Given a retained Roll, the check compares the **original booking** with
+each Preview publication in `[at,finish)`. Each source frame should appear
+twice at half speed or four times at quarter speed. Counts partition that
+interval:
+
+- `matched`: published insert on the expected camera and source tick.
+- `different`: another picture, including feed after early End. Even a
+  matching camera and source must have explicit insert origin.
+- `miss` and `black`: substituted and scheduled black respectively.
+- `unreported`: no retained publication for that tick, including a
+  recording stopped before the booking finished.
+
+`late` counts reported ticks independently. `first_difference` excludes
+missing rows; check `first_unreported` separately. `first_return` is the
+first explicit return observed from `at` **through** `finish`, including
+the tick just outside the booked run. A null return can mean an adjacent
+insert or missing evidence. An intentional later edit can change what
+plays. Matching pictures prove neither command authorship nor external
+switcher tally.
+
 ## Short local regression run
 
 From the checkout, with the native build and Cargo dependencies cached:

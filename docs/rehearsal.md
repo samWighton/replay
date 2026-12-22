@@ -142,6 +142,19 @@ After shutdown, use the original epoch and the cue number from the desk
 receipt or unknown-outcome warning. For example, for cue 2:
 
 ```sh
+REPLAY_EXPECT_EPOCH="${epoch:?missing original epoch}" "$bin" events "$session" --cue 2
+```
+
+Check `selection` and `edits` first. `roll` is null if no accepted Roll
+row remains. When present, `roll.matched` counts matching insert pictures
+at the booked speed. Compare it with `finish - at`. Check `late` even
+when every picture matched. `first_return` before `finish` indicates an
+early return; `first_unreported` flags missing evidence, not a playout
+failure. See [cue evidence](running.md#preview-cue-evidence) for details.
+
+To inspect the original edit rows:
+
+```sh
 REPLAY_EXPECT_EPOCH="${epoch:?missing original epoch}" "$bin" events "$session" |
   jq -c 'select(.cue.id == 2) | {seq,tick,kind,camera,source,end:.cue.end,due,finish,dropped}'
 ```

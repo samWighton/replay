@@ -1703,7 +1703,7 @@ fn schedule_command<'a>(
 
 /// Transport edits refer to a selection even when the actual clip is a
 /// one-frame freeze. The clip start is also the selected In.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CueTrace {
     pub id: u64,
     pub end: u64,

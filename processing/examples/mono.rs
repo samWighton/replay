@@ -1,5 +1,5 @@
 //! Generate the same fixed BT.709 monochrome demonstration transform each run.
-mod lut33;
+mod broadcast;
 use std::io::{self, Write};
 
 fn main() -> io::Result<()> {
@@ -7,7 +7,7 @@ fn main() -> io::Result<()> {
 }
 
 fn generate(out: impl Write) -> io::Result<()> {
-    lut33::write(
+    broadcast::write::<33>(
         out,
         "0c7f59a3-d106-4c83-9912-d9771b5d92cb",
         None,

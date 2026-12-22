@@ -125,6 +125,7 @@ fn stage(
         "output_levels":levels.report(),
         "inverse_of":grade.transform.inverse_of,
         "curves":grade.transform.curves(),
+        "profile":grade.transform.profile(),
         "process_list":grade.transform.id,"relay_verified":true,
         "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
     });
@@ -224,6 +225,7 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
             "kind":"grade_open","domain":out.path(),"original":parent,"graded":flow,
             "inverse_of":grade.transform.inverse_of,
             "curves":grade.transform.curves(),
+            "profile":grade.transform.profile(),
             "process_list":grade.transform.id,"input_lag":lag,
             "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
         })

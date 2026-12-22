@@ -1,5 +1,5 @@
 //! A known camera mismatch and its inverse in narrow BT.709 code space.
-mod lut33;
+mod broadcast;
 use std::io::{self, Write};
 
 fn main() -> anyhow::Result<()> {
@@ -21,7 +21,7 @@ fn generate(out: impl Write, correct: bool) -> io::Result<()> {
     } else {
         (CAST, CORRECT, "simulated warm cast")
     };
-    lut33::write(out, id, Some(inverse), name, ["", ""], |rgb| {
+    broadcast::write::<33>(out, id, Some(inverse), name, ["", ""], |rgb| {
         let black = 64. / 1023.;
         std::array::from_fn(|i| {
             let gain = [1.08, 1., 0.82][i];

@@ -1,5 +1,5 @@
 //! Contrast curve, BT.709 monochrome cube, then split-tone RGB curves.
-mod lut33;
+mod broadcast;
 use std::io::{self, Write};
 
 const BEFORE: &str = r#"  <LUT1D interpolation="linear" inBitDepth="32f" outBitDepth="32f">
@@ -28,7 +28,7 @@ const AFTER: &str = r#"  <LUT1D interpolation="linear" inBitDepth="32f" outBitDe
 "#;
 
 fn generate(out: impl Write, curves: [&'static str; 2]) -> io::Result<()> {
-    lut33::write(
+    broadcast::write::<33>(
         out,
         "adc6c6bb-e695-4ca8-b03b-c4171c601246",
         None,

@@ -39,7 +39,7 @@ fn main() -> Result<()> {
         println!(
             "{}",
             serde_json::json!({
-                "process_list":transform.id, "profile":clf::PROFILE,
+                "process_list":transform.id, "profile":transform.profile(),
                 "inverse_of":transform.inverse_of,
                 "curves":transform.curves(),
                 "input":"BT709 SDR NARROW", "output":"BT709 SDR NARROW",

@@ -148,9 +148,27 @@ order. `[[9,1],[5,3]]` means nine shared samples before the cube and five
 RGB triplets afterwards. A null entry means the stage is absent. The
 comparison window shows the chain alongside the ProcessList ID.
 
+### Try a 65³ broadcast LUT
+
+The `highlights` example progressively reduces saturation above the
+midpoint of nominal BT.709 luma, reaching neutral at nominal white.
+It uses the clause 8 `Live_Broadcast_LUT65` profile. The parser checks
+that the declared profile matches the cube dimensions and sample count.
+The processor uses all 274,625 RGB triplets directly.
+
+```sh
+cargo run --offline --locked --release -q -p replay-processing --example highlights > /tmp/opencode/highlights.clf
+target/release/replay-lut check /tmp/opencode/highlights.clf
+target/release/examples/grade --still /tmp/opencode/highlights.clf < input.v210 > /tmp/opencode/highlights.v210
+target/debug/replay-desk --compare /tmp/opencode/highlights.clf input.v210 --png > /tmp/opencode/highlights.png
+```
+
+The desk displays the cube size in its processing chain. Preflight and
+MXL grade receipts include the profile URI for each transform.
+
 ### Processing limits
 
-Supported: `Live_Broadcast_LUT33`, BT.709 primaries, transfer and coding
+Supported: `Live_Broadcast_LUT33` and `Live_Broadcast_LUT65`, BT.709 primaries, transfer and coding
 both ways, narrow input and output only. Validate the mandatory noClamp
 Range pair but skip their scaling per Annex B. Interpolate co-sited
 chroma to 4:4:4, convert to R′G′B′, apply the optional input curve,
@@ -197,7 +215,7 @@ Each optional LUT1D must be 32f with linear interpolation, 2–65,536
 entries and either one shared channel or three RGB channels. Half-domain,
 raw-half and hue-adjusted curves, other colour spaces and full-range video
 are outside this path. The caller must know the input range. XML is
-limited to 4 MiB and 8,192 nodes; DTDs are disabled.
+limited to 16 MiB and 8,192 nodes; DTDs are disabled.
 
 ## An independent MXL function
 

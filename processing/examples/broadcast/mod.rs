@@ -1,7 +1,7 @@
 //! Shared writer for the fixed demonstration ProcessLists.
 use std::io::{self, Write};
 
-pub fn write(
+pub fn write<const EDGE: u8>(
     mut out: impl Write,
     uuid: &'static str,
     inverse: Option<&'static str>,
@@ -9,6 +9,7 @@ pub fn write(
     [before, after]: [&'static str; 2],
     transform: impl Fn([f64; 3]) -> [f64; 3],
 ) -> io::Result<()> {
+    assert!(matches!(EDGE, 33 | 65));
     let link = inverse.map_or_else(String::new, |id| format!(r#" inverseOf="urn:uuid:{id}""#));
     writeln!(
         out,
@@ -17,7 +18,7 @@ pub fn write(
   id="urn:uuid:{uuid}"{link}>
   <Description language="en">Replay BT.709 {description}</Description>
   <Info>
-    <Profile>http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT33</Profile>"#
+    <Profile>http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT{EDGE}</Profile>"#
     )?;
     for side in ["Input", "Output"] {
         writeln!(
@@ -38,12 +39,12 @@ pub fn write(
     <minOutValue>0.06256109481915934</minOutValue><maxOutValue>0.91886608015640270</maxOutValue>
   </Range>
 {before}  <LUT3D interpolation="tetrahedral" inBitDepth="32f" outBitDepth="32f">
-    <Array dim="33 33 33 3">"#
+    <Array dim="{EDGE} {EDGE} {EDGE} 3">"#
     )?;
-    for r in 0..=32 {
-        for g in 0..=32 {
-            for b in 0..=32 {
-                let [x, y, z] = transform([r, g, b].map(|v| f64::from(v) / 32.));
+    for r in 0..EDGE {
+        for g in 0..EDGE {
+            for b in 0..EDGE {
+                let [x, y, z] = transform([r, g, b].map(|v| f64::from(v) / f64::from(EDGE - 1)));
                 writeln!(out, "{x:.8} {y:.8} {z:.8}")?;
             }
         }

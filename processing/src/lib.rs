@@ -7,32 +7,40 @@ pub mod clf;
 pub mod v210;
 
 pub type Rgb = [f32; 3];
-const EDGE: usize = 33;
-const POINTS: usize = EDGE * EDGE * EDGE;
+const POINTS: usize = 33 * 33 * 33;
+const POINTS65: usize = 65 * 65 * 65;
 
 /// CLF order: blue changes fastest. Samples are normalized code values,
 /// not display-linear light. Preserve extended output until final clipping.
-pub struct Cube(Box<[Rgb]>);
+pub struct Cube {
+    samples: Box<[Rgb]>,
+    edge: u8,
+}
 
 impl Cube {
     pub fn new(samples: Box<[Rgb]>) -> Result<Self> {
-        ensure!(samples.len() == POINTS, "expected 33³ RGB samples");
+        let edge = match samples.len() {
+            POINTS => 33,
+            POINTS65 => 65,
+            _ => anyhow::bail!("expected 33³ or 65³ RGB samples"),
+        };
         ensure!(
             samples.iter().flatten().all(|x| x.is_finite()),
             "non-finite LUT value"
         );
-        Ok(Self(samples))
+        Ok(Self { samples, edge })
     }
 
     /// Tetrahedral interpolation along the three largest-to-smallest
     /// fractional coordinates. At 1.0 use the last cell, fraction 1.
     pub fn apply(&self, rgb: Rgb) -> Rgb {
         let mut base = 0;
-        let mut axes = [(0.0, EDGE * EDGE), (0.0, EDGE), (0.0, 1)];
+        let edge = usize::from(self.edge);
+        let mut axes = [(0.0, edge * edge), (0.0, edge), (0.0, 1)];
         for ((fraction, stride), x) in axes.iter_mut().zip(rgb) {
-            let p = x.clamp(0., 1.) * 32.;
+            let p = x.clamp(0., 1.) * f32::from(self.edge - 1);
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let low = (p as u8).min(31);
+            let low = (p as u8).min(self.edge - 2);
             base += usize::from(low) * *stride;
             *fraction = p - f32::from(low);
         }
@@ -42,7 +50,8 @@ impl Cube {
             }
         }
         let [(a, x), (b, y), (c, z)] = axes;
-        let [p, q, r, s] = [base, base + x, base + x + y, base + x + y + z].map(|i| self.0[i]);
+        let [p, q, r, s] =
+            [base, base + x, base + x + y, base + x + y + z].map(|i| self.samples[i]);
         std::array::from_fn(|i| (1. - a) * p[i] + (a - b) * q[i] + (b - c) * r[i] + c * s[i])
     }
 }

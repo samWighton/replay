@@ -142,7 +142,7 @@ impl Comparison {
         let [before, after] = transform
             .curves()
             .map(|curve| curve.map_or(String::new(), |[n, c]| format!("1D {n}×{c}")));
-        let chain = [before, "3D 33³".into(), after]
+        let chain = [before, format!("3D {}³", transform.edge()), after]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
@@ -225,7 +225,7 @@ impl Render for Comparison {
                 );
         }
         root
-            .child(div().text_xl().child("DMF   /   REPLAY      •      LUT33 comparison   /   OFFLINE"))
+            .child(div().text_xl().child("DMF   /   REPLAY      •      Broadcast LUT comparison   /   OFFLINE"))
             .child(self.description.clone())
             .child(div().flex().gap_4()
                 .child(self.original.view("INPUT   /   BT.709",AMBER))

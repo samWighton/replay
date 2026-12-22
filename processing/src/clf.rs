@@ -1,6 +1,6 @@
-//! A deliberately narrow SMPTE ST 2136-10:2026 profile 1 reader.
+//! A deliberately narrow SMPTE ST 2136-10:2026 LUT33 and LUT65 reader.
 //! Narrow-range BT.709 → BT.709 with optional linear LUT1D curves.
-use crate::{Cube, POINTS, Rgb};
+use crate::{Cube, Rgb};
 use anyhow::{Context, Result, ensure};
 use roxmltree::{Document, Node, ParsingOptions};
 
@@ -8,7 +8,8 @@ const CORE: &str = "http://www.smpte-ra.org/ns/2136-1/2024";
 const LIVE: &str = "http://www.smpte-ra.org/ns/2136-10/2026";
 const LABELS: &str = "http://www.smpte-ra.org/reg/400/2012";
 pub const PROFILE: &str = "http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT33";
-pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const PROFILE65: &str = "http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT65";
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Clipping {
@@ -41,6 +42,18 @@ pub struct Transform {
 }
 
 impl Transform {
+    pub fn edge(&self) -> u8 {
+        self.cube.edge
+    }
+
+    pub fn profile(&self) -> &'static str {
+        match self.edge() {
+            33 => PROFILE,
+            65 => PROFILE65,
+            _ => unreachable!("validated cube size"),
+        }
+    }
+
     pub fn from_cube(id: String, clipping: Clipping, cube: Cube) -> Self {
         Self {
             id,
@@ -166,10 +179,6 @@ fn text(n: Node<'_, '_>) -> Result<String> {
 }
 
 fn validate_info(info: Node<'_, '_>) -> Result<Clipping> {
-    ensure!(
-        text(one(info, CORE, "Profile")?)?.trim() == PROFILE,
-        "expected Live_Broadcast_LUT33"
-    );
     for tag in ["InputCharacteristics", "OutputCharacteristics"] {
         let colour = one(info, LIVE, tag)?;
         let mut children = colour.children().filter(Node::is_element);
@@ -248,7 +257,7 @@ pub fn load(path: &std::path::Path) -> Result<Transform> {
 }
 
 pub fn parse(xml: &str) -> Result<Transform> {
-    ensure!(xml.len() <= MAX_BYTES, "CLF exceeds 4 MiB limit");
+    ensure!(xml.len() <= MAX_BYTES, "CLF exceeds 16 MiB limit");
     let doc = Document::parse_with_options(
         xml,
         ParsingOptions {
@@ -286,6 +295,11 @@ pub fn parse(xml: &str) -> Result<Transform> {
     }
     let info = nodes.next().context("missing Info")?;
     ensure!(info.has_tag_name((CORE, "Info")), "expected Info");
+    let edge = match text(one(info, CORE, "Profile")?)?.trim() {
+        PROFILE => 33,
+        PROFILE65 => 65,
+        _ => anyhow::bail!("expected Live_Broadcast_LUT33 or Live_Broadcast_LUT65"),
+    };
     let clipping = validate_info(info)?;
     let list: Vec<_> = nodes.collect();
     let inverse_of = root.attribute("inverseOf");
@@ -295,12 +309,17 @@ pub fn parse(xml: &str) -> Result<Transform> {
             "invalid inverseOf length"
         );
     }
-    let mut transform = parse_chain(&list, id.to_owned(), clipping)?;
+    let mut transform = parse_chain(&list, id.to_owned(), clipping, edge)?;
     transform.inverse_of = inverse_of.map(str::to_owned);
     Ok(transform)
 }
 
-fn parse_chain(list: &[Node<'_, '_>], id: String, clipping: Clipping) -> Result<Transform> {
+fn parse_chain(
+    list: &[Node<'_, '_>],
+    id: String,
+    clipping: Clipping,
+    edge: usize,
+) -> Result<Transform> {
     let [first, middle @ .., last] = list else {
         anyhow::bail!("missing broadcast ranges")
     };
@@ -331,27 +350,30 @@ fn parse_chain(list: &[Node<'_, '_>], id: String, clipping: Clipping) -> Result<
         clipping,
         inverse_of: None,
         before: before.map(Curve::parse).transpose()?,
-        cube: parse_cube(cube)?,
+        cube: parse_cube(cube, edge)?,
         after: after.map(Curve::parse).transpose()?,
     })
 }
 
-fn parse_cube(node: Node<'_, '_>) -> Result<Cube> {
+fn parse_cube(node: Node<'_, '_>, edge: usize) -> Result<Cube> {
     ensure!(
         node.attribute("interpolation") == Some("tetrahedral"),
         "expected tetrahedral interpolation"
     );
     let array = children(node, &["Array"])?[0];
+    let size = edge.to_string();
+    let dim = size.as_str();
     ensure!(
         array
             .attribute("dim")
-            .is_some_and(|s| s.split_ascii_whitespace().eq(["33", "33", "33", "3"])),
-        "expected 33³ RGB"
+            .is_some_and(|s| s.split_ascii_whitespace().eq([dim, dim, dim, "3"])),
+        "expected {edge}³ RGB for the declared broadcast profile"
     );
     let values = text(array)?;
     let mut iter = values.split_ascii_whitespace();
-    let mut points = Vec::with_capacity(POINTS);
-    for _ in 0..POINTS {
+    let count = edge.pow(3);
+    let mut points = Vec::with_capacity(count);
+    for _ in 0..count {
         let mut rgb = [0.; 3];
         for v in &mut rgb {
             *v = iter.next().context("truncated LUT")?.parse()?;

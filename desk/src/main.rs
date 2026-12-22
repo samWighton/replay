@@ -620,29 +620,45 @@ struct Desk {
 }
 
 impl Desk {
+    fn interrupt_monitor(&mut self, cx: &mut Context<Self>) {
+        self.samples.observe(None);
+        self.close_review(cx);
+        if let Some(c) = &mut self.controls {
+            c.observe(None);
+        }
+        cx.notify();
+    }
+
+    fn check_clock(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.remote
+            && p.mark_stale()
+        {
+            if p.expired() {
+                self.interrupt_monitor(cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
     fn replace(
         &mut self,
         state: Result<Snapshot, String>,
         started: std::time::Instant,
         cx: &mut Context<Self>,
     ) {
+        // A delayed reply can arrive before the UI's next expiry timer.
+        self.check_clock(cx);
         if let Some(progress) = &mut self.remote {
             match &state {
                 Ok(s) if !progress.observe(s.inspection.epoch, s.inspection.tick, started) => {
-                    self.samples.observe(None);
-                    self.close_review(cx);
-                    cx.notify();
+                    self.interrupt_monitor(cx);
                     return;
                 }
                 Err(reason) => {
                     progress.failed(reason);
-                    self.samples.observe(None);
-                    self.close_review(cx);
                     if self.state.is_ok() {
-                        if let Some(c) = &mut self.controls {
-                            c.observe(None);
-                        }
-                        cx.notify();
+                        self.interrupt_monitor(cx);
                         return;
                     }
                 }
@@ -1293,11 +1309,7 @@ fn main() -> Result<()> {
                                 Timer::after(Duration::from_millis(100)).await;
                                 if this
                                     .update(cx, |desk, cx| {
-                                        if let Some(p) = &mut desk.remote
-                                            && p.mark_stale()
-                                        {
-                                            cx.notify();
-                                        }
+                                        desk.check_clock(cx);
                                     })
                                     .is_err()
                                 {

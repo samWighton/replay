@@ -176,7 +176,10 @@ insert. It describes that boundary only, not the entire sequence.
 
 ## Recovering a connection
 
-During startup and reconnection, wait for the server clock to advance.
+During startup and reconnection, wait for two fresh advancing clock samples.
+An expired or backwards clock closes local comparison and discards its
+trim and shortcut bindings. The protected mark on Linux keeps its original
+expiry. Check the current Preview state before making another selection.
 Samples are aged from the start of the request. A backwards tick in the
 same epoch cannot replace the pictures. A new epoch resets the recipe
 and invalidates old receipts. A preview-link failure leaves picture

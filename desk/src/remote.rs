@@ -23,6 +23,7 @@ pub struct Progress {
     last: Option<(u64, u64, Instant)>,
     notified: bool,
     confirmed: bool,
+    interrupted: bool,
     failures: u32,
     fault: Option<String>,
 }
@@ -44,14 +45,18 @@ impl Progress {
             && tick < t
         {
             self.confirmed = false;
+            self.interrupted = true;
             self.fault = Some(format!(
                 "Ignored backwards clock: epoch {epoch}, received tick {tick} after {t}"
             ));
             return false;
         }
         if previous.is_none_or(|(_, t, _)| tick > t) {
-            self.confirmed =
-                previous.is_some() && self.failures == 0 && start.elapsed() < Self::LIMIT;
+            self.confirmed = previous.is_some()
+                && !self.interrupted
+                && !self.expired()
+                && start.elapsed() < Self::LIMIT;
+            self.interrupted = false;
             self.last = Some((epoch, tick, start));
             self.notified = false;
             if self.confirmed {
@@ -64,16 +69,17 @@ impl Progress {
 
     pub fn failed(&mut self, reason: &str) {
         self.confirmed = false;
+        self.interrupted = true;
         self.failures = self.failures.saturating_add(1);
         self.fault = Some(reason.to_owned());
     }
 
     pub fn diagnostic(&self) -> String {
-        self.fault.clone().unwrap_or_else(||{
-            if self.last.is_some_and(|(_,_,start)|start.elapsed()>=Self::LIMIT){
+        self.fault.clone().unwrap_or_else(|| {
+            if self.expired() {
                 "No fresh advancing monitor sample within 500 ms. Check the recorder clock and monitor link.".into()
-            }else{
-                "Waiting for two monitor samples showing forward motion.".into()
+            } else {
+                "Waiting for two fresh monitor samples showing forward motion.".into()
             }
         })
     }
@@ -86,10 +92,7 @@ impl Progress {
             return "Connecting".into();
         }
         if self.stale() {
-            return if self
-                .last
-                .is_some_and(|(_, _, time)| time.elapsed() >= Self::LIMIT)
-            {
+            return if self.expired() {
                 "STALE   ·   Waiting for fresh pictures".into()
             } else {
                 "Checking picture clock".into()
@@ -103,10 +106,12 @@ impl Progress {
     }
 
     pub fn stale(&self) -> bool {
-        !self.confirmed
-            || self
-                .last
-                .is_none_or(|(_, _, time)| time.elapsed() >= Self::LIMIT)
+        !self.confirmed || self.expired()
+    }
+
+    pub fn expired(&self) -> bool {
+        self.last
+            .is_some_and(|(_, _, time)| time.elapsed() >= Self::LIMIT)
     }
 
     pub fn mark_stale(&mut self) -> bool {
@@ -435,17 +440,24 @@ mod tests {
         p.observe(10, 42, old);
         assert!(p.stale());
         p.observe(10, 43, now);
+        assert!(p.stale());
+        p.observe(10, 44, now);
         assert!(!p.stale());
         assert!(!p.observe(10, 41, now));
         assert!(p.stale());
-        p.observe(10, 43, now);
+        p.observe(10, 44, now);
         assert!(p.stale());
         assert!(p.diagnostic().contains("backwards"));
-        p.failed("broken picture link");
         p.observe(10, 45, now);
         assert!(p.stale());
-        assert_eq!(p.diagnostic(), "broken picture link");
         p.observe(10, 46, now);
+        assert!(!p.stale());
+        p.failed("broken picture link");
+        p.observe(10, 46, now);
+        p.observe(10, 47, now);
+        assert!(p.stale());
+        assert_eq!(p.diagnostic(), "broken picture link");
+        p.observe(10, 48, now);
         assert!(!p.stale());
         assert!(p.fault.is_none());
     }

@@ -17,6 +17,32 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn suffix_matches_sorted_coverage_during_sparse_writes_reads_and_wrap() {
+    let mut s = Residency::new(12);
+    let check = |s: &Residency| {
+        let mut scratch = [0; MAX_FRAMES];
+        for end in (0..40).chain([u64::MAX]) {
+            let expected = s
+                .available(0..end, &mut scratch)
+                .find(|r| r.end == end)
+                .unwrap_or(end..end);
+            assert_eq!(s.recorded_suffix(end), expected);
+        }
+    };
+    record(&mut s, 0);
+    s.replace(&[need(0, 0, Some(1), 40)]).unwrap();
+    let read = s.prefetch().unwrap();
+    for n in (1..35).chain([u64::MAX - 1]) {
+        let write = s.capture(n).unwrap();
+        check(&s);
+        s.complete(write.buffer, n % 7 != 0);
+        check(&s);
+    }
+    s.complete(read.buffer, true);
+    check(&s);
+}
+
+#[test]
 fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
     let mut s = Residency::new(WRITES + READS + 1);
     let old = std::array::from_fn::<_, READS, _>(|n| {

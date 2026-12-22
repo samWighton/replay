@@ -339,6 +339,22 @@ impl Residency {
         range.end.checked_sub(range.start) == Some(covered as u64)
     }
 
+    /// Longest uninterrupted committed run ending exactly at `end`
+    /// (exclusive). Bound the reverse index by physical capacity even
+    /// when the timeline is sparse or old pictures are held across wraps.
+    pub fn recorded_suffix(&self, end: u64) -> Range<u64> {
+        let mut present = [false; MAX_FRAMES];
+        let start = end.saturating_sub(self.disk.len() as u64);
+        for n in self.resident_ticks().filter(|n| (start..end).contains(n)) {
+            present[usize::try_from(end - 1 - n).expect("bounded by disk slots")] = true;
+        }
+        let count = present[..self.disk.len()]
+            .iter()
+            .take_while(|&&v| v)
+            .count();
+        end - count as u64..end
+    }
+
     /// Snapshot maximal half-open recorded ranges in source-time order.
     /// Reading cells are still resident. Pending writes are never advertised.
     pub fn available<'a>(

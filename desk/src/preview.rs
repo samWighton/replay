@@ -15,6 +15,26 @@ enum Action {
 }
 
 impl Action {
+    fn available(&self, snapshot: &Snapshot) -> bool {
+        let returning = snapshot
+            .inspection
+            .preview
+            .as_ref()
+            .and_then(|p| p.return_point.as_ref())
+            .map(|r| r.at);
+        match self {
+            Self::Cue { source, .. } => {
+                returning.is_none()
+                    && snapshot
+                        .inputs
+                        .iter()
+                        .flatten()
+                        .any(|input| input.source == *source && input.feed_frames() >= FRAMES)
+            }
+            Self::Clear { end } => returning == Some(*end),
+        }
+    }
+
     fn command(&self, epoch: u64, tick: u64) -> Option<String> {
         let expiry = tick.checked_add(VALID_TICKS)?;
         let body = match self {
@@ -141,6 +161,14 @@ impl Controls {
                     .flatten()
                     .zip([["A ½×", "A ¼×"], ["B ½×", "B ¼×"]])
                 {
+                    if input.feed_frames() < FRAMES {
+                        row = row.child(format!(
+                            "{}: {}/{FRAMES} recorded",
+                            s.camera(&input.source),
+                            input.feed_frames()
+                        ));
+                        continue;
+                    }
                     for (label, quarter) in labels.into_iter().zip([false, true]) {
                         row = row.child(button(
                             label,
@@ -173,6 +201,7 @@ impl Desk {
             || snapshot.inspection.epoch != epoch
             || snapshot.inputs[1].is_none()
             || snapshot.delay == 0
+            || !action.available(snapshot)
         {
             return;
         }
@@ -227,6 +256,24 @@ impl Desk {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_gap_disables_only_the_affected_angle_and_a_new_insert_blocks_stale_cues() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        let [a, b] = s.inputs.each_ref().map(|i| Action::Cue {
+            source: i.as_ref().unwrap().source.clone(),
+            quarter: false,
+        });
+        assert!(Action::Clear { end: 14 }.available(&s));
+        assert!(!Action::Clear { end: 15 }.available(&s));
+        s.inspection.tick = 20;
+        s.inputs[0].as_mut().unwrap().feed_range = Some([4, 14]);
+        s.inputs[1].as_mut().unwrap().feed_range = Some([5, 14]);
+        assert!(!a.available(&s));
+        s.inspection.preview = None;
+        assert!(a.available(&s));
+        assert!(!b.available(&s));
+    }
 
     #[test]
     fn only_accept_a_matching_preview_booking_from_the_guarded_window() {

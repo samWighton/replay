@@ -86,9 +86,17 @@ struct Return {
 struct Input {
     source: String,
     flow: String,
+    feed_range: Option<[u64; 2]>,
     grade: Option<Grade>,
     pressure: Pressure,
     capture: Option<Capture>,
+}
+
+impl Input {
+    fn feed_frames(&self) -> u64 {
+        self.feed_range
+            .map_or(0, |[start, end]| end.saturating_sub(start))
+    }
 }
 
 #[derive(Deserialize)]
@@ -201,6 +209,14 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
     ensure!(s.inputs[0].is_some(), "missing primary input");
     let i = &s.inspection;
+    for input in s.inputs.iter().flatten() {
+        if let Some([start, end]) = input.feed_range {
+            ensure!(
+                s.delay > 0 && start < end && i.tick.checked_sub(s.delay) == Some(end),
+                "inconsistent elapsed feed range"
+            );
+        }
+    }
     for p in [i.programme.as_ref(), i.preview.as_ref()]
         .into_iter()
         .flatten()
@@ -352,6 +368,9 @@ impl Snapshot {
                 MUTED,
             )
             .child(div().text_sm().child(input.flow.clone()));
+            if self.delay > 0 {
+                card = card.child(format!("{} continuous feed frames", input.feed_frames()));
+            }
             if let Some(grade) = &input.grade {
                 let colour = if grade.parent.is_some() && grade.process_list.is_some() {
                     MINT
@@ -567,6 +586,20 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_history_must_end_at_the_elapsed_edge() {
+        let mut data: serde_json::Value =
+            serde_json::from_str(include_str!("../monitor-example.json")).unwrap();
+        for range in [[0, 3], [0, 5], [4, 4], [7, 4]] {
+            data["inputs"][0]["feed_range"] = serde_json::json!(range);
+            assert!(decode(data.to_string().as_bytes()).is_err());
+        }
+        data["inputs"][0]["feed_range"] = serde_json::Value::Null;
+        let s = decode(data.to_string().as_bytes()).unwrap();
+        assert_eq!(s.inputs[0].as_ref().unwrap().feed_frames(), 0);
+        assert_eq!(s.inputs[1].as_ref().unwrap().feed_frames(), 4);
+    }
 
     #[test]
     fn saved_monitor_distinguishes_capture_gaps_from_future_picture() -> Result<()> {

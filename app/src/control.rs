@@ -1108,6 +1108,7 @@ fn monitor<'a>(
         flow: FlowId,
         #[serde(skip_serializing_if = "Option::is_none")]
         grade: Option<replay_mxl::Grade>,
+        feed_range: Option<[u64; 2]>,
         pressure: Pressure,
         capture: Option<crate::metrics::CaptureSummary>,
     }
@@ -1121,11 +1122,16 @@ fn monitor<'a>(
         late_outputs: u64,
         dropped: u64,
     }
+    let feed_end = Schedule::feed_end(schedules).ok();
     let inputs = std::array::from_fn(|i| {
         schedules.get(i).map(|s| Camera {
             source: [SOURCE, SOURCE_B][i],
             flow: status.input_flows[i].expect("configured input"),
             grade: status.input_grades[i],
+            feed_range: feed_end.and_then(|end| {
+                let run = s.storage.recorded_suffix(end);
+                (!run.is_empty()).then_some([run.start, run.end])
+            }),
             pressure: s.into(),
             capture: status.input_health[i].as_ref().map(|h| h.capture_summary()),
         })
@@ -2053,6 +2059,23 @@ mod tests {
         };
         assert_eq!(query(&pair, Some(0), 0), serde_json::json!([0, 10]));
         assert_eq!(query(&pair, Some(1), 0), serde_json::json!([7, 10]));
+        let check_monitor = |pair: &[Schedule]| {
+            let mut response = [0; RESPONSE];
+            let status = Status {
+                next: pair[0].next(),
+                input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
+                ..Default::default()
+            };
+            let text = monitor(pair, &Switcher::new(6), &status, &mut response).unwrap();
+            let view: serde_json::Value = serde_json::from_str(text).unwrap();
+            for camera in 0..2 {
+                assert_eq!(
+                    view["inputs"][camera]["feed_range"],
+                    query(pair, Some(camera), 0)
+                );
+            }
+        };
+        check_monitor(&pair);
         assert_eq!(query(&pair, None, 0), serde_json::json!([7, 10]));
         assert_eq!(query(&pair, None, 8), serde_json::json!([8, 10]));
         assert!(query(&pair, None, 10).is_null());
@@ -2063,6 +2086,7 @@ mod tests {
         }
         assert!(query(&pair, None, 0).is_null());
         assert_eq!(query(&pair, Some(1), 0), serde_json::json!([7, 11]));
+        check_monitor(&pair);
         assert!(Schedule::mark_feed(&mut pair, 1, 30).is_err());
     }
 

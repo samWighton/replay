@@ -175,6 +175,11 @@ For optional **preview-only editing**, start `target/debug/replay-desk
 --preview SESSION` against a delayed dual session. Without the flag the
 desk remains read-only. Select A or B at half or quarter speed to cue
 the last ten elapsed feed pictures (200 ms) using `instant-feed`. The
+desk only offers an angle with ten consecutive recorded pictures ending
+at the elapsed feed edge. `monitor.inputs[].feed_range` gives that full
+half-open run, or null if the last elapsed picture is missing or there
+is no elapsed delayed feed. A gap resets the count for that angle alone.
+This sampled history does not reserve media or guarantee admission. The
 engine resolves the range at command acceptance and books it three ticks
 ahead. During a replay, **End current replay** requests `clear-current`
 with the return tick seen on screen. Later separate bookings survive.

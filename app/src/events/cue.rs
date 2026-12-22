@@ -1,4 +1,4 @@
-//! Compare a retained Roll booking with actual Preview publications. Only
+//! Compare retained park and Roll bookings with Preview publications. Only
 //! explicit cue edits establish identity; a matching picture never does.
 use super::{Boundary, Origin, Record, Segment, inspect, snapshot};
 use anyhow::{Context, Result, ensure};
@@ -38,7 +38,7 @@ impl Evidence {
 }
 
 #[derive(Default, Serialize)]
-struct Roll {
+struct Run {
     at: u64,
     finish: u64,
     repeats: u64,
@@ -58,7 +58,33 @@ struct Roll {
     next: u64,
 }
 
-impl Roll {
+impl Run {
+    fn freeze(edit: &Edit) -> Self {
+        let ticks = edit.finish - edit.at;
+        Self {
+            at: edit.at,
+            finish: edit.finish,
+            repeats: ticks,
+            next: edit.at,
+            unreported: ticks,
+            ..Self::default()
+        }
+    }
+
+    // Cancel takes effect on the next unpublished tick. Roll shortens
+    // the freeze to the moving start, including the edit lead. Neither
+    // makes the unused tail of the original hold a publication gap.
+    fn shorten_freeze(&mut self, finish: u64) -> Result<()> {
+        ensure!(
+            (self.next..=self.finish).contains(&finish),
+            "inconsistent end of parked cue"
+        );
+        self.unreported -= self.finish - finish;
+        self.finish = finish;
+        self.repeats = finish - self.at;
+        Ok(())
+    }
+
     fn new(edit: &Edit, selection: Selection, repeats: u64) -> Result<Self> {
         let ticks = edit.finish - edit.at;
         ensure!(
@@ -76,7 +102,7 @@ impl Roll {
     }
 
     fn observe(&mut self, row: &Record<'_>, selection: Selection) -> Result<()> {
-        if !(self.at..=self.finish).contains(&row.due) {
+        if self.at == self.finish || !(self.at..=self.finish).contains(&row.due) {
             return Ok(());
         }
         if row.origin == Some(Origin::Return) && self.first_return.is_none() {
@@ -124,7 +150,8 @@ struct Trace {
     id: u64,
     selection: Option<Selection>,
     edits: Vec<Edit>,
-    roll: Option<Roll>,
+    park: Option<Run>,
+    roll: Option<Run>,
     partial_tails: usize,
     sequence_gaps: u64,
     last_reported_drops: Option<u64>,
@@ -158,22 +185,41 @@ impl Trace {
             );
             let last = self.edits.last().map(|edit| edit.kind.as_str());
             match row.kind {
-                "accepted_freeze" if last.is_none() => (),
-                "cancelled" | "trimmed" if matches!(last, None | Some("accepted_freeze")) => (),
+                "accepted_freeze" if last.is_none() => self.park = Some(Run::freeze(&edit)),
+                "cancelled" | "trimmed" if matches!(last, None | Some("accepted_freeze")) => {
+                    if let Some(park) = &mut self.park {
+                        ensure!(park.at == edit.at, "inconsistent freeze start");
+                        let finish = if row.kind == "cancelled" {
+                            ensure!(park.finish == edit.finish, "inconsistent cancelled freeze");
+                            edit.tick.max(park.at)
+                        } else {
+                            edit.finish
+                        };
+                        park.shorten_freeze(finish)?;
+                    }
+                }
                 "accepted_half" | "accepted_quarter"
                     if matches!(last, None | Some("accepted_freeze" | "trimmed")) =>
                 {
                     let repeats = if row.kind == "accepted_half" { 2 } else { 4 };
-                    self.roll = Some(Roll::new(&edit, selection, repeats)?);
+                    if let Some(park) = &mut self.park {
+                        if last == Some("trimmed") {
+                            ensure!(park.finish == edit.at, "inconsistent Roll start");
+                        }
+                        park.shorten_freeze(edit.at)?;
+                    }
+                    self.roll = Some(Run::new(&edit, selection, repeats)?);
                 }
                 _ => anyhow::bail!("unexpected cue edit at sequence {}", row.seq),
             }
             self.edits.push(edit);
         } else if row.bus == Some("preview")
             && matches!(row.kind, "present" | "miss" | "black")
-            && let (Some(roll), Some(selection)) = (&mut self.roll, self.selection)
+            && let Some(selection) = self.selection
         {
-            roll.observe(row, selection)?;
+            for run in [&mut self.park, &mut self.roll].into_iter().flatten() {
+                run.observe(row, selection)?;
+            }
         }
         Ok(())
     }
@@ -189,10 +235,10 @@ fn trace(segments: &[Segment; 2], id: u64) -> Result<Trace> {
         !result.edits.is_empty(),
         "no retained edit for cue {id}; check epoch, log rotation and drops"
     );
-    if let Some(roll) = &mut result.roll
-        && roll.next < roll.finish
-    {
-        roll.first_unreported.get_or_insert(roll.next);
+    for run in [&mut result.park, &mut result.roll].into_iter().flatten() {
+        if run.next < run.finish {
+            run.first_unreported.get_or_insert(run.next);
+        }
     }
     result.epoch = summary.epoch;
     result.partial_tails = summary.partial_tails;
@@ -216,6 +262,10 @@ pub(crate) fn verify_drill(path: &Path, epoch: u64) -> Result<()> {
         ensure!(
             cancelled.roll.is_none()
                 && cancelled
+                    .park
+                    .as_ref()
+                    .is_some_and(|p| p.at == p.finish && p.unreported == 0)
+                && cancelled
                     .edits
                     .last()
                     .is_some_and(|e| e.kind == "cancelled"),
@@ -232,6 +282,10 @@ pub(crate) fn verify_drill(path: &Path, epoch: u64) -> Result<()> {
                 end: 18
             })
             && booked.edits.len() == 3
+            && booked
+                .park
+                .as_ref()
+                .is_some_and(|p| p.finish == run.at && p.matched == run.at - p.at && p.matched > 0)
             && run.matched == 6 * run.repeats
             && run.return_publication.as_ref().is_some_and(|e| {
                 let p = e.publication;
@@ -290,6 +344,56 @@ mod tests {
             origin: Some(Origin::Insert),
             ..Event::default()
         }
+    }
+
+    #[test]
+    fn cancelled_still_counts_only_publications_before_withdrawal() -> Result<()> {
+        let freeze = edit("accepted_freeze", 33, 100);
+        let cancel = |tick| Event {
+            tick,
+            ..edit("cancelled", 33, 100)
+        };
+        let back = Event {
+            origin: Some(Origin::Return),
+            ..picture(36, 26)
+        };
+        let rows = history([freeze, picture(33, 12), picture(35, 13), cancel(36), back])?;
+        let park = trace(&rows, 2)?.park.unwrap();
+        assert_eq!(
+            (park.at, park.finish, park.matched, park.different),
+            (33, 36, 1, 1)
+        );
+        assert_eq!(
+            (park.unreported, park.first_unreported, park.first_return),
+            (1, Some(34), Some(36))
+        );
+        let pending = trace(&history([freeze, cancel(31), picture(33, 12)])?, 2)?
+            .park
+            .unwrap();
+        assert_eq!(
+            (pending.finish, pending.matched, pending.unreported),
+            (33, 0, 0)
+        );
+        assert!(pending.finish_publication.is_none());
+        assert!(trace(&history([cancel(36), back])?, 2)?.park.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn roll_without_retained_trim_still_ends_the_freeze_at_the_moving_start() -> Result<()> {
+        let rows = history([
+            edit("accepted_freeze", 33, 100),
+            picture(33, 12),
+            edit("accepted_half", 40, 44),
+            picture(39, 12),
+            picture(40, 12),
+        ])?;
+        let result = trace(&rows, 2)?;
+        let park = result.park.unwrap();
+        assert_eq!((park.finish, park.matched, park.unreported), (40, 2, 5));
+        assert_eq!(park.finish_publication.unwrap().publication.tick, 40);
+        assert_eq!(result.roll.unwrap().matched, 1);
+        Ok(())
     }
 
     #[test]

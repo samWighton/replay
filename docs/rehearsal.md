@@ -145,7 +145,10 @@ receipt or unknown-outcome warning. For example, for cue 2:
 REPLAY_EXPECT_EPOCH="${epoch:?missing original epoch}" "$bin" events "$session" --cue 2
 ```
 
-Check `selection` and `edits` first. `roll` is null if no accepted Roll
+Check `selection` and `edits` first. For a clean park followed by Roll,
+expect `park.matched == park.finish - park.at` and
+`park.finish == roll.at`. The first moving tick counts only in `roll`.
+`roll` is null if no accepted Roll
 row remains. When present, `roll.matched` counts matching insert pictures
 at the booked speed. Compare it with `finish - at`. Check `late` even
 when every picture matched. `first_return` before `finish` indicates an

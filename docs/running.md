@@ -1512,10 +1512,18 @@ drop, gap and partial-tail evidence. If no matching edit remains, the
 command exits nonzero. A retained park without a Roll row gives `roll:
 null`; that alone cannot distinguish expiry from a missing edit record.
 
+`park` compares the selected first picture with the Preview insert ticks
+from `accepted_freeze`. Its `finish` reflects a retained trim, moving
+start or Cancel. `repeats` is the resulting still length in ticks.
+Cancelling before the first scheduled tick gives an empty interval,
+not a missing picture. Without the original freeze edit `park` is null,
+even if a later cancellation or Roll survives. With missing edit rows
+the comparison can extend beyond the actual still; check the log gaps.
+
 Given a retained Roll, the check compares the **original booking** with
 each Preview publication in `[at,finish)`. Each source frame should appear
-twice at half speed or four times at quarter speed. Counts partition that
-interval:
+twice at half speed or four times at quarter speed. For both `park` and
+`roll`, counts partition the corresponding interval:
 
 - `matched`: published insert on the expected camera and source tick.
 - `different`: another picture, including feed after early End. Even a

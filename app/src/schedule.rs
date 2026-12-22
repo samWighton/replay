@@ -30,6 +30,14 @@ pub enum Speed {
 }
 
 impl Speed {
+    pub fn freeze(ticks: u64) -> Result<Self, &'static str> {
+        u16::try_from(ticks)
+            .ok()
+            .and_then(std::num::NonZeroU16::new)
+            .map(Self::Freeze)
+            .ok_or("freeze must last 1 to 65535 ticks")
+    }
+
     fn ticks_per_grain(self) -> u64 {
         match self {
             Self::Normal => 1,
@@ -51,15 +59,12 @@ pub struct Clip {
 impl Clip {
     /// A still consumes one Grain regardless of the duration on air.
     pub fn freeze(source: u64, at: u64, ticks: u64) -> Result<Self, &'static str> {
-        let duration = u16::try_from(ticks)
-            .ok()
-            .and_then(std::num::NonZeroU16::new)
-            .ok_or("freeze must last 1 to 65535 ticks")?;
+        let speed = Speed::freeze(ticks)?;
         let clip = Self {
             start: source,
             end: source.checked_add(1).ok_or("source overflow")?,
             at,
-            speed: Speed::Freeze(duration),
+            speed,
         };
         clip.finish().ok_or("presentation overflow")?;
         Ok(clip)

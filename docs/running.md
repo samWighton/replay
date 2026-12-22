@@ -279,6 +279,17 @@ show the first pending feed selection on each bus, even under an insert.
 All desk edits target preview. Counters and the monitor describe sampled
 state; a booking receipt is not proof of successful playout.
 
+**Freeze A** and **Freeze B** use the duration selector as time on
+preview. A two-second freeze protects just one recorded Grain for 100
+output ticks. The server selects the last elapsed delayed-feed picture
+at acceptance (`next - delay - 1`), not the newest capture. It rejects
+a missing picture rather than searching back across a gap. The whole
+freeze must fit before the next insert, with the same three-tick lead.
+The CLI equivalent is `replay freeze-feed SESSION preview SOURCE_UUID 100`.
+It accepts either bus and a duration of 1–65,535 ticks. The JSON receipt
+includes `speed: "freeze"`, `duration`, the single-Grain source interval
+and the booked output interval `[at, finish)`.
+
 `monitor.latest_mark` shows `[start, end, until]` for the hold shared by
 all cameras with the latest source end. Ties prefer the later start and
 then the later expiry. For example, `replay mark-feed SESSION 50 1500`

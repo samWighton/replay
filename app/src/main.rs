@@ -45,6 +45,7 @@ const USAGE: &str = "usage:
   replay holds /dev/shm/SESSION SOURCE_UUID
   replay instant /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
   replay instant-feed /dev/shm/SESSION programme|preview SOURCE_UUID FRAMES [--half|--quarter]
+  replay freeze-feed /dev/shm/SESSION programme|preview SOURCE_UUID DURATION
   replay recall /dev/shm/SESSION programme|preview SOURCE_UUID START END UNTIL [--half|--quarter]
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
   replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half|quarter|freeze:TICKS [...]
@@ -231,6 +232,7 @@ fn main() -> Result<()> {
         | ("clear-current", [_, _])
         | ("mark" | "mark-feed", [_, _])
         | ("mark-range", [_, _, _])
+        | ("freeze-feed", [_, _, _])
         | ("speed" | "pause" | "resume" | "extend-pause" | "trim-mark", [_, _, _, _, _])
         | ("instant" | "instant-feed", [_, _, _] | [_, _, _, _]) => {
             let result = control::send(session, &format!("{op} {}", rest.join(" ")))?;

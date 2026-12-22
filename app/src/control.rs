@@ -525,6 +525,31 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
     Ok(cmd)
 }
 
+fn instant_command(
+    op: &str,
+    bus: Bus,
+    parts: &mut std::str::SplitAsciiWhitespace<'_>,
+) -> Result<Command, &'static str> {
+    let camera = camera(parts.next())?;
+    let (source, speed) = match op {
+        "freeze-feed" => (InstantSource::Feed(1), Speed::freeze(tick(parts.next())?)?),
+        "recall" => (
+            InstantSource::Marked(hold_args(parts)?),
+            speed(parts.next())?,
+        ),
+        "instant-feed" => (
+            InstantSource::Feed(tick(parts.next())?),
+            speed(parts.next())?,
+        ),
+        "instant" => (
+            InstantSource::Recent(tick(parts.next())?),
+            speed(parts.next())?,
+        ),
+        _ => return Err("unknown instant command"),
+    };
+    Ok(Command::Instant(bus, camera, source, speed))
+}
+
 fn bus_command(
     op: &str,
     parts: &mut std::str::SplitAsciiWhitespace<'_>,
@@ -541,16 +566,7 @@ fn bus_command(
             )?,
         ),
         "sequence" => sequence(bus, parts)?,
-        "instant" | "instant-feed" | "recall" => Command::Instant(
-            bus,
-            camera(parts.next())?,
-            match op {
-                "recall" => InstantSource::Marked(hold_args(parts)?),
-                "instant-feed" => InstantSource::Feed(tick(parts.next())?),
-                _ => InstantSource::Recent(tick(parts.next())?),
-            },
-            speed(parts.next())?,
-        ),
+        "freeze-feed" | "instant" | "instant-feed" | "recall" => instant_command(op, bus, parts)?,
         "uncut" | "move-cut" => {
             let old = cut(parts)?;
             let new = if op == "move-cut" {
@@ -1908,6 +1924,39 @@ mod tests {
                 "source_tick":1,"delivery":"missing","capture_pending":false,"evicted_by":17
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn freeze_feed_pins_only_the_last_elapsed_picture_through_disk_wrap() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(16, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        for duration in [0, 65536] {
+            assert!(
+                parse_request(
+                    format!("freeze-feed preview B {duration}").as_bytes(),
+                    42,
+                    30
+                )
+                .is_err()
+            );
+        }
+        let cue = format!("@42 before 31 freeze-feed preview {SOURCE_B} 50");
+        let booked: serde_json::Value = serde_json::from_str(&request(&mut pair, &cue)?)?;
+        assert_eq!(
+            booked,
+            serde_json::json!({"source":SOURCE_B,"start":19,"end":20,"at":33,"finish":83,"speed":"freeze","duration":50})
+        );
+        advance_desk(&mut pair, 52);
+        assert!(pair[1].storage.contains(19));
+        assert!(!pair[1].storage.contains(20));
+        assert!(!pair[0].storage.contains(19));
+        assert_eq!(request(&mut pair, &cue)?, "command expired");
+        advance_desk(&mut pair, 2);
+        assert!(!pair[1].storage.contains(19));
         Ok(())
     }
 

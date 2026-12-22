@@ -8,6 +8,24 @@ use std::path::PathBuf;
 const VALID_TICKS: u64 = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum Playback {
+    Half,
+    Quarter,
+    Freeze(u64),
+}
+
+impl Playback {
+    fn ticks(self, range: Range) -> Option<u64> {
+        match self {
+            Self::Half => range.frames()?.checked_mul(2),
+            Self::Quarter => range.frames()?.checked_mul(4),
+            Self::Freeze(n) if range == Range::Feed(1) && (1..=65535).contains(&n) => Some(n),
+            Self::Freeze(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Range {
     Feed(u64),
     Mark([u64; 3]),
@@ -38,11 +56,13 @@ impl Guard {
         let mut expiry = tick.checked_add(VALID_TICKS)?;
         let lead = s.instant_lead?;
         match action {
-            Action::Cue { quarter, range, .. } => {
+            Action::Cue {
+                playback, range, ..
+            } => {
                 if let Range::Mark([_, _, until]) = range {
                     expiry = expiry.min(*until);
                 }
-                let length = range.frames()?.checked_mul(if *quarter { 4 } else { 2 })?;
+                let length = playback.ticks(*range)?;
                 let span = lead.checked_add(length)?;
                 tick.checked_add(span)?;
                 if let Some(next) = &s.next_preview {
@@ -65,7 +85,7 @@ impl Guard {
 enum Action {
     Cue {
         source: String,
-        quarter: bool,
+        playback: Playback,
         range: Range,
     },
     Clear {
@@ -78,6 +98,20 @@ enum Action {
 }
 
 impl Action {
+    fn selected_length(&self) -> Option<u64> {
+        match self {
+            Self::Cue {
+                playback: Playback::Freeze(n),
+                ..
+            } => Some(*n),
+            Self::Cue {
+                range: Range::Feed(n),
+                ..
+            } => Some(*n),
+            _ => None,
+        }
+    }
+
     fn alternate(s: &Snapshot) -> Option<Self> {
         let point = s.inspection.preview.as_ref()?.return_point.as_ref()?;
         let alt = point.alternate.as_ref()?;
@@ -136,10 +170,19 @@ impl Action {
         let body = match self {
             Self::Cue {
                 source,
-                quarter,
+                playback: Playback::Freeze(n),
+                range: Range::Feed(1),
+            } => format!("freeze-feed preview {source} {n}"),
+            Self::Cue {
+                source,
+                playback,
                 range,
             } => {
-                let speed = if *quarter { "--quarter" } else { "--half" };
+                let speed = match playback {
+                    Playback::Half => "--half",
+                    Playback::Quarter => "--quarter",
+                    Playback::Freeze(_) => return None,
+                };
                 match range {
                     Range::Feed(frames) => {
                         format!("instant-feed preview {source} {frames} {speed}")
@@ -167,6 +210,7 @@ impl Action {
             at: u64,
             finish: u64,
             speed: String,
+            duration: Option<u64>,
         }
         #[derive(Deserialize)]
         struct Removal {
@@ -180,15 +224,15 @@ impl Action {
             }
             Self::Cue {
                 source,
-                quarter,
+                playback,
                 range,
             } => {
                 let frames = range.frames()?;
                 let b: Booking = serde_json::from_slice(reply).ok()?;
-                let (speed, span) = if *quarter {
-                    ("quarter", 4)
-                } else {
-                    ("half", 2)
+                let (speed, duration) = match playback {
+                    Playback::Half => ("half", None),
+                    Playback::Quarter => ("quarter", None),
+                    Playback::Freeze(n) => ("freeze", Some(*n)),
                 };
                 let accepted = b.at.checked_sub(guard.lead)?;
                 (b.source == *source
@@ -200,8 +244,9 @@ impl Action {
                         }
                     }
                     && b.speed == speed
+                    && b.duration == duration
                     && b.end.checked_sub(b.start) == Some(frames)
-                    && b.finish.checked_sub(b.at) == Some(frames.checked_mul(span)?))
+                    && b.finish.checked_sub(b.at) == Some(playback.ticks(*range)?))
                 .then(|| format!("Booked [{}, {}) at {} → {}", b.start, b.end, b.at, b.finish))
             }
             Self::Clear { end } => {
@@ -319,10 +364,12 @@ impl Controls {
                 }
                 let cue_buttons =
                     |mut line: gpui::Div, source: &str, labels: [&'static str; 2], range: Range| {
-                        for (label, quarter) in labels.into_iter().zip([false, true]) {
+                        for (label, playback) in
+                            labels.into_iter().zip([Playback::Half, Playback::Quarter])
+                        {
                             let action = Action::Cue {
                                 source: source.to_owned(),
-                                quarter,
+                                playback,
                                 range,
                             };
                             line = if let Some(guard) = Guard::for_action(s, &action) {
@@ -362,6 +409,36 @@ impl Controls {
                     }
                     row = cue_buttons(row, &input.source, labels, Range::Feed(frames));
                 }
+                let mut freezes = div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(format!("Last feed picture   ·   hold {frames} ticks"));
+                for (input, label) in s.inputs.iter().flatten().zip(["Freeze A", "Freeze B"]) {
+                    let action = Action::Cue {
+                        source: input.source.clone(),
+                        range: Range::Feed(1),
+                        playback: Playback::Freeze(frames),
+                    };
+                    freezes = if input.cue_frames() == 0 {
+                        freezes.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{label} unavailable")),
+                        )
+                    } else if let Some(guard) = Guard::for_action(s, &action) {
+                        freezes.child(button(label, action, guard))
+                    } else {
+                        freezes.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{label} busy")),
+                        )
+                    };
+                }
+                row = div().flex().flex_col().gap_1().child(row).child(freezes);
                 if let Some(mark @ [start, end, until]) = s.latest_mark {
                     let mut recall = div()
                         .flex()
@@ -398,7 +475,7 @@ impl Desk {
             return;
         };
         if c.pending
-            || matches!(&action,Action::Cue {range:Range::Feed(frames),..} if *frames!=c.frames)
+            || action.selected_length().is_some_and(|n| n != c.frames)
             || snapshot.inspection.epoch != epoch
             || snapshot.inputs[1].is_none()
             || snapshot.delay == 0
@@ -475,7 +552,7 @@ mod tests {
         let source = s.inputs[1].as_ref().unwrap().source.clone();
         let action = Action::Cue {
             source: source.clone(),
-            quarter: false,
+            playback: Playback::Half,
             range: Range::Mark(mark),
         };
         assert!(action.available(&s));
@@ -509,7 +586,7 @@ mod tests {
         let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
         let [a, b] = s.inputs.each_ref().map(|i| Action::Cue {
             source: i.as_ref().unwrap().source.clone(),
-            quarter: false,
+            playback: Playback::Half,
             range: Range::Feed(10),
         });
         assert!(Action::Clear { end: 14 }.available(&s));
@@ -565,7 +642,7 @@ mod tests {
         let source = s.inputs[0].as_ref().unwrap().source.clone();
         let action = Action::Cue {
             source: source.clone(),
-            quarter: true,
+            playback: Playback::Quarter,
             range: Range::Feed(100),
         };
         s.inputs[0].as_mut().unwrap().feed_range = Some([1, 100]);
@@ -606,13 +683,55 @@ mod tests {
     }
 
     #[test]
+    fn freeze_requires_one_grain_and_reserves_the_whole_selected_output_duration() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        s.inspection.preview = None;
+        let input = s.inputs[0].as_mut().unwrap();
+        input.protectable_feed_frames = Some(1);
+        let source = input.source.clone();
+        let cue = Action::Cue {
+            source: source.clone(),
+            range: Range::Feed(1),
+            playback: Playback::Freeze(50),
+        };
+        assert!(cue.available(&s));
+        assert_eq!(cue.selected_length(), Some(50));
+        s.next_preview = Some(crate::Queued {
+            source: source.clone(),
+            at: 63,
+            finish: 70,
+            speed: "normal".into(),
+        });
+        let guard = Guard::for_action(&s, &cue).unwrap();
+        assert_eq!(
+            cue.command(100, guard).unwrap(),
+            format!("@100 before 11 freeze-feed preview {source} 50")
+        );
+        let reply = json!({"source":source,"start":3,"end":4,"at":13,"finish":63,"speed":"freeze","duration":50});
+        assert!(cue.receipt(reply.to_string().as_bytes(), guard).is_some());
+        for (field, value) in [("duration", 49), ("start", 2), ("finish", 62)] {
+            let mut bad = reply.clone();
+            bad[field] = value.into();
+            assert!(cue.receipt(bad.to_string().as_bytes(), guard).is_none());
+        }
+        s.next_preview.as_mut().unwrap().at = 62;
+        assert!(Guard::for_action(&s, &cue).is_none());
+        s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(0);
+        assert!(!cue.available(&s));
+    }
+
+    #[test]
     fn adjacent_shots_shorten_the_command_window_per_speed() {
         let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
         s.inspection.preview = None;
         let source = s.inputs[0].as_ref().unwrap().source.clone();
         let cue = |quarter| Action::Cue {
             source: source.clone(),
-            quarter,
+            playback: if quarter {
+                Playback::Quarter
+            } else {
+                Playback::Half
+            },
             range: Range::Feed(10),
         };
         s.next_preview = Some(crate::Queued {
@@ -635,7 +754,7 @@ mod tests {
         let source = "ed180445-195c-4205-a442-f69c93ab277e";
         let cue = Action::Cue {
             source: source.into(),
-            quarter: true,
+            playback: Playback::Quarter,
             range: Range::Feed(10),
         };
         let guard = Guard {

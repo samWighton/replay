@@ -193,12 +193,14 @@ impl Snapshot {
             && let Some(cue) = &self.preview_cue
         {
             timing.headline = cue.label(self);
+            let restriction = cue.roll_restriction(self);
             timing.detail = Some((
                 format!(
-                    "{} source   ·   Roll speed not booked",
-                    seconds(cue.source_frames())
+                    "{} source   ·   {}",
+                    seconds(cue.source_frames()),
+                    restriction.unwrap_or("Roll speed not booked")
                 ),
-                MUTED,
+                if restriction.is_some() { AMBER } else { MUTED },
             ));
             timing.next_picture = None;
         } else if !stale && picture.is_none_or(|p| p.insert.is_none()) {
@@ -495,6 +497,28 @@ mod tests {
         );
         assert!(s.bus_timing(1, None, None, true).detail.is_none());
         assert!(s.bus_timing(0, None, None, false).detail.is_none());
+        q.at = 930;
+        q.finish = 1030;
+        s.next_preview = Some(q);
+        s.inspection.tick = 728;
+        assert_eq!(
+            s.bus_timing(1, None, s.next_preview.as_ref(), false)
+                .detail
+                .unwrap(),
+            ("2.00 s source   ·   Next shot blocks Roll".into(), AMBER)
+        );
+        s.inspection.tick = 727;
+        assert_eq!(
+            s.bus_timing(1, None, s.next_preview.as_ref(), false)
+                .detail
+                .unwrap(),
+            (
+                "2.00 s source   ·   Only ½× fits before next shot".into(),
+                AMBER
+            )
+        );
+        q = s.next_preview.take().unwrap();
+        s.inspection.tick = 110;
         s.preview_cue = None;
         p.insert.as_mut().unwrap().speed = "freeze".into();
         p.grain.source = q.source.clone();

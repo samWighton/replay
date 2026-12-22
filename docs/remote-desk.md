@@ -130,7 +130,10 @@ the length and playback speed first. With a matching server:
 3. Check the camera and picture. While cued, press **S** or click the
    speed and running time to switch between half and quarter speed on
    this desk. The picture stays parked, and the hold deadline stays fixed.
-   Check the updated running time before rolling.
+   Check the updated running time before rolling. If another Preview shot
+   is booked, the desk checks the full run plus edit lead against its start.
+   When only half speed fits, **S** can switch back from quarter speed.
+   Nothing changes speed automatically. If neither fits, you can still cancel.
 4. **Space** rolls from the first frame
    at the selected speed after the server lead. It is offered only after
    the server has buffered and published the first selected frame on

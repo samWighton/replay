@@ -498,6 +498,59 @@ mod tests {
     }
 
     #[test]
+    fn roll_window_respects_the_next_booking_without_mistaking_the_cue_for_it() {
+        let (mut c, mut s) = session();
+        let cue = Parked {
+            id: 7,
+            source: s.inputs[0].as_ref().unwrap().source.clone(),
+            start: 10,
+            end: 20,
+            until: 3030,
+            at: 33,
+            finish: 50,
+            ready: true,
+        };
+        s.preview_cue = Some(cue.clone());
+        s.next_preview = Some(
+            serde_json::from_value(json!({
+                "source":cue.source,"start":10,"end":11,"at":33,"finish":50,"speed":"freeze"
+            }))
+            .unwrap(),
+        );
+        c.bind_keys(Some(&s));
+        assert!(c.change_parked_speed(&s));
+        s.inspection.tick = 35;
+        s.preview_output = Some(
+            serde_json::from_value(json!({
+                "latest":{"tick":34,"late":false,"kind":"present","camera":0,"source":10},
+                "misses":0,"consecutive_misses":0,"late":0
+            }))
+            .unwrap(),
+        );
+        s.next_preview = None;
+        let (quarter, mut original) = c.shortcut("space", &s).unwrap();
+        let following =
+            |at: u64| {
+                Some(serde_json::from_value(json!({
+            "source":cue.source,"start":12,"end":13,"at":at,"finish":at+1,"speed":"normal"
+        })).unwrap())
+            };
+        s.next_preview = following(78);
+        assert!(original.revalidate(Guard::for_action(&s, &quarter).unwrap()));
+        assert_eq!(original.expiry, 36);
+        s.next_preview = following(58);
+        c.bind_keys(Some(&s));
+        assert!(!c.has_key("space") && c.recipe.quarter);
+        assert!(c.change_parked_speed(&s));
+        c.bind_keys(Some(&s));
+        assert_eq!(c.shortcut("space", &s).unwrap().1.expiry, 36);
+        assert!(!c.change_parked_speed(&s));
+        s.next_preview = following(57);
+        c.bind_keys(Some(&s));
+        assert!(!c.has_key("space") && c.has_key("escape"));
+    }
+
+    #[test]
     fn parked_speed_is_local_until_a_newly_rendered_roll() {
         let (mut c, mut s) = session();
         let mut cue = Parked {
@@ -702,13 +755,47 @@ impl Parked {
             None
         }
     }
-    pub(crate) fn label(&self, s: &Snapshot) -> String {
-        let state = if s
-            .inspection
+    pub(super) fn expiring(&self, s: &Snapshot) -> bool {
+        s.inspection
             .tick
             .saturating_add(s.instant_lead.unwrap_or_default())
             >= self.finish
+    }
+    fn roll_deadline(&self, s: &Snapshot, quarter: bool) -> Option<u64> {
+        let lead = s.instant_lead?;
+        let mut expiry = self.finish.checked_sub(lead)?;
+        // While scheduled the cue itself is the next insert. Once active,
+        // the moving replacement can outlast the still but must finish no
+        // later than the following booking.
+        if let Some(q) = &s.next_preview
+            && q.at != self.at
         {
+            let length = self
+                .source_frames()
+                .checked_mul(if quarter { 4 } else { 2 })?;
+            let span = lead.checked_add(length)?;
+            expiry = expiry.min(q.at.checked_sub(span)?.checked_add(1)?);
+        }
+        Some(expiry)
+    }
+
+    pub(crate) fn roll_restriction(&self, s: &Snapshot) -> Option<&'static str> {
+        let fits = |quarter| {
+            self.roll_deadline(s, quarter)
+                .is_some_and(|end| s.inspection.tick < end)
+        };
+        if s.instant_lead.is_none() || self.expiring(s) {
+            Some("Roll unavailable")
+        } else if !fits(false) {
+            Some("Next shot blocks Roll")
+        } else if !fits(true) {
+            Some("Only ½× fits before next shot")
+        } else {
+            None
+        }
+    }
+    pub(crate) fn label(&self, s: &Snapshot) -> String {
+        let state = if self.expiring(s) {
             "Expiring"
         } else {
             self.waiting(s).unwrap_or("Parked")
@@ -820,7 +907,7 @@ impl Transport {
                 }
                 Some(expiry)
             }
-            Self::Play { cue, .. } => cue.finish.checked_sub(lead),
+            Self::Play { cue, quarter } => cue.roll_deadline(s, *quarter),
             Self::Cancel(cue) => Some(cue.finish),
         }
     }

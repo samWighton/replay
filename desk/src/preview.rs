@@ -984,11 +984,18 @@ impl Controls {
                 row = row.child(cue.label(s));
                 let play = cue.roll(self.recipe.quarter);
                 let cancel = Action::Transport(Transport::Cancel(cue.clone()));
-                if let Some(guard) = Guard::for_action(s, &play)
+                let quarter = self.recipe.quarter;
+                let guard = Guard::for_action(s, &play);
+                let alternate = cue.roll(!quarter);
+                if Guard::for_action(s, &alternate).is_some()
                     && let Some(n) = play.running_ticks()
                 {
-                    let quarter = self.recipe.quarter;
                     let speed = if quarter { "¼×" } else { "½×" };
+                    let label = if guard.is_none() {
+                        "¼× overlaps next shot · S for ½×".into()
+                    } else {
+                        format!("S · {speed} · {} run", crate::operator::seconds(n))
+                    };
                     let displayed = cancel.clone();
                     row = row.child(
                         div()
@@ -999,7 +1006,7 @@ impl Controls {
                             .bg(rgb(0x1b2937))
                             .cursor_pointer()
                             .hover(|style| style.bg(rgb(0x26444b)))
-                            .child(format!("S · {speed} · {} run", crate::operator::seconds(n)))
+                            .child(label)
                             .on_click(cx.listener(move |desk, _, _, cx| {
                                 if desk.role == super::Role::Replay
                                     && desk.reviewing.is_none()
@@ -1016,9 +1023,24 @@ impl Controls {
                                 }
                             })),
                     );
-                    if play.available(s) {
-                        row = row.child(button("Space · Roll", play, guard));
-                    }
+                } else if guard.is_some()
+                    && let Some(n) = play.running_ticks()
+                {
+                    row = row.child(format!(
+                        "½× · {} run · ¼× overlaps next shot",
+                        crate::operator::seconds(n)
+                    ));
+                } else if s.next_preview.is_some() && !cue.expiring(s) {
+                    row = row.child(
+                        div()
+                            .text_color(rgb(super::AMBER))
+                            .child("No room to roll before next shot"),
+                    );
+                }
+                if let Some(guard) = guard
+                    && play.available(s)
+                {
+                    row = row.child(button("Space · Roll", play, guard));
                 }
                 if let Some(guard) = Guard::for_action(s, &cancel) {
                     row = row.child(button("Esc · Cancel cue", cancel, guard));

@@ -615,8 +615,8 @@ impl Desk {
                     cx.notify();
                     return;
                 }
-                Err(_) => {
-                    progress.failed();
+                Err(reason) => {
+                    progress.failed(reason);
                     self.samples.observe(None);
                     self.close_review(cx);
                     if self.state.is_ok() {
@@ -1070,10 +1070,22 @@ impl Render for Desk {
                     .child(match self.role {
                         Role::Replay => match &self.reviewing {
                             Some(review) if !stale => review.view(s, cx),
-                            _ => s.operator(stale),
+                            _ => s.operator(
+                                stale,
+                                self.controls.as_ref().and_then(|c| c.pinned_mark(s)),
+                            ),
                         },
                         Role::Director => s.director(stale),
-                        Role::Engineering if stale => s.operator(true),
+                        Role::Engineering if stale => div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_color(rgb(AMBER))
+                                    .child(self.remote.as_ref().unwrap().diagnostic()),
+                            )
+                            .child(s.operator(true, None)),
                         Role::Engineering => s.view(),
                     }),
             ),

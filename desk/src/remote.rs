@@ -23,6 +23,7 @@ pub struct Progress {
     notified: bool,
     confirmed: bool,
     failures: u32,
+    fault: Option<String>,
 }
 
 impl Progress {
@@ -38,8 +39,13 @@ impl Progress {
     /// An epoch change or reconnect needs two samples showing forward motion.
     pub fn observe(&mut self, epoch: u64, tick: u64, start: Instant) -> bool {
         let previous = self.last.filter(|(e, _, _)| *e == epoch);
-        if previous.is_some_and(|(_, t, _)| tick < t) {
+        if let Some((_, t, _)) = previous
+            && tick < t
+        {
             self.confirmed = false;
+            self.fault = Some(format!(
+                "Ignored backwards clock: epoch {epoch}, received tick {tick} after {t}"
+            ));
             return false;
         }
         if previous.is_none_or(|(_, t, _)| tick > t) {
@@ -47,14 +53,28 @@ impl Progress {
                 previous.is_some() && self.failures == 0 && start.elapsed() < Self::LIMIT;
             self.last = Some((epoch, tick, start));
             self.notified = false;
+            if self.confirmed {
+                self.fault = None;
+            }
         }
         self.failures = 0;
         true
     }
 
-    pub fn failed(&mut self) {
+    pub fn failed(&mut self, reason: &str) {
         self.confirmed = false;
         self.failures = self.failures.saturating_add(1);
+        self.fault = Some(reason.to_owned());
+    }
+
+    pub fn diagnostic(&self) -> String {
+        self.fault.clone().unwrap_or_else(||{
+            if self.last.is_some_and(|(_,_,start)|start.elapsed()>=Self::LIMIT){
+                "No fresh advancing monitor sample within 500 ms. Check the recorder clock and monitor link.".into()
+            }else{
+                "Waiting for two monitor samples showing forward motion.".into()
+            }
+        })
     }
 
     pub fn label(&self) -> String {
@@ -411,11 +431,14 @@ mod tests {
         assert!(p.stale());
         p.observe(10, 43, now);
         assert!(p.stale());
-        p.failed();
+        assert!(p.diagnostic().contains("backwards"));
+        p.failed("broken picture link");
         p.observe(10, 45, now);
         assert!(p.stale());
+        assert_eq!(p.diagnostic(), "broken picture link");
         p.observe(10, 46, now);
         assert!(!p.stale());
+        assert!(p.fault.is_none());
     }
     #[test]
     fn rejects_remote_shell_syntax_and_untrusted_sizes() {

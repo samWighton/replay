@@ -253,7 +253,7 @@ impl Snapshot {
         timing
     }
 
-    pub fn operator(&self, stale: bool) -> gpui::Div {
+    pub fn operator(&self, stale: bool, pinned: Option<[u64; 3]>) -> gpui::Div {
         let i = &self.inspection;
         let mut buses = div().flex().gap_3();
         for (index, (title, colour, report, picture, queued, route)) in [
@@ -316,9 +316,10 @@ impl Snapshot {
                         )),
                 );
             }
-            if let Some([start, end, until]) = self.latest_mark {
+            if let Some([start, end, until]) = pinned.or(self.latest_mark) {
+                let label = if pinned.is_some() { "Pinned" } else { "Latest" };
                 coverage = coverage.child(format!(
-                    "Mark {}   ·   expires in {}",
+                    "{label} mark [{start}, {end})   ·   {}   ·   expires in {}",
                     seconds(end - start),
                     seconds(until - i.tick)
                 ));

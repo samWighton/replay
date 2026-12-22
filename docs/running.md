@@ -190,9 +190,11 @@ views. Press **1**, **2**, **3** or click a role in the header. Press
 **Tab** to return to the previous view. Local socket monitoring carries
 metadata; use the remote bridge for pictures or open a saved `.rpl`.
 
-Use an existing session from the current build. The monitor samples every
-250 ms after each reply on a background worker. It reconnects by session
-path and displays the current epoch; errors replace the old view. Closing
+Use an existing session from the current build. The local monitor requests
+samples at least 250 ms apart on a background worker. It reconnects by
+session path and displays the current epoch. On failure, the desk labels
+the last received pictures, hides countdowns and disables editing. Select
+Engineering for the failure reason. Closing
 the window leaves the recorder running. For frame-by-frame evidence use
 `events` instead. The desktop crate has its own lockfile so headless builds
 do not depend on GPUI.
@@ -336,6 +338,37 @@ These recall the exact displayed interval regardless of the current feed
 duration selector. The request expires no later than `until`; the server
 rechecks the hold on every camera. Recall leaves the mark in place, and
 the accepted preview booking protects its own media even after expiry.
+
+**Cue mark** parks one camera on Preview and waits for a separate Roll.
+The operator's own accepted selection stays pinned even when another
+desk creates a later mark. The monitor includes `shared_marks` when the
+complete list fits its 8192-byte response. Otherwise only `latest_mark`
+can be confirmed, and the desk blocks cueing a different pinned selection.
+The recorder checks that the exact parent mark exists on both cameras.
+An optional selection within it changes neither camera's hold.
+
+For CLI control, use the session epoch printed by `monitor` and an
+exclusive `BEFORE` computed from a fresh report for **each** operation:
+`inspection.tick + 25` at most. The three command forms are:
+
+```text
+REPLAY_EXPECT_EPOCH=EPOCH replay cue-preview SESSION before BEFORE SOURCE_UUID START END UNTIL TICKS [IN EXCLUSIVE_OUT]
+REPLAY_EXPECT_EPOCH=EPOCH replay play-cue SESSION before BEFORE ID --half
+REPLAY_EXPECT_EPOCH=EPOCH replay cancel-cue SESSION before BEFORE ID
+```
+
+`START END UNTIL` identifies the shared hold. `TICKS` requests 5–1500
+ticks of still after the lead, shortened to the remaining hold lifetime.
+The effective duration must still be at least five ticks. The optional
+`IN EXCLUSIVE_OUT` uses source ticks. For example, a desk In of 12 and
+last picture of 17 becomes `12 18`. The receipt and `monitor.preview_cue`
+identify the selected range and the server-issued `id`. `ready` means
+the first Grain is buffered. Confirm `preview_output.latest` shows the
+expected camera and first source tick at or after `at` before calling Roll.
+Play accepts `--half` or `--quarter`, begins at the first selected frame
+and must start before `finish`. Cancellation and expiry never trigger Roll.
+If the parent mark changes, the parked insert becomes an ordinary freeze
+and the old cue ID cannot roll it.
 
 `next_programme` and `next_preview` in `monitor` show the earliest
 future insert on each bus across both cameras. A shot starting now is

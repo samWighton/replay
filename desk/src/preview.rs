@@ -582,6 +582,11 @@ impl Controls {
         self.recipe.mode == Mode::Park && self.pinned.is_some_and(|mark| !s.has_mark(mark))
     }
 
+    pub(super) fn pinned_mark(&self, s: &Snapshot) -> Option<[u64; 3]> {
+        self.pinned
+            .filter(|mark| self.recipe.mode == Mode::Park && s.has_mark(*mark))
+    }
+
     pub(super) fn review_mark(&self, s: &Snapshot) -> Option<[u64; 3]> {
         if self.recipe.mode != Mode::Park
             || self.mark_changed(s)

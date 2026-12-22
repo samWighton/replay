@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 const VALID_TICKS: u64 = 25;
-const FRAMES: u64 = 10;
+const LENGTHS: [(u64, &str); 4] = [(10, "0.2 s"), (25, "0.5 s"), (50, "1 s"), (100, "2 s")];
 
 #[derive(Clone, Copy)]
 struct Guard {
@@ -22,8 +22,10 @@ impl Guard {
         let mut expiry = tick.checked_add(VALID_TICKS)?;
         let lead = s.instant_lead?;
         match action {
-            Action::Cue { quarter, .. } => {
-                let length = FRAMES * if *quarter { 4 } else { 2 };
+            Action::Cue {
+                quarter, frames, ..
+            } => {
+                let length = frames.checked_mul(if *quarter { 4 } else { 2 })?;
                 let span = lead.checked_add(length)?;
                 tick.checked_add(span)?;
                 if let Some(next) = &s.next_preview {
@@ -44,9 +46,18 @@ impl Guard {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
-    Cue { source: String, quarter: bool },
-    Clear { end: u64 },
-    ReturnCut { end: u64, source: String },
+    Cue {
+        source: String,
+        quarter: bool,
+        frames: u64,
+    },
+    Clear {
+        end: u64,
+    },
+    ReturnCut {
+        end: u64,
+        source: String,
+    },
 }
 
 impl Action {
@@ -80,13 +91,13 @@ impl Action {
             .and_then(|p| p.return_point.as_ref())
             .map(|r| r.at);
         match self {
-            Self::Cue { source, .. } => {
+            Self::Cue { source, frames, .. } => {
                 returning.is_none()
                     && snapshot
                         .inputs
                         .iter()
                         .flatten()
-                        .any(|input| input.source == *source && input.feed_frames() >= FRAMES)
+                        .any(|input| input.source == *source && input.feed_frames() >= *frames)
             }
             Self::Clear { end } => returning == Some(*end),
             Self::ReturnCut { .. } => Self::alternate(snapshot).as_ref() == Some(self),
@@ -101,9 +112,13 @@ impl Action {
             return None;
         }
         let body = match self {
-            Self::Cue { source, quarter } => {
+            Self::Cue {
+                source,
+                quarter,
+                frames,
+            } => {
                 let speed = if *quarter { "--quarter" } else { "--half" };
-                format!("instant-feed preview {source} {FRAMES} {speed}")
+                format!("instant-feed preview {source} {frames} {speed}")
             }
             Self::Clear { end } if *end > tick => format!("clear-current preview {end}"),
             Self::ReturnCut { end, source } if *end > tick => {
@@ -134,7 +149,11 @@ impl Action {
             Self::ReturnCut { end, .. } => {
                 (reply == b"accepted").then(|| format!("Preview feed cut booked at {end}"))
             }
-            Self::Cue { source, quarter } => {
+            Self::Cue {
+                source,
+                quarter,
+                frames,
+            } => {
                 let b: Booking = serde_json::from_slice(reply).ok()?;
                 let (speed, span) = if *quarter {
                     ("quarter", 4)
@@ -146,8 +165,8 @@ impl Action {
                     && valid.contains(&accepted)
                     && accepted.checked_sub(guard.delay) == Some(b.end)
                     && b.speed == speed
-                    && b.end.checked_sub(b.start) == Some(FRAMES)
-                    && b.finish.checked_sub(b.at) == Some(FRAMES * span))
+                    && b.end.checked_sub(b.start) == Some(*frames)
+                    && b.finish.checked_sub(b.at) == Some(frames.checked_mul(span)?))
                 .then(|| format!("Booked [{}, {}) at {} → {}", b.start, b.end, b.at, b.finish))
             }
             Self::Clear { end } => {
@@ -165,6 +184,7 @@ pub struct Controls {
     pub pending: bool,
     message: String,
     epoch: Option<u64>,
+    frames: u64,
 }
 
 impl Controls {
@@ -175,6 +195,7 @@ impl Controls {
             pending: false,
             message: String::new(),
             epoch: None,
+            frames: LENGTHS[0].0,
         }
     }
 
@@ -182,6 +203,7 @@ impl Controls {
         if let Some(s) = snapshot {
             if self.epoch.is_some_and(|epoch| epoch != s.inspection.epoch) {
                 self.message = "Session changed".into();
+                self.frames = LENGTHS[0].0;
             }
             self.epoch = Some(s.inspection.epoch);
         }
@@ -198,7 +220,6 @@ impl Controls {
                 return row.child("Cue controls require a delayed two-camera session");
             }
             let epoch = s.inspection.epoch;
-            let tick = s.inspection.tick;
             if s.instant_lead.is_none() {
                 return row.child("Session does not advertise cue timing");
             }
@@ -236,17 +257,40 @@ impl Controls {
                     };
                     row = row.child(button(label, action, guard));
                 }
-            } else if tick >= s.delay.saturating_add(FRAMES) {
-                row = row.child(format!("Last {FRAMES} feed frames"));
+            } else {
+                let frames = self.frames;
+                row = row.child("Last");
+                for (length, label) in LENGTHS {
+                    row = row.child(
+                        div()
+                            .id(label)
+                            .rounded_md()
+                            .px_2()
+                            .py_2()
+                            .bg(rgb(if frames == length { 0x34606a } else { 0x1b2937 }))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(0x26444b)))
+                            .child(label)
+                            .on_click(cx.listener(move |desk, _, _, cx| {
+                                if let Some(controls) = &mut desk.controls
+                                    && !controls.pending
+                                    && controls.epoch == Some(epoch)
+                                {
+                                    controls.frames = length;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
                 for (input, labels) in s
                     .inputs
                     .iter()
                     .flatten()
                     .zip([["A ½×", "A ¼×"], ["B ½×", "B ¼×"]])
                 {
-                    if input.feed_frames() < FRAMES {
+                    if input.feed_frames() < frames {
                         row = row.child(format!(
-                            "{}: {}/{FRAMES} recorded",
+                            "{}: {}/{frames} recorded",
                             s.camera(&input.source),
                             input.feed_frames()
                         ));
@@ -256,6 +300,7 @@ impl Controls {
                         let action = Action::Cue {
                             source: input.source.clone(),
                             quarter,
+                            frames,
                         };
                         if let Some(guard) = Guard::for_action(s, &action) {
                             row = row.child(button(label, action, guard));
@@ -269,11 +314,12 @@ impl Controls {
                         }
                     }
                 }
-            } else {
-                row = row.child("Waiting for feed history");
             }
         }
-        row.child(
+        if self.message.is_empty() {
+            return row;
+        }
+        div().flex().flex_col().gap_1().child(row).child(
             div()
                 .text_sm()
                 .text_color(rgb(MUTED))
@@ -288,6 +334,7 @@ impl Desk {
             return;
         };
         if c.pending
+            || matches!(&action,Action::Cue {frames,..} if *frames!=c.frames)
             || snapshot.inspection.epoch != epoch
             || snapshot.inputs[1].is_none()
             || snapshot.delay == 0
@@ -360,6 +407,7 @@ mod tests {
         let [a, b] = s.inputs.each_ref().map(|i| Action::Cue {
             source: i.as_ref().unwrap().source.clone(),
             quarter: false,
+            frames: 10,
         });
         assert!(Action::Clear { end: 14 }.available(&s));
         assert!(!Action::Clear { end: 15 }.available(&s));
@@ -406,6 +454,51 @@ mod tests {
     }
 
     #[test]
+    fn long_cue_needs_continuous_history_and_space_for_the_whole_slow_replay() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        s.inspection.preview = None;
+        s.inspection.tick = 106;
+        let source = s.inputs[0].as_ref().unwrap().source.clone();
+        let action = Action::Cue {
+            source: source.clone(),
+            quarter: true,
+            frames: 100,
+        };
+        s.inputs[0].as_mut().unwrap().feed_range = Some([1, 100]);
+        assert!(!action.available(&s));
+        s.inputs[0].as_mut().unwrap().feed_range = Some([0, 100]);
+        assert!(action.available(&s));
+        s.next_preview = Some(crate::Queued {
+            source: source.clone(),
+            at: 508,
+            finish: 550,
+            speed: "normal".into(),
+        });
+        assert!(Guard::for_action(&s, &action).is_none());
+        s.next_preview.as_mut().unwrap().at = 509;
+        let guard = Guard::for_action(&s, &action).unwrap();
+        assert_eq!(guard.expiry, 107);
+        assert_eq!(
+            action.command(42, guard).unwrap(),
+            format!("@42 before 107 instant-feed preview {source} 100 --quarter")
+        );
+        let mut reply =
+            json!({"source":source,"start":0,"end":100,"at":109,"finish":509,"speed":"quarter"});
+        assert!(
+            action
+                .receipt(reply.to_string().as_bytes(), guard)
+                .is_some()
+        );
+        reply["start"] = 90.into();
+        reply["finish"] = 149.into();
+        assert!(
+            action
+                .receipt(reply.to_string().as_bytes(), guard)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn adjacent_shots_shorten_the_command_window_per_speed() {
         let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
         s.inspection.preview = None;
@@ -413,6 +506,7 @@ mod tests {
         let cue = |quarter| Action::Cue {
             source: source.clone(),
             quarter,
+            frames: 10,
         };
         s.next_preview = Some(crate::Queued {
             source: source.clone(),
@@ -435,6 +529,7 @@ mod tests {
         let cue = Action::Cue {
             source: source.into(),
             quarter: true,
+            frames: 10,
         };
         let guard = Guard {
             tick: 100,

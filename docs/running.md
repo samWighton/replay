@@ -240,9 +240,12 @@ no requested input. See [colour processing](processing.md) for the example LUT.
 
 For optional **preview-only editing**, start `target/debug/replay-desk
 --preview SESSION` against a delayed dual session. Without the flag the
-desk remains read-only. Select A or B at half or quarter speed to cue
-the last ten elapsed feed pictures (200 ms) using `instant-feed`. The
-desk only offers an angle with ten consecutive recorded pictures ending
+desk remains read-only. Choose the elapsed feed duration (0.2, 0.5, 1 or
+2 seconds, corresponding to 10, 25, 50 or 100 frames at 50 Hz), then
+select A or B at half or quarter speed to cue it using `instant-feed`.
+Changing the length alone sends no edit. The selection resets to 0.2 s
+when the session epoch changes. A two-second cue at quarter speed plays
+for eight seconds. The desk only offers an angle with enough consecutive recorded pictures ending
 at the elapsed feed edge. `monitor.inputs[].feed_range` gives that full
 half-open run, or null if the last elapsed picture is missing or there
 is no elapsed delayed feed. A gap resets the count for that angle alone.
@@ -260,9 +263,9 @@ state; a booking receipt is not proof of successful playout.
 
 `next_programme` and `next_preview` in `monitor` show the earliest
 future insert on each bus across both cameras. A shot starting now is
-in `inspection` instead. The desk marks a speed busy if its ten frames
+in `inspection` instead. The desk marks a speed busy if the selected length
 would overlap the next preview shot after the advertised `instant_lead`.
-For instance, at tick 10 with a three-tick lead and a booking at 33,
+For instance, with ten frames at tick 10, a three-tick lead and a booking at 33,
 half speed fits exactly `[13,33)` while quarter speed does not.
 
 The wire prefix `@EPOCH before TICK` adds an exclusive session-tick

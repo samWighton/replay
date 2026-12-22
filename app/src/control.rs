@@ -1758,7 +1758,11 @@ mod tests {
         metrics: &mut crate::metrics::Metrics,
     ) -> Result<impl FnMut(&mut [Schedule; 2], &str) -> Result<String>> {
         let server = listen(dir)?;
-        let name = format!("replay-desk-test-{}", std::process::id());
+        let name = format!(
+            "replay-desk-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
         let client = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
         client.connect(dir.join("control"))?;
         client.set_nonblocking(true)?;
@@ -1788,22 +1792,23 @@ mod tests {
         )
     }
 
+    fn advance_desk(pair: &mut [Schedule; 2], count: usize) {
+        for _ in 0..count {
+            for s in &mut *pair {
+                let w = s.storage.capture(s.next()).unwrap();
+                s.storage.complete(w.buffer, true);
+                s.advance();
+            }
+        }
+    }
+
     #[test]
     fn guarded_desk_edits_only_preview_and_rejects_an_expired_clear() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut metrics = crate::metrics::Metrics::default();
         let mut request = desk_client(dir.path(), &mut metrics)?;
         let mut schedules = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
-        let advance = |pair: &mut [Schedule; 2], count| {
-            for _ in 0..count {
-                for s in &mut *pair {
-                    let w = s.storage.capture(s.next()).unwrap();
-                    s.storage.complete(w.buffer, true);
-                    s.advance();
-                }
-            }
-        };
-        advance(&mut schedules, 30);
+        advance_desk(&mut schedules, 30);
         let cue = format!("@42 before 55 instant-feed preview {SOURCE_B} 10 --half");
         let receipt: serde_json::Value = serde_json::from_str(&request(&mut schedules, &cue)?)?;
         assert_eq!(
@@ -1815,7 +1820,7 @@ mod tests {
         let queued: serde_json::Value = serde_json::from_str(&request(&mut schedules, "monitor")?)?;
         assert_eq!(queued["next_preview"], receipt);
         assert!(queued["next_programme"].is_null());
-        advance(&mut schedules, 3);
+        advance_desk(&mut schedules, 3);
         let active: serde_json::Value = serde_json::from_str(&request(&mut schedules, "monitor")?)?;
         assert!(active["next_preview"].is_null());
         assert_eq!(active["inspection"]["preview"]["insert"], receipt);
@@ -1829,7 +1834,7 @@ mod tests {
             request(&mut schedules, &reroute)?,
             "alternate return grain not available"
         );
-        advance(&mut schedules, 14);
+        advance_desk(&mut schedules, 14);
         assert_eq!(request(&mut schedules, &reroute)?, "accepted");
         assert_eq!(
             request(&mut schedules, &reroute)?,
@@ -1849,6 +1854,25 @@ mod tests {
         assert!(after["programme_cut"].is_null());
         drop(request);
         assert_eq!(metrics.control.rejected, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn two_second_desk_cue_books_eight_seconds_on_preview() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(160, 10).unwrap());
+        advance_desk(&mut pair, 110);
+        let long = format!("@42 before 111 instant-feed preview {SOURCE} 100 --quarter");
+        let receipt: serde_json::Value = serde_json::from_str(&request(&mut pair, &long)?)?;
+        assert_eq!(
+            receipt,
+            serde_json::json!({
+                "source":SOURCE,"start":0,"end":100,"at":113,"finish":513,"speed":"quarter"
+            })
+        );
+        assert_eq!(pair[0].timeline(Bus::Programme).count(), 0);
         Ok(())
     }
 

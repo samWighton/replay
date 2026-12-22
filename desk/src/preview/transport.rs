@@ -692,7 +692,7 @@ pub(crate) struct Parked {
 }
 
 impl Parked {
-    pub(super) fn identity(&self, s: &Snapshot) -> String {
+    pub(crate) fn identity(&self, s: &Snapshot) -> String {
         format!(
             "cue {} · {} [{}, {})",
             self.id,

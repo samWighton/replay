@@ -71,6 +71,12 @@ impl Report {
         }
     }
 
+    pub(super) fn on_time_picture(&self) -> bool {
+        self.latest
+            .as_ref()
+            .is_some_and(|p| !p.late && matches!(p.picture, Picture::Present { .. }))
+    }
+
     fn validate_runs(&self, next: u64) -> Result<()> {
         let Some(count) = self.miss_runs else {
             ensure!(
@@ -207,7 +213,7 @@ impl Report {
         Ok(())
     }
 
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         let Some(p) = &self.latest else {
             return "No output published yet".into();
         };

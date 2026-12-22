@@ -8,6 +8,53 @@ use std::{
     time::Instant,
 };
 
+fn picture_evidence(s: &Snapshot) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (bus, report) in [
+        ("Programme", &s.programme_output),
+        ("Preview", &s.preview_output),
+    ] {
+        if let Some(report) = report {
+            let prefix = if report.on_time_picture() {
+                ""
+            } else {
+                "WARN "
+            };
+            lines.push(format!("{prefix}{bus}: {}", report.label()));
+        }
+    }
+    if s.inputs[1].is_some() && s.delay > 0 {
+        lines.push(match s.matched_source_tick() {
+            Some(tick) => format!("Review: matched A/B at source tick {tick}"),
+            None => "WARN review: no matched A/B pair in this sample; check delayed feed routing and inserts".into(),
+        });
+    }
+    lines
+}
+
+fn mark_evidence(s: &Snapshot) -> String {
+    if let Some(cue) = &s.preview_cue {
+        return format!("Preview occupied: {}", cue.identity(s));
+    }
+    if s.preview_occupied() {
+        return "Preview occupied: wait for the current replay to return before marking".into();
+    }
+    let lengths = s.mark_lengths();
+    if lengths.is_empty() {
+        return "WARN Mark unavailable: check delayed history and protection on both cameras"
+            .into();
+    }
+    format!(
+        "Mark lengths at tick {} (frames): {}",
+        s.inspection.tick,
+        lengths
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
 fn advice(stderr: &str) -> &'static str {
     let text = stderr.to_ascii_lowercase();
     if text.contains("host key verification") || text.contains("host identification has changed") {
@@ -128,10 +175,15 @@ impl Remote {
         );
         let pictures = self.probe(false, expected);
         match &pictures {
-            Ok(s) => println!(
-                "PASS pictures: {} camera(s), decoded returns",
-                s.inputs.iter().flatten().count()
-            ),
+            Ok(s) => {
+                println!(
+                    "PASS pictures: {} camera(s), decoded returns",
+                    s.inputs.iter().flatten().count()
+                );
+                for line in picture_evidence(s) {
+                    println!("{line}");
+                }
+            }
             Err(e) => println!("FAIL pictures: {e:#}"),
         }
         if preview {
@@ -151,8 +203,11 @@ impl Remote {
                     "PASS preview monitor: epoch {}, tick {} (read only)",
                     s.inspection.epoch, s.inspection.tick
                 );
-                if s.cue_limit.is_none() || s.preview_revision.is_none() {
+                if s.cue_limit.is_none() || s.preview_revision.is_none() || !s.cue_range {
                     println!("WARN reduced preview controls: check server version");
+                }
+                if s.cue_limit.is_some() {
+                    println!("{}", mark_evidence(&s));
                 }
                 Ok(())
             });
@@ -169,6 +224,33 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_decoded_black_substitution_is_not_a_review_pair() {
+        let s = decode(include_bytes!("../../monitor-example.json")).unwrap();
+        let lines = picture_evidence(&s);
+        assert!(lines[0].contains("A source tick 3"));
+        assert!(lines[1].starts_with("WARN Preview:") && lines[1].contains("black substitution"));
+        assert!(lines[2].contains("no matched A/B"));
+    }
+
+    #[test]
+    fn rehearsal_lengths_follow_the_weaker_camera_and_current_insert() {
+        let mut s = decode(include_bytes!("../../monitor-example.json")).unwrap();
+        s.inspection.tick = 120;
+        s.delay = 20;
+        s.cue_limit = Some(1500);
+        for input in s.inputs.iter_mut().flatten() {
+            input.feed_range = Some([0, 100]);
+            input.protectable_feed_frames = Some(100);
+        }
+        assert!(mark_evidence(&s).contains("occupied"));
+        s.inspection.preview = None;
+        assert_eq!(s.mark_lengths(), [10, 25, 50, 100]);
+        s.inputs[1].as_mut().unwrap().protectable_feed_frames = Some(49);
+        assert_eq!(s.mark_lengths(), [10, 25]);
+        s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(9);
+        assert!(mark_evidence(&s).contains("unavailable"));
+    }
     #[test]
     fn same_path_new_epoch_requires_an_explicit_pin_change() {
         let mut s = decode(include_bytes!("../../monitor-example.json")).unwrap();

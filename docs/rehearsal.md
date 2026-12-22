@@ -74,7 +74,12 @@ export REPLAY_EXPECT_EPOCH
 "$desk" --check-remote "$host" "$session" --preview
 ```
 
-Check both links pass and the epoch matches Linux. Then open the desk
+Check both links pass and the epoch matches Linux. For this drill look
+for Programme A and Preview B with matching source ticks, a `Review:
+matched A/B` line and at least 10 frames in `Mark lengths`. During
+initial fill the command may decode scheduled black before either
+delayed picture is available. Check any substitution or late warning
+against the Linux output reports before proceeding. Then open the desk
 in that same shell. The pin applies to every live sample, including
 after reconnects. A replacement session at the same path cannot supply
 fresh pictures or enable edits. Verify any replacement independently

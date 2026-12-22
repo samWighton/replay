@@ -33,6 +33,17 @@ impl Pair {
     }
 }
 
+impl Snapshot {
+    pub(super) fn matched_source_tick(&self) -> Option<u64> {
+        let tick = self
+            .inspection
+            .tick
+            .checked_sub(1)?
+            .checked_sub(self.delay)?;
+        Pair::published(self, tick).map(|pair| pair.tick)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Samples {
     epoch: u64,

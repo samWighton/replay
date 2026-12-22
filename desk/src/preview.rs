@@ -520,6 +520,16 @@ enum Link {
 }
 
 impl Snapshot {
+    pub(super) fn mark_lengths(&self) -> Vec<u64> {
+        if self.preview_occupied() || self.instant_lead.is_none() {
+            return Vec::new();
+        }
+        LENGTHS
+            .iter()
+            .filter_map(|&(frames, _)| Transport::mark(self, frames).map(|_| frames))
+            .collect()
+    }
+
     fn end_label(&self) -> &'static str {
         let Some(feed) = self
             .inspection
@@ -549,7 +559,7 @@ impl Snapshot {
             .is_some_and(|r| r.proxy_missing)
     }
 
-    fn preview_occupied(&self) -> bool {
+    pub(super) fn preview_occupied(&self) -> bool {
         self.preview_cue.is_some()
             || self
                 .inspection

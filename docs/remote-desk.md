@@ -69,12 +69,18 @@ clipping checks and byte-exact grade verification.
 
 `--check-remote` runs without opening GPUI. It prints the selected host,
 executable and session, requests up to four picture samples, and checks
-that the clock advances and the expected proxies decode. With `--preview`
+that the clock advances and the expected proxies decode. Read the
+publication lines too: a decoded JPEG can show scheduled black or a black
+substitution. Late pictures and black are flagged separately from link
+failure. On delayed dual sessions the check reports whether this sample
+has both angles at the same delayed source tick. It does not seed the
+live desk's review cache. With `--preview`
 it independently requests a monitor report through the control link, even
 if pictures fail. When both respond, the desk compares the recorder
 epoch, delay, edit lead, and each camera's Source and Flow. The control
 sample must not predate the preceding picture sample. The same identity
-checks apply when the live desk reconnects its control channel.
+checks apply when the live desk reconnects its control channel. The check
+also lists available Mark lengths in frames or reports a busy Preview.
 It sends no edit. A failed check exits nonzero. If it
 cannot confirm advancement, check the recorder clock before retrying;
 four samples can fall on the same tick. A PASS does not prove sustained

@@ -512,7 +512,7 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
         .into_iter()
         .flatten()
     {
-        report.validate(i.tick, s.inputs.iter().flatten().count())?;
+        report.validate(i.tick, s.inputs.iter().flatten().count(), s.delay)?;
     }
     for route in [&s.programme_cut, &s.preview_cut].into_iter().flatten() {
         ensure!(

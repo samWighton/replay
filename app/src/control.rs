@@ -3296,20 +3296,16 @@ mod tests {
             switcher.cut(bus, Cut { camera, at: 22 }, 10).unwrap();
         }
         let mut outputs = [crate::metrics::OutputHealth::default(); 2];
+        let cause = |_| {
+            (
+                crate::metrics::MissReason::NotRecorded,
+                Some(crate::metrics::Gap::WriteBuffer),
+            )
+        };
         for (camera, output) in outputs.iter_mut().enumerate() {
             for tick in 0..10 {
-                output.publish(
-                    tick,
-                    camera,
-                    replay_app::schedule::Output::Miss { source: tick },
-                    true,
-                    |_| {
-                        (
-                            crate::metrics::MissReason::NotRecorded,
-                            Some(crate::metrics::Gap::WriteBuffer),
-                        )
-                    },
-                );
+                let missing = replay_app::schedule::Output::Miss { source: tick };
+                output.publish(tick, camera, missing, true, cause);
                 output.origin(tick < 9);
             }
         }

@@ -1,6 +1,6 @@
 //! Sparse local history of published camera pairs, independent of recorder retention.
 use crate::{AMBER, Desk, MINT, MUTED, Snapshot};
-use gpui::{Context, RenderImage, div, prelude::*, px, rgb};
+use gpui::{Context, RenderImage, div, prelude::*, px, relative, rgb};
 use replay_processing::v210::PROXY_BYTES;
 use std::{collections::VecDeque, sync::Arc};
 
@@ -109,7 +109,81 @@ pub(crate) struct Review {
     index: usize,
 }
 
+// Offsets are source frames, not indices in the sparse sample list.
+struct Coverage {
+    frames: u64,
+    offsets: Vec<u64>,
+    longest_gap: u64,
+}
+
+impl Coverage {
+    fn endpoints(&self) -> &'static str {
+        match (
+            self.offsets.first() == Some(&0),
+            self.offsets.last() == Some(&(self.frames - 1)),
+        ) {
+            (true, true) => "In and Out sampled",
+            (false, true) => "In unsampled",
+            (true, false) => "Out unsampled",
+            (false, false) => "In and Out unsampled",
+        }
+    }
+
+    fn view(&self, cursor: Option<u64>) -> gpui::Div {
+        let mut strip = div().relative().w_full().h(px(8.)).bg(rgb(0x293540));
+        for &offset in &self.offsets {
+            let active = Some(offset) == cursor;
+            strip = strip.child(
+                div()
+                    .absolute()
+                    .left(relative(offset as f32 / self.frames as f32))
+                    .w(relative(1. / self.frames as f32))
+                    .h_full()
+                    .bg(rgb(if active { AMBER } else { MINT })),
+            );
+        }
+        let mut evidence = format!("{} / {} frames sampled", self.offsets.len(), self.frames);
+        if self.longest_gap > 0 {
+            evidence.push_str(&format!(
+                "   ·   Longest unsampled span {}   ·   {}",
+                crate::operator::seconds(self.longest_gap),
+                self.endpoints()
+            ));
+        }
+        if cursor.is_none() {
+            evidence.push_str("   ·   Viewing outside selection");
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(strip)
+            .child(div().text_sm().text_color(rgb(MUTED)).child(evidence))
+    }
+}
+
 impl Review {
+    fn coverage(&self) -> Coverage {
+        let [start, end] = self.range;
+        let frames = end - start;
+        let mut offsets = Vec::new();
+        let mut next = 0;
+        let mut longest_gap = 0;
+        for pair in &self.pairs {
+            if (start..end).contains(&pair.tick) {
+                let offset = pair.tick - start;
+                longest_gap = longest_gap.max(offset - next);
+                offsets.push(offset);
+                next = offset + 1;
+            }
+        }
+        Coverage {
+            frames,
+            offsets,
+            longest_gap: longest_gap.max(frames - next),
+        }
+    }
+
     pub(crate) fn selection(&self) -> [u64; 2] {
         self.range
     }
@@ -133,6 +207,10 @@ impl Review {
     }
     pub(crate) fn view(&self, s: &Snapshot, cx: &Context<Desk>) -> gpui::Div {
         let [start, end] = self.range;
+        let coverage = self.coverage();
+        let cursor = (start..end)
+            .contains(&self.tick())
+            .then(|| self.tick() - start);
         let trimmed = self.range != [self.mark[0], self.mark[1]];
         let back = if trimmed {
             "Esc · Discard trim and return"
@@ -160,7 +238,8 @@ impl Review {
         div().flex().flex_col().gap_3()
             .child(div().text_color(rgb(AMBER)).child(format!("MARK REVIEW   ·   Sample {} of {}   ·   Not live",self.index()+1,self.len())))
             .child(pair)
-            .child(div().text_color(rgb(MINT)).child(format!("A / B   Cue selection     ·     In {start}     ·     Out {}     ·     {} frames",end-1,end-start)))
+            .child(div().text_color(rgb(MINT)).child(format!("A / B   Cue selection     ·     In {start}     ·     Out {}     ·     {} source",end-1,crate::operator::seconds(coverage.frames))))
+            .child(coverage.view(cursor))
             .child(if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset"}else{"← / →   Browse samples"})
             .when_some(self.warning,|row,msg|row.child(div().text_color(rgb(AMBER)).child(msg)))
             .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Matched samples only. Protection ends in {}.",crate::operator::seconds(until.saturating_sub(s.inspection.tick)))))
@@ -292,6 +371,41 @@ mod tests {
         s.programme_output = Some(report(1, edge + 3, edge));
         s.preview_output = Some(report(0, edge + 3, edge));
         s
+    }
+
+    #[test]
+    fn coverage_tracks_source_spacing_and_unsampled_edges_through_trims() {
+        let mut samples = Samples::default();
+        for tick in [14, 15, 18] {
+            samples.observe(Some(&snapshot(tick)));
+        }
+        let mut review = samples.review([10, 25, 50]).unwrap();
+        let full = review.coverage();
+        assert_eq!(full.offsets, [4, 5, 8]);
+        assert_eq!(full.longest_gap, 6);
+        assert_eq!(full.endpoints(), "In and Out unsampled");
+        assert_eq!(crate::operator::seconds(full.frames), "0.30 s");
+
+        review.present();
+        review.edit("o");
+        assert_eq!(review.coverage().longest_gap, 4);
+        assert_eq!(review.coverage().endpoints(), "In unsampled");
+        review.step(false);
+        review.present();
+        review.edit("i");
+        let trimmed = review.coverage();
+        assert_eq!(trimmed.offsets, [0, 3]);
+        assert_eq!((trimmed.frames, trimmed.longest_gap), (4, 2));
+        assert_eq!(trimmed.endpoints(), "In and Out sampled");
+
+        review.edit("o");
+        let single = review.coverage();
+        assert_eq!((single.frames, single.longest_gap), (1, 0));
+        assert_eq!(single.offsets, [0]);
+        review.edit("r");
+        assert_eq!(review.coverage().offsets, full.offsets);
+        review.edit("i");
+        assert_eq!(review.coverage().endpoints(), "Out unsampled");
     }
 
     #[test]

@@ -47,8 +47,15 @@ mod tests {
             let s = remote.sample()?;
             assert_eq!(s.inspection.epoch, 100);
             assert!(s.next_programme.is_none());
-            for report in [&s.programme_output, &s.preview_output] {
-                assert!(report.as_ref().unwrap().proxy.is_some());
+            for (bus, report) in [
+                ("programme", &s.programme_output),
+                ("preview", &s.preview_output),
+            ] {
+                assert!(
+                    report.as_ref().unwrap().proxy.is_some(),
+                    "missing {bus} proxy at output {}",
+                    s.inspection.tick - 1
+                );
             }
             assert_eq!(
                 s.programme_output.as_ref().unwrap().published_input(),
@@ -107,6 +114,18 @@ mod tests {
             let published = s.preview_output.as_ref().unwrap().published_input();
             if tick >= finish {
                 assert_eq!(published, Some((1, tick - 10)));
+                assert_eq!(
+                    s.preview_output
+                        .as_ref()
+                        .unwrap()
+                        .return_label(tick + 1)
+                        .unwrap()
+                        .0,
+                    format!(
+                        "Return at {finish} · Delayed B · source {} published",
+                        finish - 10
+                    )
+                );
                 assert_eq!(seen, 12);
                 return competing_desks(&remote, &crate::remote::Remote::new(&host, &path)?, &s);
             }
@@ -150,6 +169,18 @@ mod tests {
             assert!(s.next_programme.is_none());
             if tick >= end {
                 assert!(raced);
+                assert_eq!(
+                    s.preview_output
+                        .as_ref()
+                        .unwrap()
+                        .return_label(tick + 1)
+                        .unwrap()
+                        .0,
+                    format!(
+                        "Return at {end} · Delayed A · source {} published",
+                        end - 10
+                    )
+                );
                 assert_eq!(
                     s.preview_output.unwrap().published_input(),
                     Some((0, tick - 10))
@@ -351,12 +382,16 @@ impl Parked {
             "Parked"
         };
         format!(
-            "{state} {}   ·   {}–{}   ·   {} left",
+            "{state} {}   ·   {}–{}   ·   hold expires in {}",
             s.camera(&self.source),
             self.start,
             self.end - 1,
             crate::operator::seconds(self.finish - s.inspection.tick)
         )
+    }
+
+    pub(crate) fn source_frames(&self) -> u64 {
+        self.end - self.start
     }
 }
 

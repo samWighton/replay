@@ -13,6 +13,7 @@ pub struct Report {
     #[serde(skip)]
     pub proxy_missing: bool,
     latest: Option<Publication>,
+    last_return: Option<Publication>,
     last_miss: Option<Miss>,
     misses: u64,
     reasons: Option<std::collections::BTreeMap<String, u64>>,
@@ -24,7 +25,7 @@ pub struct Report {
     late: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Publication {
     tick: u64,
     late: bool,
@@ -32,7 +33,7 @@ struct Publication {
     picture: Picture,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Picture {
     Black,
@@ -114,8 +115,51 @@ impl Report {
         Ok(())
     }
 
-    pub fn validate(&self, next: u64, cameras: usize) -> Result<()> {
+    pub fn return_label(&self, next: u64) -> Option<(String, u32)> {
+        let p = self.last_return.as_ref()?;
+        if next.checked_sub(p.tick)? > 100 {
+            return None;
+        }
+        let (outcome, warn) = match p.picture {
+            Picture::Present { camera, source } => (
+                format!("Delayed {} · source {source} published", ["A", "B"][camera]),
+                false,
+            ),
+            Picture::Miss => ("Black substitution".to_owned(), true),
+            Picture::Black => ("Scheduled black".to_owned(), true),
+        };
+        let late = if p.late { " · late" } else { "" };
+        Some((
+            format!("Return at {} · {outcome}{late}", p.tick),
+            if warn || p.late { AMBER } else { super::MINT },
+        ))
+    }
+
+    pub fn validate(&self, next: u64, cameras: usize, delay: u64) -> Result<()> {
         self.validate_runs(next)?;
+        if let Some(p) = &self.last_return {
+            ensure!(
+                p.tick > 0
+                    && p.tick < next
+                    && (!p.late || self.late > 0)
+                    && (p.tick + 1 != next || self.latest.as_ref() == Some(p)),
+                "invalid return publication"
+            );
+            match p.picture {
+                Picture::Present { camera, source } => ensure!(
+                    delay > 0 && camera < cameras && p.tick.checked_sub(delay) == Some(source),
+                    "return does not match delayed feed"
+                ),
+                Picture::Miss => ensure!(
+                    self.last_miss.as_ref().is_some_and(|m| m.tick >= p.tick),
+                    "missing return failure"
+                ),
+                Picture::Black => ensure!(
+                    delay == 0 || p.tick < delay,
+                    "unexpected scheduled black on return"
+                ),
+            }
+        }
         if let Some(counts) = &self.reasons {
             ensure!(
                 counts.values().copied().try_fold(0u64, u64::checked_add) == Some(self.misses)
@@ -304,7 +348,7 @@ mod tests {
         let validate = |p: &serde_json::Value| {
             serde_json::from_value::<super::Report>(p.clone())
                 .unwrap()
-                .validate(10, 2)
+                .validate(10, 2, 6)
         };
         validate(p).unwrap();
         let report = serde_json::from_value::<super::Report>(p.clone()).unwrap();
@@ -320,6 +364,27 @@ mod tests {
             p["longest_miss_range"] = serde_json::json!(invalid);
             assert!(validate(p).is_err());
         }
+    }
+
+    #[test]
+    fn exact_return_survives_skipped_samples_but_wrong_source_and_late_claims_fail() {
+        let mut data: serde_json::Value =
+            serde_json::from_str(include_str!("../monitor-example.json")).unwrap();
+        data["programme_output"]["last_return"] =
+            serde_json::json!({"tick":7,"kind":"present","camera":0,"source":1,"late":false});
+        let s = crate::decode(data.to_string().as_bytes()).unwrap();
+        let output = s.programme_output.unwrap();
+        assert_eq!(
+            output.return_label(10).unwrap().0,
+            "Return at 7 · Delayed A · source 1 published"
+        );
+        assert!(output.return_label(108).is_none());
+        data["programme_output"]["last_return"]["source"] = 2.into();
+        assert!(crate::decode(data.to_string().as_bytes()).is_err());
+        data["programme_output"]["last_return"]["source"] = 1.into();
+        data["programme_output"]["last_return"]["late"] = true.into();
+        data["programme_output"]["late"] = 0.into();
+        assert!(crate::decode(data.to_string().as_bytes()).is_err());
     }
 
     #[test]

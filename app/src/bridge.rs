@@ -166,6 +166,7 @@ mod tests {
 
     fn fixture(
         path: &Path,
+        history_ns: u64,
     ) -> Result<(
         [replay_mxl::Writer; 2],
         control::Status,
@@ -176,7 +177,9 @@ mod tests {
         std::fs::create_dir(&domain)?;
         std::fs::write(
             domain.join("options.json"),
-            r#"{"urn:x-mxl:option:history_duration/v1.0":40000000}"#,
+            serde_json::to_vec(
+                &serde_json::json!({"urn:x-mxl:option:history_duration/v1.0":history_ns}),
+            )?,
         )?;
         let mut writers = [
             replay_mxl::Writer::new(&domain, control::PROGRAM)?,
@@ -225,7 +228,7 @@ mod tests {
             .prefix("replay-bridge-test-")
             .tempdir_in("/dev/shm")?;
         let path = dir.path();
-        let (_writers, status, mut schedules, mut metrics) = fixture(path)?;
+        let (_writers, status, mut schedules, mut metrics) = fixture(path, 40_000_000)?;
         let server = control::listen(path)?;
         server.set_nonblocking(false)?;
         server.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -263,7 +266,9 @@ mod tests {
             .prefix("replay-step-test-")
             .tempdir_in("/dev/shm")?;
         let path = dir.path();
-        let (mut writers, mut status, mut schedules, mut metrics) = fixture(path)?;
+        // The request completing a batch can still be copying both Grains
+        // while the next pair is published. Leave room for that overlap.
+        let (mut writers, mut status, mut schedules, mut metrics) = fixture(path, 80_000_000)?;
         let server = control::listen(path)?;
         server.set_nonblocking(false)?;
         server.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -330,7 +335,7 @@ mod tests {
     fn same_grain_pair_and_guarded_edit_through_real_control_socket() -> Result<()> {
         let dir = tempfile::tempdir_in("/dev/shm")?;
         let path = dir.path();
-        let (mut writers, status, mut schedules, mut metrics) = fixture(path)?;
+        let (mut writers, status, mut schedules, mut metrics) = fixture(path, 40_000_000)?;
         let server = control::listen(path)?;
         server.set_nonblocking(false)?;
         server.set_read_timeout(Some(Duration::from_millis(100)))?;

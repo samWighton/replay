@@ -21,6 +21,7 @@ struct Timing {
     emphasis: bool,
     return_picture: Option<(&'static str, u32)>,
     next_picture: Option<(String, u32)>,
+    detail: Option<(String, u32)>,
 }
 
 impl Timing {
@@ -30,6 +31,7 @@ impl Timing {
             emphasis,
             return_picture: None,
             next_picture: None,
+            detail: None,
         }
     }
 
@@ -57,6 +59,9 @@ impl Timing {
                     .child(self.headline),
             )
             .when(details, |card| card.child(row))
+            .when_some(self.detail, |card, (label, colour)| {
+                card.child(div().text_sm().text_color(rgb(colour)).child(label))
+            })
     }
 }
 
@@ -158,7 +163,24 @@ impl Snapshot {
             && !stale
             && let Some(cue) = &self.preview_cue
         {
-            timing.headline = format!("Cue · {}", cue.label(self));
+            timing.headline = cue.label(self);
+            timing.detail = Some((
+                format!(
+                    "{} source   ·   Roll speed not booked",
+                    seconds(cue.source_frames())
+                ),
+                MUTED,
+            ));
+            timing.next_picture = None;
+        } else if !stale && picture.is_none_or(|p| p.insert.is_none()) {
+            let output = if index == 0 {
+                &self.programme_output
+            } else {
+                &self.preview_output
+            };
+            timing.detail = output
+                .as_ref()
+                .and_then(|report| report.return_label(self.inspection.tick));
         }
         timing
     }
@@ -185,22 +207,29 @@ impl Snapshot {
                 .map_or("Replay", |insert| speed(&insert.speed));
             // The return is the first gap after all contiguous inserts.
             // A booking beyond it belongs to a separate replay.
-            let mut headline = format!("{rate}   ·   ");
+            let headline = format!(
+                "OUT {} → {target}   ·   {rate}",
+                seconds(ret.remaining_ticks)
+            );
+            let mut timing =
+                Timing::new(headline, ret.remaining_ticks <= 100 || ret.source.is_none());
             if let Some(q) = queued
                 && q.at > tick
                 && q.at < ret.at
                 && q.finish <= ret.at
-                && q.source != p.grain.source
+                && (q.source != p.grain.source || rate != speed(&q.speed))
             {
-                headline.push_str(&format!(
-                    "{} in {}   ·   ",
-                    self.camera(&q.source),
-                    seconds(q.at - tick)
+                timing.detail = Some((
+                    format!(
+                        "{} {} in {}   ·   {} run",
+                        self.camera(&q.source),
+                        speed(&q.speed),
+                        seconds(q.at - tick),
+                        seconds(q.finish - q.at)
+                    ),
+                    MINT,
                 ));
             }
-            headline.push_str(&format!("{} → {target}", seconds(ret.remaining_ticks)));
-            let mut timing =
-                Timing::new(headline, ret.remaining_ticks <= 100 || ret.source.is_none());
             timing.return_picture = ret.source.as_ref().map(|_| self.return_picture(ret));
             timing
         } else if let Some(next) = queued {
@@ -375,10 +404,8 @@ mod tests {
     fn angle_change_drops_only_the_shot_countdown() {
         let (mut s, mut p, q) = two_angles();
         let first = s.timing(Some(&p), Some(&q), false);
-        assert_eq!(
-            first.headline,
-            "½×   ·   B in 2.00 s   ·   4.00 s → DELAYED B"
-        );
+        assert_eq!(first.headline, "OUT 4.00 s → DELAYED B   ·   ½×");
+        assert_eq!(first.detail.unwrap().0, "B ½× in 2.00 s   ·   2.00 s run");
         assert!(!first.emphasis);
         assert_eq!(
             first.next_picture,
@@ -389,10 +416,55 @@ mod tests {
         p.grain.source = q.source;
         p.return_point.as_mut().unwrap().remaining_ticks = 100;
         let second = s.timing(Some(&p), None, false);
-        assert_eq!(second.headline, "½×   ·   2.00 s → DELAYED B");
+        assert_eq!(second.headline, "OUT 2.00 s → DELAYED B   ·   ½×");
+        assert!(second.detail.is_none());
         assert!(second.emphasis);
         assert!(second.next_picture.is_none());
         assert_eq!(seconds(53), "1.06 s");
+    }
+
+    #[test]
+    fn standby_separates_source_duration_from_hold_and_booked_roll() {
+        let (mut s, mut p, mut q) = two_angles();
+        s.preview_cue=Some(serde_json::from_value(serde_json::json!({
+            "id":1,"source":q.source,"start":2,"end":102,"until":2000,"at":108,"finish":930,"ready":true
+        })).unwrap());
+        s.inspection.tick = 110;
+        assert!(
+            s.bus_timing(1, None, None, false)
+                .headline
+                .contains("Awaiting publication")
+        );
+        s.preview_output = Some(
+            serde_json::from_value(serde_json::json!({
+                "latest":{"tick":109,"kind":"present","camera":1,"source":2,"late":false},
+                "misses":0,"consecutive_misses":0,"late":0
+            }))
+            .unwrap(),
+        );
+        let standby = s.bus_timing(1, None, None, false);
+        assert_eq!(
+            standby.headline,
+            "Parked B   ·   2–101   ·   hold expires in 16.40 s"
+        );
+        assert_eq!(
+            standby.detail.unwrap().0,
+            "2.00 s source   ·   Roll speed not booked"
+        );
+        assert!(s.bus_timing(1, None, None, true).detail.is_none());
+        assert!(s.bus_timing(0, None, None, false).detail.is_none());
+        s.preview_cue = None;
+        p.insert.as_mut().unwrap().speed = "freeze".into();
+        p.grain.source = q.source.clone();
+        q.at = 113;
+        q.finish = 313;
+        q.start = 2;
+        q.end = 102;
+        let point = p.return_point.as_mut().unwrap();
+        point.at = q.finish;
+        point.remaining_ticks = q.finish - s.inspection.tick;
+        let roll = s.bus_timing(1, Some(&p), Some(&q), false);
+        assert_eq!(roll.detail.unwrap().0, "B ½× in 0.06 s   ·   4.00 s run");
     }
 
     #[test]
@@ -416,6 +488,7 @@ mod tests {
         q.finish += 101;
         let separate = s.timing(Some(&p), Some(&q), false);
         assert_eq!(separate.headline, single);
+        assert!(separate.detail.is_none());
         assert!(separate.next_picture.is_some());
         q.at -= 101;
         q.finish -= 101;
@@ -462,7 +535,7 @@ mod tests {
         let (s, mut p, _) = two_angles();
         p.return_point.as_mut().unwrap().source = None;
         let black = s.timing(Some(&p), None, false);
-        assert!(black.headline.ends_with("→ BLACK"));
+        assert!(black.headline.contains("→ BLACK"));
         assert!(black.return_picture.is_none());
         p.return_point.as_mut().unwrap().output_grain = None;
         let outside = s.timing(Some(&p), None, false);

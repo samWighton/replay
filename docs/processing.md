@@ -177,10 +177,32 @@ target/debug/replay-desk --compare /tmp/opencode/highlights.clf input.v210 --png
 The desk displays the cube size in its processing chain. Preflight and
 MXL grade receipts include the profile URI for each transform.
 
+### Select RGB 4:4:4 input and output ranges
+
+The offline `rgb` command takes `FILE.clf BITS INPUT_RANGE OUTPUT_RANGE`.
+Use one 1920×1080 BT.709 SDR R′G′B′ image, interleaved in that order,
+with each code right-aligned in a little-endian 16-bit word. The frame
+is 12,441,600 bytes at all three supported depths (10, 12 and 16).
+Unused high bits must be zero. For example, `rgb48le` uses 16 bits:
+
+```sh
+target/release/replay-lut rgb /tmp/opencode/mono.clf 16 full full < input.rgb48le > /tmp/opencode/mono.rgb48le
+target/release/replay-lut rgb /tmp/opencode/mono.clf 12 full narrow < input.rgb12 > /tmp/opencode/mono.rgb12
+```
+
+Annex B selects each outer Range independently. Full input maps black
+and white to 64/1023 and 940/1023 before the LUT chain. Full output
+reverses that scaling afterwards. Narrow signals skip the corresponding
+Range and use power-of-two scaling: nominal black/white are 256/3760
+at 12 bits and 4096/60160 at 16 bits. Table 2 clipping applies to each
+colour channel. Full output accepts `noClip` or `sdiClip` only. The JSON
+receipt on stderr reports the inclusive code limits. The raw format is
+for offline interchange; MXL still carries narrow 10-bit v210.
+
 ### Processing limits
 
 Supported: `Live_Broadcast_LUT33` and `Live_Broadcast_LUT65`, BT.709 primaries, transfer and coding
-both ways, narrow input and output only. Validate the mandatory noClamp
+both ways. For v210, use narrow input and output only. Validate the mandatory noClamp
 Range pair but skip their scaling per Annex B. Interpolate co-sited
 chroma to 4:4:4, convert to R′G′B′, apply the optional input curve,
 sample the blue-fastest cube using tetrahedral interpolation and apply
@@ -267,7 +289,7 @@ at Y′ 1004 exceeds narrow and EBU R103 limits but is allowed by `sdiClip`.
 This is not a schema validator or a complete profile implementation.
 Each optional LUT1D must be 32f with linear interpolation, 2–65,536
 entries and either one shared channel or three RGB channels. Half-domain,
-raw-half and hue-adjusted curves, other colour spaces and full-range video
+raw-half and hue-adjusted curves, other colour spaces and full-range v210
 are outside this path. The caller must know the input range. XML is
 limited to 16 MiB and 8,192 nodes; DTDs are disabled.
 

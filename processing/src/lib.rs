@@ -4,6 +4,7 @@
 use anyhow::{Result, ensure};
 
 pub mod clf;
+pub mod rgb;
 pub mod v210;
 
 pub type Rgb = [f32; 3];

@@ -64,9 +64,44 @@ fn process(path: &Path, fault: Fault, mut src: impl Read, mut dst: impl Write) -
     Ok(())
 }
 
+fn rgb(
+    path: &Path,
+    bits: &std::ffi::OsStr,
+    input: &std::ffi::OsStr,
+    output: &std::ffi::OsStr,
+) -> Result<()> {
+    use replay_processing::rgb::{Processor, Range};
+    let range = |v: &std::ffi::OsStr| match v.to_str() {
+        Some("narrow") => Ok(Range::Narrow),
+        Some("full") => Ok(Range::Full),
+        _ => anyhow::bail!("expected narrow or full"),
+    };
+    let bits = bits.to_str().context("invalid bit depth")?.parse()?;
+    let (input, output) = (range(input)?, range(output)?);
+    let t = clf::load(path)?;
+    let processor = Processor::new(&t, bits, input, output)?;
+    let mut src = vec![0; 1920 * 1080 * 6];
+    std::io::stdin().lock().read_exact(&mut src)?;
+    let mut dst = vec![0; src.len()];
+    processor.process(&src, &mut dst)?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(&dst)?;
+    out.flush()?;
+    eprintln!(
+        "{}",
+        serde_json::json!({"kind":"rgb444","bits":bits,"input":format!("{input:?}"),"output":format!("{output:?}"),
+        "process_list":t.id,"profile":t.profile(),"clipping":t.clipping.token(),"rgb_codes":processor.limits(),
+        "warning":(!t.has_uuid_syntax()).then_some("ProcessList id is not a UUID")})
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let path = match args.as_slice() {
+        [flag, path, bits, input, output] if flag == "rgb" => {
+            return rgb(path.as_ref(), bits, input, output);
+        }
         [flag, path] if flag == "diff" => {
             let mut reference = vec![0; FRAME_BYTES];
             let mut candidate = vec![0; FRAME_BYTES];
@@ -95,7 +130,7 @@ fn main() -> Result<()> {
                 std::io::stdout().lock(),
             );
         }
-        [path] if path != "check" && path != "--on-error" && path != "diff" => {
+        [path] if path != "check" && path != "--on-error" && path != "diff" && path != "rgb" => {
             return process(
                 path.as_ref(),
                 Fault::Stop,
@@ -104,7 +139,7 @@ fn main() -> Result<()> {
             );
         }
         _ => anyhow::bail!(
-            "usage: replay-lut diff REFERENCE.v210 < candidate.v210 | replay-lut levels < input.v210 | replay-lut check FILE.clf | replay-lut [--on-error bypass|black] FILE.clf < input.v210 > output.v210"
+            "usage: replay-lut rgb FILE.clf BITS INPUT_RANGE OUTPUT_RANGE | replay-lut diff REFERENCE.v210 < candidate.v210 | replay-lut levels < input.v210 | replay-lut check FILE.clf | replay-lut [--on-error bypass|black] FILE.clf < input.v210 > output.v210"
         ),
     };
     let transform = clf::load(path.as_ref())?;

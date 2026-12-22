@@ -277,6 +277,8 @@ struct Publication {
 #[derive(Serialize)]
 pub struct BusReport {
     latest: Option<Publication>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_return: Option<Publication>,
     misses: u64,
     reasons: MissCounts,
     #[serde(flatten)]
@@ -323,6 +325,10 @@ struct OutputSummary {
 pub struct OutputHealth {
     #[serde(skip)]
     latest: Option<Publication>,
+    #[serde(skip)]
+    inserted: bool,
+    #[serde(skip)]
+    last_return: Option<Publication>,
     cameras: [CameraOutput; 2],
     black: u64,
     pub misses: u64,
@@ -337,6 +343,7 @@ impl OutputHealth {
     pub fn report(&self) -> BusReport {
         BusReport {
             latest: self.latest,
+            last_return: self.last_return,
             misses: self.misses,
             reasons: self.reasons,
             runs: self.runs,
@@ -350,6 +357,17 @@ impl OutputHealth {
             pictures: self.cameras.map(|camera| camera.present),
             health: self,
         }
+    }
+
+    /// Record the exact first publication after a contiguous insert block.
+    /// Keep it across later feed samples until another block starts.
+    pub fn origin(&mut self, inserted: bool) {
+        if inserted {
+            self.last_return = None;
+        } else if self.inserted {
+            self.last_return = self.latest;
+        }
+        self.inserted = inserted;
     }
 
     pub fn publish(
@@ -583,6 +601,38 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adjacent_inserts_share_one_return_even_when_the_first_feed_picture_is_missing() {
+        let mut output = OutputHealth::default();
+        for (tick, inserted) in [false, true, true, false, false, true, false]
+            .into_iter()
+            .enumerate()
+        {
+            let t = tick as u64;
+            let picture = if tick == 3 {
+                Output::Miss { source: t }
+            } else {
+                Output::Frame {
+                    source: t,
+                    buffer: 0,
+                }
+            };
+            output.publish(t, 1, picture, tick == 6, |_| (MissReason::ReadFailed, None));
+            output.origin(inserted);
+            let report = serde_json::to_value(output.report()).unwrap();
+            match tick {
+                3 | 4 => assert_eq!(
+                    report["last_return"],
+                    serde_json::json!({"tick":3,"late":false,"kind":"miss"})
+                ),
+                6 => assert_eq!(
+                    report["last_return"],
+                    serde_json::json!({"tick":6,"late":true,"kind":"present","camera":1,"source":6})
+                ),
+                _ => assert!(report.get("last_return").is_none()),
+            }
+        }
+    }
     #[test]
     fn repeated_missing_grain_counts_presentations_and_keeps_failure_cause() {
         let mut h = OutputHealth::default();

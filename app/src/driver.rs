@@ -970,7 +970,7 @@ impl Driver {
     fn publish(&mut self, target: u64) -> Result<()> {
         for (bus, writer) in Bus::ALL.into_iter().zip(&mut self.outputs) {
             let previous = self.switcher.selected(bus);
-            let (camera, out) = self.switcher.select(&self.schedules, bus);
+            let (camera, out, inserted) = self.switcher.select_with_origin(&self.schedules, bus);
             let routed = self.switcher.selected(bus);
             if previous != routed {
                 let s = &self.schedules[routed];
@@ -1025,6 +1025,7 @@ impl Driver {
                     (reason, row.capture_gap)
                 },
             );
+            self.metrics.outputs[bus as usize].origin(inserted);
             if out == Output::Black {
                 row.camera = None
             }

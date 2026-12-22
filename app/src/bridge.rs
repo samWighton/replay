@@ -298,7 +298,7 @@ mod tests {
                 }
             }
             for (bus, writer) in Bus::ALL.into_iter().zip(&mut writers) {
-                let (camera, output) = switcher.select(&schedules, bus);
+                let (camera, output, inserted) = switcher.select_with_origin(&schedules, bus);
                 let Output::Frame { source, .. } = output else {
                     anyhow::bail!("missing {bus:?} fixture frame at {}", status.next);
                 };
@@ -314,6 +314,7 @@ mod tests {
                     false,
                     |_| unreachable!(),
                 );
+                metrics.outputs[bus as usize].origin(inserted);
             }
             for s in &mut schedules {
                 s.advance();

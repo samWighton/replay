@@ -3310,6 +3310,7 @@ mod tests {
                         )
                     },
                 );
+                output.origin(tick < 9);
             }
         }
         status.misses = 20;
@@ -3318,6 +3319,7 @@ mod tests {
         let text = monitor(&pair, &switcher, &status, &outputs, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
         for name in ["programme", "preview"] {
+            assert_eq!(view[format!("{name}_output")]["last_return"]["tick"], 9);
             assert_eq!(view[format!("{name}_output")]["consecutive_misses"], 10);
             assert_eq!(view["inspection"][name]["return_point"]["at"], 22);
             assert_eq!(view[format!("next_{name}")]["at"], 14);

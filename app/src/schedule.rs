@@ -1636,6 +1636,17 @@ impl Switcher {
     }
 
     pub fn select(&mut self, schedules: &[Schedule], bus: Bus) -> (usize, Output) {
+        let (camera, out, _) = self.select_with_origin(schedules, bus);
+        (camera, out)
+    }
+
+    /// The third value identifies an insert, even when its source and
+    /// timestamp coincide with the underlying delayed feed or delivery fails.
+    pub fn select_with_origin(
+        &mut self,
+        schedules: &[Schedule],
+        bus: Bus,
+    ) -> (usize, Output, bool) {
         let entries = &mut self.pending[bus as usize];
         let next = schedules[0].next();
         if let Some(cut) = entries[0]
@@ -1647,9 +1658,13 @@ impl Switcher {
             entries.rotate_left(1);
         }
         match self.decision(schedules, bus, next) {
-            Some(d) => (d.camera, schedules[d.camera].picture(d.source)),
-            None if self.delay != 0 => (self.selected(bus), Output::Black),
-            None => (0, Output::Black),
+            Some(d) => (
+                d.camera,
+                schedules[d.camera].picture(d.source),
+                d.insert.is_some(),
+            ),
+            None if self.delay != 0 => (self.selected(bus), Output::Black, false),
+            None => (0, Output::Black, false),
         }
     }
 }

@@ -78,6 +78,23 @@ running camera is needed. `cmp` checks the MXL result against direct
 processing. Comparing against the pre-cast input instead can show differences
 from rounding, clipping and repeated 4:2:2 chroma filtering.
 
+To pass the intermediate warm picture over MXL too, explicitly request
+both stages:
+
+```sh
+target/release/examples/grade --pair /tmp/opencode/cast.clf /tmp/opencode/correct.clf < input.v210 > /tmp/opencode/pair.v210
+cmp /tmp/opencode/pair.v210 /tmp/opencode/corrected.v210
+```
+
+`--pair` requires distinct ProcessList IDs with reciprocal `inverseOf`
+links (exact string matches). The links identify the intended pair, not
+a guarantee of mathematical inversion. The second function reads the
+first one's graded Flow at Grain 100 and publishes a new Flow in a third
+domain. Each stage checks the relay's definition and bytes, the graded
+Flow's parent and ProcessList tag, and the downstream component limits.
+The `grade_pair` receipt contains both `stages` in order; the first
+`graded` UUID is the second `original` UUID.
+
 ### Try both optional LUT1D stages
 
 The `tone` example uses a shared nine-point contrast curve before the

@@ -68,61 +68,103 @@ fn fresh_id() -> Result<FlowId> {
     FlowId::parse(std::fs::read_to_string("/proc/sys/kernel/random/uuid")?.trim())
 }
 
-fn fixture_domains() -> Result<(tempfile::TempDir, tempfile::TempDir)> {
-    let input = tempfile::tempdir_in("/dev/shm")?;
-    let output = tempfile::tempdir_in("/dev/shm")?;
-    Budget::practice(&File::open(input.path())?)?.check()?;
-    for dir in [&input, &output] {
-        std::fs::write(
-            dir.path().join("options.json"),
-            r#"{"urn:x-mxl:option:history_duration/v1.0":80000000}"#,
-        )?;
-    }
-    Ok((input, output))
+fn fixture_domain() -> Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir_in("/dev/shm")?;
+    Budget::practice(&File::open(dir.path())?)?.check()?;
+    std::fs::write(
+        dir.path().join("options.json"),
+        r#"{"urn:x-mxl:option:history_duration/v1.0":80000000}"#,
+    )?;
+    Ok(dir)
 }
 
-// Exercise the same MXL function at a fixed index, independent of wall time.
-// The only picture sent to stdout comes from the downstream grade reader.
-fn still(transform: Transform, mut src: impl Read, mut dst: impl Write) -> Result<()> {
-    let mut raw = vec![0; BYTES];
-    src.read_exact(&mut raw)
-        .context("expected one 1080p v210 picture")?;
-    let (input, output) = fixture_domains()?;
-    let parent = fresh_id()?;
+const STILL_INDEX: u64 = 100;
+
+// Keep the writers alive while a downstream stage reads the graded Flow.
+fn stage(
+    reader: Reader,
+    output: &Path,
+    transform: Transform,
+    picture: &mut [u8],
+) -> Result<(Grade, Reader, serde_json::Value)> {
+    let parent = FlowId::parse(
+        reader.definition()["id"]
+            .as_str()
+            .context("missing input Flow")?,
+    )?;
     let flow = fresh_id()?;
-    let mut camera = Writer::new(input.path(), parent.text())?;
-    let reader = Reader::new(input.path(), parent.text())?;
-    let mut grade = Grade::new(reader, output.path(), flow, transform)?;
-    let mut original = Reader::new(output.path(), parent.text())?;
-    let mut corrected = Reader::new(output.path(), flow.text())?;
+    let mut grade = Grade::new(reader, output, flow, transform)?;
+    let mut original = Reader::new(output, parent.text())?;
+    let mut corrected = Reader::new(output, flow.text())?;
+    ensure!(
+        original.definition() == grade.input.definition(),
+        "relay definition mismatch"
+    );
+    let def = corrected.definition();
+    ensure!(
+        def["parents"] == serde_json::json!([parent])
+            && def["tags"][replay_mxl::CLF_TAG] == serde_json::json!([grade.transform.id]),
+        "incorrect graded Flow provenance"
+    );
     let mut got = vec![0; BYTES];
-    let index = 100;
-    camera.publish(index, &raw)?;
+    let index = STILL_INDEX;
     ensure!(grade.step(index)?, "input Grain missing");
     ensure!(
-        original.try_read(index, &mut got)? && got == raw,
+        original.try_read(index, &mut got)? && got == picture,
         "relay mismatch"
     );
-    ensure!(corrected.try_read(index, &mut got)?, "graded Grain missing");
-    let levels = replay_processing::v210::levels(&got)?;
+    ensure!(corrected.try_read(index, picture)?, "graded Grain missing");
+    let levels = replay_processing::v210::levels(picture)?;
     ensure!(
         levels.outside(&grade.transform.clipping) == [[0; 2]; 3],
         "graded Grain exceeds declared clipping limits"
     );
-    dst.write_all(&got)?;
+    let receipt = serde_json::json!({
+        "kind":"grade_still","grain":index,"original":parent,"graded":flow,
+        "input_levels":replay_processing::v210::levels(&got)?.report(),
+        "output_levels":levels.report(),
+        "inverse_of":grade.transform.inverse_of,
+        "curves":grade.transform.curves(),
+        "process_list":grade.transform.id,"relay_verified":true,
+        "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
+    });
+    Ok((grade, corrected, receipt))
+}
+
+fn still(
+    transform: Transform,
+    companion: Option<Transform>,
+    mut src: impl Read,
+    mut dst: impl Write,
+) -> Result<()> {
+    if let Some(other) = &companion {
+        ensure!(
+            transform.id != other.id
+                && transform.inverse_of.as_ref() == Some(&other.id)
+                && other.inverse_of.as_ref() == Some(&transform.id),
+            "expected distinct ProcessLists with reciprocal inverseOf links"
+        );
+    }
+    let mut picture = vec![0; BYTES];
+    src.read_exact(&mut picture)
+        .context("expected one 1080p v210 picture")?;
+    let input = fixture_domain()?;
+    let output = fixture_domain()?;
+    let parent = fresh_id()?;
+    let mut camera = Writer::new(input.path(), parent.text())?;
+    let reader = Reader::new(input.path(), parent.text())?;
+    camera.publish(STILL_INDEX, &picture)?;
+    let (_first, graded, first) = stage(reader, output.path(), transform, &mut picture)?;
+    let receipt = if let Some(other) = companion {
+        let final_domain = fixture_domain()?;
+        let (_second, _, second) = stage(graded, final_domain.path(), other, &mut picture)?;
+        serde_json::json!({"kind":"grade_pair","grain":STILL_INDEX,"stages":[first,second]})
+    } else {
+        first
+    };
+    dst.write_all(&picture)?;
     dst.flush()?;
-    eprintln!(
-        "{}",
-        serde_json::json!({
-            "kind":"grade_still","grain":index,"original":parent,"graded":flow,
-            "input_levels":replay_processing::v210::levels(&raw)?.report(),
-            "output_levels":levels.report(),
-            "inverse_of":grade.transform.inverse_of,
-            "curves":grade.transform.curves(),
-            "process_list":grade.transform.id,"relay_verified":true,
-            "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
-        })
-    );
+    eprintln!("{receipt}");
     Ok(())
 }
 
@@ -133,15 +175,30 @@ fn main() -> Result<()> {
     {
         return still(
             clf::load(Path::new(file))?,
+            None,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        );
+    }
+    if let [mode, first, second] = args.as_slice()
+        && mode == "--pair"
+    {
+        return still(
+            clf::load(Path::new(first))?,
+            Some(clf::load(Path::new(second))?),
             std::io::stdin().lock(),
             std::io::stdout().lock(),
         );
     }
     let [domain, parent, file, lag] = args.as_slice() else {
         anyhow::bail!(
-            "usage: grade INPUT_DOMAIN INPUT_FLOW FILE.clf INPUT_LAG | grade --still FILE.clf < input.v210 > output.v210"
+            "usage: grade INPUT_DOMAIN INPUT_FLOW FILE.clf INPUT_LAG | grade --still FILE.clf | grade --pair FIRST.clf SECOND.clf < input.v210 > output.v210"
         );
     };
+    live(domain, parent, file, lag)
+}
+
+fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
     let transform = clf::load(Path::new(file))?;
     let parent = FlowId::parse(parent)?;
     let input = Reader::new(&external_domain(Path::new(domain))?, parent.text())?;
@@ -196,6 +253,45 @@ mod tests {
     use replay_processing::{Cube, clf::Clipping};
 
     #[test]
+    fn second_stage_reads_the_first_grade_and_requires_reciprocal_links() -> Result<()> {
+        fn negative(id: &str, other: &str) -> Result<Transform> {
+            let mut samples = Vec::new();
+            for r in 0u8..=32 {
+                for g in 0u8..=32 {
+                    for b in 0u8..=32 {
+                        samples.push([r, g, b].map(|v| 1. - f32::from(v) / 32.));
+                    }
+                }
+            }
+            let mut t =
+                Transform::from_cube(id.into(), Clipping::SdiClip, Cube::new(samples.into())?);
+            t.inverse_of = Some(other.into());
+            Ok(t)
+        }
+        let mut black = vec![0; BYTES];
+        replay_app::fixture::black(&mut black);
+        let mut result = Vec::new();
+        assert!(
+            still(
+                negative("one", "two")?,
+                Some(negative("two", "other")?),
+                &black[..],
+                &mut result
+            )
+            .is_err()
+        );
+        assert!(result.is_empty());
+        still(
+            negative("one", "two")?,
+            Some(negative("two", "one")?),
+            &black[..],
+            &mut result,
+        )?;
+        ensure!(result == black, "double negative did not recover black");
+        Ok(())
+    }
+
+    #[test]
     fn late_turn_skips_only_unattempted_source_indices() {
         assert_eq!(select(103, 3, 100).unwrap(), (100, 0));
         assert_eq!(select(107, 3, 101).unwrap(), (104, 3));
@@ -206,7 +302,7 @@ mod tests {
 
     #[test]
     fn separate_readers_observe_same_instant_and_gap_without_rewriting_parent() -> Result<()> {
-        let (input, output) = fixture_domains()?;
+        let (input, output) = (fixture_domain()?, fixture_domain()?);
         let a = "a5696e53-ea10-4f31-b427-6b13ec12bc7c";
         let b = "dad2bb46-4d21-4e82-82ef-5ba40d81f051";
         let mut camera = Writer::new(input.path(), a)?;

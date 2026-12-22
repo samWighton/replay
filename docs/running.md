@@ -263,7 +263,10 @@ field to replace the strip with just its choices. Select **Back** to
 cancel. Only the final camera action sends a command. In **Replay**,
 choose the elapsed feed duration (0.2, 0.5, 1 or
 2 seconds, corresponding to 10, 25, 50 or 100 frames at 50 Hz), then
-set half or quarter speed and select **Cue A** or **Cue B** to send `instant-feed`.
+set half or quarter speed and select **Roll A** or **Roll B** to send `instant-feed`.
+The strip shows the running time on preview, including repeats and slow motion.
+Roll schedules playback after the server lead; it does not park a clip or
+switch the broadcast to air. See [replay operations](../research/replay-operations.md).
 Changing the length alone sends no edit. The selection resets to 0.2 s
 when the session epoch changes. A two-second cue at quarter speed plays
 for eight seconds. The desk only offers an angle with enough consecutive recorded pictures ending
@@ -321,7 +324,7 @@ playout order. CLI callers can also use normal speed by omitting the flag.
 all cameras with the latest source end. Ties prefer the later start and
 then the later expiry. For example, `replay mark-feed SESSION 50 1500`
 protects one second of elapsed feed for 30 seconds. With preview idle,
-**Latest mark** offers **Recall A** and **Recall B** at half and quarter speed.
+**Latest mark** offers **Roll A** and **Roll B** at half and quarter speed.
 These recall the exact displayed interval regardless of the current feed
 duration selector. The request expires no later than `until`; the server
 rechecks the hold on every camera. Recall leaves the mark in place, and

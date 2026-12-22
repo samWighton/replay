@@ -341,7 +341,7 @@ impl Render for Viewer {
             .child(
                 div()
                     .text_color(rgb(MUTED))
-                    .child("Click a picture to change camera   ·   S to swap"),
+                    .child("Click a picture or press 1 / 2 to change camera   ·   S to swap"),
             )
             .when(
                 self.error.is_some() || self.shown.images.iter().any(Option::is_none),
@@ -454,7 +454,9 @@ pub fn open(remote: Remote, args: &[OsString]) -> Result<()> {
                     .context("unknown angle")?;
             }
         }
-        _ => anyhow::bail!("--review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE] [--png]"),
+        _ => anyhow::bail!(
+            "--review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE] [--png] | --review HOST DIRECTORY --angles TICK --png"
+        ),
     }
     let pair = Pair::fetch(&remote, &archive, wanted)?;
     if export {

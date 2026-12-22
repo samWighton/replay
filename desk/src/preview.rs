@@ -54,24 +54,17 @@ impl Guard {
         let tick = s.inspection.tick;
         let mut expiry = tick.checked_add(VALID_TICKS)?;
         let lead = s.instant_lead?;
-        let duration = match action {
-            Action::Cue {
-                playback, range, ..
-            } => {
-                if let Range::Mark([_, _, until]) = range {
-                    expiry = expiry.min(*until);
-                }
-                Some(playback.ticks(*range)?)
+        if let Action::Clear { end } | Action::ReturnCut { end, .. } = action {
+            expiry = expiry.min(*end);
+        } else {
+            if let Action::Cue {
+                range: Range::Mark([_, _, until]),
+                ..
+            } = action
+            {
+                expiry = expiry.min(*until);
             }
-            Action::Double {
-                frames, quarter, ..
-            } => Some(frames.checked_mul(if *quarter { 8 } else { 4 })?),
-            Action::Clear { end } | Action::ReturnCut { end, .. } => {
-                expiry = expiry.min(*end);
-                None
-            }
-        };
-        if let Some(length) = duration {
+            let length = action.running_ticks()?;
             let span = lead.checked_add(length)?;
             tick.checked_add(span)?;
             if let Some(next) = &s.next_preview {
@@ -110,6 +103,17 @@ enum Action {
 }
 
 impl Action {
+    fn running_ticks(&self) -> Option<u64> {
+        match self {
+            Self::Cue {
+                range, playback, ..
+            } => playback.ticks(*range),
+            Self::Double {
+                frames, quarter, ..
+            } => frames.checked_mul(if *quarter { 8 } else { 4 }),
+            Self::ReturnCut { .. } | Self::Clear { .. } => None,
+        }
+    }
     fn selected_length(&self) -> Option<u64> {
         match self {
             Self::Double { frames, .. } => Some(*frames),
@@ -603,11 +607,17 @@ impl Controls {
                         row = row.child("No shared mark");
                     } else {
                         let labels = match recipe.mode {
-                            Mode::Double => ["Cue A → B", "Cue B → A"],
+                            Mode::Double => ["Roll A → B", "Roll B → A"],
                             Mode::Freeze => ["Freeze A", "Freeze B"],
-                            Mode::Recall => ["Recall A", "Recall B"],
-                            Mode::Replay => ["Cue A", "Cue B"],
+                            Mode::Recall | Mode::Replay => ["Roll A", "Roll B"],
                         };
+                        if let Some(n) = recipe.action(s, 0).and_then(|a| a.running_ticks()) {
+                            row = row.child(div().text_color(rgb(MUTED)).child(format!(
+                                "{}.{:02} s out",
+                                n / 50,
+                                (n % 50) * 2
+                            )));
+                        }
                         for (i, label) in labels.into_iter().enumerate() {
                             let Some(action) = recipe.action(s, i) else {
                                 continue;

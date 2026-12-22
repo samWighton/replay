@@ -25,6 +25,8 @@ fn advice(stderr: &str) -> &'static str {
         "Remote executable: check REPLAY_REMOTE_BIN on the desk"
     } else if text.contains("usage:") || text.contains("unknown command") {
         "Bridge unavailable: check the server version and build with --features bridge"
+    } else if text.contains("no such file or directory (os error 2)") {
+        "Session unavailable: check the recorder is running and copy the current session path"
     } else if text.contains("no such file")
         || text.contains("permission denied")
         || text.contains("connection refused")

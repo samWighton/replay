@@ -1,0 +1,191 @@
+//! Waiting out an edit's admission window cannot tell us whether it ran.
+use super::{Action, Controls, Playback, Range, Snapshot, Transport};
+use crate::Role;
+
+pub(super) struct Uncertain {
+    pub epoch: u64,
+    pub expiry: u64,
+}
+
+impl Controls {
+    // Bind the button to both the edit and the uninterrupted link on which
+    // it was rendered. Newer pictures on that link are fine.
+    pub(super) fn ack_ticket(&self, fresh: Option<&Snapshot>) -> Option<(u64, u64)> {
+        let unknown = self.uncertain.as_ref()?;
+        let clock = &fresh?.inspection;
+        (self.linked()
+            && !self.pending
+            && !self.refresh
+            && self.epoch == Some(unknown.epoch)
+            && clock.epoch == unknown.epoch
+            && clock.tick >= unknown.expiry)
+            .then_some((self.generation, self.probe_generation))
+    }
+
+    pub(super) fn acknowledge(
+        &mut self,
+        ticket: (u64, u64),
+        role: Role,
+        fresh: Option<&Snapshot>,
+    ) -> bool {
+        if role != Role::Replay || self.ack_ticket(fresh) != Some(ticket) {
+            return false;
+        }
+        self.uncertain = None;
+        self.message = "Outcome acknowledged · no edit retried".into();
+        true
+    }
+}
+
+impl Action {
+    pub(super) fn description(&self, s: &Snapshot) -> String {
+        let speed = |quarter| if quarter { "¼×" } else { "½×" };
+        match self {
+            Self::Clear { end } => format!("Clear replay ending at {end}"),
+            Self::ReturnCut { end, source } => format!("Return to {} at {end}", s.camera(source)),
+            Self::Double {
+                sources: [a, b],
+                frames,
+                quarter,
+            } => {
+                format!(
+                    "Roll {} → {} · {frames} frames each · {}",
+                    s.camera(a),
+                    s.camera(b),
+                    speed(*quarter)
+                )
+            }
+            Self::Cue {
+                source,
+                playback,
+                range,
+            } => {
+                let camera = s.camera(source);
+                if let Playback::Freeze(n) = playback {
+                    return format!("Freeze {camera} · {n} ticks");
+                }
+                let rate = speed(*playback == Playback::Quarter);
+                match range {
+                    Range::Feed(n) => format!("Roll {camera} · {n} frames · {rate}"),
+                    Range::Mark([a, b, _]) => format!("Recall {camera} [{a}, {b}) · {rate}"),
+                }
+            }
+            Self::Transport(Transport::Mark([a, b, _])) => format!("Mark both angles [{a}, {b})"),
+            Self::Transport(Transport::Park {
+                source,
+                mark,
+                selection,
+                ..
+            }) => {
+                let [a, b] = selection.unwrap_or([mark[0], mark[1]]);
+                format!("Cue {} [{a}, {b})", s.camera(source))
+            }
+            Self::Transport(Transport::Play { quarter, .. }) => {
+                format!("Play parked cue · {}", speed(*quarter))
+            }
+            Self::Transport(Transport::Cancel(_)) => "Cancel parked cue".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Endpoint, preview::Guard};
+
+    fn session() -> (Controls, Snapshot) {
+        let s = crate::decode(include_bytes!("../../monitor-example.json")).unwrap();
+        let mut c = Controls::new(Endpoint {
+            path: "/fixture".into(),
+            remote: None,
+        });
+        c.observe(Some(&s));
+        (c, s)
+    }
+
+    fn lose(c: &mut Controls, s: &Snapshot, action: Action) {
+        let guard = Guard::for_action(s, &action).unwrap();
+        c.begin(&action, s);
+        c.finish(
+            s.inspection.epoch,
+            &action,
+            guard,
+            Err(anyhow::anyhow!("lost reply")),
+        );
+    }
+
+    #[test]
+    fn clear_waits_for_its_shortened_deadline_and_explicit_ack() {
+        let (mut c, mut s) = session();
+        lose(&mut c, &s, Action::Clear { end: 14 });
+        assert!(c.message.contains("Clear replay ending at 14"));
+        s.inspection.tick = 14;
+        assert!(c.ack_ticket(Some(&s)).is_none()); // No post-completion observation yet.
+        s.inspection.tick = 13;
+        s.inspection.preview = None;
+        s.preview_revision = Some(99);
+        c.observe(Some(&s));
+        assert!(c.ack_ticket(Some(&s)).is_none());
+        s.inspection.tick = 14;
+        c.observe(Some(&s));
+        let ticket = c.ack_ticket(Some(&s)).unwrap();
+        assert!(!c.enabled());
+        assert!(!c.acknowledge(ticket, Role::Director, Some(&s)));
+        assert!(!c.acknowledge(ticket, Role::Engineering, Some(&s)));
+        assert!(!c.acknowledge(ticket, Role::Replay, None));
+        s.inspection.epoch += 1;
+        assert!(!c.acknowledge(ticket, Role::Replay, Some(&s)));
+        s.inspection.epoch -= 1;
+        s.inspection.tick = 13;
+        assert!(!c.acknowledge(ticket, Role::Replay, Some(&s)));
+        s.inspection.tick = 15;
+        c.observe(Some(&s));
+        assert!(c.acknowledge(ticket, Role::Replay, Some(&s)));
+        assert!(c.enabled());
+        assert!(!c.acknowledge(ticket, Role::Replay, Some(&s)));
+    }
+
+    #[test]
+    fn matching_mark_never_pins_or_unlocks_and_old_buttons_expire() {
+        let (mut c, mut s) = session();
+        let mark = [0, 4, 3010];
+        let action = Action::Transport(Transport::Mark(mark));
+        lose(&mut c, &s, action.clone());
+        s.latest_mark = Some(mark);
+        s.inspection.tick += super::super::VALID_TICKS;
+        c.observe(Some(&s));
+        let old = c.ack_ticket(Some(&s)).unwrap();
+        assert!(!c.enabled() && c.pinned.is_none());
+        c.observe(None);
+        assert!(!c.acknowledge(old, Role::Replay, Some(&s)));
+        c.observe(Some(&s));
+        assert!(!c.acknowledge(old, Role::Replay, Some(&s)));
+        let ticket = c.ack_ticket(Some(&s)).unwrap();
+        assert!(c.acknowledge(ticket, Role::Replay, Some(&s)));
+        assert!(c.pinned.is_none() && c.recipe == Default::default());
+        lose(&mut c, &s, action);
+        s.inspection.tick += super::super::VALID_TICKS;
+        c.observe(Some(&s));
+        assert!(c.ack_ticket(Some(&s)).is_some());
+        assert!(!c.acknowledge(ticket, Role::Replay, Some(&s)));
+        assert!(!c.enabled());
+    }
+
+    #[test]
+    fn lost_review_cue_names_the_dispatched_angle_and_trim() {
+        let (mut c, s) = session();
+        let source = s.inputs[1].as_ref().unwrap().source.clone();
+        lose(
+            &mut c,
+            &s,
+            Action::Transport(Transport::Park {
+                source,
+                mark: [0, 4, 3010],
+                selection: Some([1, 3]),
+                ticks: 1500,
+            }),
+        );
+        assert!(c.message.contains("Cue B [1, 3)"));
+        assert!(c.message.contains("lost reply"));
+    }
+}

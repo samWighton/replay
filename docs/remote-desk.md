@@ -147,6 +147,15 @@ is not necessarily in memory. A future return awaiting capture is distinct
 from a known gap. Neither a booking receipt nor buffer coverage proves
 that a picture was published.
 
+Replay and Director show the parked source length separately from the
+hold expiry. The operator's selected speed stays local until Roll is
+booked. **OUT** counts down to the end of the entire contiguous replay.
+For two seconds after a return, the desk can show the recorder's exact
+first publication after that block: camera and delayed source tick,
+scheduled black or a black substitution, including any late flag.
+This evidence survives skipped monitor samples and clears on the next
+insert. It describes that boundary only, not the entire sequence.
+
 ## Recovering a connection
 
 During startup and reconnection, wait for the server clock to advance.
@@ -162,8 +171,10 @@ return time. Check the new schedule before deciding again. The desk
 disables these actions against older servers without revision support.
 
 If the outcome is unknown, check Preview, its queued shot and any active
-cue. Acknowledge the warning in Replay after a fresh sample before making
-another edit. Acknowledgement only re-enables controls. If the timeline
+cue. Wait for a fresh monitor sample at or beyond the original command's
+expiry tick. Only then can you acknowledge the warning in Replay. An
+expired deadline prevents late admission but does not reveal whether
+the command already ran. Acknowledgement only re-enables controls. If the timeline
 no longer resolves the uncertainty, check the server log before rebooking.
 
 ## What crosses the link

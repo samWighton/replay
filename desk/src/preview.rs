@@ -4,8 +4,10 @@ use super::{Desk, Endpoint, MINT, MUTED, Snapshot};
 use gpui::{Context, div, prelude::*, rgb};
 use serde::Deserialize;
 mod transport;
+mod uncertain;
 pub(super) use transport::Parked;
 use transport::Transport;
+use uncertain::Uncertain;
 
 const VALID_TICKS: u64 = 25;
 
@@ -478,7 +480,7 @@ pub struct Controls {
     pub generation: u64,
     pub pending: bool,
     refresh: bool,
-    uncertain: bool,
+    uncertain: Option<Uncertain>,
     link: Link,
     probe_generation: u64,
     rendered: Vec<(&'static str, Action, Guard)>,
@@ -510,7 +512,7 @@ impl Controls {
             } else {
                 Link::Local
             },
-            uncertain: false,
+            uncertain: None,
             probe_generation: 0,
             rendered: Vec::with_capacity(6),
             refresh: false,
@@ -530,7 +532,7 @@ impl Controls {
             self.refresh = false;
             if self.epoch.is_some_and(|epoch| epoch != s.inspection.epoch) {
                 self.invalidate_link();
-                self.uncertain = false;
+                self.uncertain = None;
                 self.message = "Session changed".into();
                 self.recipe = Recipe::default();
                 self.pinned = None;
@@ -545,6 +547,7 @@ impl Controls {
                 self.menu = None;
             }
         } else {
+            self.refresh |= self.uncertain.is_some();
             self.invalidate_link();
         }
     }
@@ -594,7 +597,7 @@ impl Controls {
     }
 
     fn enabled(&self) -> bool {
-        self.linked() && !self.pending && !self.refresh && !self.uncertain
+        self.linked() && !self.pending && !self.refresh && self.uncertain.is_none()
     }
 
     fn mark_changed(&self, s: &Snapshot) -> bool {
@@ -690,7 +693,7 @@ impl Controls {
     pub(super) fn status(&self) -> &'static str {
         if self.pending {
             "Preview edit pending"
-        } else if self.uncertain {
+        } else if self.uncertain.is_some() {
             "Check preview outcome"
         } else if self.refresh {
             "Refreshing preview"
@@ -705,9 +708,21 @@ impl Controls {
         (!self.pending && !self.message.is_empty()).then(|| {
             div()
                 .text_sm()
-                .text_color(rgb(if self.uncertain { super::AMBER } else { MUTED }))
+                .text_color(rgb(if self.uncertain.is_some() {
+                    super::AMBER
+                } else {
+                    MUTED
+                }))
                 .child(format!("Preview   ·   {}", self.message))
         })
+    }
+
+    fn begin(&mut self, action: &Action, snapshot: &Snapshot) {
+        self.rendered.clear();
+        self.pending = true;
+        self.generation += 1;
+        // Capture camera names and the final reviewed selection at dispatch.
+        self.message = action.description(snapshot);
     }
 
     /// The picture loop is the only writer of the monitor snapshot. An
@@ -722,13 +737,13 @@ impl Controls {
         self.pending = false;
         self.rendered.clear();
         self.generation += 1;
+        if self.epoch != Some(epoch) {
+            return;
+        }
         if let Err(e) = &result
             && self.path.remote.is_some()
         {
             self.link = Link::Lost(format!("{e:#}"));
-        }
-        if self.epoch != Some(epoch) {
-            return;
         }
         self.refresh = true;
         let (message, uncertain) = match result {
@@ -740,6 +755,13 @@ impl Controls {
                     }
                     (msg, false)
                 }
+                None if reply == b"preview revision changed" => (
+                    format!(
+                        "{} not applied · Preview changed. Check the current return.",
+                        self.message
+                    ),
+                    false,
+                ),
                 None if !reply.is_empty()
                     && reply != b"accepted"
                     && reply.len() <= 128
@@ -752,15 +774,20 @@ impl Controls {
                         false,
                     )
                 }
-                None => (
-                    "Unrecognised reply; outcome unknown. Check the timeline.".into(),
-                    true,
-                ),
+                None => ("Unrecognised reply".into(), true),
             },
-            Err(e) => (format!("Outcome unknown; check the timeline ({e})"), true),
+            Err(_) if self.path.remote.is_some() => ("Preview link lost".into(), true),
+            Err(e) => (format!("No receipt ({e})"), true),
         };
-        self.message = message;
-        self.uncertain = uncertain;
+        self.uncertain = uncertain.then_some(Uncertain {
+            epoch,
+            expiry: guard.expiry,
+        });
+        self.message = if uncertain {
+            format!("Outcome unknown: {} · {message}", self.message)
+        } else {
+            message
+        };
     }
 
     pub fn view(&self, snapshot: Option<&Snapshot>, cx: &mut Context<Desk>) -> gpui::Div {
@@ -779,8 +806,7 @@ impl Controls {
             row = row.child(div().text_sm().text_color(rgb(super::AMBER)).child(detail));
         } else if self.refresh {
             row = row.child("Waiting for a fresh monitor sample…");
-        } else if self.uncertain && snapshot.is_some() {
-            let generation = self.generation;
+        } else if let Some(ticket) = self.ack_ticket(snapshot) {
             row = row.child(
                 div()
                     .id("acknowledge-preview")
@@ -788,16 +814,24 @@ impl Controls {
                     .text_color(rgb(super::AMBER))
                     .child("I’ve checked preview · enable controls")
                     .on_click(cx.listener(move |desk, _, _, cx| {
+                        let fresh = desk.state.as_ref().ok().filter(|_| {
+                            !desk
+                                .remote
+                                .as_ref()
+                                .is_some_and(super::remote::Progress::stale)
+                        });
                         if let Some(c) = &mut desk.controls
-                            && c.generation == generation
-                            && c.uncertain
+                            && c.acknowledge(ticket, desk.role, fresh)
                         {
-                            c.uncertain = false;
-                            c.message = "Outcome acknowledged · no edit retried".into();
                             cx.notify();
                         }
                     })),
             );
+        } else if let Some(unknown) = &self.uncertain {
+            row = row.child(format!(
+                "Waiting for fresh Preview at tick {} or later",
+                unknown.expiry
+            ));
         }
         if let Some(s) = snapshot.filter(|_| self.enabled()) {
             if s.inputs[1].is_none() || s.delay == 0 {
@@ -1020,8 +1054,16 @@ impl Controls {
         div().flex().flex_col().gap_1().child(row).child(
             div()
                 .text_sm()
-                .text_color(rgb(MUTED))
-                .child(self.message.clone()),
+                .text_color(rgb(if self.uncertain.is_some() {
+                    super::AMBER
+                } else {
+                    MUTED
+                }))
+                .child(if self.pending {
+                    format!("Waiting for reply · {}", self.message)
+                } else {
+                    self.message.clone()
+                }),
         )
     }
 }
@@ -1113,10 +1155,7 @@ impl Desk {
             return;
         };
         let path = c.path.clone();
-        c.rendered.clear();
-        c.pending = true;
-        c.generation += 1;
-        c.message = "Waiting for reply…".into();
+        c.begin(&action, snapshot);
         self.close_review(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1201,23 +1240,28 @@ mod tests {
             end: s.inspection.tick + 25,
         };
         let guard = Guard::for_action(&s, &action).unwrap();
-        c.pending = true;
+        c.begin(&action, &s);
         c.finish(epoch, &action, guard, Err(anyhow::anyhow!("lost receipt")));
         assert!(matches!(c.link, Link::Lost(_)));
-        assert!(c.uncertain && !c.enabled());
+        assert!(c.uncertain.is_some() && !c.enabled());
         c.observe(None);
+        s.inspection.tick = guard.expiry;
         c.observe(Some(&s));
+        assert!(c.ack_ticket(Some(&s)).is_none());
         c.complete_probe(c.probe().unwrap(), Ok(epoch));
+        let ticket = c.ack_ticket(Some(&s)).unwrap();
         assert!(!c.enabled());
         c.observe(None);
+        assert!(!c.acknowledge(ticket, crate::Role::Replay, Some(&s)));
         let old = c.probe().unwrap();
         s.inspection.epoch += 1;
         c.observe(Some(&s));
         c.complete_probe(old, Ok(epoch + 1));
-        assert!(!c.enabled() && !c.uncertain);
+        assert!(!c.enabled() && c.uncertain.is_none());
         c.complete_probe(c.probe().unwrap(), Ok(epoch + 1));
         assert!(c.enabled());
         c.finish(epoch, &action, guard, Ok(b"command expired".to_vec()));
+        c.finish(epoch, &action, guard, Err(anyhow::anyhow!("old link")));
         assert_eq!(c.message, "Session changed");
         assert!(c.enabled());
     }
@@ -1243,8 +1287,20 @@ mod tests {
         assert!(!c.enabled());
         c.observe(Some(&s));
         assert!(c.enabled());
+        c.begin(&action, &s);
+        c.finish(
+            s.inspection.epoch,
+            &action,
+            guard,
+            Ok(b"command expired".to_vec()),
+        );
+        assert!(c.refresh && !c.enabled() && c.uncertain.is_none());
+        c.observe(Some(&s));
+        assert!(c.enabled());
+        c.begin(&action, &s);
         c.finish(s.inspection.epoch, &action, guard, Ok(b"accepted".to_vec()));
-        assert!(c.uncertain);
+        assert!(c.uncertain.is_some());
+        assert!(c.message.contains("Clear replay ending at 35"));
     }
 
     #[test]

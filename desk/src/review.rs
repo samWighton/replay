@@ -100,6 +100,7 @@ struct Viewer {
     pending: bool,
     error: Option<String>,
     cut: Cut,
+    edits: cut::Edits,
     notice: String,
     picker: Option<(u64, grid::Grid)>,
     pick_target: Option<usize>,
@@ -155,6 +156,19 @@ impl Viewer {
     fn key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let m = key.modifiers;
+        if key.key == "z"
+            && !m.alt
+            && !(m.platform && m.control)
+            && self.proof.is_none()
+            && self.pick_target.is_none()
+        {
+            if !event.is_held {
+                self.notice = self.edits.restore(&mut self.cut, m.shift).into();
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if m.platform || m.control || m.alt {
             return;
         }
@@ -313,8 +327,12 @@ impl Viewer {
                     || self.shown.images.iter().any(Option::is_none)
                 {
                     self.notice = "Wait for both pictures before marking".into();
-                } else if let Err(e) = self.cut.mark(mark, self.shown.selection) {
-                    self.notice = e.to_string();
+                } else {
+                    let mut next = self.cut;
+                    match next.mark(mark, self.shown.selection) {
+                        Ok(()) => self.edits.commit(&mut self.cut, next),
+                        Err(e) => self.notice = e.to_string(),
+                    }
                 }
                 return;
             }
@@ -332,7 +350,7 @@ impl Viewer {
                     .unwrap_or_default();
                 match Cut::parse(&text, &self.archive) {
                     Ok(cut) => {
-                        self.cut = cut;
+                        self.edits.commit(&mut self.cut, cut);
                         self.request(Action::Recall(cut.at(cut.switch)), cx);
                     }
                     Err(e) => self.notice = e.to_string(),
@@ -400,9 +418,13 @@ impl Viewer {
 }
 
 impl Render for Viewer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        // Two 16:9 pictures after outer padding and the centre gutter.
+        let fit = (f32::from(viewport.width) - 64.) * 9. / 32.;
+        let height = f32::from(viewport.height);
         if let Some(proof) = &self.proof {
-            return proof.view(self, cx);
+            return proof.view(self, fit.min((height - 212.) / 2.).clamp(112., 244.), cx);
         }
         let r = &self.archive;
         let shown = self.visible();
@@ -427,18 +449,18 @@ impl Render for Viewer {
         let row = || div().flex().items_center().gap_2().flex_wrap();
         let mut pictures = div().flex().gap_4();
         for (slot, image) in self.shown.images.iter().enumerate() {
-            let mut panel =
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_color(rgb(MINT)).child(format!(
-                        "{}   /   {}     ·     {}",
-                        ["LEFT", "RIGHT"][slot],
-                        r.angles[shown.angles[slot]],
-                        shown.tick
-                    )));
+            let mut panel = div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_color(rgb(MINT)).child(format!(
+                    "{}   /   {}     ·     {}",
+                    ["LEFT", "RIGHT"][slot],
+                    r.angles[shown.angles[slot]],
+                    shown.tick
+                )));
             let mut screen = div()
                 .id(("picture", slot))
                 .cursor_pointer()
@@ -448,7 +470,7 @@ impl Render for Viewer {
                     }
                 }))
                 .w_full()
-                .h(px(288.))
+                .h(px(fit.min(height - 420.).clamp(112., 288.)))
                 .bg(rgb(0x060a10))
                 .flex()
                 .items_center()
@@ -569,7 +591,7 @@ impl Render for Viewer {
             );
         root.when(r.end - r.first >= 2, |root| {
             root.child(div().mb_3().text_color(rgb(MINT)).child(c.summary(r))).child(edit)
-                .child(div().mt_3().text_sm().text_color(rgb(MUTED)).child("← →  Step    ·    Shift + arrows  10 frames    ·    ↓ ↑  50 frames    ·    Shift + I / C / O  Recall"))
+                .child(div().mt_3().text_sm().text_color(rgb(MUTED)).child("← →  Step   ·   Shift ← →  10 frames   ·   ↓ ↑  50 frames   ·   Shift I / C / O  Recall   ·   Z / Shift Z  Undo / redo"))
         })
     }
 }
@@ -626,6 +648,7 @@ pub fn open(remote: Remote, args: &[OsString]) -> Result<()> {
             proof: None,
             focus: cx.focus_handle(),
             cut: cut.unwrap_or_else(|| Cut::new(&archive, wanted)),
+            edits: cut::Edits::default(),
             notice: String::new(),
             archive: Arc::new(archive),
             remote: Arc::new(remote),

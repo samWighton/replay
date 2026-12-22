@@ -45,6 +45,11 @@ original proxy resolution (requires matching dimensions).
   first if the new In would pass the current cut. The two shots must
   each contain at least one frame. Use Shift with I, C or O to recall
   both angles and that position.
+* **Z** undoes a cut change and **Shift + Z** redoes it. Ctrl or Command
+  with those keys also works. The pair view remembers up to 64 changes
+  to In, Cut, Out and pasted decisions, including the saved camera order.
+  Undo leaves the playhead, displayed cameras and bookmarks where they
+  are. Use **Shift + C** to see the restored cut in both saved angles.
 * **Check cut** (`V`) shows the In, last outgoing, first incoming and
   Out pictures in one sheet. It uses the cameras saved by **Set Cut**
   even if you have since changed views. Click a picture or press **1–4**

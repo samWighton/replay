@@ -79,7 +79,12 @@ impl Proof {
         Arc::ptr_eq(&self.ticket, ticket)
     }
 
-    pub(super) fn view(&self, viewer: &Viewer, cx: &Context<Viewer>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn view(
+        &self,
+        viewer: &Viewer,
+        height: f32,
+        cx: &Context<Viewer>,
+    ) -> gpui::Stateful<gpui::Div> {
         let ticket = self.ticket.clone();
         let mut body = div().flex().flex_col().gap_3()
             .child(div().flex().justify_between().items_center()
@@ -105,7 +110,7 @@ impl Proof {
                         .items_center()
                         .justify_center()
                         .w_full()
-                        .h(px(244.))
+                        .h(px(height))
                         .bg(rgb(0x060a10));
                     screen = if let Some(image) = &self.images[i] {
                         screen.child(

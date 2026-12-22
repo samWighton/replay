@@ -18,6 +18,43 @@ pub(super) struct Cut {
     angles: [usize; 2],
 }
 
+/// The current decision stays in Viewer. History contains only the
+/// neighbouring decisions; jogging and bookmarks never enter this stack.
+#[derive(Default)]
+pub(super) struct Edits {
+    past: std::collections::VecDeque<Cut>,
+    future: Vec<Cut>,
+}
+
+impl Edits {
+    pub fn commit(&mut self, current: &mut Cut, next: Cut) {
+        if *current == next {
+            return;
+        }
+        if self.past.len() == 64 {
+            self.past.pop_front();
+        }
+        self.past.push_back(std::mem::replace(current, next));
+        self.future.clear();
+    }
+
+    pub fn restore(&mut self, current: &mut Cut, redo: bool) -> &'static str {
+        if redo {
+            let Some(next) = self.future.pop() else {
+                return "No cut changes to redo";
+            };
+            self.past.push_back(std::mem::replace(current, next));
+            "Redid cut change"
+        } else {
+            let Some(previous) = self.past.pop_back() else {
+                return "No cut changes to undo";
+            };
+            self.future.push(std::mem::replace(current, previous));
+            "Undid cut change"
+        }
+    }
+}
+
 impl Cut {
     pub fn new(r: &Review, s: Selection) -> Self {
         Self {
@@ -54,7 +91,7 @@ impl Cut {
         let [a, b] = self.angles;
         let n = self.last - self.first + 1;
         format!(
-            "{}   {}–{}    →    {}   {}–{}      ·      {n} frames   /   {}.{:02} s      ·      Set Cut takes both displayed angles",
+            "{}   {}–{}    →    {}   {}–{}      ·      {n} frames   /   {}.{:02} s      ·      C saves both angles",
             r.angles[a],
             self.first,
             self.switch - 1,
@@ -165,6 +202,47 @@ impl Cut {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn undo_restores_camera_order_and_redo_survives_noop_until_a_new_edit() {
+        let mut edits = Edits::default();
+        let initial = Cut {
+            first: 0,
+            switch: 1,
+            last: 100,
+            angles: [0, 1],
+        };
+        let mut current = initial;
+        for switch in 2..=70 {
+            edits.commit(&mut current, Cut { switch, ..initial });
+        }
+        for _ in 0..70 {
+            edits.restore(&mut current, false);
+        }
+        assert_eq!(current.switch, 6);
+        let same = current;
+        edits.commit(&mut current, same);
+        edits.restore(&mut current, true);
+        assert_eq!(current.switch, 7);
+        let alternate = Cut {
+            angles: [2, 0],
+            first: 4,
+            last: 8,
+            ..current
+        };
+        edits.commit(&mut current, alternate);
+        edits.restore(&mut current, true);
+        assert_eq!(current, alternate);
+        edits.restore(&mut current, false);
+        assert_eq!(
+            current,
+            Cut {
+                switch: 7,
+                ..initial
+            }
+        );
+        edits.restore(&mut current, true);
+        assert_eq!(current, alternate);
+    }
     #[test]
     fn cut_code_tracks_named_angles_and_inclusive_last_frame() -> Result<()> {
         let mut r=Review::parse(br#"{"id":"test","title":"Example","first":10,"end":41,"angles":["wide","tight","high"]}"#)?;

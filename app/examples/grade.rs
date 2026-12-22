@@ -104,12 +104,19 @@ fn still(transform: Transform, mut src: impl Read, mut dst: impl Write) -> Resul
         "relay mismatch"
     );
     ensure!(corrected.try_read(index, &mut got)?, "graded Grain missing");
+    let levels = replay_processing::v210::levels(&got)?;
+    ensure!(
+        levels.outside(&grade.transform.clipping) == [[0; 2]; 3],
+        "graded Grain exceeds declared clipping limits"
+    );
     dst.write_all(&got)?;
     dst.flush()?;
     eprintln!(
         "{}",
         serde_json::json!({
             "kind":"grade_still","grain":index,"original":parent,"graded":flow,
+            "input_levels":replay_processing::v210::levels(&raw)?.report(),
+            "output_levels":levels.report(),
             "inverse_of":grade.transform.inverse_of,
             "curves":grade.transform.curves(),
             "process_list":grade.transform.id,"relay_verified":true,

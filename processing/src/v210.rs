@@ -12,24 +12,67 @@ pub const PROXY_WIDTH: usize = WIDTH / 6;
 pub const PROXY_HEIGHT: usize = 1080 / 6;
 pub const PROXY_BYTES: usize = PROXY_WIDTH * PROXY_HEIGHT * 4;
 
-/// Extrema across the original 10-bit samples, before monitor scaling.
-/// The order is Y′, Cb, Cr. Ignore padding in each packed word.
-pub fn extrema(src: &[u8]) -> Result<[(u16, u16); 3]> {
+/// Full frame, before monitor scaling. Chroma is counted once per pair.
+pub struct Levels {
+    bins: [[u32; 1024]; 3],
+}
+
+impl Levels {
+    /// Y′, Cb, Cr in packed 10-bit code space.
+    pub fn extrema(&self) -> [(u16, u16); 3] {
+        self.bins.each_ref().map(|bins| {
+            let mut codes = (0u16..1024).filter(|&i| bins[usize::from(i)] != 0);
+            let low = codes.next().expect("nonempty frame");
+            (low, codes.next_back().unwrap_or(low))
+        })
+    }
+
+    /// Counts below and above the inclusive limits, in Y′, Cb, Cr order.
+    pub fn outside(&self, mode: &Clipping) -> [[u32; 2]; 3] {
+        let [y, c] = mode.limits();
+        std::array::from_fn(|i| {
+            let (lo, hi) = if i == 0 { y } else { c };
+            let bins = &self.bins[i];
+            [
+                bins[..usize::from(lo)].iter().sum(),
+                bins[usize::from(hi) + 1..].iter().sum(),
+            ]
+        })
+    }
+
+    pub fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "components":["Y","Cb","Cr"],
+            "extrema":self.extrema(),
+            "outside":{
+                "narrowClip":self.outside(&Clipping::NarrowClip),
+                "sdiClip":self.outside(&Clipping::SdiClip),
+                "ebur103Clip":self.outside(&Clipping::EbuR103Clip),
+            }
+        })
+    }
+}
+
+pub fn levels(src: &[u8]) -> Result<Levels> {
     ensure!(src.len() == FRAME_BYTES, "expected 1080p v210 frame");
-    let mut result = [(1023, 0); 3];
+    let mut result = Levels {
+        bins: [[0; 1024]; 3],
+    };
     for block in src.as_chunks::<16>().0 {
         for (n, word) in block.as_chunks::<4>().0.iter().enumerate() {
             let packed = u32::from_le_bytes(*word);
             for i in 0..3 {
                 let component = [1, 0, 2, 0][(3 * n + i) % 4];
                 let sample = u16::try_from((packed >> (10 * i)) & 1023).unwrap();
-                let (lo, hi) = &mut result[component];
-                *lo = (*lo).min(sample);
-                *hi = (*hi).max(sample);
+                result.bins[component][usize::from(sample)] += 1;
             }
         }
     }
     Ok(result)
+}
+
+pub fn extrema(src: &[u8]) -> Result<[(u16, u16); 3]> {
+    Ok(levels(src)?.extrema())
 }
 
 /// Produce a tightly packed opaque BGRA8 desk image. Each proxy pixel
@@ -178,6 +221,31 @@ impl Transform {
 mod tests {
     use super::*;
     use crate::{Cube, POINTS};
+
+    #[test]
+    fn excursion_counts_respect_inclusive_limits_and_chroma_subsampling() {
+        let mut frame = vec![0; FRAME_BYTES];
+        let mut row = [0.; WIDTH * 2];
+        for pair in row.as_chunks_mut::<4>().0 {
+            *pair = [64., 64., 960., 940.];
+        }
+        for line in frame.as_chunks_mut::<ROW_BYTES>().0 {
+            pack(&row, line, &Clipping::NoClip);
+        }
+        row[..12].copy_from_slice(&[
+            3., 19., 1020., 985., 4., 20., 1019., 984., 63., 63., 961., 941.,
+        ]);
+        pack(&row, &mut frame[..ROW_BYTES], &Clipping::NoClip);
+        let l = levels(&frame).unwrap();
+        assert_eq!(l.outside(&Clipping::NarrowClip), [[3, 3], [3, 0], [0, 3]]);
+        assert_eq!(l.outside(&Clipping::EbuR103Clip), [[1, 1], [1, 0], [0, 1]]);
+        assert_eq!(l.outside(&Clipping::SdiClip), [[0, 0], [1, 0], [0, 1]]);
+        assert_eq!(l.outside(&Clipping::NoClip), [[0; 2]; 3]);
+        assert_eq!(
+            l.bins.each_ref().map(|b| b.iter().sum::<u32>()),
+            [2073600, 1036800, 1036800]
+        );
+    }
 
     #[test]
     fn thumbnail_preserves_bgra_channel_order_and_averages_whole_blocks() {

@@ -15,6 +15,8 @@ use std::{fs::File, io::Read, path::Path, sync::Arc};
 pub(crate) struct Still {
     pixels: Arc<RenderImage>,
     levels: String,
+    excursions: String,
+    outside_sdi: bool,
 }
 
 impl Still {
@@ -25,9 +27,32 @@ impl Still {
         let image = RgbaImage::from_raw(PROXY_WIDTH.try_into()?, PROXY_HEIGHT.try_into()?, bgra)
             .context("invalid monitor image")?;
         let pixels = Arc::new(RenderImage::new(vec![Frame::new(image)]));
-        let [(y0, y1), (u0, u1), (v0, v1)] = v210::extrema(frame)?;
+        let stats = v210::levels(frame)?;
+        let [(y0, y1), (u0, u1), (v0, v1)] = stats.extrema();
+        let [y, cb, cr] = stats
+            .outside(&clf::Clipping::NarrowClip)
+            .map(|[a, b]| a + b);
+        let sdi: u32 = stats
+            .outside(&clf::Clipping::SdiClip)
+            .into_iter()
+            .flatten()
+            .sum();
+        let excursions =
+            format!("Outside narrow: Y′ {y}  Cb {cb}  Cr {cr}   ·   Outside SDI: {sdi}");
         let levels = format!("Y′  {y0}–{y1}      Cb  {u0}–{u1}      Cr  {v0}–{v1}");
-        Ok(Self { pixels, levels })
+        Ok(Self {
+            pixels,
+            levels,
+            excursions,
+            outside_sdi: sdi != 0,
+        })
+    }
+
+    fn counts(&self) -> gpui::Div {
+        div()
+            .text_sm()
+            .text_color(rgb(if self.outside_sdi { AMBER } else { MUTED }))
+            .child(self.excursions.clone())
     }
 
     pub(crate) fn monitor(&self) -> gpui::Div {
@@ -47,6 +72,7 @@ impl Still {
                     .text_color(rgb(MUTED))
                     .child(self.levels.clone()),
             )
+            .child(self.counts())
     }
 
     fn view(&self, label: &'static str, accent: u32) -> gpui::Div {
@@ -63,6 +89,7 @@ impl Still {
                     .object_fit(gpui::ObjectFit::Contain),
             )
             .child(self.levels.clone())
+            .child(self.counts())
     }
 }
 
@@ -122,8 +149,8 @@ pub fn export(clf: &Path, frame: &Path) -> Result<()> {
     let pair = Comparison::load(clf, frame)?;
     png(&pair.original, Some(&pair.graded))?;
     eprintln!(
-        "Input: {}\nOutput: {}",
-        pair.original.levels, pair.graded.levels
+        "Input: {}  {}\nOutput: {}  {}",
+        pair.original.levels, pair.original.excursions, pair.graded.levels, pair.graded.excursions
     );
     Ok(())
 }

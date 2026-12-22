@@ -111,6 +111,26 @@ Register scope in Figure 4, either implicit or explicit.
 Even identity processing
 can change sharp chroma edges; true bypass should copy bytes.
 
+### Check a published picture
+
+```sh
+target/release/replay picture /tmp/opencode/last.rpl programme | target/release/replay-lut levels
+```
+
+`levels` reads one v210 picture. `extrema` lists inclusive minimum and
+maximum codes for Y′, Cb and Cr. Each `outside` entry gives `[below, above]`
+counts in that same order. A 1080p 4:2:2 frame has 2,073,600 luma samples
+and 1,036,800 samples of each chroma component. These are code excursions,
+not counts of pixels changed by a LUT or a gamut compliance test.
+
+The desk shows totals outside nominal narrow range and flags samples
+outside SDI range in amber. `grade --still` reports both `input_levels`
+and `output_levels`, checking the actual downstream MXL picture against
+the declared clipping mode before writing it. For example, a highlight
+at Y′ 1004 exceeds narrow and EBU R103 limits but is allowed by `sdiClip`.
+
+### Scope
+
 This is not a schema validator or a complete profile implementation.
 Each optional LUT1D must be 32f with linear interpolation, 2–65,536
 entries and either one shared channel or three RGB channels. Half-domain,

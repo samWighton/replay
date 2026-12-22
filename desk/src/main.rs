@@ -1060,12 +1060,11 @@ impl Render for Desk {
             review.present();
         }
         if let Some(c) = &mut self.controls {
-            c.bind_keys(
-                self.state
-                    .as_ref()
-                    .ok()
-                    .filter(|_| self.role == Role::Replay && !stale),
-            );
+            c.bind_keys(self.state.as_ref().ok().filter(|_| {
+                self.role == Role::Replay
+                    && !stale
+                    && self.reviewing.as_ref().is_none_or(samples::Review::can_cue)
+            }));
         }
         let root = div()
             .id("desk")

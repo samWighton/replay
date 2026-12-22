@@ -1438,7 +1438,7 @@ impl Desk {
             else {
                 return;
             };
-            if *mark != review.mark {
+            if *mark != review.mark || !review.can_cue() {
                 return;
             }
             let range = review.selection();

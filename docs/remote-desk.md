@@ -180,6 +180,9 @@ set. No cache can recover a sample the desk never received. Where a proxy
 is missing, both returns show the same camera, or the mark predates the
 cache, some or all samples can be absent. **I/O** select the displayed
 first and last pictures, both included. **R** restores the full mark.
+If In would follow Out, or you press **I/O** before the next picture is
+displayed, cueing pauses. Set a valid endpoint or press **R** to resume.
+The desk never silently cues the previous range after a rejected trim.
 The review shows source length and projected running time at this desk's
 selected speed. The strip spaces received pairs by source tick. Unsampled
 spans indicate missing desk pictures, not necessarily recording gaps.

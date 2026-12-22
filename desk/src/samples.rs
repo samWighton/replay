@@ -250,21 +250,30 @@ impl Review {
         self.range
     }
 
+    pub(crate) fn can_cue(&self) -> bool {
+        self.warning.is_none()
+    }
+
     pub(crate) fn present(&mut self) {
         self.displayed = Some(self.tick());
     }
 
     // O names the final included frame; transport always uses [in,out).
     fn edit(&mut self, key: &str) {
+        if key == "r" {
+            self.range = [self.mark[0], self.mark[1]];
+            self.warning = None;
+            return;
+        }
         let Some(tick) = self.displayed.filter(|t| *t == self.tick()) else {
+            self.warning = Some("Picture changed · set In or Out again, or R to reset");
             return;
         };
         self.warning = None;
         match key {
             "i" if tick < self.range[1] => self.range[0] = tick,
             "o" if tick >= self.range[0] => self.range[1] = tick + 1,
-            "r" => self.range = [self.mark[0], self.mark[1]],
-            _ => self.warning = Some("In must precede or equal the last picture"),
+            _ => self.warning = Some("In must not follow Out · correct the trim or R to reset"),
         }
     }
     pub(crate) fn view(
@@ -505,15 +514,21 @@ mod tests {
         review.step(false);
         review.edit("i");
         assert_eq!(review.selection(), [1, 8]);
+        assert!(!review.can_cue());
         review.present();
+        assert!(!review.can_cue());
         review.edit("i");
+        assert!(review.can_cue());
         assert_eq!(review.selection(), [5, 8]);
         review.step(false);
         review.present();
         review.edit("o");
         assert_eq!(review.selection(), [5, 8]);
-        assert!(review.warning.is_some());
+        assert!(!review.can_cue());
+        review.step(true);
+        assert!(!review.can_cue());
         review.edit("r");
+        assert!(review.can_cue());
         assert_eq!(review.selection(), [1, 10]);
         assert_eq!(review.mark, [1, 10, 40]);
     }

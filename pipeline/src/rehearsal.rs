@@ -158,9 +158,12 @@ impl Scenario {
         // just their reported count. The index survives worker ownership.
         let mut pool = Pool::new(std::iter::repeat_n(0usize, usize::from(self.ahead) + 1));
         let mut workers: [Option<Lease<usize>>; 2] = [None, None];
-        let mut credit = 0;
         let mut inputs = Inputs::new();
         let begin = edit.min(frames[0].plan.earliest);
+        // Anchor the fractional service phase to session tick zero. An
+        // earlier edit can start simulation sooner without moving capacity
+        // between ticks or banking unused whole starts.
+        let mut credit = u8::try_from(begin * u64::from(self.capacity_fps) % 50).unwrap();
         let last = frames[FRAMES - 1].plan.render_by;
         for tick in begin..=last {
             inputs.advance(tick, self);

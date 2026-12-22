@@ -54,6 +54,23 @@ fn spare_capacity_rebuilds_lead_between_stalls_without_speeding_up_output() {
 }
 
 #[test]
+fn changing_notice_before_any_read_cannot_shift_render_capacity() {
+    let early = Scenario {
+        at: 0,
+        capacity_fps: 57,
+        notice: 60,
+        ..Scenario::default()
+    };
+    let later = Scenario {
+        notice: 43,
+        ..early
+    };
+    let a = early.run().unwrap();
+    let b = later.run().unwrap();
+    assert_eq!(a.frames, b.frames);
+}
+
+#[test]
 fn fractional_recovery_cannot_bank_unused_starts_during_stalls() {
     let run = |capacity_fps| {
         Scenario {

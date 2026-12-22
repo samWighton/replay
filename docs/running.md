@@ -1,5 +1,7 @@
 # Scheduled playout on Linux
 
+For a two-host setup, start with [rehearsal and recovery](rehearsal.md).
+
 ## Requirements
 
 - A recent stable Rust toolchain (tested with Rust 1.98), CMake 3.24+, Ninja,

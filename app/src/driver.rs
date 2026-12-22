@@ -22,6 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod doctor;
+pub use doctor::doctor;
+
 static STOP: AtomicBool = AtomicBool::new(false);
 const _: () = assert!(BYTES == 5_529_600 && BYTES.is_multiple_of(4096));
 
@@ -49,15 +52,9 @@ impl Session {
         Ok(())
     }
 
-    fn create<T>(path: &Path, allocate: impl FnOnce() -> Result<T>) -> Result<(Self, T)> {
-        Self::validate_path(path)?;
-        use std::os::unix::fs::MetadataExt;
-        let new = match fs::DirBuilder::new().mode(0o700).create(path) {
-            Ok(()) => true,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
-            Err(e) => return Err(e.into()),
-        };
+    fn open_private(path: &Path) -> Result<fs::File> {
         use rustix::fs::{Mode, OFlags, open};
+        use std::os::unix::fs::MetadataExt;
         let lock = fs::File::from(open(
             path,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -70,6 +67,17 @@ impl Session {
                 && meta.uid() == rustix::process::geteuid().as_raw(),
             "not a private session"
         );
+        Ok(lock)
+    }
+
+    fn create<T>(path: &Path, allocate: impl FnOnce() -> Result<T>) -> Result<(Self, T)> {
+        Self::validate_path(path)?;
+        let new = match fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(e.into()),
+        };
+        let lock = Self::open_private(path)?;
         lock.try_lock().context("session in use")?;
         // Anchor cleanup to the locked directory, even if its public name
         // is reused while the engine is running.
@@ -536,6 +544,24 @@ impl StoragePlan {
         (minimum <= maximum).then_some([minimum, maximum])
     }
 
+    fn timing(&self, lag: u64) -> serde_json::Value {
+        let maximum = (self.frames_per_camera - WRITES) as u64;
+        let delays = (self.cameras == 2 && lag + 2 <= maximum).then_some([lag + 2, maximum]);
+        serde_json::json!({
+            "capture_lag":lag,
+            "minimum_history":(lag > 0).then_some(lag + 1),
+            "delay_range":delays
+        })
+    }
+
+    fn disk(&self, available_bytes: u64) -> DiskBudget {
+        DiskBudget {
+            available_bytes,
+            shortfall_bytes: self.required_bytes.saturating_sub(available_bytes),
+            frame_range: self.frame_range(available_bytes),
+        }
+    }
+
     fn open(&self, root: &Path) -> Result<(Store, Ring)> {
         let store = Store::open(root, self.frames, BYTES, self.cap_bytes, self.reserve_bytes)?;
         let ring = Ring::new(store.file()?, SLOTS * self.cameras, BYTES)?;
@@ -547,39 +573,61 @@ impl StoragePlan {
     }
 }
 
+#[derive(serde::Serialize)]
+struct DiskBudget {
+    available_bytes: u64,
+    shortfall_bytes: u64,
+    frame_range: Option<[usize; 2]>,
+}
+
+#[derive(serde::Serialize)]
+struct FixedBuffers {
+    slots: usize,
+    pool_bytes: u64,
+    memlock_soft_bytes: Option<u64>,
+    memlock_shortfall_bytes: u64,
+}
+
+impl FixedBuffers {
+    fn budget(cameras: usize, limit: Option<u64>) -> Result<Self> {
+        let slots = SLOTS * cameras;
+        let pool_bytes = u64::try_from(Ring::pool_bytes(slots, BYTES)?)?;
+        Ok(Self {
+            slots,
+            pool_bytes,
+            memlock_soft_bytes: limit,
+            memlock_shortfall_bytes: limit.map_or(0, |bytes| pool_bytes.saturating_sub(bytes)),
+        })
+    }
+
+    fn current(cameras: usize) -> Result<Self> {
+        let limit = rustix::process::getrlimit(rustix::process::Resource::Memlock).current;
+        Self::budget(cameras, limit)
+    }
+}
+
 pub fn plan(root: &Path, options: &[String]) -> Result<()> {
     let (dual, delay, rest) = Config::layout(options)?;
     let (lag, rest) = Config::lag(rest, delay, true)?;
     ensure!(rest.is_empty(), "{}", crate::USAGE);
     let layout = StoragePlan::configured(1 + usize::from(dual), delay)?;
-    let maximum = (layout.frames_per_camera - WRITES) as u64;
-    let delays = (dual && lag + 2 <= maximum).then_some([lag + 2, maximum]);
     let available_bytes = Store::available_bytes(root)
         .context("plan requires an existing directory on a writable filesystem")?;
-    let shortfall_bytes = layout.required_bytes.saturating_sub(available_bytes);
-    let slots = SLOTS * layout.cameras;
-    let pool_bytes = u64::try_from(Ring::pool_bytes(slots, BYTES)?)?;
-    let limit = rustix::process::getrlimit(rustix::process::Resource::Memlock).current;
+    let disk = layout.disk(available_bytes);
+    let shortfall_bytes = disk.shortfall_bytes;
     // Registration is authoritative: privileges and other pinned pages can
     // make the soft limit alone a poor predictor of success.
-    let deficit = limit.map_or(0, |bytes| pool_bytes.saturating_sub(bytes));
+    let fixed_buffers = FixedBuffers::current(layout.cameras)?;
     let shared_memory = Budget::session(&fs::File::open("/dev/shm")?)?;
     println!(
         "{}",
         serde_json::json!({
             "layout":layout,"available_bytes":available_bytes,"shortfall_bytes":shortfall_bytes,
-            "frame_range":layout.frame_range(available_bytes),
+            "frame_range":disk.frame_range,
             "file_size_shortfall_bytes":layout.file_shortfall(),
             "shared_memory":shared_memory,
-            "timing": {
-                "capture_lag":lag,
-                "minimum_history":(lag > 0).then_some(lag + 1),
-                "delay_range":delays
-            },
-            "fixed_buffers": {
-                "slots":slots, "pool_bytes":pool_bytes,
-                "memlock_soft_bytes":limit, "memlock_shortfall_bytes":deficit
-            }
+            "timing":layout.timing(lag),
+            "fixed_buffers":fixed_buffers
         })
     );
     layout.check_file_limit()?;

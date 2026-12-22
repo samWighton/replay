@@ -17,6 +17,7 @@ use std::{
 };
 
 const USAGE: &str = "usage:
+  replay doctor /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
   replay plan RECORDING_ROOT [--dual [--delay TICKS]] [--lag TICKS]
   replay inputs DOMAIN FLOW_A [FLOW_B] [--lag TICKS]
   replay events /dev/shm/SESSION [--summary]
@@ -217,6 +218,7 @@ fn main() -> Result<()> {
 
 fn dispatch(op: &str, session: &Path, rest: &[String]) -> Result<()> {
     match (op, rest) {
+        ("doctor", [root, options @ ..]) => driver::doctor(session, Path::new(root), options),
         ("plan", options) => driver::plan(session, options),
         ("inputs", options) => driver::inputs(session, options),
         ("events", []) => events::export(session),

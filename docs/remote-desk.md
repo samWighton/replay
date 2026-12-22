@@ -1,5 +1,8 @@
 # Remote desk over SSH
 
+For a complete recorder-to-laptop drill and fault checklist, see
+[rehearsal and recovery](rehearsal.md).
+
 For frame stepping, camera comparisons and sharing cut decisions from
 archived proxy sequences, see [two-angle review](review.md).
 

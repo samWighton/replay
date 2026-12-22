@@ -201,6 +201,23 @@ Register scope in Figure 4, either implicit or explicit.
 Even identity processing
 can change sharp chroma edges; true bypass should copy bytes.
 
+### Choose an offline fault picture
+
+By default `replay-lut` stops on a CLF load or processing error without
+writing a picture. For the Annex D choices, try a deliberately empty CLF:
+
+```sh
+target/release/replay-lut --on-error bypass /dev/null < input.v210 | cmp - input.v210
+target/release/replay-lut --on-error black /dev/null < input.v210 | target/release/replay-lut levels
+```
+
+`bypass` copies the packed input unchanged; `black` writes neutral studio
+black (Y′ 64, Cb and Cr 512). A successful fallback exits zero and emits
+a `lut_fault` JSON warning on stderr with `action` and `cause`. Both
+require a complete input picture. A short read or output error still
+fails. The raw pipe assumes BT.709 narrow v210 and carries no signalling.
+These options apply only to the offline filter.
+
 ### Check a published picture
 
 ```sh

@@ -315,6 +315,17 @@ fn pack(row: &[f32], dst: &mut [u8], clipping: &Clipping) {
     }
 }
 
+/// Narrow-range 10-bit neutral black. No signal conversion or LUT involved.
+pub fn black(dst: &mut [u8]) -> Result<()> {
+    ensure!(dst.len() == FRAME_BYTES, "expected 1080p v210 frame");
+    // Neutral Cb and Cr make the packed pattern repeat after two words.
+    let mut pair = [0; 8];
+    pair[..4].copy_from_slice(&(512u32 | 64 << 10 | 512 << 20).to_le_bytes());
+    pair[4..].copy_from_slice(&(64u32 | 512 << 10 | 64 << 20).to_le_bytes());
+    dst.as_chunks_mut::<8>().0.fill(pair);
+    Ok(())
+}
+
 impl Transform {
     /// Input and output are distinct, tightly packed rows. The caller can
     /// distribute rows independently; filters never cross a scanline.
@@ -343,6 +354,10 @@ impl Transform {
             row[i..i + 4].copy_from_slice(&[filter(1), a[0], filter(2), b[0]]);
             last_odd = Some(b);
         }
+        ensure!(
+            row.iter().all(|v| v.is_finite()),
+            "non-finite LUT output before v210 clipping"
+        );
         pack(&row, dst, &self.clipping);
         Ok(())
     }
@@ -368,6 +383,18 @@ impl Transform {
 mod tests {
     use super::*;
     use crate::{Cube, POINTS};
+
+    #[test]
+    fn arithmetic_overflow_is_a_processing_fault_not_a_clipped_picture() {
+        let t = Transform::from_cube(
+            "extreme".into(),
+            Clipping::SdiClip,
+            Cube::new(vec![[f32::MAX, 0., 0.]; POINTS].into()).unwrap(),
+        );
+        let mut dst = [0xab; ROW_BYTES];
+        assert!(t.row(&[0; ROW_BYTES], &mut dst).is_err());
+        assert_eq!(dst, [0xab; ROW_BYTES]);
+    }
 
     #[test]
     fn difference_excludes_padding_and_tracks_component_phase_across_words() {

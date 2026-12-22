@@ -1,14 +1,72 @@
 //! One offline picture, stdin → stdout. Never silently pass unprocessed media.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use replay_processing::{
     clf,
-    v210::{FRAME_BYTES, difference, levels},
+    v210::{FRAME_BYTES, black, difference, levels},
 };
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+    path::Path,
+};
+
+#[derive(Clone, Copy)]
+enum Fault {
+    Stop,
+    Bypass,
+    Black,
+}
+
+fn process(path: &Path, fault: Fault, mut src: impl Read, mut dst: impl Write) -> Result<()> {
+    let loaded = clf::load(path).with_context(|| format!("load {}", path.display()));
+    if matches!(fault, Fault::Stop)
+        && let Err(error) = loaded
+    {
+        return Err(error);
+    }
+    let mut input = vec![0; FRAME_BYTES];
+    src.read_exact(&mut input)
+        .context("expected a complete 1080p v210 picture")?;
+    let mut output = vec![0; FRAME_BYTES];
+    let result = loaded.and_then(|transform| {
+        transform.frame(&input, &mut output)?;
+        Ok(transform)
+    });
+    match result {
+        Ok(transform) => {
+            if !transform.has_uuid_syntax() {
+                eprintln!("warning: ProcessList id is not a UUID");
+            }
+            eprintln!(
+                "processed one 1080p BT.709 narrow v210 picture: {:?} {:?}",
+                transform.id, transform.clipping
+            );
+        }
+        Err(error) => {
+            let action = match fault {
+                Fault::Stop => return Err(error),
+                Fault::Bypass => {
+                    output = input;
+                    "bypass"
+                }
+                Fault::Black => {
+                    black(&mut output)?;
+                    "black"
+                }
+            };
+            eprintln!(
+                "{}",
+                serde_json::json!({"kind":"lut_fault","action":action,"cause":format!("{error:#}")})
+            );
+        }
+    }
+    dst.write_all(&output)?;
+    dst.flush()?;
+    Ok(())
+}
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (check, path) = match args.as_slice() {
+    let path = match args.as_slice() {
         [flag, path] if flag == "diff" => {
             let mut reference = vec![0; FRAME_BYTES];
             let mut candidate = vec![0; FRAME_BYTES];
@@ -23,10 +81,30 @@ fn main() -> Result<()> {
             println!("{}", levels(&frame)?.report());
             return Ok(());
         }
-        [flag, path] if flag == "check" => (true, path),
-        [path] if path != "check" => (false, path),
+        [flag, path] if flag == "check" => path,
+        [flag, mode, path] if flag == "--on-error" => {
+            let fault = match mode.to_str() {
+                Some("black") => Fault::Black,
+                Some("bypass") => Fault::Bypass,
+                _ => anyhow::bail!("expected --on-error bypass or black"),
+            };
+            return process(
+                path.as_ref(),
+                fault,
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            );
+        }
+        [path] if path != "check" && path != "--on-error" && path != "diff" => {
+            return process(
+                path.as_ref(),
+                Fault::Stop,
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            );
+        }
         _ => anyhow::bail!(
-            "usage: replay-lut diff REFERENCE.v210 < candidate.v210 | replay-lut levels < input.v210 | replay-lut check FILE.clf | replay-lut FILE.clf < input.v210 > output.v210"
+            "usage: replay-lut diff REFERENCE.v210 < candidate.v210 | replay-lut levels < input.v210 | replay-lut check FILE.clf | replay-lut [--on-error bypass|black] FILE.clf < input.v210 > output.v210"
         ),
     };
     let transform = clf::load(path.as_ref())?;
@@ -34,29 +112,40 @@ fn main() -> Result<()> {
     if let Some(message) = warning {
         eprintln!("warning: {message}");
     }
-    if check {
-        let [y, c] = transform.clipping.limits();
-        println!(
-            "{}",
-            serde_json::json!({
-                "process_list":transform.id, "profile":transform.profile(),
-                "labels":transform.labels(),
-                "inverse_of":transform.inverse_of,
-                "curves":transform.curves(),
-                "input":"BT709 SDR NARROW", "output":"BT709 SDR NARROW",
-                "luma_codes":y, "chroma_codes":c, "warning":warning
-            })
-        );
-        return Ok(());
-    }
-    let mut input = vec![0; FRAME_BYTES];
-    let mut output = vec![0; FRAME_BYTES];
-    std::io::stdin().lock().read_exact(&mut input)?;
-    transform.frame(&input, &mut output)?;
-    std::io::stdout().lock().write_all(&output)?;
-    eprintln!(
-        "processed one 1080p BT.709 narrow v210 picture: {:?} {:?}",
-        transform.id, transform.clipping
+    let [y, c] = transform.clipping.limits();
+    println!(
+        "{}",
+        serde_json::json!({
+            "process_list":transform.id, "profile":transform.profile(),
+            "labels":transform.labels(),
+            "inverse_of":transform.inverse_of,
+            "curves":transform.curves(),
+            "input":"BT709 SDR NARROW", "output":"BT709 SDR NARROW",
+            "luma_codes":y, "chroma_codes":c, "warning":warning
+        })
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_clf_requires_explicit_fallback_and_complete_media() -> Result<()> {
+        let path = Path::new("/dev/null");
+        let src = vec![0x5a; FRAME_BYTES];
+        let mut dst = Vec::new();
+        assert!(process(path, Fault::Stop, &src[..], &mut dst).is_err());
+        for mode in [Fault::Bypass, Fault::Black] {
+            assert!(process(path, mode, &src[1..], &mut dst).is_err());
+        }
+        assert!(dst.is_empty());
+        process(path, Fault::Bypass, &src[..], &mut dst)?;
+        anyhow::ensure!(dst == src, "bypass changed packed samples");
+        dst.clear();
+        process(path, Fault::Black, &src[..], &mut dst)?;
+        assert_eq!(levels(&dst)?.extrema(), [(64, 64), (512, 512), (512, 512)]);
+        Ok(())
+    }
 }

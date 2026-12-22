@@ -333,7 +333,7 @@ impl Desk {
         let (Some(c), Ok(s)) = (&mut self.controls, &self.state) else {
             return false;
         };
-        let Some(mark) = c.review_mark(s).filter(|_| c.can_review()) else {
+        let Some(mark) = c.displayed_mark(s) else {
             return false;
         };
         self.reviewing = self.samples.review(mark);
@@ -353,7 +353,7 @@ impl Desk {
         if self.reviewing.is_none() {
             c.no_samples();
         } else {
-            c.close_menu();
+            c.begin_review(mark);
         }
         cx.notify();
         true

@@ -352,6 +352,32 @@ mod tests {
     }
 
     #[test]
+    fn review_never_follows_an_unseen_peer_mark_or_loses_a_still_protected_draft() {
+        let (mut c, mut s) = session();
+        c.recipe.mode = Mode::Park;
+        let shown = [10, 20, 3030];
+        let newer = [11, 21, 3031];
+        let latest = [12, 22, 3032];
+        s.latest_mark = Some(shown);
+        c.bind_keys(Some(&s));
+        assert_eq!(c.displayed_mark(&s), Some(shown));
+        s.latest_mark = Some(newer);
+        s.shared_marks = Some(vec![shown, newer]);
+        assert!(c.displayed_mark(&s).is_none());
+        c.bind_keys(Some(&s));
+        c.begin_review(c.displayed_mark(&s).unwrap());
+        assert!(c.rendered.is_empty());
+        s.latest_mark = Some(latest);
+        s.shared_marks = Some(vec![shown, newer, latest]);
+        assert_eq!(c.review_mark(&s), Some(newer));
+        c.bind_keys(Some(&s));
+        assert_eq!(c.displayed_mark(&s), Some(newer));
+        s.shared_marks = Some(vec![latest]);
+        assert!(c.review_mark(&s).is_none());
+        assert!(c.shortcut("a", &s).is_none());
+    }
+
+    #[test]
     fn reverse_trim_is_local_to_the_confirmed_parent_and_reset_invalidates_keys() {
         let (mut c, mut s) = session();
         s.cue_range = true;

@@ -671,8 +671,23 @@ impl Controls {
         self.pinned.or(s.latest_mark)
     }
 
-    pub(super) fn can_review(&self) -> bool {
-        self.enabled() && !self.rendered.is_empty()
+    pub(super) fn displayed_mark(&self, s: &Snapshot) -> Option<[u64; 3]> {
+        let mark = self.review_mark(s)?;
+        // A peer may have replaced Latest since the last render. An M
+        // binding alone says nothing about which range was displayed.
+        (self.enabled()
+            && self.rendered.iter().any(|(_, action, _)| {
+                matches!(action, Action::Transport(Transport::Park { mark: shown, selection, .. })
+                if *shown == mark && *selection == self.trim(s))
+            }))
+        .then_some(mark)
+    }
+
+    pub(super) fn begin_review(&mut self, mark: [u64; 3]) {
+        // Keep a peer's newly created mark from displacing the draft.
+        // This pin belongs to the desk; it does not extend the shared hold.
+        self.pinned = Some(mark);
+        self.close_menu();
     }
 
     pub(super) fn trim(&self, s: &Snapshot) -> Option<[u64; 2]> {
@@ -681,19 +696,7 @@ impl Controls {
     }
 
     fn reset_trim(&mut self, s: &Snapshot) -> bool {
-        if !self.enabled()
-            || self.review_mark(s).is_none()
-            || self.trim(s).is_none()
-            || !self.rendered.iter().any(|(_, a, _)| {
-                matches!(
-                    a,
-                    Action::Transport(Transport::Park {
-                        selection: Some(_),
-                        ..
-                    })
-                )
-            })
-        {
+        if self.displayed_mark(s).is_none() || self.trim(s).is_none() {
             return false;
         }
         self.rendered.clear();
@@ -1159,7 +1162,7 @@ impl Controls {
                             Mode::Freeze => ["Freeze A", "Freeze B"],
                             Mode::Recall | Mode::Replay => ["Roll A", "Roll B"],
                         };
-                        if recipe.mode == Mode::Park && self.path.remote.is_some() {
+                        if self.path.remote.is_some() && self.displayed_mark(s).is_some() {
                             let comparison = match self.trim(s) {
                                 Some([start, end]) => {
                                     format!("Trim {start}–{} · J Review · R Full mark", end - 1)

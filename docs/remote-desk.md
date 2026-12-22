@@ -142,7 +142,11 @@ the length and playback speed first. With a matching server:
    feed without rolling. Cancelling does not release the shared mark.
 
 Between marking and cueing on a remote desk, press **J** to compare the
-two angles. **←/→** steps through received samples, not every frame.
+two angles. Opening a comparison pins the displayed mark on this desk,
+even when another operator created it. A newer shared mark won't displace
+your draft while the original hold is still confirmed. Leaving comparison
+keeps the pin; reselect **Cue mark** to follow the latest shared mark.
+**←/→** steps through received samples, not every frame.
 Only matching source ticks from both delayed feeds are retained, in A/B
 order regardless of routing. The desk caches at most 50 pairs; the open
 review holds its selection independently until closed. Where a proxy

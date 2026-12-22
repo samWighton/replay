@@ -137,6 +137,13 @@ is absent from the query. It never skips a gap. `mark-feed` and
 
 Each page also reports pressure across the entire camera partition:
 `empty`, `writing`, `evictable` and `protected` sum to the disk slot count.
+`free_write_buffers` counts available capture buffers. An ordinary full
+ring can keep recording by reusing `oldest_evictable` (a source tick).
+The engine uses an empty slot first. If neither exists or there is no
+free write buffer, the desk highlights the current bottleneck. Completions,
+edits and expiry can change it before the next capture. `evicted` counts
+displaced recordings for that camera since startup.
+
 `replay monitor SESSION` samples the next-tick `inspection`, session totals
 and `inputs` (Source, Flow, `capture` and storage `pressure` per camera) together in
 one read-only control request. The second input is null in single mode.
@@ -1207,6 +1214,12 @@ and `last_source` are inclusive capture-attempt ticks. `input_gaps`,
 counts consecutive failures even when the cause changes, but breaks at
 an unreported attempt (`unreported_sources`). `queued` counts submitted
 writes; `recorded` and `write_errors` count completions independently.
+When a slot is reused, `write.evicted_source` identifies the previous
+source tick on that camera. The retained summary counts these events as
+`evictions` and reports `last_evicted_source`. The most recent eviction
+can be an older tick than its predecessor when a hold expires. A failed
+replacement does not restore the previous picture. Older logs without
+the field provide no eviction evidence.
 `first_write_error` gives the first retained failed completion's sequence
 number, source tick and OS error code (`seq`, `source`, `code`), or null.
 The first completion need not have the earliest source tick.

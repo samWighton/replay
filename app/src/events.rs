@@ -94,6 +94,7 @@ struct Record<'a> {
     kind: &'a str,
     camera: Option<usize>,
     source: Option<u64>,
+    evicted_source: Option<u64>,
     bus: Option<&'a str>,
     reason: Option<MissReason>,
     capture_gap: Option<Gap>,
@@ -169,6 +170,8 @@ struct Capture {
     last_source: Option<u64>,
     unreported_sources: u64,
     queued: u64,
+    evictions: u64,
+    last_evicted_source: Option<u64>,
     recorded: u64,
     write_errors: u64,
     first_write_error: Option<StorageError>,
@@ -203,7 +206,18 @@ impl Capture {
                 input.write_errors += 1;
                 return Ok(());
             }
-            "write" => None,
+            "write" => {
+                if let Some(old) = row.evicted_source {
+                    ensure!(
+                        old < row.source.context("missing capture source")?,
+                        "invalid evicted source"
+                    );
+                    let input = &mut inputs[camera()?];
+                    input.evictions += 1;
+                    input.last_evicted_source = Some(old);
+                }
+                None
+            }
             "input_gap" => Some(crate::metrics::Gap::Input),
             "capture_gap" => Some(crate::metrics::Gap::WriteBuffer),
             "disk_gap" => Some(crate::metrics::Gap::Disk),
@@ -427,6 +441,11 @@ mod tests {
                 camera: Some(camera),
                 source,
                 kind,
+                evicted_source: match (kind, source) {
+                    ("write", 20) => Some(1),
+                    ("write", 21) => Some(0),
+                    _ => None,
+                },
                 detail: match (kind, source) {
                     ("write_error", 21) => 28,
                     ("write_error", _) => -1,
@@ -439,6 +458,8 @@ mod tests {
         let [a, b] = summarize(&snapshot(dir.path(), Some(123))?)?.inputs;
         assert_eq!((a.first_source, a.last_source), (Some(20), Some(25)));
         assert_eq!((a.queued, a.recorded, a.write_errors), (2, 3, 0));
+        assert_eq!((a.evictions, a.last_evicted_source), (2, Some(0)));
+        assert_eq!((b.evictions, b.last_evicted_source), (1, Some(0)));
         assert_eq!((a.input_gaps, a.write_buffer_gaps, a.disk_gaps), (1, 1, 1));
         assert_eq!((a.longest_gap, a.unreported_sources), (2, 1));
         assert!(a.first_write_error.is_none());

@@ -106,6 +106,8 @@ pub struct Occupancy {
     pub empty: usize,
     pub writing: usize,
     pub evictable: usize,
+    /// Oldest unprotected recorded tick, even when empty slots remain.
+    pub oldest_evictable: Option<u64>,
     pub protected: usize,
     /// Disjoint reasons for protection, counting each recorded slot once.
     pub held_only: usize,
@@ -152,7 +154,11 @@ impl Residency {
                         (true, false) => used.held_only += 1,
                         (false, true) => used.demanded_only += 1,
                         (false, false) if matches!(cell, Cell::Reading(_)) => used.io_only += 1,
-                        (false, false) => used.evictable += 1,
+                        (false, false) => {
+                            used.evictable += 1;
+                            used.oldest_evictable =
+                                Some(used.oldest_evictable.map_or(n, |old| old.min(n)));
+                        }
                     }
                 }
             }
@@ -526,6 +532,13 @@ impl Residency {
     }
 
     pub fn capture(&mut self, source: u64) -> Option<Request> {
+        self.capture_with_eviction(source)
+            .map(|(request, _)| request)
+    }
+
+    /// Report the displaced Grain at reservation, not write completion.
+    /// A failed or partial replacement cannot restore the previous contents.
+    pub fn capture_with_eviction(&mut self, source: u64) -> Option<(Request, Option<u64>)> {
         assert!(self.last_capture.is_none_or(|last| source > last));
         self.last_capture = Some(source);
         let buffer = self.write_buffer()?;
@@ -545,10 +558,13 @@ impl Residency {
             }
         }
         let disk = candidate?;
-        if matches!(self.disk[disk], Cell::Recorded(_)) {
+        let evicted = if let Cell::Recorded(previous) = self.disk[disk] {
             self.stored -= 1;
             self.evicted += 1;
-        }
+            Some(previous)
+        } else {
+            None
+        };
         self.disk[disk] = Cell::Writing;
         let req = Request {
             buffer,
@@ -557,7 +573,7 @@ impl Residency {
             window: None,
         };
         self.buffers[buffer] = Buffer::Busy(req);
-        Some(req)
+        Some((req, evicted))
     }
     fn read_candidate(&self) -> Option<(usize, u64, Window)> {
         // Reading cells (including cancelled I/O) are never candidates.

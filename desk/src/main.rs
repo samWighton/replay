@@ -165,6 +165,10 @@ impl Capture {
 
 #[derive(Deserialize)]
 struct Pressure {
+    empty: usize,
+    free_write_buffers: Option<usize>,
+    oldest_evictable: Option<u64>,
+    evicted: Option<u64>,
     held_only: usize,
     demanded_only: usize,
     held_and_demanded: usize,
@@ -176,6 +180,23 @@ struct Pressure {
     failed: usize,
     first_unready: Option<Unready>,
     next_prefetch: Option<NextRead>,
+}
+
+impl Pressure {
+    fn ingest(&self) -> Option<(String, bool)> {
+        let free = self.free_write_buffers?;
+        let evicted = self.evicted?;
+        let (slot, blocked) = match (free, self.empty, self.oldest_evictable) {
+            (0, _, _) => ("waiting for write buffer".into(), true),
+            (_, 0, None) => ("no reusable disk slot".into(), true),
+            (_, 0, Some(tick)) => (format!("oldest reusable tick {tick}"), false),
+            (_, empty, _) => (format!("{empty} empty slots"), false),
+        };
+        Some((
+            format!("{free} write buffers free  ·  {slot}  ·  {evicted} evicted"),
+            blocked,
+        ))
+    }
 }
 
 #[derive(Deserialize)]
@@ -446,6 +467,14 @@ impl Snapshot {
                 MUTED,
             )
             .child(div().text_sm().child(input.flow.clone()));
+            if let Some((line, blocked)) = p.ingest() {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(if blocked { AMBER } else { MUTED }))
+                        .child(line),
+                );
+            }
             if self.delay > 0 {
                 card = card.child(format!("{} continuous feed frames", input.feed_frames()));
             }
@@ -669,6 +698,20 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingest_distinguishes_a_rolling_ring_from_backpressure() {
+        let mut s = decode(include_bytes!("../monitor-example.json")).unwrap();
+        let p = &mut s.inputs[0].as_mut().unwrap().pressure;
+        assert!(p.ingest().unwrap().0.contains("empty slots"));
+        p.empty = 0;
+        let (line, blocked) = p.ingest().unwrap();
+        assert!(!blocked && line.contains("reusable tick 0"));
+        p.oldest_evictable = None;
+        assert!(p.ingest().unwrap().1);
+        p.free_write_buffers = Some(0);
+        assert!(p.ingest().unwrap().0.contains("waiting for write buffer"));
+    }
 
     #[test]
     fn feed_history_must_end_at_the_elapsed_edge() {

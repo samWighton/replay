@@ -102,6 +102,38 @@ fn first_unready_includes_sparse_and_failed_demand_until_ready_or_expiry() {
 }
 
 #[test]
+fn eviction_skips_pinned_grains_and_a_failed_replacement_leaves_a_hole() {
+    let mut s = Residency::new(WRITES + 2);
+    for n in 0..6 {
+        record(&mut s, n);
+    }
+    s.hold(Hold {
+        start: 0,
+        end: 1,
+        until: 7,
+    })
+    .unwrap();
+    s.replace(&[need(1, 0, Some(2), 4)]).unwrap();
+    let read = s.prefetch().unwrap();
+    s.replace(&[]).unwrap();
+    assert_eq!(s.occupancy().oldest_evictable, Some(2));
+    let (w, old) = s.capture_with_eviction(6).unwrap();
+    assert_eq!(old, Some(2));
+    s.complete(w.buffer, false);
+    assert!(!s.contains(2) && !s.contains(6));
+    assert_eq!(s.occupancy().empty, 1);
+    let (w, old) = s.capture_with_eviction(7).unwrap();
+    assert_eq!(old, None);
+    s.complete(w.buffer, true);
+    assert_eq!(s.evicted(), 1);
+    s.complete(read.buffer, true);
+    assert_eq!(s.occupancy().oldest_evictable, Some(1));
+    s.advance_to(7);
+    assert_eq!(s.occupancy().oldest_evictable, Some(0));
+    assert_eq!(s.capture_with_eviction(8).unwrap().1, Some(0));
+}
+
+#[test]
 fn protection_follows_ownership_even_after_cancellation() {
     let mut s = Residency::new(12);
     for n in 0..4 {

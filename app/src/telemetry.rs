@@ -16,6 +16,8 @@ pub const ROW_BYTES: usize = 608;
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub evicted_source: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub offset_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::metrics::MissReason>,
@@ -232,6 +234,7 @@ mod tests {
             dropped: u64::MAX,
             event: Event {
                 kind: "replaced_quarter",
+                evicted_source: Some(u64::MAX),
                 finish: Some(u64::MAX),
                 offset_us: Some(u64::MAX),
                 reason: Some(crate::metrics::MissReason::NotDispatched),

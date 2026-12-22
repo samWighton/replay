@@ -685,6 +685,7 @@ fn event(
     detail: i64,
 ) -> Event {
     Event {
+        evicted_source: None,
         offset_us: None,
         reason: None,
         capture_gap: None,
@@ -1012,18 +1013,15 @@ impl Driver {
                     self.log.record(event(schedule, camera, kind, source, 0, 0));
                     continue;
                 }
-                if let Some(req) = schedule.storage.capture(source) {
+                if let Some((req, evicted_source)) = schedule.storage.capture_with_eviction(source)
+                {
                     assert_eq!(req.buffer, buffer);
                     partition.start(&mut self.ring, &mut self.metrics, req)?;
                     input.health.queue(source);
-                    self.log.record(event(
-                        schedule,
-                        camera,
-                        "write",
-                        source,
-                        0,
-                        req.disk.try_into()?,
-                    ));
+                    let mut write =
+                        event(schedule, camera, "write", source, 0, req.disk.try_into()?);
+                    write.evicted_source = evicted_source;
+                    self.log.record(write);
                     continue;
                 }
                 cause = Gap::Disk;

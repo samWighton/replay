@@ -800,6 +800,9 @@ struct NextRead {
 #[derive(Serialize)]
 struct Pressure {
     empty: usize,
+    free_write_buffers: usize,
+    oldest_evictable: Option<u64>,
+    evicted: u64,
     writing: usize,
     evictable: usize,
     protected: usize,
@@ -821,6 +824,9 @@ impl From<&Schedule> for Pressure {
         let used = schedule.storage.occupancy();
         Self {
             empty: used.empty,
+            free_write_buffers: replay_engine::residency::WRITES - used.writing,
+            oldest_evictable: used.oldest_evictable,
+            evicted: schedule.storage.evicted(),
             writing: used.writing,
             evictable: used.evictable,
             protected: used.protected,

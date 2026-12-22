@@ -133,8 +133,12 @@ the length and playback speed first. With a matching server:
    Check the updated running time before rolling.
 4. **Space** rolls from the first frame
    at the selected speed after the server lead. It is offered only after
-   the server has both buffered and published the first marked frame on
-   Preview. **Esc** cancels the cue. Expiry returns to the underlying
+   the server has buffered and published the first selected frame on
+   Preview and the remote desk has decoded its current picture.
+   **Awaiting proxy** means the publication was reported but the Preview
+   picture did not arrive. Wait for the picture, check it, then press
+   **Space** again. No Roll is queued while the picture is missing.
+   **Esc** cancels the cue. Expiry returns to the underlying
    feed without rolling. Cancelling does not release the shared mark.
 
 Between marking and cueing on a remote desk, press **J** to compare the

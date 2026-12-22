@@ -511,6 +511,17 @@ mod tests {
         let reply = json!({"source":source,"start":10,"end":20,"at":38,"finish":58,"speed":"half"});
         assert!(play.receipt(reply.to_string().as_bytes(), guard).is_some());
         c.bind_keys(Some(&s));
+        // The recorder still reports publication, but this remote sample
+        // lost its Preview image. Even the previous Roll must fail closed.
+        s.preview_output.as_mut().unwrap().proxy_missing = true;
+        assert!(!play.available(&s));
+        assert!(parked.label(&s).starts_with("Awaiting proxy"));
+        c.bind_keys(Some(&s));
+        assert!(!c.has_key("space") && c.has_key("escape"));
+        s.preview_output.as_mut().unwrap().proxy_missing = false;
+        s.programme_output.as_mut().unwrap().proxy_missing = true;
+        c.bind_keys(Some(&s));
+        assert!(c.has_key("space"));
         parked.id = 6;
         s.preview_cue = Some(parked.clone());
         c.observe(Some(&s));
@@ -582,14 +593,22 @@ impl Parked {
                             .is_some_and(|input| input.source == self.source)
                 })
     }
-    pub(crate) fn label(&self, s: &Snapshot) -> String {
-        let state = if s.inspection.tick < self.at {
-            "Scheduled"
+    fn waiting(&self, s: &Snapshot) -> Option<&'static str> {
+        if s.inspection.tick < self.at {
+            Some("Scheduled")
         } else if !self.ready {
-            "Not buffered"
+            Some("Not buffered")
         } else if !self.published(s) {
-            "Awaiting publication"
-        } else if s
+            Some("Awaiting publication")
+        } else if s.preview_output.as_ref().is_some_and(|r| r.proxy_missing) {
+            // Local metadata-only desks do not request proxy images.
+            Some("Awaiting proxy")
+        } else {
+            None
+        }
+    }
+    pub(crate) fn label(&self, s: &Snapshot) -> String {
+        let state = if s
             .inspection
             .tick
             .saturating_add(s.instant_lead.unwrap_or_default())
@@ -597,7 +616,7 @@ impl Parked {
         {
             "Expiring"
         } else {
-            "Parked"
+            self.waiting(s).unwrap_or("Parked")
         };
         format!(
             "{state} {} · {}–{} · hold {} left",
@@ -677,7 +696,7 @@ impl Transport {
                         .is_none_or(|p| p.return_point.is_none())
             }
             Self::Play { cue, .. } => {
-                s.preview_cue.as_ref() == Some(cue) && cue.ready && cue.published(s)
+                s.preview_cue.as_ref() == Some(cue) && cue.waiting(s).is_none()
             }
             Self::Cancel(cue) => s
                 .preview_cue

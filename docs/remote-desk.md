@@ -219,7 +219,13 @@ from a known gap. Neither a booking receipt nor buffer coverage proves
 that a picture was published.
 
 Replay and Director show the parked source length separately from the
-hold expiry. The operator's selected speed stays local until Roll is
+hold expiry. When the next shot limits the two speeds differently,
+**Windows** counts down the time left for Linux to accept each speed.
+**Only ½×** means quarter speed would overlap the next booking. A common
+**Roll window** appears in the final two seconds before admission closes.
+These times include the recorder's required lead but do not allow for
+network transit. They do not confirm picture readiness or reserve a slot.
+The operator's selected speed stays local until Roll is
 booked. **OUT** counts down to the end of the entire contiguous replay.
 For two seconds after a return, the desk can show the recorder's exact
 first publication after that block: camera and delayed source tick,

@@ -219,14 +219,10 @@ impl Snapshot {
             && let Some(cue) = &self.preview_cue
         {
             timing.headline = cue.label(self);
-            let restriction = cue.roll_restriction(self);
+            let (window, warn) = cue.roll_window(self);
             timing.detail = Some((
-                format!(
-                    "{} source   ·   {}",
-                    seconds(cue.source_frames()),
-                    restriction.unwrap_or("Roll speed not booked")
-                ),
-                if restriction.is_some() { AMBER } else { MUTED },
+                format!("{} source   ·   {window}", seconds(cue.source_frames())),
+                if warn { AMBER } else { MUTED },
             ));
             timing.next_picture = None;
         } else if !stale && picture.is_none_or(|p| p.insert.is_none()) {
@@ -556,10 +552,7 @@ mod tests {
             s.bus_timing(1, None, s.next_preview.as_ref(), false)
                 .detail
                 .unwrap(),
-            (
-                "2.00 s source   ·   Only ½× fits before next shot".into(),
-                AMBER
-            )
+            ("2.00 s source   ·   Only ½× · window 0.02 s".into(), AMBER)
         );
         q = s.next_preview.take().unwrap();
         s.inspection.tick = 110;

@@ -560,6 +560,7 @@ mod tests {
             .unwrap(),
         );
         s.next_preview = None;
+        assert_eq!(cue.roll_window(&s), ("Roll window 0.24 s".into(), true));
         let (quarter, mut original) = c.shortcut("space", &s).unwrap();
         let following =
             |at: u64| {
@@ -568,9 +569,17 @@ mod tests {
         })).unwrap())
             };
         s.next_preview = following(78);
+        assert_eq!(
+            cue.roll_window(&s),
+            ("Windows ¼× 0.02 s · ½× 0.24 s".into(), true)
+        );
         assert!(original.revalidate(Guard::for_action(&s, &quarter).unwrap()));
         assert_eq!(original.expiry, 36);
         s.next_preview = following(58);
+        assert_eq!(
+            cue.roll_window(&s),
+            ("Only ½× · window 0.02 s".into(), true)
+        );
         c.bind_keys(Some(&s));
         assert!(!c.has_key("space") && c.recipe.quarter);
         assert!(c.change_parked_speed(&s));
@@ -578,6 +587,7 @@ mod tests {
         assert_eq!(c.shortcut("space", &s).unwrap().1.expiry, 36);
         assert!(!c.change_parked_speed(&s));
         s.next_preview = following(57);
+        assert_eq!(cue.roll_window(&s), ("Next shot blocks Roll".into(), true));
         c.bind_keys(Some(&s));
         assert!(!c.has_key("space") && c.has_key("escape"));
     }
@@ -811,19 +821,32 @@ impl Parked {
         Some(expiry)
     }
 
-    pub(crate) fn roll_restriction(&self, s: &Snapshot) -> Option<&'static str> {
-        let fits = |quarter| {
+    /// Remaining recorder admission time, not a promise that a picture or
+    /// the link is ready. Both desks can derive it without a proposed speed.
+    pub(crate) fn roll_window(&self, s: &Snapshot) -> (String, bool) {
+        use crate::operator::seconds;
+        let left = |quarter| {
             self.roll_deadline(s, quarter)
-                .is_some_and(|end| s.inspection.tick < end)
+                .unwrap_or_default()
+                .saturating_sub(s.inspection.tick)
         };
         if s.instant_lead.is_none() || self.expiring(s) {
-            Some("Roll unavailable")
-        } else if !fits(false) {
-            Some("Next shot blocks Roll")
-        } else if !fits(true) {
-            Some("Only ½× fits before next shot")
-        } else {
-            None
+            return ("Roll unavailable".into(), true);
+        }
+        if s.inspection.tick < self.at {
+            // The queued still can hide a later booking until it starts.
+            return ("Roll speed not booked".into(), false);
+        }
+        let (half, quarter) = (left(false), left(true));
+        match (half, quarter) {
+            (0, _) => ("Next shot blocks Roll".into(), true),
+            (_, 0) => (format!("Only ½× · window {}", seconds(half)), true),
+            _ if quarter < half => (
+                format!("Windows ¼× {} · ½× {}", seconds(quarter), seconds(half)),
+                quarter <= 100,
+            ),
+            _ if half <= 100 => (format!("Roll window {}", seconds(half)), true),
+            _ => ("Roll speed not booked".into(), false),
         }
     }
     pub(crate) fn label(&self, s: &Snapshot) -> String {

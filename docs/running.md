@@ -137,6 +137,26 @@ is absent from the query. It never skips a gap. `mark-feed` and
 
 Each page also reports pressure across the entire camera partition:
 `empty`, `writing`, `evictable` and `protected` sum to the disk slot count.
+`replay monitor SESSION` samples the next-tick `inspection`, session totals
+and `inputs` (Source, Flow and storage `pressure` per camera) together in
+one read-only control request. The second input is null in single mode.
+These are scheduled pictures, not confirmation of eventual publication.
+
+On a Linux desktop with GPUI's native dependencies (including the
+libxkbcommon-x11 development linker library), run the optional GPUI
+client from the repository root:
+
+```sh
+cargo run --offline --locked --manifest-path desk/Cargo.toml --target-dir target -- /dev/shm/replay-drill
+```
+
+Use an existing session from the current build. The monitor samples every
+250 ms after each reply on a background worker. It reconnects by session
+path and displays the current epoch; errors replace the old view. Closing
+the window leaves the recorder running. For frame-by-frame evidence use
+`events` instead. The desktop crate has its own lockfile so headless builds
+do not depend on GPUI.
+
 `protected` is the sum of `held_only`, `demanded_only`, `held_and_demanded`
 and `io_only`. These count recorded disk slots once each. Demand includes
 future residency windows. An `io_only` slot has neither a hold nor demand:

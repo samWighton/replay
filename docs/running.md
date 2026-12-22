@@ -1202,7 +1202,7 @@ and limits the registered buffer pool to 256 MiB, including alignment padding.
 
 | Environment variable | Default | Meaning |
 |---|---:|---|
-| `REPLAY_FRAMES` | 100 | Fixed recording slots, 5–1800; each 5,529,600 bytes |
+| `REPLAY_FRAMES` | 100 | Total slots, 5–1800 single or 10–3600 even dual; each 5,529,600 bytes |
 | `REPLAY_CAP_BYTES` | 1000000000 | Reject a ring larger than this before allocating it |
 | `REPLAY_RESERVE_BYTES` | 20000000000 | Required space beyond the ring; rechecked during recording |
 | `REPLAY_WITHHOLD` | unset | Test fault: suppress retrieval of this one source tick |
@@ -1241,11 +1241,25 @@ four writes). A space shortage returns JSON with `shortfall_bytes` and a
 nonzero exit status. Invalid settings fail before checking free space.
 `frame_range` gives the inclusive range of total `REPLAY_FRAMES` values
 that fit the current delay, camera count, byte cap, process file size limit, filesystem reserve
-and 1,800-slot limit. Use even totals in dual mode. For example, with
+and 1,800-slot **per-camera** limit. Use even totals in dual mode. For example, with
 `--dual --delay 25`, the minimum is 58 slots (25 delayed pictures and
 four writes per camera). If the requested ring is too large for the
 available space, the range still shows whether a smaller ring could fit.
 Null means even the minimum would breach the budget.
+
+For a 30-second dual delay at 50 Hz, check the full ring without allocating it:
+
+```sh
+REPLAY_FRAMES=3600 REPLAY_CAP_BYTES=20000000000 target/release/replay plan recordings --dual --delay 1500
+```
+
+This needs 19,906,560,000 bytes plus the default 20 GB reserve. Each camera
+gets 1,800 slots: 1,500 for delay, four for writes and 296 for additional
+protection. The minimum 3,008 total leaves no additional protection. The
+default 1 GB cap requires an explicit override for either configuration.
+Admission checks capacity only; it does not measure sustained I/O or include
+an eager processing stage.
+
 `layout.file_size_soft_bytes` is the process's `RLIMIT_FSIZE` (null for
 unlimited). `file_size_shortfall_bytes` reports any deficit separately from
 free space. Both cameras share one recording file. If the file would exceed

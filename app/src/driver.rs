@@ -478,8 +478,8 @@ impl StoragePlan {
     ) -> Result<Self> {
         assert!((1..=2).contains(&count));
         ensure!(
-            (count * (WRITES + 1)..=MAX_FRAMES).contains(&frames) && frames.is_multiple_of(count),
-            "REPLAY_FRAMES must divide evenly with at least five frames per input"
+            frames.is_multiple_of(count) && (WRITES + 1..=MAX_FRAMES).contains(&(frames / count)),
+            "REPLAY_FRAMES must divide evenly with 5 to {MAX_FRAMES} frames per input"
         );
         ensure!(
             delay == 0 || (count == 2 && (2..=frames / count - WRITES).contains(&delay)),
@@ -532,9 +532,9 @@ impl StoragePlan {
             .saturating_sub(self.reserve_bytes)
             .min(self.cap_bytes)
             .min(self.file_size_soft_bytes.unwrap_or(u64::MAX));
-        let slots = usize::try_from((budget / BYTES as u64).min(MAX_FRAMES as u64))
-            .expect("bounded by MAX_FRAMES");
-        let maximum = slots - slots % self.cameras;
+        let per_camera = budget / BYTES as u64 / self.cameras as u64;
+        let maximum = self.cameras
+            * usize::try_from(per_camera.min(MAX_FRAMES as u64)).expect("bounded by MAX_FRAMES");
         let minimum = self.cameras * (WRITES + self.delay.max(1));
         assert!(minimum <= self.frames);
         assert_eq!(
@@ -1101,6 +1101,28 @@ impl Driver {
 mod session_tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn thirty_second_dual_delay_respects_each_partition_and_whole_file_budget() -> Result<()> {
+        let reserve = 20_000_000_000;
+        let cap = 20_000_000_000;
+        let mut plan = StoragePlan::new(2, 1500, 3600, cap, reserve)?;
+        assert_eq!(plan.recording_bytes, 19_906_560_000);
+        assert_eq!(plan.protection_per_camera, 296);
+        assert_eq!(plan.frame_range(u64::MAX), Some([3008, 3600]));
+        assert_eq!(
+            plan.frame_range(plan.required_bytes - 1),
+            Some([3008, 3598])
+        );
+        plan.file_size_soft_bytes = Some(3008 * BYTES as u64 - 1);
+        assert_eq!(plan.frame_range(u64::MAX), None);
+        assert!(plan.check_file_limit().is_err());
+        assert!(StoragePlan::new(2, 1500, 3006, cap, reserve).is_err());
+        assert!(StoragePlan::new(2, 1500, 3602, cap, reserve).is_err());
+        assert!(StoragePlan::new(1, 0, 1801, cap, reserve).is_err());
+        assert!(StoragePlan::new(2, 1500, 3600, 1_000_000_000, reserve).is_err());
+        Ok(())
+    }
+
     #[test]
     fn frame_range_preserves_reserve_and_admits_only_complete_camera_sets() -> Result<()> {
         let bytes = BYTES as u64;

@@ -107,6 +107,7 @@ impl Snapshot {
         let mut cards = div()
             .id("director-returns")
             .flex()
+            .pb(px(1.))
             .min_h(px(0.))
             .overflow_y_scroll()
             .gap_4();
@@ -345,12 +346,17 @@ impl Snapshot {
 
     pub fn operator(&self, stale: bool, pinned: Option<[u64; 3]>, layout: Layout) -> gpui::Div {
         let i = &self.inspection;
-        let mut buses = div()
+        // One flexible image row between two content-sized rows. A longer
+        // schedule on either bus must shrink both pictures equally.
+        let mut headers = div().flex().flex_none().gap_3();
+        let mut pictures = div().flex().min_h(px(96.)).gap_3();
+        let mut schedules = div().flex().flex_none().gap_3();
+        let buses = div()
             .id("replay-returns")
             .flex()
+            .flex_col()
             .min_h(px(0.))
-            .overflow_y_scroll()
-            .gap_3();
+            .overflow_y_scroll();
         for (index, (title, colour, report, picture, queued)) in [
             (
                 "REPLAY PROGRAMME",
@@ -373,21 +379,36 @@ impl Snapshot {
             if index == 1 && self.inputs[1].is_none() {
                 break;
             }
-            let mut card = panel(title.into(), colour).min_w(px(0.)).py_2().gap_1();
+            let mut header = panel(title.into(), colour)
+                .min_w(px(0.))
+                .pt_2()
+                .pb_1()
+                .gap_1()
+                .rounded_b_none();
+            let cell = || div().flex_1().min_w(px(0.)).px_5().bg(rgb(0x1a2532));
+            let mut image = cell().flex().flex_col();
             if let Some(report) = report {
-                card = card
-                    .child(report.publication().flex_none())
-                    .child(report.screen(layout.replay).min_h(px(96.)));
+                header = header.child(report.publication());
+                image = image.child(report.screen(layout.replay).min_h(px(96.)));
             }
-            if stale {
-                card = card.child(stale_banner());
-            }
-            card = card.child(
-                self.bus_timing(index, picture.as_ref(), queued.as_ref(), stale)
-                    .view(false),
+            headers = headers.child(header);
+            pictures = pictures.child(image);
+            schedules = schedules.child(
+                cell()
+                    .rounded_b_lg()
+                    .pt_1()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when(stale, |cell| cell.child(stale_banner()))
+                    .child(
+                        self.bus_timing(index, picture.as_ref(), queued.as_ref(), stale)
+                            .view(false),
+                    ),
             );
-            buses = buses.child(card);
         }
+        let buses = buses.child(headers).child(pictures).child(schedules);
         let warn =
             self.misses > 0 || self.capture_gaps > 0 || self.late_outputs > 0 || self.dropped > 0;
         let mut coverage = div()

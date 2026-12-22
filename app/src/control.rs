@@ -1170,6 +1170,7 @@ fn monitor<'a>(
         #[serde(skip_serializing_if = "Option::is_none")]
         grade: Option<replay_mxl::Grade>,
         feed_range: Option<[u64; 2]>,
+        protectable_feed_frames: u64,
         pressure: Pressure,
         capture: Option<crate::metrics::CaptureSummary>,
     }
@@ -1198,16 +1199,19 @@ fn monitor<'a>(
         })
     };
     let inputs = std::array::from_fn(|i| {
-        schedules.get(i).map(|s| Camera {
-            source: [SOURCE, SOURCE_B][i],
-            flow: status.input_flows[i].expect("configured input"),
-            grade: status.input_grades[i],
-            feed_range: feed_end.and_then(|end| {
-                let run = s.storage.recorded_suffix(end);
-                (!run.is_empty()).then_some([run.start, run.end])
-            }),
-            pressure: Pressure::snapshot(s, i, status),
-            capture: status.input_health[i].as_ref().map(|h| h.capture_summary()),
+        schedules.get(i).map(|s| {
+            let run = feed_end
+                .map(|end| s.storage.recorded_suffix(end))
+                .unwrap_or_default();
+            Camera {
+                source: [SOURCE, SOURCE_B][i],
+                flow: status.input_flows[i].expect("configured input"),
+                grade: status.input_grades[i],
+                feed_range: (!run.is_empty()).then_some([run.start, run.end]),
+                protectable_feed_frames: s.protectable_suffix(run),
+                pressure: Pressure::snapshot(s, i, status),
+                capture: status.input_health[i].as_ref().map(|h| h.capture_summary()),
+            }
         })
     });
     json(

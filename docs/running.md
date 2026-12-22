@@ -249,6 +249,12 @@ for eight seconds. The desk only offers an angle with enough consecutive recorde
 at the elapsed feed edge. `monitor.inputs[].feed_range` gives that full
 half-open run, or null if the last elapsed picture is missing or there
 is no elapsed delayed feed. A gap resets the count for that angle alone.
+`protectable_feed_frames` is the longest suffix of that run that fits
+the camera's disk budget. A hold or insert already covering part of the
+suffix can make it larger than `additional_frames`. For example, with
+two free reservations and the last three pictures already protected,
+five pictures fit. The desk distinguishes insufficient history from a
+disk budget limit and checks both again on click.
 This sampled history does not reserve media or guarantee admission. The
 engine resolves the range at command acceptance and books it three ticks
 ahead. During a replay, **End current replay** requests `clear-current`

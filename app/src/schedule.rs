@@ -537,6 +537,29 @@ impl Schedule {
         self.headroom(None)
     }
 
+    /// Longest suffix of a committed feed run that fits the disk budget.
+    /// Output conflicts and delivery-window admission are separate checks.
+    pub fn protectable_suffix(&self, run: std::ops::Range<u64>) -> u64 {
+        let limit = self.frames - WRITES - self.delay;
+        let used = self.reservations(&self.clips, true);
+        let mut high = run.end.saturating_sub(run.start).min(self.frames as u64);
+        let mut low = high.min(limit.saturating_sub(used) as u64);
+        // Adding earlier ticks cannot reduce the union. Mirror the late
+        // read exception in check_delay_budget without changing either plan.
+        while low < high {
+            let length = low + (high - low).div_ceil(2);
+            let extra = Some((run.end - length, run.end));
+            if self.count_reserved(&self.clips, true, None, extra) <= used.max(limit)
+                && (used <= limit || self.count_reserved(&self.clips, false, None, extra) <= limit)
+            {
+                low = length;
+            } else {
+                high = length - 1;
+            }
+        }
+        low
+    }
+
     /// Snapshot headroom after releasing one exact hold. Reads and all
     /// independently booked portions of that interval still count.
     pub fn additional_frames_without(&self, hold: Hold) -> usize {
@@ -549,11 +572,12 @@ impl Schedule {
             &self.clips,
             true,
             omitted,
+            None,
         ))
     }
 
     fn reservations(&self, proposed: &[Timeline; 2], include_reads: bool) -> usize {
-        self.count_reserved(proposed, include_reads, None)
+        self.count_reserved(proposed, include_reads, None, None)
     }
 
     fn count_reserved(
@@ -561,9 +585,14 @@ impl Schedule {
         proposed: &[Timeline; 2],
         include_reads: bool,
         omitted: Option<Hold>,
+        extra: Option<(u64, u64)>,
     ) -> usize {
-        let mut ranges = [(0, 0); 2 * MAX_CLIPS + MAX_HOLDS];
+        let mut ranges = [(0, 0); 2 * MAX_CLIPS + MAX_HOLDS + 1];
         let mut n = 0;
+        if let Some(range) = extra {
+            ranges[n] = range;
+            n += 1;
+        }
         for h in self.storage.holds() {
             if Some(*h) == omitted {
                 continue;

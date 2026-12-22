@@ -117,12 +117,18 @@ struct Input {
     source: String,
     flow: String,
     feed_range: Option<[u64; 2]>,
+    protectable_feed_frames: Option<u64>,
     grade: Option<Grade>,
     pressure: Pressure,
     capture: Option<Capture>,
 }
 
 impl Input {
+    fn cue_frames(&self) -> u64 {
+        self.protectable_feed_frames
+            .unwrap_or_else(|| self.feed_frames())
+    }
+
     fn feed_frames(&self) -> u64 {
         self.feed_range
             .map_or(0, |[start, end]| end.saturating_sub(start))
@@ -297,6 +303,10 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
         );
     }
     for input in s.inputs.iter().flatten() {
+        ensure!(
+            input.cue_frames() <= input.feed_frames(),
+            "invalid protectable feed length"
+        );
         if let Some([start, end]) = input.feed_range {
             ensure!(
                 s.delay > 0 && start < end && i.tick.checked_sub(s.delay) == Some(end),
@@ -494,6 +504,12 @@ impl Snapshot {
             }
             if self.delay > 0 {
                 card = card.child(format!("{} continuous feed frames", input.feed_frames()));
+                if input.cue_frames() < input.feed_frames() {
+                    card = card.child(div().text_sm().text_color(rgb(AMBER)).child(format!(
+                        "Disk budget covers the last {} feed frames",
+                        input.cue_frames()
+                    )));
+                }
             }
             if let Some(grade) = &input.grade {
                 let colour = if grade.parent.is_some() && grade.process_list.is_some() {
@@ -764,14 +780,22 @@ mod tests {
     fn feed_history_must_end_at_the_elapsed_edge() {
         let mut data: serde_json::Value =
             serde_json::from_str(include_str!("../monitor-example.json")).unwrap();
+        data["inputs"][0]["protectable_feed_frames"] = 0.into();
         for range in [[0, 3], [0, 5], [4, 4], [7, 4]] {
             data["inputs"][0]["feed_range"] = serde_json::json!(range);
             assert!(decode(data.to_string().as_bytes()).is_err());
         }
         data["inputs"][0]["feed_range"] = serde_json::Value::Null;
+        data["inputs"][1]["protectable_feed_frames"] = 5.into();
+        assert!(decode(data.to_string().as_bytes()).is_err());
+        data["inputs"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("protectable_feed_frames");
         let s = decode(data.to_string().as_bytes()).unwrap();
         assert_eq!(s.inputs[0].as_ref().unwrap().feed_frames(), 0);
         assert_eq!(s.inputs[1].as_ref().unwrap().feed_frames(), 4);
+        assert_eq!(s.inputs[1].as_ref().unwrap().cue_frames(), 4);
     }
 
     #[test]

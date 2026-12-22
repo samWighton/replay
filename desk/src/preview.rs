@@ -97,7 +97,7 @@ impl Action {
                         .inputs
                         .iter()
                         .flatten()
-                        .any(|input| input.source == *source && input.feed_frames() >= *frames)
+                        .any(|input| input.source == *source && input.cue_frames() >= *frames)
             }
             Self::Clear { end } => returning == Some(*end),
             Self::ReturnCut { .. } => Self::alternate(snapshot).as_ref() == Some(self),
@@ -296,6 +296,14 @@ impl Controls {
                         ));
                         continue;
                     }
+                    if input.cue_frames() < frames {
+                        row = row.child(format!(
+                            "{}: {}/{frames} fit disk budget",
+                            s.camera(&input.source),
+                            input.cue_frames()
+                        ));
+                        continue;
+                    }
                     for (label, quarter) in labels.into_iter().zip([false, true]) {
                         let action = Action::Cue {
                             source: input.source.clone(),
@@ -413,6 +421,7 @@ mod tests {
         assert!(!Action::Clear { end: 15 }.available(&s));
         s.inspection.tick = 20;
         s.inputs[0].as_mut().unwrap().feed_range = Some([4, 14]);
+        s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(10);
         s.inputs[1].as_mut().unwrap().feed_range = Some([5, 14]);
         assert!(!a.available(&s));
         s.inspection.preview = None;
@@ -467,6 +476,9 @@ mod tests {
         s.inputs[0].as_mut().unwrap().feed_range = Some([1, 100]);
         assert!(!action.available(&s));
         s.inputs[0].as_mut().unwrap().feed_range = Some([0, 100]);
+        s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(99);
+        assert!(!action.available(&s));
+        s.inputs[0].as_mut().unwrap().protectable_feed_frames = Some(100);
         assert!(action.available(&s));
         s.next_preview = Some(crate::Queued {
             source: source.clone(),

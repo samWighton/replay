@@ -88,6 +88,57 @@ fn cancelled_reads_do_not_give_away_the_write_reserve() {
 }
 
 #[test]
+fn feed_budget_reuses_held_and_booked_pictures_and_matches_actual_admission() {
+    use replay_engine::residency::Hold;
+    let mut pair = [0, 1].map(|_| Schedule::delayed(15, 4).unwrap());
+    for s in &mut pair {
+        for n in 0..12 {
+            let w = s.storage.capture(n).unwrap();
+            s.storage.complete(w.buffer, true);
+            s.advance();
+        }
+    }
+    let a = &mut pair[0];
+    a.hold(Hold {
+        start: 0,
+        end: 2,
+        until: 60,
+    })
+    .unwrap();
+    a.hold(Hold {
+        start: 6,
+        end: 8,
+        until: 60,
+    })
+    .unwrap();
+    a.book_on(
+        Bus::Programme,
+        Clip {
+            start: 5,
+            end: 7,
+            at: 18,
+            speed: Speed::Normal,
+        },
+    )
+    .unwrap();
+    let run = a.storage.recorded_suffix(8);
+    assert_eq!(run, 0..8);
+    assert_eq!(a.additional_frames(), 2);
+    let before = a.storage.occupancy();
+    assert_eq!(a.protectable_suffix(run.clone()), 5);
+    assert_eq!(a.storage.occupancy(), before);
+    assert_eq!(pair[1].protectable_suffix(run), 7);
+    assert_eq!(
+        Schedule::instant_feed(&mut pair, Bus::Preview, 0, 6, Speed::Half),
+        Err("insufficient delayed-playout capacity")
+    );
+    let clip = Schedule::instant_feed(&mut pair, Bus::Preview, 0, 5, Speed::Half).unwrap();
+    assert_eq!(clip.start..clip.end, 3..8);
+    assert_eq!(pair[0].additional_frames(), 0);
+    assert_eq!(pair[0].protectable_suffix(0..8), 5);
+}
+
+#[test]
 fn expired_delayed_reads_do_not_stop_clock_or_steal_more_headroom() {
     let mut s = Schedule::delayed(8, 4).unwrap();
     for tick in 0..4 {
@@ -99,6 +150,7 @@ fn expired_delayed_reads_do_not_stop_clock_or_steal_more_headroom() {
     assert_eq!(r.source, 0);
     s.advance();
     assert_eq!(s.storage.occupancy().retired, 1);
+    assert_eq!(s.protectable_suffix(0..1), 0);
     assert_eq!(s.additional_frames(), 0);
     let w = s.storage.capture(4).unwrap();
     s.storage.complete(w.buffer, true);

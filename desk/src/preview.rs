@@ -1163,7 +1163,7 @@ impl Controls {
                 {
                     row = row.child(format!("Cue {id} · J Compare A/B"));
                 } else {
-                    row = row.child(cue.label(s));
+                    row = row.child(cue.status(s));
                 }
                 let play = cue.roll(self.recipe.quarter);
                 let cancel = Action::Transport(Transport::Cancel(cue.clone()));

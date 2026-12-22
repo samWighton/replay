@@ -99,9 +99,9 @@ impl Progress {
             };
         }
         if self.network {
-            "Remote desk   ·   Receiving".into()
+            "Remote · Receiving".into()
         } else {
-            "Local desk   ·   Receiving".into()
+            "Local · Receiving".into()
         }
     }
 

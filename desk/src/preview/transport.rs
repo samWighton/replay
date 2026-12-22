@@ -1246,7 +1246,7 @@ impl Parked {
         }
         if s.inspection.tick < self.at {
             // The queued still can hide a later booking until it starts.
-            return ("Roll speed not booked".into(), false);
+            return ("Roll not booked".into(), false);
         }
         let (half, quarter) = (left(false), left(true));
         match (half, quarter) {
@@ -1257,22 +1257,32 @@ impl Parked {
                 quarter <= 100,
             ),
             _ if half <= 100 => (format!("Roll window {}", seconds(half)), true),
-            _ => ("Roll speed not booked".into(), false),
+            _ => ("Roll not booked".into(), false),
         }
     }
-    pub(crate) fn label(&self, s: &Snapshot) -> String {
+    pub(crate) fn status(&self, s: &Snapshot) -> String {
         let state = if self.expiring(s) {
             "Expiring"
         } else {
             self.waiting(s).unwrap_or("Parked")
         };
+        format!("{state} {}", s.camera(&self.source))
+    }
+
+    pub(crate) fn range_label(&self) -> String {
+        format!("{}–{}", self.start, self.end - 1)
+    }
+
+    pub(crate) fn countdown(&self, s: &Snapshot) -> String {
         format!(
-            "{state} {} · {}–{} · hold {} left",
-            s.camera(&self.source),
-            self.start,
-            self.end - 1,
+            "{} · {} left",
+            self.status(s),
             crate::operator::seconds(self.finish - s.inspection.tick)
         )
+    }
+
+    pub(crate) fn label(&self, s: &Snapshot) -> String {
+        format!("{} · {}", self.countdown(s), self.range_label())
     }
 
     pub(crate) fn source_frames(&self) -> u64 {

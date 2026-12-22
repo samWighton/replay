@@ -227,10 +227,14 @@ impl Snapshot {
             && !stale
             && let Some(cue) = &self.preview_cue
         {
-            timing.headline = cue.label(self);
+            timing.headline = cue.countdown(self);
             let (window, warn) = cue.roll_window(self);
             timing.detail = Some((
-                format!("{} source   ·   {window}", seconds(cue.source_frames())),
+                format!(
+                    "{} · {} source   ·   {window}",
+                    cue.range_label(),
+                    seconds(cue.source_frames())
+                ),
                 if warn { AMBER } else { MUTED },
             ));
             // An adjacent booking takes precedence over the eventual
@@ -607,10 +611,10 @@ mod tests {
             .unwrap(),
         );
         let standby = s.bus_timing(1, None, None, false);
-        assert_eq!(standby.headline, "Parked B · 2–101 · hold 16.40 s left");
+        assert_eq!(standby.headline, "Parked B · 16.40 s left");
         assert_eq!(
             standby.detail.unwrap().0,
-            "2.00 s source   ·   Roll speed not booked"
+            "2–101 · 2.00 s source   ·   Roll not booked"
         );
         assert!(s.bus_timing(1, None, None, true).detail.is_none());
         assert!(s.bus_timing(0, None, None, false).detail.is_none());
@@ -622,14 +626,20 @@ mod tests {
             s.bus_timing(1, None, s.next_preview.as_ref(), false)
                 .detail
                 .unwrap(),
-            ("2.00 s source   ·   Next shot blocks Roll".into(), AMBER)
+            (
+                "2–101 · 2.00 s source   ·   Next shot blocks Roll".into(),
+                AMBER
+            )
         );
         s.inspection.tick = 727;
         assert_eq!(
             s.bus_timing(1, None, s.next_preview.as_ref(), false)
                 .detail
                 .unwrap(),
-            ("2.00 s source   ·   Only ½× · window 0.02 s".into(), AMBER)
+            (
+                "2–101 · 2.00 s source   ·   Only ½× · window 0.02 s".into(),
+                AMBER
+            )
         );
         q = s.next_preview.take().unwrap();
         s.inspection.tick = 110;

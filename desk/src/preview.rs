@@ -718,6 +718,28 @@ impl Controls {
     fn has_key(&self, key: &str) -> bool {
         self.rendered.iter().any(|(k, _, _)| *k == key)
     }
+
+    fn change_parked_speed(&mut self, s: &Snapshot) -> bool {
+        // Cancel is bound as soon as a cue exists, even before its first
+        // publication. Use its rendered identity, never a replacement cue.
+        if !self.enabled()
+            || self.epoch != Some(s.inspection.epoch)
+            || !self.rendered.iter().any(|(_, action, _)| {
+                let Action::Transport(Transport::Cancel(cue)) = action else {
+                    return false;
+                };
+                action.available(s)
+                    && Guard::for_action(s, &cue.roll(!self.recipe.quarter)).is_some()
+            })
+        {
+            return false;
+        }
+        self.recipe.quarter = !self.recipe.quarter;
+        // Space cannot use the new speed until the operator has seen it.
+        self.rendered.clear();
+        true
+    }
+
     pub(super) fn no_samples(&mut self) {
         self.message = "No matched A/B samples for this mark · preview remains available".into();
     }
@@ -748,14 +770,11 @@ impl Controls {
             return None;
         }
         let action = if let Some(cue) = &s.preview_cue {
-            Action::Transport(match key {
-                "space" => Transport::Play {
-                    cue: cue.clone(),
-                    quarter: self.recipe.quarter,
-                },
-                "escape" => Transport::Cancel(cue.clone()),
+            match key {
+                "space" => cue.roll(self.recipe.quarter),
+                "escape" => Action::Transport(Transport::Cancel(cue.clone())),
                 _ => return None,
-            })
+            }
         } else if let Some(ret) = s
             .inspection
             .preview
@@ -950,23 +969,43 @@ impl Controls {
             };
             if let Some(cue) = &s.preview_cue {
                 row = row.child(cue.label(s));
-                let play = Action::Transport(Transport::Play {
-                    cue: cue.clone(),
-                    quarter: self.recipe.quarter,
-                });
+                let play = cue.roll(self.recipe.quarter);
                 let cancel = Action::Transport(Transport::Cancel(cue.clone()));
-                if play.available(s)
-                    && let Some(guard) = Guard::for_action(s, &play)
+                if let Some(guard) = Guard::for_action(s, &play)
+                    && let Some(n) = play.running_ticks()
                 {
-                    let speed = if self.recipe.quarter {
-                        "Space · Roll ¼×"
-                    } else {
-                        "Space · Roll ½×"
-                    };
-                    if let Some(n) = play.running_ticks() {
-                        row = row.child(format!("{} out", crate::operator::seconds(n)));
+                    let quarter = self.recipe.quarter;
+                    let speed = if quarter { "¼×" } else { "½×" };
+                    let displayed = cancel.clone();
+                    row = row.child(
+                        div()
+                            .id("parked-speed")
+                            .rounded_md()
+                            .px_2()
+                            .py_2()
+                            .bg(rgb(0x1b2937))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(0x26444b)))
+                            .child(format!("S · {speed} · {} run", crate::operator::seconds(n)))
+                            .on_click(cx.listener(move |desk, _, _, cx| {
+                                if desk.role == super::Role::Replay
+                                    && desk.reviewing.is_none()
+                                    && desk.state.as_ref().is_ok_and(|current| {
+                                        current.inspection.epoch == epoch
+                                            && displayed.available(current)
+                                    })
+                                    && desk.controls.as_ref().is_some_and(|c| {
+                                        ticket == (c.generation, c.probe_generation)
+                                            && c.recipe.quarter == quarter
+                                    })
+                                {
+                                    desk.preview_key("s", cx);
+                                }
+                            })),
+                    );
+                    if play.available(s) {
+                        row = row.child(button("Space · Roll", play, guard));
                     }
-                    row = row.child(button(speed, play, guard));
                 }
                 if let Some(guard) = Guard::for_action(s, &cancel) {
                     row = row.child(button("Esc · Cancel cue", cancel, guard));
@@ -1187,13 +1226,16 @@ impl Desk {
             cx.notify();
             return true;
         }
-        if key == "r"
-            && self.reviewing.is_none()
+        if self.reviewing.is_none()
             && !self
                 .remote
                 .as_ref()
                 .is_some_and(super::remote::Progress::stale)
-            && c.reset_trim(s)
+            && match key {
+                "r" => c.reset_trim(s),
+                "s" => c.change_parked_speed(s),
+                _ => false,
+            }
         {
             cx.notify();
             return true;

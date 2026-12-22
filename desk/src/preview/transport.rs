@@ -93,6 +93,14 @@ mod tests {
         press(&mut c, &cancelled, "b")?;
         let mut parked = sample()?;
         c.observe(Some(&parked));
+        let scale = if std::env::var_os("REPLAY_TEST_QUARTER").is_some() {
+            c.bind_keys(Some(&parked));
+            assert!(c.change_parked_speed(&parked));
+            assert!(c.rendered.is_empty());
+            4
+        } else {
+            2
+        };
         for _ in 0..20 {
             if c.shortcut("space", &parked).is_some() {
                 break;
@@ -104,7 +112,8 @@ mod tests {
         let at = booking["at"].as_u64().unwrap();
         assert_eq!(booking["start"], 12);
         assert_eq!(booking["end"], 18);
-        let finish = at + 12;
+        let finish = at + 6 * scale;
+        assert_eq!(booking["finish"], finish);
         let mut seen = 0;
         for _ in 0..110 {
             let s = sample()?;
@@ -126,7 +135,7 @@ mod tests {
                         finish - 10
                     )
                 );
-                assert_eq!(seen, 12);
+                assert_eq!(seen, 6 * scale);
                 // No second trim: the other camera must use the confirmed
                 // selection, even though the shared mark is longer.
                 let reverse: Parked = serde_json::from_slice(&press(&mut c, &s, "a")?)?;
@@ -144,7 +153,7 @@ mod tests {
                 );
             }
             if tick >= at {
-                assert_eq!(published, Some((1, 12 + (tick - at) / 2)));
+                assert_eq!(published, Some((1, 12 + (tick - at) / scale)));
                 if tick == at + seen {
                     seen += 1;
                 }
@@ -393,6 +402,54 @@ mod tests {
     }
 
     #[test]
+    fn parked_speed_is_local_until_a_newly_rendered_roll() {
+        let (mut c, mut s) = session();
+        let mut cue = Parked {
+            id: 7,
+            source: s.inputs[0].as_ref().unwrap().source.clone(),
+            start: 10,
+            end: 20,
+            until: 3030,
+            at: 33,
+            finish: 50,
+            ready: false,
+        };
+        s.preview_cue = Some(cue.clone());
+        c.bind_keys(Some(&s));
+        assert!(!c.has_key("space"));
+        assert!(c.change_parked_speed(&s));
+        assert!(c.recipe.quarter && c.rendered.is_empty() && !c.pending);
+        assert!(!c.change_parked_speed(&s));
+        cue.ready = true;
+        s.preview_cue = Some(cue.clone());
+        s.inspection.tick = 35;
+        s.preview_output = Some(
+            serde_json::from_value(json!({
+                "latest":{"tick":34,"late":false,"kind":"present","camera":0,"source":10},
+                "misses":0,"consecutive_misses":0,"late":0
+            }))
+            .unwrap(),
+        );
+        c.bind_keys(Some(&s));
+        let (_, play, guard) = c.rendered.iter().find(|(k, _, _)| *k == "space").unwrap();
+        assert_eq!(play.running_ticks(), Some(40));
+        assert!(
+            play.command(100, *guard)
+                .unwrap()
+                .ends_with("play-cue 7 --quarter")
+        );
+        assert!(c.change_parked_speed(&s));
+        assert!(c.rendered.is_empty() && !c.recipe.quarter);
+        c.bind_keys(Some(&s));
+        cue.id = 8;
+        s.preview_cue = Some(cue);
+        assert!(!c.change_parked_speed(&s));
+        s.inspection.tick = 47;
+        c.bind_keys(Some(&s));
+        assert!(!c.change_parked_speed(&s));
+    }
+
+    #[test]
     fn roll_requires_published_first_picture_and_matching_non_expired_cue() {
         let (mut c, mut s) = session();
         let source = s.inputs[0].as_ref().unwrap().source.clone();
@@ -475,6 +532,13 @@ pub(crate) struct Parked {
 }
 
 impl Parked {
+    pub(super) fn roll(&self, quarter: bool) -> Action {
+        Action::Transport(Transport::Play {
+            cue: self.clone(),
+            quarter,
+        })
+    }
+
     fn mark(&self) -> [u64; 3] {
         [self.start, self.end, self.until]
     }

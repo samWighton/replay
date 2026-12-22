@@ -271,7 +271,9 @@ desk remains read-only. The preview strip shows one mode at a time:
 field to replace the strip with just its choices. Select **Back** to
 cancel. Changing settings alone sends no command. For a parked start,
 use [Mark, cue and roll](remote-desk.md#mark-cue-and-roll): **M**, then
-**A** or **B**, then **Space** on call. For immediate playback in **Replay**,
+**A** or **B**, then **Space** on call. While parked, **S** changes this
+desk's proposed speed and running time without moving the cue or extending
+its expiry. Only Roll books the playback speed. For immediate playback in **Replay**,
 choose the elapsed feed duration (0.2, 0.5, 1 or
 2 seconds, corresponding to 10, 25, 50 or 100 frames at 50 Hz), then
 set half or quarter speed and select **Roll A** or **Roll B** to send `instant-feed`.
@@ -300,7 +302,8 @@ disk budget limit and checks both again on click.
 This sampled history does not reserve media or guarantee admission. The
 engine resolves the range at command acceptance and books it three ticks
 ahead. During a replay, **End** requests `clear-current`
-with the return tick seen on screen. Later separate bookings survive.
+with the return tick and Preview revision seen on screen. The desk's
+request expires by the first pending feed cut. Later separate bookings survive.
 **Return to A** or **Return to B** appears when the alternate angle has
 a recorded return picture and the engine admits a `return-cut`. This
 changes the delayed feed at the scheduled return tick. Ending a replay
@@ -347,7 +350,9 @@ desk creates a later mark. The monitor includes `shared_marks` when the
 complete list fits its 8192-byte response. Otherwise only `latest_mark`
 can be confirmed, and the desk blocks cueing a different pinned selection.
 The recorder checks that the exact parent mark exists on both cameras.
-An optional selection within it changes neither camera's hold.
+An optional selection within it changes neither camera's hold. After a
+successful trimmed cue the same desk can cue the reverse angle with the
+same In and Out. On the returns view **R** restores the full pinned mark.
 
 For CLI control, use the session epoch printed by `monitor` and an
 exclusive `BEFORE` computed from a fresh report for **each** operation:

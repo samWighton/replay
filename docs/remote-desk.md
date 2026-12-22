@@ -127,7 +127,11 @@ the length and playback speed first. With a matching server:
    desk makes a newer mark, your selection stays pinned while the server
    still reports that exact protected range. If it disappears, mark again
    or explicitly reselect **Cue mark** to use the latest shared mark.
-3. Check the camera and picture. **Space** rolls from the first frame
+3. Check the camera and picture. While cued, press **S** or click the
+   speed and running time to switch between half and quarter speed on
+   this desk. The picture stays parked, and the hold deadline stays fixed.
+   Check the updated running time before rolling.
+4. **Space** rolls from the first frame
    at the selected speed after the server lead. It is offered only after
    the server has both buffered and published the first marked frame on
    Preview. **Esc** cancels the cue. Expiry returns to the underlying
@@ -293,3 +297,6 @@ the replay continues and returns to the chosen feed. A third replay ends
 early: the desk verifies the immediate return to delayed A and the
 preserved cut to B at the original OUT. This exercises transport and
 scheduling without measuring frame rate or storage throughput.
+For a second drill on a fresh fixture, set `REPLAY_TEST_QUARTER=1`
+on the client test command. It switches speed while parked and verifies
+all 24 output ticks of the six-frame selection at quarter speed.

@@ -1,6 +1,8 @@
 //! Portable planning for one 50 Hz output. No I/O, codec or wall clock.
 #![forbid(unsafe_code)]
 
+pub mod rehearsal;
+
 /// One registered Source and its two time-aligned Flow UUIDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pair {

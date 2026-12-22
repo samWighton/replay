@@ -92,6 +92,8 @@ In this implementation, [the playout scheduler](app/src/schedule.rs) converts
 a clip into per-Grain requirements. [The storage engine](engine/src/residency.rs)
 accepts those requirements independently of playback speed or output decisions.
 See [the local subscription boundary](docs/running.md#local-subscription-boundary).
+The [delayed-production experiment](docs/delayed-production.md) models
+processing lead, recuts and recovery from worker stalls.
 
 The **GPUI controller** works with proxies while
 playout uses production-quality media. An **optional cloud archive** would

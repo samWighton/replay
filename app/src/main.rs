@@ -28,6 +28,7 @@ const USAGE: &str = "usage:
   replay routes /dev/shm/SESSION [programme|preview]
   replay status|metrics|stop /dev/shm/SESSION
   replay inspect /dev/shm/SESSION [AT]
+  replay monitor /dev/shm/SESSION
   replay available /dev/shm/SESSION SOURCE_UUID [FROM]
   replay common /dev/shm/SESSION [FROM]
   replay hold|release /dev/shm/SESSION SOURCE_UUID START END UNTIL
@@ -205,7 +206,7 @@ fn main() -> Result<()> {
         ("events", [flag]) if flag == "--summary" => events::summary(session),
         ("run", [root, options @ ..]) => driver::run(session, Path::new(root), options),
         ("verify", args) => verify(session, args),
-        ("status" | "metrics", []) => print_json(&control::send(session, op)?, '{'),
+        ("status" | "metrics" | "monitor", []) => print_json(&control::send(session, op)?, '{'),
         ("stop", []) => {
             let reply = control::send(session, op)?;
             ensure!(reply == "stopping", "stop rejected: {reply}");

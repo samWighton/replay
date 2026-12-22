@@ -139,6 +139,7 @@ pub struct Status {
 #[derive(Debug, PartialEq)]
 enum Command {
     Status,
+    Monitor,
     Metrics,
     Inspect(Option<u64>),
     Clear(Bus, Option<u64>),
@@ -503,6 +504,7 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
     }
     let cmd = match verb {
         Some("status") => Command::Status,
+        Some("monitor") => Command::Monitor,
         Some("metrics") => Command::Metrics,
         Some("routes") => Command::Routes(parts.next().map(|b| bus_name(Some(b))).transpose()?),
         Some("inspect") => Command::Inspect(parts.next().map(|n| tick(Some(n))).transpose()?),
@@ -799,6 +801,12 @@ struct Availability<'a> {
     next: u64,
     #[serde(flatten)]
     coverage: CoveragePage<'a>,
+    #[serde(flatten)]
+    pressure: Pressure,
+}
+
+#[derive(Serialize)]
+struct Pressure {
     empty: usize,
     writing: usize,
     evictable: usize,
@@ -814,30 +822,10 @@ struct Availability<'a> {
     failed: usize,
 }
 
-fn available<'a>(
-    schedules: &[Schedule],
-    camera: usize,
-    start: u64,
-    status: &Status,
-    response: &'a mut [u8],
-) -> Result<&'a str, &'static str> {
-    let schedule = schedules.get(camera).ok_or("requires --dual")?;
-    let mut scratch = [0; MAX_FRAMES];
-    let iter = schedule.storage.available(start..u64::MAX, &mut scratch);
-    let mut entries = [[0; 2]; PAGE];
-    let coverage = page(iter, Schedule::feed_end(schedules).ok(), &mut entries);
-    let used = schedule.storage.occupancy();
-    json(
-        response,
-        &Availability {
-            source: [SOURCE, SOURCE_B][camera],
-            flow: status.input_flows[camera]
-                .as_ref()
-                .expect("configured input")
-                .text(),
-            epoch: status.epoch,
-            next: status.next,
-            coverage,
+impl From<&Schedule> for Pressure {
+    fn from(schedule: &Schedule) -> Self {
+        let used = schedule.storage.occupancy();
+        Self {
             empty: used.empty,
             writing: used.writing,
             evictable: used.evictable,
@@ -851,6 +839,34 @@ fn available<'a>(
             ready: used.ready,
             retired: used.retired,
             failed: used.failed,
+        }
+    }
+}
+
+fn available<'a>(
+    schedules: &[Schedule],
+    camera: usize,
+    start: u64,
+    status: &Status,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    let schedule = schedules.get(camera).ok_or("requires --dual")?;
+    let mut scratch = [0; MAX_FRAMES];
+    let iter = schedule.storage.available(start..u64::MAX, &mut scratch);
+    let mut entries = [[0; 2]; PAGE];
+    let coverage = page(iter, Schedule::feed_end(schedules).ok(), &mut entries);
+    json(
+        response,
+        &Availability {
+            source: [SOURCE, SOURCE_B][camera],
+            flow: status.input_flows[camera]
+                .as_ref()
+                .expect("configured input")
+                .text(),
+            epoch: status.epoch,
+            next: status.next,
+            coverage,
+            pressure: schedule.into(),
         },
     )
 }
@@ -1032,6 +1048,15 @@ fn inspect<'a>(
     at: Option<u64>,
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
+    json(response, &inspection(schedules, switcher, status, at)?)
+}
+
+fn inspection(
+    schedules: &[Schedule],
+    switcher: &Switcher,
+    status: &Status,
+    at: Option<u64>,
+) -> Result<Inspection, &'static str> {
     let tick = at.unwrap_or(status.next);
     if tick < status.next {
         return Err("tick already aired");
@@ -1057,15 +1082,53 @@ fn inspect<'a>(
                 .map(|clip| ReturnPoint::resolve(schedules, switcher, status, bus, tick, clip)),
         })
     };
+    Ok(Inspection {
+        epoch: status.epoch,
+        next: status.next,
+        tick,
+        output_grain: absolute,
+        programme: resolve(Bus::Programme),
+        preview: (schedules.len() == 2).then(|| resolve(Bus::Preview)),
+    })
+}
+
+fn monitor<'a>(
+    schedules: &[Schedule],
+    switcher: &Switcher,
+    status: &Status,
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    #[derive(Serialize)]
+    struct Camera {
+        source: &'static str,
+        flow: FlowId,
+        pressure: Pressure,
+    }
+    #[derive(Serialize)]
+    struct Monitor {
+        inspection: Inspection,
+        inputs: [Option<Camera>; 2],
+        misses: u64,
+        capture_gaps: u64,
+        late_outputs: u64,
+        dropped: u64,
+    }
+    let inputs = std::array::from_fn(|i| {
+        schedules.get(i).map(|s| Camera {
+            source: [SOURCE, SOURCE_B][i],
+            flow: status.input_flows[i].expect("configured input"),
+            pressure: s.into(),
+        })
+    });
     json(
         response,
-        &Inspection {
-            epoch: status.epoch,
-            next: status.next,
-            tick,
-            output_grain: absolute,
-            programme: resolve(Bus::Programme),
-            preview: (schedules.len() == 2).then(|| resolve(Bus::Preview)),
+        &Monitor {
+            inspection: inspection(schedules, switcher, status, None)?,
+            inputs,
+            misses: status.misses,
+            capture_gaps: status.capture_gaps,
+            late_outputs: status.late_outputs,
+            dropped: status.dropped,
         },
     )
 }
@@ -1306,6 +1369,7 @@ pub fn service(
                 }
                 Command::Timeline(bus) => timeline(schedules, bus, &mut response),
                 Command::Status => json(&mut response, status),
+                Command::Monitor => monitor(schedules, switcher, status, &mut response),
                 Command::Metrics => json(&mut response, &metrics.summary()),
                 Command::Stop => {
                     stop = true;
@@ -1448,6 +1512,7 @@ fn apply_edit(
         | Command::ReviseTake(..)
         | Command::Take(_)
         | Command::Status
+        | Command::Monitor
         | Command::Stop
         | Command::Timeline(_)
         | Command::Available(_, _)
@@ -2111,6 +2176,24 @@ mod tests {
             ..Default::default()
         };
         (pair, status)
+    }
+
+    #[test]
+    fn monitor_connects_the_next_picture_to_its_storage_without_dispatching_reads() {
+        let (pair, status) = lagged_preview_with_gaps();
+        let before = pair.each_ref().map(|s| s.storage.occupancy());
+        let mut response = [0; RESPONSE];
+        let text = monitor(&pair, &Switcher::new(6), &status, &mut response).unwrap();
+        let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(view["inspection"]["tick"], 10);
+        assert_eq!(view["inspection"]["preview"]["flow"], CAMERA);
+        assert_eq!(view["inputs"][0]["flow"], CAMERA);
+        assert_eq!(view["inputs"][1]["flow"], CAMERA_B);
+        assert_eq!(
+            view["inputs"][0]["pressure"]["protected"],
+            before[0].protected
+        );
+        assert_eq!(before, pair.each_ref().map(|s| s.storage.occupancy()));
     }
 
     #[test]

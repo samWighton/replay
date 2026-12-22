@@ -40,6 +40,16 @@ pub struct Requirement {
     pub window: Window,
 }
 
+/// Open hard-deadline windows still awaiting delivery. Overlapping
+/// subscriptions for one Grain count once, just as for dispatch.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Backlog {
+    pub overdue: usize,
+    pub due: usize,
+    pub upcoming: usize,
+    pub first: Option<Requirement>,
+}
+
 /// Deadline affects dispatch priority, never expiry.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Window {
@@ -671,12 +681,29 @@ impl Residency {
     /// delivery, even if the Grain has not arrived or a read already failed.
     /// This observes demand, not dispatch eligibility or an on-air miss.
     pub fn first_unready(&self) -> Option<Requirement> {
-        self.active
-            .iter()
-            .filter(|r| r.window.contains(self.next) && r.window.deadline.is_some())
-            .filter(|r| self.ready(r.source).is_none())
-            .min_by_key(|r| (r.window.deadline, r.window.expiry, r.source))
-            .copied()
+        self.backlog().first
+    }
+
+    pub fn backlog(&self) -> Backlog {
+        let mut backlog = Backlog::default();
+        let priority = |r: Requirement| (r.window.deadline, r.window.expiry, r.source);
+        for &r in &self.active {
+            let Some(deadline) = r.window.deadline else {
+                continue;
+            };
+            if !r.window.contains(self.next) || self.ready(r.source).is_some() {
+                continue;
+            }
+            match deadline.cmp(&self.next) {
+                std::cmp::Ordering::Less => backlog.overdue += 1,
+                std::cmp::Ordering::Equal => backlog.due += 1,
+                std::cmp::Ordering::Greater => backlog.upcoming += 1,
+            }
+            if backlog.first.is_none_or(|old| priority(r) < priority(old)) {
+                backlog.first = Some(r);
+            }
+        }
+        backlog
     }
 
     pub fn delivery(&self, source: u64) -> Delivery {

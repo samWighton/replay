@@ -788,7 +788,15 @@ struct Unready {
     source_tick: u64,
     deadline: u64,
     expiry: u64,
-    delivery: &'static str,
+    #[serde(flatten)]
+    state: DeliveryView,
+}
+
+#[derive(Serialize)]
+struct DeadlineCounts {
+    overdue: usize,
+    due: usize,
+    upcoming: usize,
 }
 
 #[derive(Serialize)]
@@ -815,13 +823,15 @@ struct Pressure {
     ready: usize,
     retired: usize,
     failed: usize,
+    backlog: DeadlineCounts,
     first_unready: Option<Unready>,
     next_prefetch: Option<NextRead>,
 }
 
-impl From<&Schedule> for Pressure {
-    fn from(schedule: &Schedule) -> Self {
+impl Pressure {
+    fn snapshot(schedule: &Schedule, camera: usize, status: &Status) -> Self {
         let used = schedule.storage.occupancy();
+        let backlog = schedule.storage.backlog();
         Self {
             empty: used.empty,
             free_write_buffers: replay_engine::residency::WRITES - used.writing,
@@ -839,15 +849,20 @@ impl From<&Schedule> for Pressure {
             ready: used.ready,
             retired: used.retired,
             failed: used.failed,
+            backlog: DeadlineCounts {
+                overdue: backlog.overdue,
+                due: backlog.due,
+                upcoming: backlog.upcoming,
+            },
             next_prefetch: schedule.storage.next_prefetch().map(|req| NextRead {
                 source_tick: req.source,
                 deadline: req.window.deadline,
             }),
-            first_unready: schedule.storage.first_unready().map(|req| Unready {
+            first_unready: backlog.first.map(|req| Unready {
                 source_tick: req.source,
                 deadline: req.window.deadline.expect("hard deadline"),
                 expiry: req.window.expiry,
-                delivery: delivery_name(schedule.storage.delivery(req.source)),
+                state: delivery_view(schedule, status, camera, req.source),
             }),
         }
     }
@@ -876,7 +891,7 @@ fn available<'a>(
             epoch: status.epoch,
             next: status.next,
             coverage,
-            pressure: schedule.into(),
+            pressure: Pressure::snapshot(schedule, camera, status),
         },
     )
 }
@@ -929,6 +944,12 @@ struct GrainView {
     flow: FlowId,
     source_tick: u64,
     grain: u64,
+    #[serde(flatten)]
+    state: DeliveryView,
+}
+
+#[derive(Serialize)]
+struct DeliveryView {
     delivery: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     capture_pending: Option<bool>,
@@ -1029,25 +1050,31 @@ fn delivery_name(state: Delivery) -> &'static str {
     }
 }
 
-fn grain_view(schedules: &[Schedule], status: &Status, d: Decision) -> GrainView {
-    let state = schedules[d.camera].storage.delivery(d.source);
+fn delivery_view(schedule: &Schedule, status: &Status, camera: usize, source: u64) -> DeliveryView {
+    let state = schedule.storage.delivery(source);
     let capture_pending = (state == Delivery::Missing)
-        .then(|| d.source >= status.next.saturating_sub(status.capture_lag));
+        .then(|| source >= status.next.saturating_sub(status.capture_lag));
     let capture_gap = if capture_pending == Some(false) {
-        status.input_health[d.camera]
+        status.input_health[camera]
             .as_ref()
-            .and_then(|h| h.gap_at(d.source))
+            .and_then(|h| h.gap_at(source))
     } else {
         None
     };
+    DeliveryView {
+        delivery: delivery_name(state),
+        capture_pending,
+        capture_gap,
+    }
+}
+
+fn grain_view(schedules: &[Schedule], status: &Status, d: Decision) -> GrainView {
     GrainView {
         source: [SOURCE, SOURCE_B][d.camera],
         flow: status.input_flows[d.camera].expect("configured input"),
         source_tick: d.source,
         grain: status.epoch + d.source,
-        delivery: delivery_name(state),
-        capture_pending,
-        capture_gap,
+        state: delivery_view(&schedules[d.camera], status, d.camera, d.source),
     }
 }
 
@@ -1166,7 +1193,7 @@ fn monitor<'a>(
                 let run = s.storage.recorded_suffix(end);
                 (!run.is_empty()).then_some([run.start, run.end])
             }),
-            pressure: s.into(),
+            pressure: Pressure::snapshot(s, i, status),
             capture: status.input_health[i].as_ref().map(|h| h.capture_summary()),
         })
     });

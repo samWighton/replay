@@ -231,7 +231,13 @@ the retained events before trying again.
 `available` and each `monitor` pressure snapshot show `first_unready`:
 the earliest hard deadline among open residency windows whose Grain is
 not ready. It reports source tick, deadline, exclusive expiry and delivery
-state. Future windows and best-effort requests do not compete here. A
+state. A missing Grain carries the same `capture_pending` and known
+`capture_gap` information as the bus inspection. `backlog` counts all
+unready Grains in open hard-deadline windows, split by deadline:
+`overdue`, `due` this tick and `upcoming`. Merged subscriptions count once
+even if programme and preview need the same picture. A ready picture
+leaves these counts immediately. Future windows and best-effort requests
+do not compete here. A
 deadline can be in the past while the Grain is still useful. A demand
 can also be for an underlying feed hidden by an insert; compare with the
 actual bus before treating it as an on-air fault.

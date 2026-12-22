@@ -93,11 +93,14 @@
         "retired": 0,
         "failed": 0,
         "next_prefetch": {"source_tick": 2, "deadline": 10},
+        "backlog": {"overdue": 0, "due": 2, "upcoming": 1},
         "first_unready": {
           "source_tick": 4,
           "deadline": 10,
           "expiry": 11,
-          "delivery": "missing"
+          "delivery": "missing",
+          "capture_pending": false,
+          "capture_gap": "disk"
         }
       },
       "capture": {
@@ -138,11 +141,14 @@
         "retired": 0,
         "failed": 0,
         "next_prefetch": {"source_tick": 5, "deadline": 11},
+        "backlog": {"overdue": 0, "due": 1, "upcoming": 1},
         "first_unready": {
           "source_tick": 4,
           "deadline": 10,
           "expiry": 11,
-          "delivery": "missing"
+          "delivery": "missing",
+          "capture_pending": false,
+          "capture_gap": "input"
         }
       },
       "capture": {

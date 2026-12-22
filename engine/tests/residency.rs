@@ -67,6 +67,35 @@ fn cancelled_reads_block_dispatch_until_the_kernel_returns_a_buffer() {
 }
 
 #[test]
+fn backlog_counts_merged_grains_once_and_tracks_read_completion_and_expiry() {
+    let mut s = Residency::new(12);
+    record(&mut s, 4);
+    s.replace(&[
+        need(4, 0, Some(2), 5),
+        need(4, 1, Some(3), 6),
+        need(5, 0, Some(1), 3),
+        need(6, 0, Some(3), 4),
+        need(7, 0, None, 9),
+        need(8, 5, Some(6), 7),
+    ])
+    .unwrap();
+    let counts = |s: &Residency| {
+        let b = s.backlog();
+        (b.overdue, b.due, b.upcoming)
+    };
+    assert_eq!(counts(&s), (0, 0, 3));
+    s.advance_to(2);
+    let r = s.prefetch().unwrap();
+    assert_eq!(counts(&s), (1, 1, 1));
+    s.complete(r.buffer, true);
+    assert_eq!(counts(&s), (1, 0, 1));
+    s.advance_to(3);
+    assert_eq!(counts(&s), (0, 1, 0));
+    s.advance_to(5);
+    assert_eq!(counts(&s), (0, 0, 1));
+}
+
+#[test]
 fn first_unready_includes_sparse_and_failed_demand_until_ready_or_expiry() {
     let mut s = Residency::new(12);
     record(&mut s, 7);

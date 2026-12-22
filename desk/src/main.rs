@@ -83,13 +83,21 @@ struct Grain {
 
 impl Grain {
     fn state(&self) -> String {
-        if self.capture_pending == Some(true) {
-            "awaiting capture".into()
-        } else if let Some(cause) = &self.capture_gap {
-            format!("{} gap", cause.replace('_', " "))
-        } else {
-            self.delivery.clone()
-        }
+        delivery_label(
+            &self.delivery,
+            self.capture_pending,
+            self.capture_gap.as_deref(),
+        )
+    }
+}
+
+fn delivery_label(delivery: &str, pending: Option<bool>, gap: Option<&str>) -> String {
+    if pending == Some(true) {
+        "awaiting capture".into()
+    } else if let Some(cause) = gap {
+        format!("{} gap", cause.replace('_', " "))
+    } else {
+        delivery.to_owned()
     }
 }
 
@@ -179,6 +187,7 @@ struct Pressure {
     retired: usize,
     failed: usize,
     first_unready: Option<Unready>,
+    backlog: Option<Backlog>,
     next_prefetch: Option<NextRead>,
 }
 
@@ -206,11 +215,20 @@ struct NextRead {
 }
 
 #[derive(Deserialize)]
+struct Backlog {
+    overdue: usize,
+    due: usize,
+    upcoming: usize,
+}
+
+#[derive(Deserialize)]
 struct Unready {
     source_tick: u64,
     deadline: u64,
     expiry: u64,
     delivery: String,
+    capture_pending: Option<bool>,
+    capture_gap: Option<String>,
 }
 
 impl Unready {
@@ -222,7 +240,13 @@ impl Unready {
         };
         format!(
             "Tick {}  ·  {}  ·  {due}  ·  expires {}",
-            self.source_tick, self.delivery, self.expiry
+            self.source_tick,
+            delivery_label(
+                &self.delivery,
+                self.capture_pending,
+                self.capture_gap.as_deref()
+            ),
+            self.expiry
         )
     }
 }
@@ -511,6 +535,12 @@ impl Snapshot {
                     );
             }
             if let Some(pending) = &p.first_unready {
+                if let Some(b) = &p.backlog {
+                    card = card.child(div().text_sm().child(format!(
+                        "Awaiting delivery   ·   {} overdue   ·   {} due now   ·   {} ahead",
+                        b.overdue, b.due, b.upcoming
+                    )));
+                }
                 card = card.child(
                     div()
                         .text_sm()
@@ -743,6 +773,14 @@ mod tests {
         assert_eq!(feed.state(), "awaiting capture");
         let pressure = &s.inputs[1].as_ref().unwrap().pressure;
         assert_eq!(pressure.first_unready.as_ref().unwrap().source_tick, 4);
+        assert!(
+            pressure
+                .first_unready
+                .as_ref()
+                .unwrap()
+                .label(10)
+                .contains("input gap")
+        );
         assert_eq!(pressure.next_prefetch.as_ref().unwrap().source_tick, 5);
         assert!(
             s.inputs[0]

@@ -283,7 +283,7 @@ impl Report {
         screen
     }
 
-    fn publication(&self) -> gpui::Div {
+    pub(super) fn publication(&self) -> gpui::Div {
         let warn = self.consecutive_misses > 0 || self.latest.as_ref().is_some_and(|p| p.late);
         div()
             .text_sm()
@@ -291,10 +291,6 @@ impl Report {
             .flex_col()
             .text_color(rgb(if warn { AMBER } else { MUTED }))
             .child(self.label())
-    }
-
-    pub fn monitor(&self, height: f32) -> gpui::Div {
-        self.publication().child(self.screen(height))
     }
 
     pub fn view(&self) -> gpui::Div {

@@ -3,8 +3,8 @@
 use super::{AMBER, MINT, MUTED, Picture, Queued, Return, Snapshot, panel};
 use gpui::{div, prelude::*, px, rgb};
 
-/// Reserve space for transport, timing and warnings before sizing the
-/// pictures. GPUI's intrinsic image width must not set a card's minimum.
+/// Image ceilings. Returns shrink further to fit the actual wrapped
+/// controls, timing and footer rather than guessing their line counts.
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     pub compact: bool,
@@ -82,6 +82,7 @@ impl Timing {
         div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap_1()
             .child(div().text_sm().text_color(rgb(MUTED)).child("SCHEDULE"))
             .child(
@@ -103,7 +104,12 @@ impl Snapshot {
     /// cannot be determined from the replay server's schedule.
     pub fn director(&self, stale: bool, layout: Layout) -> gpui::Div {
         let i = &self.inspection;
-        let mut cards = div().flex().gap_4();
+        let mut cards = div()
+            .id("director-returns")
+            .flex()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .gap_4();
         for (index, (title, report, picture, next)) in [
             (
                 "Replay programme",
@@ -130,6 +136,7 @@ impl Snapshot {
             card = card.child(
                 div()
                     .flex()
+                    .flex_none()
                     .flex_wrap()
                     .justify_between()
                     .items_center()
@@ -141,7 +148,7 @@ impl Snapshot {
                     ),
             );
             if let Some(report) = report {
-                card = card.child(report.screen(layout.director));
+                card = card.child(report.screen(layout.director).min_h(px(96.)));
             }
             if stale {
                 card = card.child(stale_banner());
@@ -152,8 +159,9 @@ impl Snapshot {
             );
             cards = cards.child(card);
         }
-        div().flex().flex_col().gap_5().child(cards).child(
+        div().h_full().flex().flex_col().gap_2().child(cards).child(
             div()
+                .flex_none()
                 .text_sm()
                 .text_color(rgb(MUTED))
                 .child("Replay returns only   ·   Switcher tally unavailable"),
@@ -337,23 +345,12 @@ impl Snapshot {
 
     pub fn operator(&self, stale: bool, pinned: Option<[u64; 3]>, layout: Layout) -> gpui::Div {
         let i = &self.inspection;
-        // Keep both pictures level and leave room for the second angle's
-        // timing, buffer evidence and an independent feed cut.
-        let stacked = !stale
-            && [
-                (&i.programme, &self.next_programme),
-                (&i.preview, &self.next_preview),
-            ]
-            .into_iter()
-            .any(|(picture, next)| {
-                picture.as_ref().is_some_and(|p| p.insert.is_some()) && next.is_some()
-            });
-        let height = if stacked {
-            (layout.replay - 40.).max(112.)
-        } else {
-            layout.replay
-        };
-        let mut buses = div().flex().gap_3();
+        let mut buses = div()
+            .id("replay-returns")
+            .flex()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .gap_3();
         for (index, (title, colour, report, picture, queued)) in [
             (
                 "REPLAY PROGRAMME",
@@ -376,9 +373,11 @@ impl Snapshot {
             if index == 1 && self.inputs[1].is_none() {
                 break;
             }
-            let mut card = panel(title.into(), colour).min_w(px(0.)).py_3().gap_1();
+            let mut card = panel(title.into(), colour).min_w(px(0.)).py_2().gap_1();
             if let Some(report) = report {
-                card = card.child(report.monitor(height));
+                card = card
+                    .child(report.publication().flex_none())
+                    .child(report.screen(layout.replay).min_h(px(96.)));
             }
             if stale {
                 card = card.child(stale_banner());
@@ -391,7 +390,13 @@ impl Snapshot {
         }
         let warn =
             self.misses > 0 || self.capture_gaps > 0 || self.late_outputs > 0 || self.dropped > 0;
-        let mut coverage = div().flex().flex_wrap().gap_x_3().gap_y_1().text_sm();
+        let mut coverage = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .gap_x_3()
+            .gap_y_1()
+            .text_sm();
         if !stale {
             for input in self.inputs.iter().flatten() {
                 let n = input.cue_frames();
@@ -414,10 +419,10 @@ impl Snapshot {
                 ));
             }
         }
-        div().flex().flex_col().gap_2().child(buses)
+        div().h_full().flex().flex_col().gap_1().child(buses)
             .when(!stale,|row|row.child(coverage))
-            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Epoch {}    ·    Tick {}    ·    Sampled server timing    ·    Switcher tally unavailable",i.epoch,i.tick)))
-            .when(warn,|row|row.child(div().text_color(rgb(AMBER)).child(format!("Session: {} misses   ·   {} capture gaps   ·   {} late outputs   ·   {} telemetry drops",self.misses,self.capture_gaps,self.late_outputs,self.dropped))))
+            .child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(format!("Epoch {}    ·    Tick {}    ·    Sampled server timing    ·    Switcher tally unavailable",i.epoch,i.tick)))
+            .when(warn,|row|row.child(div().flex_none().text_sm().text_color(rgb(AMBER)).child(format!("Session: {} misses   ·   {} capture gaps   ·   {} late outputs   ·   {} telemetry drops",self.misses,self.capture_gaps,self.late_outputs,self.dropped))))
     }
 }
 

@@ -1027,7 +1027,8 @@ impl Snapshot {
 }
 
 impl Render for Desk {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = operator::Layout::new(window.viewport_size());
         let stale = self.remote.as_ref().is_some_and(remote::Progress::stale);
         if !stale
             && self.role == Role::Replay
@@ -1054,6 +1055,7 @@ impl Render for Desk {
             .flex_col()
             .gap_5()
             .p_6()
+            .when(layout.compact, |root| root.gap_3().p_4())
             .child(
                 div()
                     .flex()
@@ -1094,14 +1096,15 @@ impl Render for Desk {
                                     .as_ref()
                                     .map(|c| c.review_label(review.selection()))
                                     .unwrap_or_else(|| "Cue unavailable".into());
-                                review.view(s, label, cx)
+                                review.view(s, label, layout.review, cx)
                             }
                             _ => s.operator(
                                 stale,
                                 self.controls.as_ref().and_then(|c| c.pinned_mark(s)),
+                                layout,
                             ),
                         },
-                        Role::Director => s.director(stale),
+                        Role::Director => s.director(stale, layout),
                         Role::Engineering if stale => div()
                             .flex()
                             .flex_col()
@@ -1111,7 +1114,7 @@ impl Render for Desk {
                                     .text_color(rgb(AMBER))
                                     .child(self.remote.as_ref().unwrap().diagnostic()),
                             )
-                            .child(s.operator(true, None)),
+                            .child(s.operator(true, None, layout)),
                         Role::Engineering => s.view(),
                     }),
             ),

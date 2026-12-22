@@ -1,7 +1,35 @@
 //! A published picture, an upcoming schedule and a production switcher
 //! tally are distinct observations. Only the first two are available here.
 use super::{AMBER, MINT, MUTED, Picture, Queued, Return, Snapshot, panel};
-use gpui::{div, prelude::*, rgb};
+use gpui::{div, prelude::*, px, rgb};
+
+/// Reserve space for transport, timing and warnings before sizing the
+/// pictures. GPUI's intrinsic image width must not set a card's minimum.
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pub compact: bool,
+    pub review: f32,
+    replay: f32,
+    director: f32,
+}
+
+impl Layout {
+    pub fn new(viewport: gpui::Size<gpui::Pixels>) -> Self {
+        let width = f32::from(viewport.width);
+        let height = f32::from(viewport.height);
+        let image = |margins: f32, reserved: f32, limit: f32| {
+            ((width - margins) * 9. / 32.)
+                .min(height - reserved)
+                .clamp(112., limit)
+        };
+        Self {
+            compact: width < 1000. || height < 700.,
+            review: image(60., 460., 280.),
+            replay: image(140., 460., 250.),
+            director: image(64., 430., 292.),
+        }
+    }
+}
 
 pub fn seconds(ticks: u64) -> String {
     format!("{}.{:02} s", ticks / 50, (ticks % 50) * 2)
@@ -68,7 +96,7 @@ impl Timing {
 impl Snapshot {
     /// Show actual returns prominently. The switcher's choice of source
     /// cannot be determined from the replay server's schedule.
-    pub fn director(&self, stale: bool) -> gpui::Div {
+    pub fn director(&self, stale: bool, layout: Layout) -> gpui::Div {
         let i = &self.inspection;
         let mut cards = div().flex().gap_4();
         for (index, (title, report, picture, next)) in [
@@ -89,7 +117,7 @@ impl Snapshot {
         .take(if self.inputs[1].is_some() { 2 } else { 1 })
         .enumerate()
         {
-            let mut card = div().flex().flex_col().flex_1().gap_3();
+            let mut card = div().flex().flex_col().flex_1().min_w(px(0.)).gap_3();
             let (label, warn) = report
                 .as_ref()
                 .map(|r| r.director_label())
@@ -97,6 +125,7 @@ impl Snapshot {
             card = card.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
                     .child(div().text_xl().child(title))
@@ -107,7 +136,7 @@ impl Snapshot {
                     ),
             );
             if let Some(report) = report {
-                card = card.child(report.screen(292.));
+                card = card.child(report.screen(layout.director));
             }
             if stale {
                 card = card.child(stale_banner());
@@ -282,7 +311,7 @@ impl Snapshot {
         timing
     }
 
-    pub fn operator(&self, stale: bool, pinned: Option<[u64; 3]>) -> gpui::Div {
+    pub fn operator(&self, stale: bool, pinned: Option<[u64; 3]>, layout: Layout) -> gpui::Div {
         let i = &self.inspection;
         let mut buses = div().flex().gap_3();
         for (index, (title, colour, report, picture, queued, route)) in [
@@ -309,9 +338,9 @@ impl Snapshot {
             if index == 1 && self.inputs[1].is_none() {
                 break;
             }
-            let mut card = panel(title.into(), colour);
+            let mut card = panel(title.into(), colour).min_w(px(0.));
             if let Some(report) = report {
-                card = card.child(report.monitor(250.));
+                card = card.child(report.monitor(layout.replay));
             }
             if stale {
                 card = card.child(stale_banner());
@@ -331,7 +360,7 @@ impl Snapshot {
         }
         let warn =
             self.misses > 0 || self.capture_gaps > 0 || self.late_outputs > 0 || self.dropped > 0;
-        let mut coverage = div().flex().flex_wrap().gap_4().text_sm();
+        let mut coverage = div().flex().flex_wrap().gap_3().text_sm();
         if !stale {
             for input in self.inputs.iter().flatten() {
                 let n = input.cue_frames();
@@ -339,7 +368,7 @@ impl Snapshot {
                     div()
                         .text_color(rgb(if n == 0 { AMBER } else { MINT }))
                         .child(format!(
-                            "{}   ·   {} available for replay",
+                            "{}   ·   {} available",
                             self.camera(&input.source),
                             seconds(n)
                         )),
@@ -443,10 +472,7 @@ mod tests {
             .unwrap(),
         );
         let standby = s.bus_timing(1, None, None, false);
-        assert_eq!(
-            standby.headline,
-            "Parked B   ·   2–101   ·   hold expires in 16.40 s"
-        );
+        assert_eq!(standby.headline, "Parked B · 2–101 · hold 16.40 s left");
         assert_eq!(
             standby.detail.unwrap().0,
             "2.00 s source   ·   Roll speed not booked"

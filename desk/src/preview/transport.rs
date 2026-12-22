@@ -456,7 +456,7 @@ impl Parked {
             "Parked"
         };
         format!(
-            "{state} {}   ·   {}–{}   ·   hold expires in {}",
+            "{state} {} · {}–{} · hold {} left",
             s.camera(&self.source),
             self.start,
             self.end - 1,

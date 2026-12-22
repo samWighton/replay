@@ -6,7 +6,9 @@ use std::{collections::VecDeque, sync::Arc};
 
 // Remote decoding supplies one fixed-size BGRA frame per proxy.
 const MAX_PAIRS: usize = 50;
-const _: () = assert!(MAX_PAIRS * 2 * PROXY_BYTES <= 24 * 1024 * 1024);
+// One rolling history plus one frozen selection. An open review shares
+// the pinned images; neither bank owns recorder storage.
+const _: () = assert!(2 * MAX_PAIRS * 2 * PROXY_BYTES <= 48 * 1024 * 1024);
 
 struct Pair {
     tick: u64,
@@ -51,6 +53,12 @@ pub(crate) struct Samples {
     next: u64,
     edge: Option<u64>,
     pairs: VecDeque<Arc<Pair>>,
+    pinned: Option<Pinned>,
+}
+
+struct Pinned {
+    mark: [u64; 3],
+    pairs: Vec<Arc<Pair>>,
 }
 
 impl Samples {
@@ -73,6 +81,7 @@ impl Samples {
             || edge < self.edge;
         if reset {
             self.pairs.clear();
+            self.pinned = None;
         }
         self.epoch = s.inspection.epoch;
         self.inputs = inputs;
@@ -88,18 +97,58 @@ impl Samples {
         if self.pairs.len() == MAX_PAIRS {
             self.pairs.pop_front();
         }
-        self.pairs.push_back(Arc::new(pair));
+        let pair = Arc::new(pair);
+        // A repeated tick can deliver an image that was previously absent.
+        // An already open comparison keeps its own original sample list.
+        if let Some(pin) = &mut self.pinned
+            && (pin.mark[0]..pin.mark[1]).contains(&pair.tick)
+            && pin.pairs.len() < MAX_PAIRS
+            && pin.pairs.last().is_none_or(|last| last.tick < pair.tick)
+        {
+            pin.pairs.push(pair.clone());
+        }
+        self.pairs.push_back(pair);
         reset
     }
 
-    pub(crate) fn review(&self, mark: [u64; 3]) -> Option<Review> {
+    fn recent(&self, mark: [u64; 3]) -> impl Iterator<Item = &Arc<Pair>> {
         let [start, end, _] = mark;
-        let pairs: Vec<_> = self
-            .pairs
+        self.pairs
             .iter()
-            .filter(|pair| (start..end).contains(&pair.tick))
-            .cloned()
-            .collect();
+            .filter(move |pair| (start..end).contains(&pair.tick))
+    }
+
+    fn retained(&self, mark: [u64; 3]) -> Option<&Pinned> {
+        self.pinned.as_ref().filter(|p| p.mark == mark)
+    }
+
+    pub(crate) fn comparison_hint(&self, mark: [u64; 3]) -> String {
+        let n = self
+            .retained(mark)
+            .map_or_else(|| self.recent(mark).count(), |p| p.pairs.len());
+        if n == 0 {
+            "No A/B samples".into()
+        } else {
+            format!("J · Compare · {n}/{} mark frames", mark[1] - mark[0])
+        }
+    }
+
+    /// Only an exact, locally selected and still confirmed hold retains
+    /// its samples. Never extend their lifetime via a newer overlapping mark.
+    pub(crate) fn retain_mark(&mut self, mark: Option<[u64; 3]>) {
+        if self.pinned.as_ref().map(|p| p.mark) != mark {
+            self.pinned = mark.map(|mark| Pinned {
+                mark,
+                pairs: self.recent(mark).cloned().collect(),
+            });
+        }
+    }
+
+    pub(crate) fn review(&self, mark: [u64; 3]) -> Option<Review> {
+        let pairs = self
+            .retained(mark)
+            .map_or_else(|| self.recent(mark).cloned().collect(), |p| p.pairs.clone());
+        let [start, end, _] = mark;
         Some(Review {
             mark,
             range: [start, end],
@@ -365,6 +414,7 @@ impl Desk {
             c.no_samples();
         } else {
             c.begin_review(mark);
+            self.samples.retain_mark(Some(mark));
         }
         cx.notify();
         true
@@ -519,10 +569,59 @@ mod tests {
     }
 
     #[test]
+    fn repeated_tick_can_complete_a_pin_without_changing_the_open_review() {
+        let mut samples = Samples::default();
+        let mark = [5, 7, 100];
+        samples.observe(Some(&snapshot(5)));
+        let mut missing = snapshot(6);
+        missing.preview_output.as_mut().unwrap().proxy = None;
+        samples.observe(Some(&missing));
+        samples.retain_mark(Some(mark));
+        let open = samples.review(mark).unwrap();
+        samples.observe(Some(&snapshot(6)));
+        samples.observe(Some(&snapshot(6)));
+        assert_eq!(open.coverage().offsets, [0]);
+        assert_eq!(samples.review(mark).unwrap().coverage().offsets, [0, 1]);
+    }
+
+    #[test]
+    fn confirmed_samples_survive_history_turnover_only_for_the_exact_pin() {
+        let mut samples = Samples::default();
+        for tick in [1, 4, 7] {
+            samples.observe(Some(&snapshot(tick)));
+        }
+        let mark = [1, 8, 3000];
+        samples.retain_mark(Some(mark));
+        let mut draft = samples.review(mark).unwrap();
+        draft.step(false);
+        draft.present();
+        draft.edit("o");
+        assert_eq!(draft.selection(), [1, 5]);
+        drop(draft);
+        for tick in 8..60 {
+            samples.observe(Some(&snapshot(tick)));
+            samples.retain_mark(Some(mark));
+        }
+        let reopened = samples.review(mark).unwrap();
+        assert_eq!(
+            samples.comparison_hint(mark),
+            "J · Compare · 3/7 mark frames"
+        );
+        assert_eq!(reopened.selection(), [1, 8]);
+        assert_eq!(reopened.coverage().offsets, [0, 3, 6]);
+        assert_eq!(samples.review([10, 60, 4000]).unwrap().len(), MAX_PAIRS);
+        assert!(samples.review([1, 8, 3001]).is_none());
+        samples.retain_mark(None);
+        assert!(samples.review(mark).is_none());
+        assert_eq!(samples.comparison_hint(mark), "No A/B samples");
+    }
+
+    #[test]
     fn discontinuities_clear_history_even_without_a_new_pair() {
         for change in 0..6 {
             let mut samples = Samples::default();
             samples.observe(Some(&snapshot(5)));
+            samples.retain_mark(Some([5, 6, 20]));
             let mut s = snapshot(6);
             s.preview_output = None;
             match change {

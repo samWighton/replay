@@ -929,7 +929,12 @@ impl Controls {
         };
     }
 
-    pub fn view(&self, snapshot: Option<&Snapshot>, cx: &mut Context<Desk>) -> gpui::Div {
+    pub fn view(
+        &self,
+        snapshot: Option<&Snapshot>,
+        samples: &crate::samples::Samples,
+        cx: &mut Context<Desk>,
+    ) -> gpui::Div {
         let mut row = div()
             .flex()
             .flex_wrap()
@@ -1123,6 +1128,7 @@ impl Controls {
                                 {
                                     c.pinned = None;
                                     c.confirmed_trim = None;
+                                    desk.samples.retain_mark(None);
                                 }
                                 c.rendered.clear();
                                 c.menu = menu;
@@ -1219,12 +1225,15 @@ impl Controls {
                             Mode::Freeze => ["Freeze A", "Freeze B"],
                             Mode::Recall | Mode::Replay => ["Roll A", "Roll B"],
                         };
-                        if self.path.remote.is_some() && self.displayed_mark(s).is_some() {
+                        if self.path.remote.is_some()
+                            && let Some(mark) = self.displayed_mark(s)
+                        {
+                            let hint = samples.comparison_hint(mark);
                             let comparison = match self.trim(s) {
                                 Some([start, end]) => {
-                                    format!("Trim {start}–{} · J Review · R Full mark", end - 1)
+                                    format!("Trim {start}–{} · {hint} · R Full mark", end - 1)
                                 }
-                                None => "J · Compare angles".into(),
+                                None => hint,
                             };
                             row = row.child(div().text_sm().child(comparison));
                         }

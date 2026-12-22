@@ -159,8 +159,16 @@ your draft while the original hold is still confirmed. Leaving comparison
 keeps the pin; reselect **Cue mark** to follow the latest shared mark.
 **←/→** steps through received samples, not every frame.
 Only matching source ticks from both delayed feeds are retained, in A/B
-order regardless of routing. The desk caches at most 50 pairs; the open
-review holds its selection independently until closed. Where a proxy
+order regardless of routing. The **J** hint counts paired frames across
+the full mark; the open review shows coverage of the selected trim.
+**No A/B samples** does not prevent cueing recorded footage.
+The desk keeps up to 50 recent pairs and
+retains up to 50 for one pinned mark (under 48 MiB of decoded pixels
+combined). Reopening **J** after Roll can therefore show the original
+samples after newer pictures fill the rolling cache. The pin retains
+pictures, not discarded trim changes. Changing the selected mark, losing
+confirmation of the hold or interrupting monitoring clears that retained
+set. No cache can recover a sample the desk never received. Where a proxy
 is missing, both returns show the same camera, or the mark predates the
 cache, some or all samples can be absent. **I/O** select the displayed
 first and last pictures, both included. **R** restores the full mark.

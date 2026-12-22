@@ -673,20 +673,19 @@ impl Desk {
                 Ok(_) => {}
             }
         }
-        if let Some(c) = &self.controls
-            && let Ok(s) = &state
-        {
-            let reset = self.samples.observe(Some(s));
-            if self
-                .reviewing
-                .as_ref()
-                .is_some_and(|review| reset || c.review_mark(s) != Some(review.mark))
-            {
-                self.close_review(cx);
-            }
-        }
         if let Some(c) = &mut self.controls {
             c.observe(state.as_ref().ok());
+            if let Ok(s) = &state {
+                let reset = self.samples.observe(Some(s));
+                self.samples.retain_mark(c.pinned_mark(s));
+                if self
+                    .reviewing
+                    .as_ref()
+                    .is_some_and(|review| reset || c.review_mark(s) != Some(review.mark))
+                {
+                    self.close_review(cx);
+                }
+            }
         }
         if let Ok(old) = &mut self.state {
             for output in [&mut old.programme_output, &mut old.preview_output]
@@ -1098,7 +1097,11 @@ impl Render for Desk {
             );
         let root = match self.controls.as_ref().filter(|_| self.role == Role::Replay) {
             Some(c) if !stale && self.reviewing.is_some() => root.children(c.last_result()),
-            Some(c) => root.child(c.view(self.state.as_ref().ok().filter(|_| !stale), cx)),
+            Some(c) => root.child(c.view(
+                self.state.as_ref().ok().filter(|_| !stale),
+                &self.samples,
+                cx,
+            )),
             None => root.children(
                 self.controls
                     .as_ref()

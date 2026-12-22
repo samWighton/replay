@@ -1,11 +1,36 @@
 //! Rejected external inputs must release the replay session without taking ownership of the source.
 use anyhow::{Result, ensure};
-use replay_mxl::{BYTES, Reader, Writer};
+use replay_mxl::{BYTES, FlowId, Reader, Writer};
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 const A: &str = "bcb14d25-01ed-4522-bb9a-e3b3f4367501";
 const B: &str = "53b880cf-0380-4772-8fb7-ba3e8b1c09a4";
 const OPTIONS: &str = r#"{"urn:x-mxl:option:history_duration/v1.0":40000000}"#;
+
+#[test]
+fn probe_grade_reports_parent_and_process_without_reading_media() -> Result<()> {
+    let dir = tempfile::tempdir_in("/dev/shm")?;
+    fs::write(dir.path().join("options.json"), OPTIONS)?;
+    let parent = FlowId::parse(A)?;
+    assert!(Writer::graded(dir.path(), parent, parent, "demo").is_err());
+    let _writer = Writer::graded(dir.path(), FlowId::parse(B)?, parent, "demo")?;
+    let probe = Command::new(env!("CARGO_BIN_EXE_replay"))
+        .arg("inputs")
+        .arg(dir.path())
+        .arg(B)
+        .output()?;
+    ensure!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&probe.stdout)?;
+    assert_eq!(
+        data["grades"],
+        serde_json::json!([{"flow":B,"parents":[A],"process_list":"demo"}])
+    );
+    Ok(())
+}
 
 #[test]
 fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {

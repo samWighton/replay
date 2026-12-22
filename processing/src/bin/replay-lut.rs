@@ -9,11 +9,7 @@ fn main() -> Result<()> {
         args.len() == 1,
         "usage: replay-lut FILE.clf < input.v210 > output.v210"
     );
-    let mut xml = String::new();
-    std::fs::File::open(&args[0])?
-        .take(u64::try_from(clf::MAX_BYTES)? + 1)
-        .read_to_string(&mut xml)?;
-    let transform = clf::parse(&xml)?;
+    let transform = clf::load(args[0].as_ref())?;
     let mut input = vec![0; FRAME_BYTES];
     let mut output = vec![0; FRAME_BYTES];
     std::io::stdin().lock().read_exact(&mut input)?;

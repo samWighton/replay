@@ -29,40 +29,7 @@ const RESPONSE: usize = 8192;
 const STALE: &str = "session epoch mismatch";
 const EXPECT_EPOCH: &str = "REPLAY_EXPECT_EPOCH";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct FlowId([u8; 36]);
-
-impl std::fmt::Debug for FlowId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.text())
-    }
-}
-
-impl FlowId {
-    pub fn parse(value: &str) -> Result<Self> {
-        let bytes: [u8; 36] = value
-            .as_bytes()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("expected Flow UUID"))?;
-        for (i, b) in bytes.iter().enumerate() {
-            let valid = if matches!(i, 8 | 13 | 18 | 23) {
-                *b == b'-'
-            } else {
-                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
-            };
-            ensure!(valid, "expected lowercase Flow UUID");
-        }
-        Ok(Self(bytes))
-    }
-    pub fn text(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("ASCII Flow UUID")
-    }
-}
-impl Serialize for FlowId {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.text())
-    }
-}
+pub use replay_mxl::FlowId;
 
 #[derive(Serialize, Debug, Default)]
 pub struct DirectIo {

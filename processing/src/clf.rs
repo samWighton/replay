@@ -98,6 +98,15 @@ fn range(node: Node<'_, '_>, expected: [f64; 4]) -> Result<()> {
     Ok(())
 }
 
+pub fn load(path: &std::path::Path) -> Result<Transform> {
+    use std::io::Read;
+    let mut xml = String::new();
+    std::fs::File::open(path)?
+        .take(u64::try_from(MAX_BYTES)? + 1)
+        .read_to_string(&mut xml)?;
+    parse(&xml)
+}
+
 pub fn parse(xml: &str) -> Result<Transform> {
     ensure!(xml.len() <= MAX_BYTES, "CLF exceeds 4 MiB limit");
     let doc = Document::parse_with_options(

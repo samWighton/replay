@@ -185,6 +185,7 @@ dependencies = [
  "ctrlc",
  "replay-engine",
  "replay-mxl",
+ "replay-processing",
  "rustix",
  "serde",
  "serde_json",
@@ -206,6 +207,7 @@ name = "replay-mxl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "serde",
  "serde_json",
  "tempfile",
 ]

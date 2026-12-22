@@ -10,9 +10,47 @@ use std::{
 };
 
 pub const BYTES: usize = 5_529_600;
+pub const CLF_TAG: &str = "replay:clf:process-list";
 const PERIOD_NS: u64 = 20_000_000;
 /// Last 50 Hz Grain boundary representable on the SDK's nanosecond clock.
 pub const MAX_CLOCK_INDEX: u64 = u64::MAX / PERIOD_NS;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FlowId([u8; 36]);
+
+impl std::fmt::Debug for FlowId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+impl FlowId {
+    pub fn parse(value: &str) -> Result<Self> {
+        let bytes: [u8; 36] = value
+            .as_bytes()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("expected Flow UUID"))?;
+        for (i, b) in bytes.iter().enumerate() {
+            let valid = if matches!(i, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+            };
+            ensure!(valid, "expected lowercase Flow UUID");
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("ASCII Flow UUID")
+    }
+}
+
+impl serde::Serialize for FlowId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.text())
+    }
+}
 
 #[repr(C)]
 struct Endpoint {
@@ -107,9 +145,10 @@ fn video_definition(flow: &str) -> Value {
 }
 
 impl Endpoint {
-    fn open(domain: &Path, flow: &str, publish: bool) -> Result<Self> {
+    fn open(domain: &Path, flow: &str, definition: Option<Value>) -> Result<Self> {
         let path = CString::new(domain.as_os_str().as_encoded_bytes())?;
-        let arg = if publish {
+        let publish = definition.is_some();
+        let arg = if let Some(definition) = definition {
             // The SDK uses domain-wide history. Its 200 ms default gives ten slots.
             let options = domain.join("options.json");
             if options.try_exists()? {
@@ -122,7 +161,7 @@ impl Endpoint {
                     );
                 }
             }
-            CString::new(video_definition(flow).to_string())?
+            CString::new(definition.to_string())?
         } else {
             CString::new(flow)?
         };
@@ -146,9 +185,9 @@ impl Drop for Endpoint {
 }
 
 pub struct Writer(Endpoint);
-pub struct Reader(Endpoint);
+pub struct Reader(Endpoint, Value);
 
-fn validate_video(flow: &str, buffer: &[u8], size: usize) -> Result<()> {
+fn validate_video(flow: &str, buffer: &[u8], size: usize) -> Result<Value> {
     let definition = buffer.get(..size).context("invalid MXL definition size")?;
     let definition =
         CStr::from_bytes_with_nul(definition).context("invalid MXL definition terminator")?;
@@ -199,13 +238,30 @@ fn validate_video(flow: &str, buffer: &[u8], size: usize) -> Result<()> {
             "expected 10-bit 4:2:2 component {name}"
         );
     }
-    Ok(())
+    Ok(data)
 }
 
 impl Writer {
     /// Create or open a video flow by UUID.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
-        Endpoint::open(domain, flow, true).map(Self)
+        Endpoint::open(domain, flow, Some(video_definition(flow))).map(Self)
+    }
+
+    /// Create a colour-processed Flow in a fresh output domain. The parent
+    /// identifies the unchanged input. The ProcessList ID is a local tag.
+    pub fn graded(domain: &Path, flow: FlowId, parent: FlowId, process: &str) -> Result<Self> {
+        ensure!(flow != parent, "grade needs a distinct output Flow");
+        ensure!(
+            !process.trim().is_empty() && process.len() <= 256,
+            "invalid ProcessList id"
+        );
+        let mut def = video_definition(flow.text());
+        def["parents"] = json!([parent]);
+        def["label"] = json!("Replay grade");
+        def["tags"][CLF_TAG] = json!([process]);
+        def["component_range"] = json!("NARROW");
+        def["transfer_characteristic"] = json!("SDR");
+        Endpoint::open(domain, flow.text(), Some(def)).map(Self)
     }
 
     /// Publish one complete frame. Indices must increase.
@@ -225,7 +281,7 @@ impl Reader {
     /// Open an existing narrow-range BT.709 SDR video flow by UUID.
     /// The definition must specify 50 Hz. Omitted transfer and range default to SDR and NARROW.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
-        let ep = Endpoint::open(domain, flow, false)?;
+        let ep = Endpoint::open(domain, flow, None)?;
         let id = CString::new(flow)?;
         let mut definition = [0xff; 16 * 1024];
         let mut size = definition.len();
@@ -240,8 +296,19 @@ impl Reader {
             )
         })
         .context("read MXL Flow definition (16 KiB maximum)")?;
-        validate_video(flow, &definition, size)?;
-        Ok(Self(ep))
+        Ok(Self(ep, validate_video(flow, &definition, size)?))
+    }
+
+    /// Snapshot captured and validated at open, not a query of live state.
+    pub fn definition(&self) -> &Value {
+        &self.1
+    }
+
+    /// Relay this same Flow into a separate, fresh domain. Publish only
+    /// byte-identical Grains at their original indices on this writer.
+    pub fn relay(&self, domain: &Path) -> Result<Writer> {
+        let id = FlowId::parse(self.1["id"].as_str().context("missing Flow id")?)?;
+        Endpoint::open(domain, id.text(), Some(self.1.clone())).map(Writer)
     }
 
     /// Try one exact nonblocking copy. A false result leaves the bytes
@@ -299,7 +366,7 @@ mod tests {
     fn validate(data: &Value) -> Result<()> {
         let bytes = CString::new(data.to_string())?;
         let buffer = bytes.as_bytes_with_nul();
-        validate_video(FLOW, buffer, buffer.len())
+        validate_video(FLOW, buffer, buffer.len()).map(drop)
     }
 
     #[test]

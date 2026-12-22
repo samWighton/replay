@@ -1,8 +1,18 @@
 //! Startup budgets for local MXL domains. No space is reserved by the query.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use replay_engine::store::available_space;
 use serde::Serialize;
 use std::fs::File;
+use std::path::{Path, PathBuf};
+
+pub fn external_domain(path: &Path) -> Result<PathBuf> {
+    let domain = path.canonicalize().context("open external MXL domain")?;
+    ensure!(
+        domain.is_dir() && domain.starts_with("/dev/shm") && domain != Path::new("/dev/shm"),
+        "use an existing MXL domain under /dev/shm"
+    );
+    Ok(domain)
+}
 
 const MIB: u64 = 1024 * 1024;
 const SESSION: u64 = 512 * MIB;

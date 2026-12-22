@@ -237,15 +237,6 @@ struct Config {
 }
 
 impl Config {
-    fn external_domain(path: &Path) -> Result<PathBuf> {
-        let domain = path.canonicalize().context("open external MXL domain")?;
-        ensure!(
-            domain.is_dir() && domain.starts_with("/dev/shm") && domain != Path::new("/dev/shm"),
-            "use an existing MXL domain under /dev/shm"
-        );
-        Ok(domain)
-    }
-
     fn layout(options: &[String]) -> Result<(bool, usize, &[String])> {
         let (dual, rest) = match options {
             [flag, rest @ ..] if flag == "--dual" => (true, rest),
@@ -287,7 +278,7 @@ impl Config {
         let external = match rest {
             [] => None,
             [flag, domain, ids @ ..] if flag == "--input" && ids.len() == 1 + usize::from(dual) => {
-                let domain = Self::external_domain(Path::new(domain))?;
+                let domain = replay_app::shm::external_domain(Path::new(domain))?;
                 ensure!(
                     !domain.starts_with(session) && !session.starts_with(&domain),
                     "input and replay session must be separate"
@@ -354,7 +345,7 @@ fn maximum_lag(history: impl Iterator<Item = u64>, delay: usize) -> u64 {
 pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     let (lag, ids) = Config::lag(options, 0, false)?;
     ensure!((1..=2).contains(&ids.len()), "{}", crate::USAGE);
-    let domain = Config::external_domain(path)?;
+    let domain = replay_app::shm::external_domain(path)?;
     let flows = ids
         .iter()
         .map(|id| FlowId::parse(id))
@@ -364,17 +355,29 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
         "duplicate camera Flow"
     );
     let mut history = Vec::with_capacity(flows.len());
+    let mut grades = Vec::new();
     for &flow in &flows {
-        history.push(open_input(&domain, flow, lag)?.history());
+        let input = open_input(&domain, flow, lag)?;
+        history.push(input.history());
+        let def = input.definition();
+        if let Some(id) = def["tags"][replay_mxl::CLF_TAG]
+            .as_array()
+            .and_then(|v| v.first())
+            .and_then(|v| v.as_str())
+        {
+            grades
+                .push(serde_json::json!({"flow":flow,"parents":def["parents"],"process_list":id}));
+        }
     }
     let maximum = maximum_lag(history.iter().copied(), 0);
-    println!(
-        "{}",
-        serde_json::json!({
-            "input_flows": flows, "history": history, "capture_lag": lag,
-            "maximum_lag": maximum, "minimum_delay": (flows.len() == 2).then_some(lag + 2)
-        })
-    );
+    let mut result = serde_json::json!({
+        "input_flows": flows, "history": history, "capture_lag": lag,
+        "maximum_lag": maximum, "minimum_delay": (flows.len() == 2).then_some(lag + 2)
+    });
+    if !grades.is_empty() {
+        result["grades"] = grades.into();
+    }
+    println!("{result}");
     Ok(())
 }
 

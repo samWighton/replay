@@ -137,6 +137,11 @@ review holds its selection independently until closed. Where a proxy
 is missing, both returns show the same camera, or the mark predates the
 cache, some or all samples can be absent. **I/O** select the displayed
 first and last pictures, both included. **R** restores the full mark.
+The review shows source length and projected running time at this desk's
+selected speed. The strip spaces received pairs by source tick. Unsampled
+spans indicate missing desk pictures, not necessarily recording gaps.
+If the remaining hold is too short or Preview is blocked, the cue keys
+are unavailable.
 **A/B** cues that selection; playback includes all recorded frames in
 between, even those not sampled by the desk. The original shared mark is
 unchanged. **J** or **Esc** discards local edits and returns to the

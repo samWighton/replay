@@ -1094,7 +1094,14 @@ impl Render for Desk {
                     .overflow_y_scroll()
                     .child(match self.role {
                         Role::Replay => match &self.reviewing {
-                            Some(review) if !stale => review.view(s, cx),
+                            Some(review) if !stale => {
+                                let label = self
+                                    .controls
+                                    .as_ref()
+                                    .map(|c| c.review_label(review.selection()))
+                                    .unwrap_or_else(|| "Cue unavailable".into());
+                                review.view(s, label, cx)
+                            }
                             _ => s.operator(
                                 stale,
                                 self.controls.as_ref().and_then(|c| c.pinned_mark(s)),

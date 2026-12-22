@@ -256,6 +256,23 @@ mod tests {
     }
 
     #[test]
+    fn review_distinguishes_projected_run_from_available_keys() {
+        let (mut c, mut s) = session();
+        s.latest_mark = Some([10, 20, 3030]);
+        c.recipe.mode = Mode::Park;
+        c.bind_keys(Some(&s));
+        assert_eq!(
+            c.review_label([12, 18]),
+            "A / B · Cue selection   ·   0.24 s at ½×"
+        );
+        c.recipe.quarter = true;
+        assert!(c.review_label([12, 18]).ends_with("0.48 s at ¼×"));
+        s.latest_mark = Some([10, 20, 35]);
+        c.bind_keys(Some(&s));
+        assert!(c.review_label([12, 18]).starts_with("Cue unavailable"));
+    }
+
+    #[test]
     fn roll_requires_published_first_picture_and_matching_non_expired_cue() {
         let (mut c, mut s) = session();
         let source = s.inputs[0].as_ref().unwrap().source.clone();
@@ -269,7 +286,13 @@ mod tests {
             finish: 50,
             ready: true,
         };
+        c.menu = Some(Field::Speed);
         s.preview_cue = Some(parked.clone());
+        c.observe(Some(&s));
+        assert!(
+            c.menu.is_none(),
+            "a scheduled cue must displace the open recipe menu"
+        );
         assert!(c.shortcut("a", &s).is_none());
         assert!(c.shortcut("space", &s).is_none());
         let (cancel, g) = c.shortcut("escape", &s).unwrap();

@@ -399,6 +399,13 @@ struct Recipe {
 }
 
 impl Recipe {
+    fn review_duration(self, [start, end]: [u64; 2]) -> Option<String> {
+        let rate = if self.quarter { "¼×" } else { "½×" };
+        let frames = end.checked_sub(start)?;
+        let ticks = frames.checked_mul(if self.quarter { 4 } else { 2 })?;
+        Some(format!("{} at {rate}", crate::operator::seconds(ticks)))
+    }
+
     fn frames(self) -> u64 {
         LENGTHS[self.duration].0
     }
@@ -500,6 +507,17 @@ enum Link {
     Lost(String),
 }
 
+impl Snapshot {
+    fn preview_occupied(&self) -> bool {
+        self.preview_cue.is_some()
+            || self
+                .inspection
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.return_point.is_some())
+    }
+}
+
 impl Controls {
     pub(super) fn close_menu(&mut self) {
         self.menu = None;
@@ -539,11 +557,7 @@ impl Controls {
                 self.menu = None;
             }
             self.epoch = Some(s.inspection.epoch);
-            if s.inspection
-                .preview
-                .as_ref()
-                .is_some_and(|p| p.return_point.is_some())
-            {
+            if s.preview_occupied() {
                 self.menu = None;
             }
         } else {
@@ -613,11 +627,7 @@ impl Controls {
         if self.recipe.mode != Mode::Park
             || self.mark_changed(s)
             || self.menu.is_some()
-            || s.preview_cue.is_some()
-            || s.inspection
-                .preview
-                .as_ref()
-                .is_some_and(|p| p.return_point.is_some())
+            || s.preview_occupied()
         {
             return None;
         }
@@ -626,6 +636,23 @@ impl Controls {
 
     pub(super) fn can_review(&self) -> bool {
         self.enabled() && !self.rendered.is_empty()
+    }
+
+    pub(super) fn review_label(&self, range: [u64; 2]) -> String {
+        let keys = match (self.has_key("a"), self.has_key("b")) {
+            (true, true) => "A / B · Cue selection",
+            (true, false) => "A · Cue selection",
+            (false, true) => "B · Cue selection",
+            (false, false) => "Cue unavailable",
+        };
+        match self.recipe.review_duration(range) {
+            Some(run) => format!("{keys}   ·   {run}"),
+            None => keys.into(),
+        }
+    }
+
+    fn has_key(&self, key: &str) -> bool {
+        self.rendered.iter().any(|(k, _, _)| *k == key)
     }
     pub(super) fn no_samples(&mut self) {
         self.message = "No matched A/B samples for this mark · preview remains available".into();
@@ -822,6 +849,7 @@ impl Controls {
                 return row.child("Cue controls require a delayed two-camera session");
             }
             let epoch = s.inspection.epoch;
+            let ticket = (self.generation, self.probe_generation);
             if s.instant_lead.is_none() {
                 return row.child("Session does not advertise cue timing");
             }
@@ -836,7 +864,14 @@ impl Controls {
                     .hover(|style| style.bg(rgb(0x34606a)))
                     .child(label)
                     .on_click(cx.listener(move |desk, _, _, cx| {
-                        desk.preview(action.clone(), epoch, guard, cx)
+                        if desk.reviewing.is_none()
+                            && desk
+                                .controls
+                                .as_ref()
+                                .is_some_and(|c| ticket == (c.generation, c.probe_generation))
+                        {
+                            desk.preview(action.clone(), epoch, guard, cx)
+                        }
                     }))
             };
             if let Some(cue) = &s.preview_cue {
@@ -884,6 +919,7 @@ impl Controls {
                 }
             } else {
                 let recipe = self.recipe;
+                let displayed_menu = self.menu;
                 let option = |id: usize, label: String, menu: Option<Field>, next: Recipe| {
                     div()
                         .id(("recipe", id))
@@ -895,7 +931,16 @@ impl Controls {
                         .hover(|s| s.bg(rgb(0x26444b)))
                         .child(label)
                         .on_click(cx.listener(move |desk, _, _, cx| {
-                            if let Some(c) = &mut desk.controls
+                            if desk.role == super::Role::Replay
+                                && desk.reviewing.is_none()
+                                && !desk
+                                    .remote
+                                    .as_ref()
+                                    .is_some_and(super::remote::Progress::stale)
+                                && desk.state.as_ref().is_ok_and(|s| !s.preview_occupied())
+                                && let Some(c) = &mut desk.controls
+                                && ticket == (c.generation, c.probe_generation)
+                                && c.menu == displayed_menu
                                 && c.enabled()
                                 && c.epoch == Some(epoch)
                                 && c.recipe == recipe

@@ -205,7 +205,7 @@ impl Review {
             _ => self.warning = Some("In must precede or equal the last picture"),
         }
     }
-    pub(crate) fn view(&self, s: &Snapshot, cx: &Context<Desk>) -> gpui::Div {
+    pub(crate) fn view(&self, s: &Snapshot, cue: String, cx: &Context<Desk>) -> gpui::Div {
         let [start, end] = self.range;
         let coverage = self.coverage();
         let cursor = (start..end)
@@ -238,7 +238,7 @@ impl Review {
         div().flex().flex_col().gap_3()
             .child(div().text_color(rgb(AMBER)).child(format!("MARK REVIEW   ·   Sample {} of {}   ·   Not live",self.index()+1,self.len())))
             .child(pair)
-            .child(div().text_color(rgb(MINT)).child(format!("A / B   Cue selection     ·     In {start}     ·     Out {}     ·     {} source",end-1,crate::operator::seconds(coverage.frames))))
+            .child(div().text_color(rgb(MINT)).child(format!("{cue}   ·   In {start}   ·   Out {}   ·   {} source",end-1,crate::operator::seconds(coverage.frames))))
             .child(coverage.view(cursor))
             .child(if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset"}else{"← / →   Browse samples"})
             .when_some(self.warning,|row,msg|row.child(div().text_color(rgb(AMBER)).child(msg)))

@@ -518,7 +518,7 @@ pub struct Controls {
     probe_generation: u64,
     // Local navigation retires old listeners without discarding pictures
     // in flight or restarting the independent Preview probe.
-    interaction: u64,
+    pub(super) interaction: u64,
     missing_preview: bool,
     rendered: Vec<(&'static str, Action, Guard)>,
     message: String,

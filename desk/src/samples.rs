@@ -279,11 +279,22 @@ impl Review {
     pub(crate) fn view(
         &self,
         s: &Snapshot,
-        cue: String,
+        controls: Option<&crate::preview::Controls>,
         height: f32,
         cx: &Context<Desk>,
     ) -> gpui::Div {
         let [start, end] = self.range;
+        let cue = controls
+            .map(|c| c.review_label(self.selection()))
+            .unwrap_or_else(|| "Cue unavailable".into());
+        let ticket = controls.map(|c| c.interaction);
+        let exit = cx.listener(move |desk, _: &gpui::ClickEvent, _, cx| {
+            if desk.role == crate::Role::Replay
+                && ticket == desk.controls.as_ref().map(|c| c.interaction)
+            {
+                desk.close_review(cx);
+            }
+        });
         let coverage = self.coverage();
         let cursor = (start..end)
             .contains(&self.tick())
@@ -322,7 +333,7 @@ impl Review {
             .when_some(self.warning,|row,msg|row.child(div().text_color(rgb(AMBER)).child(msg)))
             .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Matched samples only. Protection ends in {}.",crate::operator::seconds(until.saturating_sub(s.inspection.tick)))))
             .child(div().flex().flex_wrap().gap_2().items_center()
-                .child(div().id("exit-review").cursor_pointer().text_color(rgb(if trimmed{AMBER}else{MUTED})).child(back).on_click(cx.listener(|desk,_,_,cx|desk.close_review(cx))))
+                .child(div().id("exit-review").cursor_pointer().text_color(rgb(if trimmed{AMBER}else{MUTED})).child(back).on_click(exit))
                 .when(trimmed,|v|v.child(div().text_sm().text_color(rgb(MUTED)).child("Switching roles also discards changes."))))
     }
     pub(crate) fn tick(&self) -> u64 {

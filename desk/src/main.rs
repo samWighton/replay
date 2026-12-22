@@ -1117,12 +1117,7 @@ impl Render for Desk {
                     .child(match self.role {
                         Role::Replay => match &self.reviewing {
                             Some(review) if !stale => {
-                                let label = self
-                                    .controls
-                                    .as_ref()
-                                    .map(|c| c.review_label(review.selection()))
-                                    .unwrap_or_else(|| "Cue unavailable".into());
-                                review.view(s, label, layout.review, cx)
+                                review.view(s, self.controls.as_ref(), layout.review, cx)
                             }
                             _ => s.operator(
                                 stale,

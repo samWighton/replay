@@ -368,7 +368,9 @@ occupied. A null deadline on an eligible read means best effort.
 eligible for dispatch apart from read-buffer availability. Overlapping
 windows count once. Unlike `backlog`, the queue excludes missing, writing,
 in-flight and failed pictures and includes best-effort work. The desk
-highlights a hard queue larger than the current free pool. This indicates
+highlights `read_queue.due_or_overdue`, the subset of hard reads that
+have reached their deadline without being dispatched, even when a buffer
+is free. It also highlights a hard queue larger than the free pool. This indicates
 that some reads have to wait, not that they will miss their deadlines.
 
 `free_read_buffers` excludes reads still owned by the kernel, including

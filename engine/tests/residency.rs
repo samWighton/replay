@@ -122,7 +122,13 @@ fn read_queue_excludes_missing_closed_and_already_dispatched_grains() {
         assert_eq!(q.first, s.next_recorded_read());
     };
     check(&s, 2, 1, Some(2));
+    assert_eq!(s.read_queue().due_or_overdue, 0); // Missing Grain 7 isn't queued.
+    s.advance_to(1);
+    assert_eq!(s.read_queue().due_or_overdue, 1);
+    s.advance_to(2);
+    assert_eq!(s.read_queue().due_or_overdue, 2); // Merged Grain 1 counts once.
     let first = s.prefetch().unwrap();
+    assert_eq!(s.read_queue().due_or_overdue, 1);
     check(&s, 1, 1, Some(1));
     let second = s.prefetch().unwrap();
     s.complete(first.buffer, false);
@@ -130,6 +136,7 @@ fn read_queue_excludes_missing_closed_and_already_dispatched_grains() {
     check(&s, 0, 1, Some(0));
     s.advance_to(3);
     check(&s, 1, 1, Some(3));
+    assert_eq!(s.read_queue().due_or_overdue, 0);
     s.advance_to(9);
     check(&s, 0, 0, None);
 }

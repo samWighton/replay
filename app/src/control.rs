@@ -848,6 +848,7 @@ struct NextRead {
 #[derive(Serialize)]
 struct QueueCounts {
     hard: usize,
+    due_or_overdue: usize,
     best_effort: usize,
 }
 
@@ -899,6 +900,7 @@ impl Pressure {
         Self {
             read_queue: QueueCounts {
                 hard: queue.hard,
+                due_or_overdue: queue.due_or_overdue,
                 best_effort: queue.best_effort,
             },
             empty: used.empty,
@@ -2826,6 +2828,7 @@ mod tests {
             serde_json::to_value(Pressure::snapshot(s, 0, &Status::default())).unwrap()
         };
         let pending = pressure(&s);
+        assert_eq!(pending["read_queue"]["due_or_overdue"], 0);
         assert_eq!(
             MissReason::diagnose(&s.storage, waiting_source, false),
             MissReason::ReadPoolFull

@@ -95,7 +95,7 @@
         "retired": 0,
         "failed": 0,
         "next_prefetch": {"source_tick": 2, "deadline": 10},
-        "read_queue": {"hard": 2, "best_effort": 0},
+        "read_queue": {"hard": 2, "due_or_overdue": 1, "best_effort": 0},
         "backlog": {"overdue": 0, "due": 2, "upcoming": 1},
         "first_unready": {
           "source_tick": 4,
@@ -149,7 +149,7 @@
         "retired": 0,
         "failed": 0,
         "next_prefetch": {"source_tick": 5, "deadline": 11},
-        "read_queue": {"hard": 1, "best_effort": 0},
+        "read_queue": {"hard": 1, "due_or_overdue": 0, "best_effort": 0},
         "backlog": {"overdue": 0, "due": 1, "upcoming": 1},
         "first_unready": {
           "source_tick": 4,

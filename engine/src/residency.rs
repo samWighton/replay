@@ -55,6 +55,8 @@ pub struct Backlog {
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct ReadQueue {
     pub hard: usize,
+    /// Subset of hard reads whose deadline is now or earlier.
+    pub due_or_overdue: usize,
     pub best_effort: usize,
     pub first: Option<Requirement>,
 }
@@ -657,8 +659,9 @@ impl Residency {
             q.first = self
                 .read_candidates()
                 .inspect(|(_, _, w)| {
-                    if w.deadline.is_some() {
+                    if let Some(deadline) = w.deadline {
                         q.hard += 1;
+                        q.due_or_overdue += usize::from(deadline <= self.next);
                     } else {
                         q.best_effort += 1;
                     }

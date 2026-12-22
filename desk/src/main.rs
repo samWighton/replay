@@ -375,6 +375,7 @@ impl Pressure {
 #[derive(Deserialize)]
 struct QueueCounts {
     hard: usize,
+    due_or_overdue: Option<usize>,
     best_effort: usize,
 }
 
@@ -479,6 +480,12 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
             h.validate(i.tick)?;
         }
         let p = &input.pressure;
+        if let Some(q) = &p.read_queue {
+            ensure!(
+                q.due_or_overdue.is_none_or(|n| n <= q.hard),
+                "invalid due read count"
+            );
+        }
         if let Some((at, count)) = p.next_read_release {
             ensure!(
                 at > i.tick && count > 0 && count <= p.ready.saturating_add(p.failed),
@@ -790,12 +797,18 @@ impl Snapshot {
             if let Some(read) = p.blocked_read.as_ref().or(p.next_prefetch.as_ref()) {
                 if let Some(q) = &p.read_queue {
                     let short = p.free_read_buffers.is_some_and(|free| q.hard > free);
+                    let urgent = q.due_or_overdue.unwrap_or_default();
+                    let due = if urgent > 0 {
+                        format!("   ·   {urgent} due or overdue")
+                    } else {
+                        String::new()
+                    };
                     card = card.child(
                         div()
                             .text_sm()
-                            .text_color(rgb(if short { AMBER } else { MUTED }))
+                            .text_color(rgb(if short || urgent > 0 { AMBER } else { MUTED }))
                             .child(format!(
-                                "Queued reads   ·   {} with deadlines   ·   {} best effort",
+                                "Queued reads   ·   {} with deadlines{due}   ·   {} best effort",
                                 q.hard, q.best_effort
                             )),
                     );

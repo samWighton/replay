@@ -468,6 +468,15 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
             return Err(STALE);
         }
         verb = parts.next();
+        // Relative commands must not silently follow a stalled client into
+        // a later play. Evaluate the exclusive bound on the engine thread.
+        if verb == Some("before") {
+            let expiry = tick(parts.next())?;
+            if next >= expiry {
+                return Err("command expired");
+            }
+            verb = parts.next();
+        }
     }
     let cmd = match verb {
         Some("status") => Command::Status,
@@ -1090,6 +1099,7 @@ fn monitor<'a>(
     #[derive(Serialize)]
     struct Monitor {
         inspection: Inspection,
+        delay: usize,
         inputs: [Option<Camera>; 2],
         misses: u64,
         capture_gaps: u64,
@@ -1108,6 +1118,7 @@ fn monitor<'a>(
         response,
         &Monitor {
             inspection: inspection(schedules, switcher, status, None)?,
+            delay: switcher.delay(),
             inputs,
             misses: status.misses,
             capture_gaps: status.capture_gaps,
@@ -1552,6 +1563,30 @@ mod tests {
     }
 
     #[test]
+    fn desk_requests_expire_at_the_boundary_and_cannot_cross_epochs() {
+        let cue = format!("instant-feed preview {SOURCE} 10 --half");
+        let guarded = format!("@42 before 125 {cue}");
+        let expected = parse_request(cue.as_bytes(), 42, 124).unwrap();
+        assert_eq!(parse_request(guarded.as_bytes(), 42, 124), Ok(expected));
+        assert_eq!(
+            parse_request(guarded.as_bytes(), 42, 125),
+            Err("command expired")
+        );
+        assert_eq!(parse_request(guarded.as_bytes(), 43, 1), Err(STALE));
+        assert_eq!(
+            parse_request(b"@42 before 20 clear-current preview 35", 42, 20),
+            Err("command expired")
+        );
+        for bad in [
+            "before 125 stop",
+            "@42 before stop",
+            "@42 before 1 before 2 stop",
+        ] {
+            assert!(parse(bad.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn edits_reject_unclockable_grains_but_accept_last_nanosecond_boundary() {
         let last = u64::MAX / 20_000_000 - 42;
         let invalid = last + 1;
@@ -1611,6 +1646,71 @@ mod tests {
         ] {
             assert!(parse(request.as_bytes()).is_ok(), "{request}");
         }
+    }
+
+    #[test]
+    fn guarded_desk_edits_only_preview_and_rejects_an_expired_clear() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let server = listen(dir.path())?;
+        let name = format!("replay-desk-test-{}", std::process::id());
+        let client = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
+        client.connect(dir.path().join("control"))?;
+        client.set_nonblocking(true)?;
+        let mut schedules = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        let mut switcher = Switcher::new(10);
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = |pair: &mut [Schedule; 2], message: &str| -> Result<String> {
+            client.send(message.as_bytes())?;
+            let status = Status {
+                epoch: 42,
+                next: pair[0].next(),
+                ..Default::default()
+            };
+            assert!(!service(
+                &server,
+                pair,
+                &mut switcher,
+                &status,
+                |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                |_, _, _| panic!(),
+                &mut metrics
+            )?);
+            let mut bytes = [0; RESPONSE];
+            let len = client.recv(&mut bytes)?;
+            Ok(std::str::from_utf8(&bytes[..len])?.to_owned())
+        };
+        let advance = |pair: &mut [Schedule; 2], count| {
+            for _ in 0..count {
+                for s in &mut *pair {
+                    let w = s.storage.capture(s.next()).unwrap();
+                    s.storage.complete(w.buffer, true);
+                    s.advance();
+                }
+            }
+        };
+        advance(&mut schedules, 30);
+        let cue = format!("@42 before 55 instant-feed preview {SOURCE_B} 10 --half");
+        let receipt: serde_json::Value = serde_json::from_str(&request(&mut schedules, &cue)?)?;
+        assert_eq!(
+            receipt,
+            serde_json::json!({
+                "source":SOURCE_B,"start":10,"end":20,"at":33,"finish":53,"speed":"half"
+            })
+        );
+        advance(&mut schedules, 3);
+        assert_eq!(
+            request(&mut schedules, "@42 before 33 clear-current preview 53")?,
+            "command expired"
+        );
+        assert_eq!(schedules[1].timeline(Bus::Preview).count(), 1);
+        let cleared: serde_json::Value = serde_json::from_str(&request(
+            &mut schedules,
+            "@42 before 58 clear-current preview 53",
+        )?)?;
+        assert_eq!(cleared, serde_json::json!({"at":33,"removed":1}));
+        assert_eq!(schedules[1].timeline(Bus::Preview).count(), 0);
+        assert_eq!(metrics.control.rejected, 1);
+        Ok(())
     }
 
     #[test]

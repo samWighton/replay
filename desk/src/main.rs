@@ -1,4 +1,5 @@
 //! A separate GPUI client. Never open the recording file or own media buffers.
+mod preview;
 use anyhow::{Result, ensure};
 use gpui::{
     App, Application, Bounds, Context, Timer, Window, WindowBounds, WindowOptions, div, prelude::*,
@@ -10,12 +11,15 @@ use std::{
     os::linux::net::SocketAddrExt,
     os::unix::net::{SocketAddr, UnixDatagram},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
 #[derive(Deserialize)]
 struct Snapshot {
     inspection: Inspection,
+    #[serde(default)]
+    delay: u64,
     inputs: [Option<Input>; 2],
     misses: u64,
     capture_gaps: u64,
@@ -157,19 +161,25 @@ impl Unready {
     }
 }
 
-fn query(session: &Path, serial: u64) -> Result<Snapshot> {
+fn exchange(session: &Path, request: &[u8]) -> Result<Vec<u8>> {
     // Never reuse a reply address after a timeout.
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
     let name = format!("replay-desk-{}-{serial}", std::process::id());
     let socket = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
     let timeout = Some(Duration::from_millis(400));
     socket.set_read_timeout(timeout)?;
     socket.set_write_timeout(timeout)?;
     socket.connect(session.join("control"))?;
-    socket.send(b"monitor")?;
+    socket.send(request)?;
     let mut buf = [0; 8193];
     let n = socket.recv(&mut buf)?;
-    ensure!(n <= 8192, "oversized monitor reply");
-    decode(&buf[..n])
+    ensure!(n <= 8192, "oversized control reply");
+    Ok(buf[..n].to_vec())
+}
+
+fn query(session: &Path) -> Result<Snapshot> {
+    decode(&exchange(session, b"monitor")?)
 }
 
 fn decode(bytes: &[u8]) -> Result<Snapshot> {
@@ -203,6 +213,7 @@ fn saved(path: &Path) -> Result<Snapshot> {
 struct Desk {
     state: Result<Snapshot, String>,
     offline: bool,
+    controls: Option<preview::Controls>,
 }
 
 const AMBER: u32 = 0xffad72;
@@ -373,7 +384,7 @@ impl Snapshot {
 }
 
 impl Render for Desk {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
             .id("monitor")
             .overflow_y_scroll()
@@ -389,19 +400,30 @@ impl Render for Desk {
             } else {
                 "DMF   /   REPLAY      •      Monitor"
             }));
-        match &self.state {
+        let root = match &self.state {
             Ok(s) => root.child(s.view()),
             Err(message) => root.child(div().text_color(rgb(AMBER)).child(message.clone())),
+        };
+        match &self.controls {
+            Some(c) => root.child(c.view(self.state.as_ref().ok(), cx)),
+            None => root,
         }
     }
 }
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (session, snapshot) = match args.as_slice() {
-        [path] if path != "--snapshot" => (PathBuf::from(path), None),
-        [flag, path] if flag == "--snapshot" => (PathBuf::new(), Some(saved(path.as_ref())?)),
-        _ => anyhow::bail!("usage: replay-desk SESSION | replay-desk --snapshot FILE.json"),
+    let (session, snapshot, controls) = match args.as_slice() {
+        [path] if path != "--snapshot" && path != "--preview" => (PathBuf::from(path), None, None),
+        [flag, path] if flag == "--snapshot" => (PathBuf::new(), Some(saved(path.as_ref())?), None),
+        [flag, path] if flag == "--preview" => (
+            PathBuf::from(path),
+            None,
+            Some(preview::Controls::new(path.into())),
+        ),
+        _ => anyhow::bail!(
+            "usage: replay-desk [--preview] SESSION | replay-desk --snapshot FILE.json"
+        ),
     };
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
@@ -422,20 +444,32 @@ fn main() -> Result<()> {
                         return Desk {
                             state: Ok(snapshot),
                             offline: true,
+                            controls: None,
                         };
                     }
                     cx.spawn(async move |this, cx| {
-                        for serial in 0..u64::MAX {
+                        loop {
+                            let Ok(generation) = this.read_with(cx, |desk, _| {
+                                desk.controls.as_ref().map(|c| c.generation)
+                            }) else {
+                                break;
+                            };
                             let path = session.clone();
                             let state = cx
                                 .background_executor()
-                                .spawn(async move { query(&path, serial) })
+                                .spawn(async move { query(&path) })
                                 .await
                                 .map_err(|e| {
                                     format!("Disconnected   /   {}   /   {e}", session.display())
                                 });
                             if this
                                 .update(cx, |desk, cx| {
+                                    if let Some(c) = &mut desk.controls {
+                                        if Some(c.generation) != generation || c.pending {
+                                            return;
+                                        }
+                                        c.observe(state.as_ref().ok());
+                                    }
                                     desk.state = state;
                                     cx.notify();
                                 })
@@ -450,6 +484,7 @@ fn main() -> Result<()> {
                     Desk {
                         state: Err("Connecting…".into()),
                         offline: false,
+                        controls,
                     }
                 })
             },

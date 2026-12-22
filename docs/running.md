@@ -171,6 +171,24 @@ after a gap means capture resumed. Save your own with
 `replay monitor SESSION > snapshot.json`. Saved snapshots are labelled
 offline and never contact a control socket.
 
+For optional **preview-only editing**, start `target/debug/replay-desk
+--preview SESSION` against a delayed dual session. Without the flag the
+desk remains read-only. Select A or B at half or quarter speed to cue
+the last ten elapsed feed pictures (200 ms) using `instant-feed`. The
+engine resolves the range at command acceptance and books it three ticks
+ahead. During a replay, **End current replay** requests `clear-current`
+with the return tick seen on screen. Later separate bookings survive.
+Neither action edits programme. Counters and the monitor describe sampled
+state; a booking receipt is not proof of successful playout.
+
+The wire prefix `@EPOCH before TICK` adds an exclusive session-tick
+deadline to the existing epoch guard. The desk sets it 25 ticks after
+the displayed snapshot. The engine rejects late commands before any edit.
+This is a tick guard, not a wall-clock timeout. The desk allows one edit
+at a time, queries a fresh snapshot afterwards, and never retries an edit.
+If the outcome is unknown, check `replay timeline SESSION preview` or
+the retained events before trying again.
+
 `available` and each `monitor` pressure snapshot show `first_unready`:
 the earliest hard deadline among open residency windows whose Grain is
 not ready. It reports source tick, deadline, exclusive expiry and delivery

@@ -74,8 +74,10 @@ impl Desk {
                 .is_some_and(crate::remote::Progress::stale)
         {
             "Controls unavailable"
-        } else if self.role == Role::Replay && self.controls.is_some() {
-            "Preview controls"
+        } else if let Some(c) = &self.controls
+            && self.role == Role::Replay
+        {
+            c.status()
         } else {
             "Read only"
         };

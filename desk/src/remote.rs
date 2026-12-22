@@ -20,19 +20,61 @@ use std::{
 pub struct Progress {
     last: Option<(u64, u64, Instant)>,
     notified: bool,
+    confirmed: bool,
+    failures: u32,
 }
 
 impl Progress {
-    pub fn observe(&mut self, epoch: u64, tick: u64, now: Instant) {
-        if self.last.is_none_or(|(e, t, _)| epoch != e || tick > t) {
-            self.last = Some((epoch, tick, now));
+    const LIMIT: Duration = Duration::from_millis(500);
+
+    /// Age starts before the request, not when a delayed reply is decoded.
+    /// An epoch change or reconnect needs two samples showing forward motion.
+    pub fn observe(&mut self, epoch: u64, tick: u64, start: Instant) -> bool {
+        let previous = self.last.filter(|(e, _, _)| *e == epoch);
+        if previous.is_some_and(|(_, t, _)| tick < t) {
+            self.confirmed = false;
+            return false;
+        }
+        if previous.is_none_or(|(_, t, _)| tick > t) {
+            self.confirmed =
+                previous.is_some() && self.failures == 0 && start.elapsed() < Self::LIMIT;
+            self.last = Some((epoch, tick, start));
             self.notified = false;
         }
+        self.failures = 0;
+        true
+    }
+
+    pub fn failed(&mut self) {
+        self.confirmed = false;
+        self.failures = self.failures.saturating_add(1);
+    }
+
+    pub fn label(&self) -> String {
+        if self.failures > 0 {
+            return format!("Reconnecting   ·   attempt {}", self.failures);
+        }
+        if self.last.is_none() {
+            return "Connecting".into();
+        }
+        if self.stale() {
+            return if self
+                .last
+                .is_some_and(|(_, _, time)| time.elapsed() >= Self::LIMIT)
+            {
+                "STALE   ·   Waiting for fresh pictures".into()
+            } else {
+                "Checking picture clock".into()
+            };
+        }
+        "Remote desk   ·   Receiving".into()
     }
 
     pub fn stale(&self) -> bool {
-        self.last
-            .is_some_and(|(_, _, time)| time.elapsed() >= Duration::from_millis(500))
+        !self.confirmed
+            || self
+                .last
+                .is_none_or(|(_, _, time)| time.elapsed() >= Self::LIMIT)
     }
 
     pub fn mark_stale(&mut self) -> bool {
@@ -253,6 +295,28 @@ mod tests {
         assert!(p.mark_stale());
         assert!(!p.mark_stale());
         p.observe(43, 1, Instant::now());
+        assert!(p.stale());
+        p.observe(43, 2, Instant::now());
+        assert!(!p.stale());
+    }
+    #[test]
+    fn a_delayed_advancing_sample_and_backwards_clock_cannot_arm_editing() {
+        let mut p = Progress::default();
+        let now = Instant::now();
+        let old = now.checked_sub(Duration::from_secs(1)).unwrap();
+        p.observe(10, 41, old);
+        p.observe(10, 42, old);
+        assert!(p.stale());
+        p.observe(10, 43, now);
+        assert!(!p.stale());
+        assert!(!p.observe(10, 41, now));
+        assert!(p.stale());
+        p.observe(10, 43, now);
+        assert!(p.stale());
+        p.failed();
+        p.observe(10, 45, now);
+        assert!(p.stale());
+        p.observe(10, 46, now);
         assert!(!p.stale());
     }
     #[test]

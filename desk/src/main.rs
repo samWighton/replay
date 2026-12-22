@@ -579,13 +579,24 @@ struct Desk {
 }
 
 impl Desk {
-    fn replace(&mut self, state: Result<Snapshot, String>, cx: &mut Context<Self>) {
-        if let (Some(progress), Ok(s)) = (&mut self.remote, &state) {
-            progress.observe(
-                s.inspection.epoch,
-                s.inspection.tick,
-                std::time::Instant::now(),
-            );
+    fn replace(
+        &mut self,
+        state: Result<Snapshot, String>,
+        started: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(progress) = &mut self.remote {
+            match &state {
+                Ok(s) if !progress.observe(s.inspection.epoch, s.inspection.tick, started) => {
+                    cx.notify();
+                    return;
+                }
+                Err(_) => progress.failed(),
+                Ok(_) => {}
+            }
+        }
+        if let Some(c) = &mut self.controls {
+            c.observe(state.as_ref().ok());
         }
         if let Ok(old) = &mut self.state {
             for output in [&mut old.programme_output, &mut old.preview_output]
@@ -964,19 +975,21 @@ impl Render for Desk {
                     .text_lg()
                     .text_color(rgb(if stale { AMBER } else { 0xebf1f8 }))
                     .child(if self.offline {
-                        "DMF   /   Saved snapshot   ·   OFFLINE"
-                    } else if stale {
-                        "DMF   /   STALE   ·   Waiting for pictures"
-                    } else if self.remote.is_some() {
-                        "DMF   /   Remote desk"
+                        "DMF   /   Saved snapshot   ·   OFFLINE".to_owned()
+                    } else if let Some(progress) = &self.remote {
+                        format!("DMF   /   {}", progress.label())
                     } else {
-                        "DMF   /   Local desk"
+                        "DMF   /   Local desk".to_owned()
                     })
                     .child(self.role_bar(cx)),
             );
         let root = match self.controls.as_ref().filter(|_| self.role == Role::Replay) {
             Some(c) => root.child(c.view(self.state.as_ref().ok().filter(|_| !stale), cx)),
-            None => root,
+            None => root.children(
+                self.controls
+                    .as_ref()
+                    .and_then(preview::Controls::last_result),
+            ),
         };
         match &self.state {
             Ok(s) => root.child(
@@ -1161,14 +1174,7 @@ fn main() -> Result<()> {
                         .detach();
                     }
                     if edit && session.remote.is_some() {
-                        let warm = session.clone();
-                        cx.background_executor()
-                            .spawn(async move {
-                                if let Err(e) = warm.monitor() {
-                                    eprintln!("Preview link: {e:#}");
-                                }
-                            })
-                            .detach();
+                        Desk::connect_preview(session.clone(), cx);
                     }
                     cx.spawn(async move |this, cx| {
                         loop {
@@ -1198,13 +1204,10 @@ fn main() -> Result<()> {
                             };
                             if this
                                 .update(cx, |desk, cx| {
-                                    if let Some(c) = &mut desk.controls {
-                                        if Some(c.generation) != generation {
-                                            return;
-                                        }
-                                        c.observe(state.as_ref().ok());
+                                    if desk.controls.as_ref().map(|c| c.generation) != generation {
+                                        return;
                                     }
-                                    desk.replace(state, cx);
+                                    desk.replace(state, start, cx);
                                 })
                                 .is_err()
                             {

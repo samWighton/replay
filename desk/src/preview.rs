@@ -432,10 +432,21 @@ pub struct Controls {
     path: Endpoint,
     pub generation: u64,
     pub pending: bool,
+    refresh: bool,
+    uncertain: bool,
+    link: Link,
     message: String,
     epoch: Option<u64>,
     recipe: Recipe,
     menu: Option<Field>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Link {
+    Local,
+    Probing,
+    Connected(u64),
+    Lost(String),
 }
 
 impl Controls {
@@ -444,6 +455,13 @@ impl Controls {
     }
     pub fn new(path: Endpoint) -> Self {
         Self {
+            link: if path.remote.is_some() {
+                Link::Probing
+            } else {
+                Link::Local
+            },
+            uncertain: false,
+            refresh: false,
             path,
             generation: 0,
             pending: false,
@@ -456,7 +474,9 @@ impl Controls {
 
     pub fn observe(&mut self, snapshot: Option<&Snapshot>) {
         if let Some(s) = snapshot {
+            self.refresh = false;
             if self.epoch.is_some_and(|epoch| epoch != s.inspection.epoch) {
+                self.uncertain = false;
                 self.message = "Session changed".into();
                 self.recipe = Recipe::default();
                 self.menu = None;
@@ -474,13 +494,120 @@ impl Controls {
         }
     }
 
+    fn linked(&self) -> bool {
+        matches!(self.link, Link::Local)
+            || matches!(self.link,Link::Connected(epoch) if self.epoch==Some(epoch))
+    }
+
+    fn enabled(&self) -> bool {
+        self.linked() && !self.pending && !self.refresh && !self.uncertain
+    }
+
+    pub(super) fn status(&self) -> &'static str {
+        if self.pending {
+            "Preview edit pending"
+        } else if self.uncertain {
+            "Check preview outcome"
+        } else if self.refresh {
+            "Refreshing preview"
+        } else if !self.linked() {
+            "Preview link unavailable"
+        } else {
+            "Preview controls"
+        }
+    }
+
+    pub(super) fn last_result(&self) -> Option<gpui::Div> {
+        (!self.pending && !self.message.is_empty()).then(|| {
+            div()
+                .text_sm()
+                .text_color(rgb(if self.uncertain { super::AMBER } else { MUTED }))
+                .child(format!("Preview   ·   {}", self.message))
+        })
+    }
+
+    /// The picture loop is the only writer of the monitor snapshot. An
+    /// edit completion invalidates in-flight samples, never their textures.
+    fn finish(
+        &mut self,
+        epoch: u64,
+        action: &Action,
+        guard: Guard,
+        result: anyhow::Result<Vec<u8>>,
+    ) {
+        self.pending = false;
+        self.generation += 1;
+        if let Err(e) = &result
+            && self.path.remote.is_some()
+        {
+            self.link = Link::Lost(format!("{e:#}"));
+        }
+        if self.epoch != Some(epoch) {
+            return;
+        }
+        self.refresh = true;
+        let (message, uncertain) = match result {
+            Ok(reply) => match action.receipt(&reply, guard) {
+                Some(msg) => (msg, false),
+                None if !reply.is_empty()
+                    && reply != b"accepted"
+                    && reply.len() <= 128
+                    && reply.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+                    && !reply.starts_with(b"{")
+                    && !reply.starts_with(b"[") =>
+                {
+                    (
+                        format!("Server: {}", String::from_utf8_lossy(&reply)),
+                        false,
+                    )
+                }
+                None => (
+                    "Unrecognised reply; outcome unknown. Check the timeline.".into(),
+                    true,
+                ),
+            },
+            Err(e) => (format!("Outcome unknown; check the timeline ({e})"), true),
+        };
+        self.message = message;
+        self.uncertain = uncertain;
+    }
+
     pub fn view(&self, snapshot: Option<&Snapshot>, cx: &mut Context<Desk>) -> gpui::Div {
         let mut row = div()
             .flex()
             .gap_2()
             .items_center()
             .child(div().text_color(rgb(MINT)).child("PREVIEW"));
-        if let Some(s) = snapshot.filter(|_| !self.pending) {
+        if !self.linked() {
+            let detail = match &self.link {
+                Link::Lost(reason) => format!("Preview link lost · reconnecting · {reason}"),
+                Link::Connected(_) => "Checking session on preview link…".into(),
+                _ => "Connecting preview link…".into(),
+            };
+            row = row.child(div().text_sm().text_color(rgb(super::AMBER)).child(detail));
+        } else if self.refresh {
+            row = row.child("Waiting for a fresh monitor sample…");
+        } else if self.uncertain && snapshot.is_some() {
+            let generation = self.generation;
+            row = row.child(
+                div()
+                    .id("acknowledge-preview")
+                    .cursor_pointer()
+                    .text_color(rgb(super::AMBER))
+                    .child("I’ve checked preview · enable controls")
+                    .on_click(cx.listener(move |desk, _, _, cx| {
+                        if let Some(c) = &mut desk.controls
+                            && c.generation == generation
+                            && c.uncertain
+                        {
+                            c.uncertain = false;
+                            c.message = "Outcome acknowledged · no edit retried".into();
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        if let Some(s) = snapshot.filter(|_| self.enabled()) {
             if s.inputs[1].is_none() || s.delay == 0 {
                 return row.child("Cue controls require a delayed two-camera session");
             }
@@ -536,7 +663,7 @@ impl Controls {
                         .child(label)
                         .on_click(cx.listener(move |desk, _, _, cx| {
                             if let Some(c) = &mut desk.controls
-                                && !c.pending
+                                && c.enabled()
                                 && c.epoch == Some(epoch)
                                 && c.recipe == recipe
                             {
@@ -670,7 +797,7 @@ impl Desk {
         let (Some(c), Ok(snapshot)) = (&mut self.controls, &self.state) else {
             return;
         };
-        if c.pending
+        if !c.enabled()
             || c.menu.is_some()
             || action
                 .selected_length()
@@ -700,40 +827,53 @@ impl Desk {
         c.message = "Waiting for reply…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (result, state) = cx
+            let result = cx
                 .background_executor()
-                .spawn(async move {
-                    let result = path.command(command.as_bytes());
-                    let state = path.monitor().map_err(|e| {
-                        format!("Disconnected   /   {}   /   {e}", path.path.display())
-                    });
-                    (result, state)
-                })
+                .spawn(async move { path.command(command.as_bytes()) })
                 .await;
-            let message = match result {
-                Ok(reply) => action.receipt(&reply, guard).unwrap_or_else(|| {
-                    if !reply.is_empty()
-                        && reply.len() <= 128
-                        && reply.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
-                        && !reply.starts_with(b"{")
-                        && !reply.starts_with(b"[")
-                    {
-                        format!("Server: {}", String::from_utf8_lossy(&reply))
-                    } else {
-                        "Unrecognised reply; outcome unknown".into()
-                    }
-                }),
-                Err(e) => format!("Outcome unknown; check timeline ({e})"),
-            };
             let _ = this.update(cx, |desk, cx| {
                 if let Some(c) = &mut desk.controls {
-                    c.pending = false;
-                    c.generation += 1;
-                    c.message = message;
-                    c.observe(state.as_ref().ok());
-                    desk.replace(state, cx);
+                    c.finish(epoch, &action, guard, result);
+                    cx.notify();
                 }
             });
+        })
+        .detach();
+    }
+
+    pub fn connect_preview(endpoint: Endpoint, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(probe) = this.read_with(cx, |desk, _| {
+                    desk.controls
+                        .as_ref()
+                        .is_some_and(|c| !c.pending && !c.linked())
+                }) else {
+                    break;
+                };
+                if probe {
+                    let path = endpoint.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { path.monitor().map(|s| s.inspection.epoch) })
+                        .await;
+                    if this
+                        .update(cx, |desk, cx| {
+                            if let Some(c) = &mut desk.controls {
+                                c.link = match result {
+                                    Ok(epoch) => Link::Connected(epoch),
+                                    Err(e) => Link::Lost(format!("{e:#}")),
+                                };
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                gpui::Timer::after(std::time::Duration::from_secs(1)).await;
+            }
         })
         .detach();
     }
@@ -743,6 +883,67 @@ impl Desk {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_lost_receipt_blocks_more_edits_even_after_control_reconnect() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        let epoch = s.inspection.epoch;
+        let path = Endpoint {
+            path: "/fixture".into(),
+            remote: Some(std::sync::Arc::new(
+                crate::remote::Remote::new("fixture", "/fixture").unwrap(),
+            )),
+        };
+        let mut c = Controls::new(path);
+        c.observe(Some(&s));
+        assert!(!c.enabled());
+        c.link = Link::Connected(epoch);
+        assert!(c.enabled());
+        let action = Action::Clear {
+            end: s.inspection.tick + 25,
+        };
+        let guard = Guard::for_action(&s, &action).unwrap();
+        c.pending = true;
+        c.finish(epoch, &action, guard, Err(anyhow::anyhow!("lost receipt")));
+        assert!(matches!(c.link, Link::Lost(_)));
+        assert!(c.uncertain && !c.enabled());
+        c.link = Link::Connected(epoch);
+        c.observe(Some(&s));
+        assert!(!c.enabled());
+        s.inspection.epoch += 1;
+        c.observe(Some(&s));
+        assert!(!c.enabled() && !c.uncertain);
+        c.link = Link::Connected(epoch + 1);
+        assert!(c.enabled());
+        c.finish(epoch, &action, guard, Ok(b"command expired".to_vec()));
+        assert_eq!(c.message, "Session changed");
+        assert!(c.enabled());
+    }
+
+    #[test]
+    fn receipt_requires_a_new_sample_and_an_unexpected_acceptance_is_uncertain() {
+        let s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        let mut c = Controls::new(Endpoint {
+            path: "/fixture".into(),
+            remote: None,
+        });
+        c.observe(Some(&s));
+        let action = Action::Clear {
+            end: s.inspection.tick + 25,
+        };
+        let guard = Guard::for_action(&s, &action).unwrap();
+        let reply = serde_json::to_vec(&json!({"at":s.inspection.tick,"removed":1})).unwrap();
+        let before = c.generation;
+        c.finish(s.inspection.epoch, &action, guard, Ok(reply));
+        assert_ne!(c.generation, before);
+        assert!(c.refresh && !c.enabled());
+        c.observe(None);
+        assert!(!c.enabled());
+        c.observe(Some(&s));
+        assert!(c.enabled());
+        c.finish(s.inspection.epoch, &action, guard, Ok(b"accepted".to_vec()));
+        assert!(c.uncertain);
+    }
 
     #[test]
     #[ignore = "requires the isolated Linux remote_fixture session"]

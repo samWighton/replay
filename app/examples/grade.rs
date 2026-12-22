@@ -17,6 +17,12 @@ use std::{
 const _: () = assert!(BYTES == FRAME_BYTES);
 static STOP: AtomicBool = AtomicBool::new(false);
 
+enum Publication {
+    Missing,
+    RelayOnly(anyhow::Error),
+    Pair,
+}
+
 struct Grade {
     input: Reader,
     original: Writer,
@@ -47,14 +53,16 @@ impl Grade {
         })
     }
 
-    fn step(&mut self, index: u64) -> Result<bool> {
+    fn step(&mut self, index: u64) -> Result<Publication> {
         if !self.input.try_read(index, &mut self.raw)? {
-            return Ok(false);
+            return Ok(Publication::Missing);
         }
-        self.transform.frame(&self.raw, &mut self.output)?;
         self.original.publish(index, &self.raw)?;
+        if let Err(error) = self.transform.frame(&self.raw, &mut self.output) {
+            return Ok(Publication::RelayOnly(error));
+        }
         self.corrected.publish(index, &self.output)?;
-        Ok(true)
+        Ok(Publication::Pair)
     }
 }
 
@@ -116,7 +124,11 @@ fn stage(
     );
     let mut got = vec![0; BYTES];
     let index = STILL_INDEX;
-    ensure!(grade.step(index)?, "input Grain missing");
+    match grade.step(index)? {
+        Publication::Pair => {}
+        Publication::Missing => anyhow::bail!("input Grain missing"),
+        Publication::RelayOnly(error) => return Err(error.context("still grade failed")),
+    }
     ensure!(
         original.try_read(index, &mut got)? && got == picture,
         "relay mismatch"
@@ -242,13 +254,34 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
     );
     let (mut next, _) = select(now(), lag, 0)?;
     let (mut skipped, mut missing, mut published) = (0u64, 0u64, 0u64);
+    let mut relay_only = 0u64;
+    let mut first_fault = None;
     while !STOP.load(Ordering::Relaxed) {
         let (index, jump) = select(now(), lag, next)?;
         skipped += jump;
-        if grade.step(index)? {
-            published += 1;
-        } else {
-            missing += 1;
+        match grade.step(index)? {
+            Publication::Pair => {
+                published += 1;
+                if let Some(first) = first_fault.take() {
+                    println!(
+                        "{}",
+                        serde_json::json!({"kind":"grade_recovered","graded":flow,
+                        "first_fault":first,"grain":index,"relay_only":relay_only})
+                    );
+                }
+            }
+            Publication::Missing => missing += 1,
+            Publication::RelayOnly(error) => {
+                relay_only += 1;
+                if first_fault.is_none() {
+                    first_fault = Some(index);
+                    println!(
+                        "{}",
+                        serde_json::json!({"kind":"grade_fault","graded":flow,
+                        "grain":index,"action":"relay_only","cause":format!("{error:#}")})
+                    );
+                }
+            }
         }
         next = index + 1;
         std::thread::sleep(until(next + lag)?);
@@ -257,7 +290,8 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
         "{}",
         serde_json::json!({
             "kind":"grade_stop","graded":flow,"published_pairs":published,
-            "missing_input":missing,"skipped":skipped
+            "missing_input":missing,"skipped":skipped,"relay_only":relay_only,
+            "unrecovered_fault":first_fault
         })
     );
     Ok(())
@@ -339,15 +373,63 @@ mod tests {
             replay_app::fixture::generate(&mut raw, index);
             camera.publish(index, &raw)?;
             if index == 102 {
-                assert!(!grade.step(101)?);
+                assert!(matches!(grade.step(101)?, Publication::Missing));
             }
-            assert!(grade.step(index)?);
+            assert!(matches!(grade.step(index)?, Publication::Pair));
             assert!(original.try_read(index, &mut got)?);
             ensure!(got == raw, "relay changed Grain {index}");
             assert!(corrected.try_read(index, &mut got)?);
             ensure!(got == black, "incorrect grade at Grain {index}");
         }
         assert!(!original.try_read(101, &mut got)?);
+        assert!(!corrected.try_read(101, &mut got)?);
+        Ok(())
+    }
+
+    #[test]
+    fn transform_fault_preserves_original_and_leaves_exact_hole_on_grade() -> Result<()> {
+        let (input, output) = (fixture_domain()?, fixture_domain()?);
+        let (a, b) = (fresh_id()?, fresh_id()?);
+        let mut camera = Writer::new(input.path(), a.text())?;
+        let mut samples = vec![[64. / 1023.; 3]; 33 * 33 * 33];
+        samples[17 * 33 * 33..].fill([f32::MAX, 0., 0.]);
+        let transform = Transform::from_cube(
+            "overflow on bright red".into(),
+            Clipping::SdiClip,
+            Cube::new(samples.into())?,
+        );
+        let mut grade = Grade::new(
+            Reader::new(input.path(), a.text())?,
+            output.path(),
+            b,
+            transform,
+        )?;
+        let mut original = Reader::new(output.path(), a.text())?;
+        let mut corrected = Reader::new(output.path(), b.text())?;
+        let mut raw = vec![0; BYTES];
+        let mut got = vec![0; BYTES];
+        for index in 100..=102 {
+            replay_app::fixture::black(&mut raw);
+            if index == 101 {
+                // Fail after processing valid rows, so partial output must be discarded.
+                let mut bars = vec![0; BYTES];
+                replay_app::fixture::generate(&mut bars, index);
+                raw[BYTES / 2..].copy_from_slice(&bars[..BYTES / 2]);
+            }
+            camera.publish(index, &raw)?;
+            match grade.step(index)? {
+                Publication::RelayOnly(error) if index == 101 => {
+                    assert!(error.to_string().contains("non-finite"))
+                }
+                Publication::Pair if index != 101 => {
+                    assert!(corrected.try_read(index, &mut got)?);
+                    ensure!(got == raw, "incorrect grade at {index}");
+                }
+                _ => anyhow::bail!("unexpected publication at {index}"),
+            }
+            assert!(original.try_read(index, &mut got)?);
+            ensure!(got == raw, "relay changed Grain {index}");
+        }
         assert!(!corrected.try_read(101, &mut got)?);
         Ok(())
     }

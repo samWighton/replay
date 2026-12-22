@@ -298,11 +298,21 @@ inside output history. Eight is illustrative, not a verified budget.
 
 This is a sparse reference producer, not a continuous programme. It samples
 at most one current candidate per turn, skips intervening ticks if behind,
-and publishes neither picture for an unavailable input. The two commits
-are sequential, not atomic; intersect coverage before comparing. A writer
-error stops the example. Stop receivers before pressing Ctrl+C in `grade`;
-the `grade_stop` report distinguishes published pairs, missing input and
-skipped ticks. Its temporary domain is removed at normal shutdown.
+and publishes neither picture for an unavailable input. It publishes the
+unchanged relay first. If processing fails, the original remains available
+and the graded Flow has a gap at that exact index. The two commits are
+sequential, not atomic; intersect coverage before comparing. A writer
+error stops the example.
+
+Live `grade_fault` reports the first failed Grain and cause. The next
+successful pair emits `grade_recovered` with both indices. Missing and
+skipped inputs can intervene, so do not infer the number of failures from
+the interval. `relay_only` counts processing failures cumulatively.
+`grade_stop` also reports `published_pairs`, `missing_input`, `skipped`
+and the first fault awaiting recovery (`unrecovered_fault`, otherwise null).
+Stop receivers before pressing Ctrl+C in `grade`; its temporary domain
+is removed at normal shutdown. `--still` and `--pair` require successful
+processing before writing any picture to stdout.
 
 To exercise the real MXL interfaces without a live clock loop or disk
 recording, run `cargo test --offline --locked --release -p replay-app --example grade`.

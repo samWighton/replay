@@ -122,6 +122,10 @@ impl Still {
             )
     }
 
+    pub(crate) fn pixels(&self) -> &Arc<RenderImage> {
+        &self.pixels
+    }
+
     pub(crate) fn monitor(&self) -> gpui::Div {
         div()
             .flex()

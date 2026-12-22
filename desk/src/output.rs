@@ -181,38 +181,78 @@ impl Report {
         format!("Published {}  ·  {picture}{timing}", p.tick)
     }
 
-    pub fn monitor(&self, height: f32) -> gpui::Div {
+    pub fn director_label(&self) -> (String, bool) {
+        let Some(p) = &self.latest else {
+            return ("Awaiting publication".into(), true);
+        };
+        let label = match p.picture {
+            Picture::Present { camera, .. } => format!("Camera {}", ["A", "B"][camera]),
+            Picture::Black => "Scheduled black".into(),
+            Picture::Miss => "Black substitution".into(),
+        };
+        (
+            if p.late {
+                format!("{label}   ·   Late")
+            } else {
+                label
+            },
+            p.late || matches!(p.picture, Picture::Miss),
+        )
+    }
+
+    pub fn screen(&self, height: f32) -> gpui::Div {
+        let mut screen = div()
+            .w_full()
+            .h(gpui::px(height))
+            .flex()
+            .justify_center()
+            .items_center()
+            .bg(rgb(0x070b11));
+        if let Some(image) = self
+            .proxy
+            .as_ref()
+            .or_else(|| self.still.as_ref().map(|s| s.pixels()))
+        {
+            screen = screen.child(
+                gpui::img(image.clone())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        } else {
+            screen = screen.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(if self.proxy_missing { AMBER } else { MUTED }))
+                    .child(if self.proxy_missing {
+                        "Proxy unavailable for this publication"
+                    } else {
+                        "No picture in this report"
+                    }),
+            );
+        }
+        screen
+    }
+
+    fn publication(&self) -> gpui::Div {
         let warn = self.consecutive_misses > 0 || self.latest.as_ref().is_some_and(|p| p.late);
-        let mut row = div()
+        div()
             .text_sm()
             .flex()
             .flex_col()
             .text_color(rgb(if warn { AMBER } else { MUTED }))
-            .child(self.label());
-        if let Some(image) = &self.proxy {
-            row = row.child(
-                gpui::img(image.clone())
-                    .w_full()
-                    .h(gpui::px(height))
-                    .object_fit(gpui::ObjectFit::Contain),
-            );
-        } else if self.proxy_missing {
-            row = row.child(
-                div()
-                    .text_color(rgb(AMBER))
-                    .h(gpui::px(height))
-                    .child("Proxy unavailable for this publication"),
-            );
-        } else if height > 180. {
-            row = row.child(div().h(gpui::px(height)).child("Waiting for proxy"));
-        }
-        row
+            .child(self.label())
+    }
+
+    pub fn monitor(&self, height: f32) -> gpui::Div {
+        self.publication().child(self.screen(height))
     }
 
     pub fn view(&self) -> gpui::Div {
-        let mut row = self.monitor(180.);
+        let mut row = self.publication();
         if let Some(still) = &self.still {
             row = row.child(still.monitor());
+        } else if self.proxy.is_some() || self.proxy_missing {
+            row = row.child(self.screen(180.));
         }
         if let Some(m) = &self.last_miss {
             let cause = m

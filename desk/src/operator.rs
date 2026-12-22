@@ -17,6 +17,86 @@ fn speed(name: &str) -> &str {
 }
 
 impl Snapshot {
+    /// Show actual returns prominently. The switcher's choice of source
+    /// cannot be determined from the replay server's schedule.
+    pub fn director(&self, stale: bool) -> gpui::Div {
+        let i = &self.inspection;
+        let mut cards = div().flex().gap_4();
+        for (title, report, picture, next) in [
+            (
+                "Replay programme",
+                &self.programme_output,
+                &i.programme,
+                &self.next_programme,
+            ),
+            (
+                "Preview",
+                &self.preview_output,
+                &i.preview,
+                &self.next_preview,
+            ),
+        ]
+        .into_iter()
+        .take(if self.inputs[1].is_some() { 2 } else { 1 })
+        {
+            let mut card = div().flex().flex_col().flex_1().gap_3();
+            let (label, warn) = report
+                .as_ref()
+                .map(|r| r.director_label())
+                .unwrap_or(("No publication data".into(), true));
+            card = card.child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_xl().child(title))
+                    .child(
+                        div()
+                            .text_color(rgb(if warn { AMBER } else { MUTED }))
+                            .child(label),
+                    ),
+            );
+            if let Some(report) = report {
+                card = card.child(report.screen(292.));
+            }
+            let imminent = picture
+                .as_ref()
+                .and_then(|p| p.return_point.as_ref())
+                .is_some_and(|r| r.remaining_ticks <= 100);
+            card = card
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child("Scheduled timing"),
+                )
+                .child(
+                    div()
+                        .text_2xl()
+                        .text_color(rgb(if stale || imminent { AMBER } else { MINT }))
+                        .child(self.call(picture.as_ref(), next.as_ref(), stale)),
+                );
+            if !stale && let Some(shot) = next {
+                let evidence = match shot.first_delivery.as_deref() {
+                    Some("ready") => "First picture buffered",
+                    Some("reading" | "recorded") => "First picture not yet buffered",
+                    _ => "First picture unconfirmed",
+                };
+                card = card.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                    "Next: {}   ·   {evidence}",
+                    self.camera(&shot.source)
+                )));
+            }
+            cards = cards.child(card);
+        }
+        div().flex().flex_col().gap_5().child(cards).child(
+            div()
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child("Replay returns only   ·   Switcher tally unavailable"),
+        )
+    }
+
     fn call(&self, picture: Option<&Picture>, queued: Option<&Queued>, stale: bool) -> String {
         if stale {
             return "Clock stale — timing unavailable".into();
@@ -118,7 +198,30 @@ impl Snapshot {
         }
         let warn =
             self.misses > 0 || self.capture_gaps > 0 || self.late_outputs > 0 || self.dropped > 0;
+        let mut coverage = div().flex().flex_wrap().gap_4().text_sm();
+        if !stale {
+            for input in self.inputs.iter().flatten() {
+                let n = input.cue_frames();
+                coverage = coverage.child(
+                    div()
+                        .text_color(rgb(if n == 0 { AMBER } else { MINT }))
+                        .child(format!(
+                            "{}   ·   {} available for replay",
+                            self.camera(&input.source),
+                            seconds(n)
+                        )),
+                );
+            }
+            if let Some([start, end, until]) = self.latest_mark {
+                coverage = coverage.child(format!(
+                    "Mark {}   ·   expires in {}",
+                    seconds(end - start),
+                    seconds(until - i.tick)
+                ));
+            }
+        }
         div().flex().flex_col().gap_3().child(buses)
+            .when(!stale,|row|row.child(coverage))
             .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Epoch {}    ·    Tick {}    ·    Sampled server timing    ·    Switcher tally unavailable",i.epoch,i.tick)))
             .when(warn,|row|row.child(div().text_color(rgb(AMBER)).child(format!("Session: {} misses   ·   {} capture gaps   ·   {} late outputs   ·   {} telemetry drops",self.misses,self.capture_gaps,self.late_outputs,self.dropped))))
     }

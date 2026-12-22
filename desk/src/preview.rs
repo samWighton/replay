@@ -439,6 +439,9 @@ pub struct Controls {
 }
 
 impl Controls {
+    pub(super) fn close_menu(&mut self) {
+        self.menu = None;
+    }
     pub fn new(path: Endpoint) -> Self {
         Self {
             path,
@@ -654,6 +657,9 @@ impl Controls {
 
 impl Desk {
     fn preview(&mut self, action: Action, epoch: u64, mut guard: Guard, cx: &mut Context<Self>) {
+        if self.role != super::Role::Replay {
+            return;
+        }
         if self
             .remote
             .as_ref()

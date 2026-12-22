@@ -55,14 +55,38 @@ create the saved example. `--remote-still` also accepts `--png`. These
 images are compressed proxies; use the original `.rpl` for scopes,
 clipping checks and byte-exact grade verification.
 
-The remote desk opens in **operator view**. Each picture is labelled
-with its published output tick. **Schedule** separately shows the next
-shot's start and duration or the time remaining until return to feed.
-Times are sampled from Linux at 50 ticks per second. They are not
-extrapolated on the laptop. A stale clock hides the operator countdown.
-A saved snapshot shows the timing as it was when captured. **Show
-diagnostics** reveals the full storage and delivery evidence. Neither
-view receives production switcher tally; replay programme may be off air.
+## Switching roles
+
+Use the header or **1**, **2**, **3**. **Tab** switches between the last
+two views, useful when one person is covering several roles. The desk
+keeps the same monitor session, pictures and preview settings. A role
+change closes any open settings menu. An already submitted preview edit
+can finish in the background; return to Replay to see its receipt.
+
+| Key | View | What it shows |
+| --- | --- | --- |
+| 1 | Replay | Published output ticks, scheduled playback, usable history per camera, shared mark expiry and, with `--preview`, the preview controls. |
+| 2 | Director | Larger replay returns, published camera or black substitution, scheduled duration and return countdown. Read only. |
+| 3 | Engineering | Delivery evidence, misses, read pressure, capture and storage details, and scopes for local picture snapshots. Read only. |
+
+The remote desk and preview sessions start in Replay. Local read-only
+sessions and local snapshots default to Engineering. Override the initial
+view by putting `--role` first:
+
+```sh
+"$desk" --role director --remote "$host" "$session"
+"$desk" --role replay --remote "$host" "$session" --preview
+"$desk" --role engineering --snapshot desk/monitor-example.json
+```
+
+Roles are layouts, not account permissions. Omit `--preview` for a
+monitor-only workstation even when the user switches to Replay.
+The archive viewer (`--review`) has its own camera-selection shortcuts.
+
+Schedule times are sampled from Linux at 50 ticks per second, not
+extrapolated on the laptop. A stale clock hides the operator and director
+countdowns. A saved snapshot shows the timing as it was when captured.
+No view receives production switcher tally; replay programme may be off air.
 
 ## What crosses the link
 

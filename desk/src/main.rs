@@ -5,6 +5,8 @@ mod output;
 mod preview;
 mod remote;
 mod review;
+mod role;
+use role::Role;
 mod saved;
 mod verify;
 use anyhow::{Result, ensure};
@@ -569,7 +571,9 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
 struct Desk {
     state: Result<Snapshot, String>,
     offline: bool,
-    diagnostics: bool,
+    role: Role,
+    previous: Role,
+    focus: gpui::FocusHandle,
     remote: Option<remote::Progress>,
     controls: Option<preview::Controls>,
 }
@@ -941,14 +945,10 @@ impl Snapshot {
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stale = self.remote.as_ref().is_some_and(remote::Progress::stale);
-        let proxies = self.remote.is_some()
-            || self.state.as_ref().is_ok_and(|s| {
-                s.programme_output
-                    .as_ref()
-                    .is_some_and(|o| o.proxy.is_some())
-            });
-        let operator = proxies && !self.diagnostics;
         let root = div()
+            .id("desk")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::role_key))
             .size_full()
             .bg(rgb(0x0e151e))
             .text_color(rgb(0xebf1f8))
@@ -961,52 +961,34 @@ impl Render for Desk {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .text_xl()
+                    .text_lg()
                     .text_color(rgb(if stale { AMBER } else { 0xebf1f8 }))
                     .child(if self.offline {
-                        "DMF   /   REPLAY      •      Saved snapshot   /   OFFLINE"
+                        "DMF   /   Saved snapshot   ·   OFFLINE"
                     } else if stale {
-                        "DMF   /   REPLAY      •      STALE   /   Waiting for a new publication"
+                        "DMF   /   STALE   ·   Waiting for pictures"
                     } else if self.remote.is_some() {
-                        "DMF   /   REPLAY      •      Remote monitor   /   SSH proxies"
+                        "DMF   /   Remote desk"
                     } else {
-                        "DMF   /   REPLAY      •      Monitor"
+                        "DMF   /   Local desk"
                     })
-                    .when(proxies, |row| {
-                        row.child(
-                            div()
-                                .id("diagnostics")
-                                .text_sm()
-                                .text_color(rgb(MUTED))
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(rgb(MINT)))
-                                .child(if self.diagnostics {
-                                    "Show operator view"
-                                } else {
-                                    "Show diagnostics"
-                                })
-                                .on_click(cx.listener(|desk, _, _, cx| {
-                                    desk.diagnostics = !desk.diagnostics;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                    .child(self.role_bar(cx)),
             );
-        let root = match &self.controls {
+        let root = match self.controls.as_ref().filter(|_| self.role == Role::Replay) {
             Some(c) => root.child(c.view(self.state.as_ref().ok().filter(|_| !stale), cx)),
             None => root,
         };
         match &self.state {
             Ok(s) => root.child(
                 div()
-                    .id(if operator { "operator" } else { "monitor" })
+                    .id(self.role.name())
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(if operator {
-                        s.operator(stale)
-                    } else {
-                        s.view()
+                    .child(match self.role {
+                        Role::Replay => s.operator(stale),
+                        Role::Director => s.director(stale),
+                        Role::Engineering => s.view(),
                     }),
             ),
             Err(message) => root.child(div().text_color(rgb(AMBER)).child(message.clone())),
@@ -1058,7 +1040,8 @@ fn main() -> Result<()> {
     {
         return compare::open(clf.as_ref(), frame.as_ref());
     }
-    let (session, snapshot, edit) = match args.as_slice() {
+    let (requested, args) = Role::startup(&args)?;
+    let (session, snapshot, edit) = match args {
         [flag, host, path, extra @ ..]
             if (flag == "--remote" || flag == "--remote-still")
                 && (extra.is_empty()
@@ -1114,8 +1097,18 @@ fn main() -> Result<()> {
             true,
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE] [--png] | --remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
+    };
+    let role = requested.unwrap_or(if edit || session.remote.is_some() {
+        Role::Replay
+    } else {
+        Role::Engineering
+    });
+    let previous = if role == Role::Replay {
+        Role::Director
+    } else {
+        Role::Replay
     };
     let controls = edit.then(|| preview::Controls::new(session.clone()));
     Application::new().run(move |cx: &mut App| {
@@ -1131,13 +1124,17 @@ fn main() -> Result<()> {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| {
+            |window, cx| {
                 cx.new(|cx: &mut Context<Desk>| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus);
                     if let Some(snapshot) = snapshot {
                         return Desk {
                             state: Ok(snapshot),
                             offline: true,
-                            diagnostics: false,
+                            role,
+                            previous,
+                            focus,
                             remote: None,
                             controls: None,
                         };
@@ -1220,7 +1217,9 @@ fn main() -> Result<()> {
                     Desk {
                         state: Err("Connecting…".into()),
                         offline: false,
-                        diagnostics: false,
+                        role,
+                        previous,
+                        focus,
                         remote,
                         controls,
                     }

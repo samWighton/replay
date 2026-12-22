@@ -185,6 +185,11 @@ client from the repository root:
 cargo run --offline --locked --manifest-path desk/Cargo.toml --target-dir target -- /dev/shm/replay-drill
 ```
 
+The session desk supports [Replay, Director and Engineering](remote-desk.md#switching-roles)
+views. Press **1**, **2**, **3** or click a role in the header. Press
+**Tab** to return to the previous view. Local socket monitoring carries
+metadata; use the remote bridge for pictures or open a saved `.rpl`.
+
 Use an existing session from the current build. The monitor samples every
 250 ms after each reply on a background worker. It reconnects by session
 path and displays the current epoch; errors replace the old view. Closing

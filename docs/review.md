@@ -65,6 +65,12 @@ Use an immutable directory containing `review.json` and regular files
 named `ANGLE-TICK.jpg`, such as `wide-510.jpg`. Supply a unique `id` for
 each revision. Relative ticks must already be synchronised across cameras.
 The bridge does not infer synchronisation from filenames or timestamps.
+To publish a replacement, prepare a new directory with a new ID and
+switch the archive path to it. Keep the old files intact for existing
+reviewers: each open bridge reads relative to its original directory.
+After a disconnect, a request for the previous ID fails rather than
+showing the new match at an old frame number. Reopen the desk to load
+the replacement.
 
 ```json
 {

@@ -53,6 +53,10 @@ const USAGE: &str = "usage:
   replay double-feed /dev/shm/SESSION programme|preview FIRST_UUID SECOND_UUID FRAMES [--half|--quarter]
   replay freeze-feed /dev/shm/SESSION programme|preview SOURCE_UUID DURATION
   replay recall /dev/shm/SESSION programme|preview SOURCE_UUID START END UNTIL [--half|--quarter]
+  REPLAY_EXPECT_EPOCH=EPOCH replay cue-preview /dev/shm/SESSION before TICK SOURCE_UUID START END UNTIL TICKS
+  REPLAY_EXPECT_EPOCH=EPOCH replay play-cue /dev/shm/SESSION before TICK ID --half|--quarter
+  REPLAY_EXPECT_EPOCH=EPOCH replay cancel-cue /dev/shm/SESSION before TICK ID
+    Cue commands require next < TICK <= next + 25. Park for 4 to 1500 ticks, capped by UNTIL.
   replay play|preview /dev/shm/SESSION SOURCE_UUID START END AT [--half|--quarter]
   replay sequence /dev/shm/SESSION programme|preview AT SOURCE_UUID START END normal|half|quarter|freeze:TICKS [...]
   replay promote /dev/shm/SESSION PREVIEW_START PREVIEW_END PROGRAMME_AT
@@ -223,7 +227,17 @@ fn dispatch(op: &str, session: &Path, rest: &[String]) -> Result<()> {
         #[cfg(feature = "bridge")]
         ("bridge", [mode]) => bridge::serve(session, mode),
         ("picture", [bus]) => snapshot::picture(session, bus),
+        _ => dispatch_control(op, session, rest),
+    }
+}
+
+fn dispatch_control(op: &str, session: &Path, rest: &[String]) -> Result<()> {
+    match (op, rest) {
         ("status" | "metrics" | "monitor", []) => print_json(&control::send(session, op)?, '{'),
+        ("cue-preview" | "play-cue" | "cancel-cue", _) => {
+            let command = control::cli_request(op, rest, control::expected_epoch()?)?;
+            print_json(&control::send_exact(session, &command)?, '{')
+        }
         ("stop", []) => {
             let reply = control::send(session, op)?;
             ensure!(reply == "stopping", "stop rejected: {reply}");

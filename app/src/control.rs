@@ -1,4 +1,7 @@
 //! Bounded local control of the programme and preview buses.
+mod cue;
+pub(super) use cue::cli_request;
+
 use anyhow::{Result, ensure};
 use replay_app::schedule::{
     Bus, Clip, Cut, Decision, MAX_CLIPS, Promotion, Schedule, Speed, Switcher,
@@ -114,6 +117,7 @@ enum Command {
     Clear(Bus, Option<u64>),
     Play(Bus, usize, Clip),
     Instant(Bus, usize, InstantSource, Speed),
+    Cue(cue::Transport),
     DoubleFeed(Bus, [usize; 2], u64, Speed),
     Sequence(Bus, [(usize, Clip); SHOTS], usize),
     Replace(Bus, usize, usize, Clip),
@@ -298,7 +302,7 @@ impl Command {
                 instant_last(frames, *speed)
             }
             // Timing edits check the computed end of the existing shot before commit.
-            Self::Timing(..) => return Ok(()),
+            Self::Timing(..) | Self::Cue(_) => return Ok(()),
             // Other edits either preserve existing outer bounds or derive
             // their output tick from the live clock, not a supplied time.
             _ => return Ok(()),
@@ -455,13 +459,18 @@ fn bus_name(name: Option<&str>) -> Result<Bus, &'static str> {
 }
 
 fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'static str> {
-    if bytes.len() > MAX {
-        return Err("command too large");
-    }
-    let mut parts = std::str::from_utf8(bytes)
-        .map_err(|_| "invalid UTF-8")?
-        .split_ascii_whitespace();
+    parse_packet(bytes, epoch, next, false)
+}
+
+/// Consume the optional epoch and deadline. Only a short, unexpired deadline
+/// attached to the current epoch qualifies as a guarded preview request.
+fn command_header<'a>(
+    parts: &mut std::str::SplitAsciiWhitespace<'a>,
+    epoch: u64,
+    next: u64,
+) -> Result<(Option<&'a str>, bool), &'static str> {
     let mut verb = parts.next();
+    let mut guarded = false;
     if let Some(expected) = verb.and_then(|v| v.strip_prefix('@')) {
         if expected.is_empty() || !expected.bytes().all(|b| b.is_ascii_digit()) {
             return Err("invalid session epoch");
@@ -481,10 +490,30 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
             if next >= expiry {
                 return Err("command expired");
             }
+            guarded = expiry - next <= 25;
             verb = parts.next();
         }
     }
+    Ok((verb, guarded))
+}
+
+fn parse_packet(
+    bytes: &[u8],
+    epoch: u64,
+    next: u64,
+    require_guard: bool,
+) -> Result<Command, &'static str> {
+    if bytes.len() > MAX {
+        return Err("command too large");
+    }
+    let mut parts = std::str::from_utf8(bytes)
+        .map_err(|_| "invalid UTF-8")?
+        .split_ascii_whitespace();
+    let (verb, guarded) = command_header(&mut parts, epoch, next)?;
     let cmd = match verb {
+        Some(op @ ("cue-preview" | "play-cue" | "cancel-cue")) => {
+            Command::Cue(cue::Transport::parse(op, &mut parts)?)
+        }
         Some("status") => Command::Status,
         Some("monitor") => Command::Monitor,
         Some("metrics") => Command::Metrics,
@@ -522,6 +551,9 @@ fn parse_request(bytes: &[u8], epoch: u64, next: u64) -> Result<Command, &'stati
         Some(op) => bus_command(op, &mut parts)?,
         None => return Err("unknown command"),
     };
+    if !guarded && (require_guard || matches!(cmd, Command::Cue(_))) {
+        return Err("expected a current guarded preview command");
+    }
     if parts.next().is_some() {
         return Err("trailing data");
     }
@@ -1246,6 +1278,10 @@ struct Monitor {
     preview_output: Option<crate::metrics::BusReport>,
     instant_lead: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    cue_limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_cue: Option<cue::Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     latest_mark: Option<[u64; 3]>,
     next_programme: Option<Queued>,
     next_preview: Option<Queued>,
@@ -1300,6 +1336,8 @@ fn monitor<'a>(
             programme_output: outputs[0].report(),
             preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
             instant_lead: replay_app::schedule::INSTANT_LEAD,
+            cue_limit: cue::limit(schedules, switcher),
+            preview_cue: Schedule::active_cue(schedules).map(|c| cue::Receipt::new(schedules, c)),
             latest_mark: Schedule::shared_marks(schedules)
                 .max_by_key(|h| (h.end, h.start, h.until))
                 .map(|h| [h.start, h.end, h.until]),
@@ -1519,6 +1557,40 @@ fn book_instant<'a>(
     }
 }
 
+fn schedule_command<'a>(
+    cmd: Command,
+    schedules: &mut [Schedule],
+    switcher: &mut Switcher,
+    status: &Status,
+    edited: &mut impl FnMut(Bus, usize, Clip, &'static str),
+    rolled: &mut impl FnMut(Bus, u64, u64),
+    response: &'a mut [u8],
+) -> Result<&'a str, &'static str> {
+    match cmd {
+        Command::Clear(bus, end) => clear(schedules, bus, end, edited, response),
+        Command::Cue(transport) => {
+            cue::limit(schedules, switcher).ok_or("requires delayed mode")?;
+            transport.apply(schedules, status.epoch, edited, response)
+        }
+        Command::DoubleFeed(..) | Command::Instant(..) => {
+            book_instant(cmd, schedules, edited, response)
+        }
+        Command::Mark(request) => mark(schedules, request, response),
+        Command::Revise(..)
+        | Command::ReviseTake(..)
+        | Command::Take(_)
+        | Command::ReturnCut(..)
+        | Command::Cut(..) => route(cmd, switcher, schedules),
+        Command::Timing(bus, camera, at, cut, edit) => {
+            let cut = cut.resolve(schedules, bus, camera, at)?;
+            let changes = edit.apply(schedules, bus, camera, at, cut, status.epoch)?;
+            let reply = report_timing(bus, camera, cut, changes, edited);
+            json(response, &reply)
+        }
+        edit => apply_edit(edit, schedules, edited, rolled),
+    }
+}
+
 pub fn service(
     socket: &UnixDatagram,
     schedules: &mut [Schedule],
@@ -1547,24 +1619,8 @@ pub fn service(
         let result =
             parse_request(&packet[..n], status.epoch, status.next).and_then(|cmd| match cmd {
                 Command::Inspect(at) => inspect(schedules, switcher, status, at, &mut response),
-                Command::Clear(bus, end) => clear(schedules, bus, end, &mut edited, &mut response),
-                Command::DoubleFeed(..) | Command::Instant(..) => {
-                    book_instant(cmd, schedules, &mut edited, &mut response)
-                }
-                Command::Mark(request) => mark(schedules, request, &mut response),
                 Command::Holds(camera) => holds(schedules, camera, &mut response),
                 Command::Marks => marks(schedules, status, &mut response),
-                Command::Revise(..)
-                | Command::ReviseTake(..)
-                | Command::Take(_)
-                | Command::ReturnCut(..)
-                | Command::Cut(..) => route(cmd, switcher, schedules),
-                Command::Timing(bus, camera, at, cut, edit) => {
-                    let cut = cut.resolve(schedules, bus, camera, at)?;
-                    let changes = edit.apply(schedules, bus, camera, at, cut, status.epoch)?;
-                    let reply = report_timing(bus, camera, cut, changes, &mut edited);
-                    json(&mut response, &reply)
-                }
                 Command::Routes(bus) => routes(switcher, bus, status, &mut response),
                 Command::Common(start) => common(schedules, start, status, &mut response),
                 Command::Available(camera, start) => {
@@ -1580,7 +1636,15 @@ pub fn service(
                     stop = true;
                     Ok("stopping")
                 }
-                edit => apply_edit(edit, schedules, &mut edited, &mut rolled),
+                edit => schedule_command(
+                    edit,
+                    schedules,
+                    switcher,
+                    status,
+                    &mut edited,
+                    &mut rolled,
+                    &mut response,
+                ),
             });
         // A departed command client must not interrupt playout.
         metrics.control.rejected += u64::from(result.is_err());
@@ -1654,6 +1718,17 @@ fn camera_mut(schedules: &mut [Schedule], camera: usize) -> Result<&mut Schedule
     schedules.get_mut(camera).ok_or("requires --dual")
 }
 
+fn edit_target(
+    schedules: &mut [Schedule],
+    bus: Bus,
+    camera: usize,
+) -> Result<&mut Schedule, &'static str> {
+    if bus as usize >= schedules.len() {
+        return Err("requires --dual");
+    }
+    camera_mut(schedules, camera)
+}
+
 fn apply_edit(
     cmd: Command,
     schedules: &mut [Schedule],
@@ -1674,7 +1749,7 @@ fn apply_edit(
         }
         Command::ReviseMark(h, until) => Schedule::revise_mark(schedules, h, until)?,
         Command::Hold(camera, h) => camera_mut(schedules, camera)?.hold(h)?,
-        Command::Release(camera, h) => camera_mut(schedules, camera)?.storage.release(h)?,
+        Command::Release(camera, h) => Schedule::release_hold(schedules, camera, h)?,
         Command::Angle(bus, from, at, cut) => {
             let cut = cut.resolve(schedules, bus, from, at)?;
             let (left, right) = Schedule::angle(schedules, bus, from, at, cut)?;
@@ -1685,17 +1760,13 @@ fn apply_edit(
             Schedule::replace(schedules, bus, from, to, clip)?;
             edited(bus, to, clip, replaced(clip.speed));
         }
-        Command::Cancel(bus, camera, at) | Command::Trim(bus, camera, at, _) => {
-            if schedules.len() <= camera || bus as usize >= schedules.len() {
-                return Err("requires --dual");
-            }
-            if let Command::Trim(_, _, _, until) = cmd {
-                let clip = schedules[camera].trim(bus, at, until)?;
-                edited(bus, camera, clip, "trimmed");
-            } else {
-                let clip = schedules[camera].cancel(bus, at)?;
-                edited(bus, camera, clip, "cancelled");
-            }
+        Command::Trim(bus, camera, at, until) => {
+            let clip = edit_target(schedules, bus, camera)?.trim(bus, at, until)?;
+            edited(bus, camera, clip, "trimmed");
+        }
+        Command::Cancel(bus, camera, at) => {
+            let clip = edit_target(schedules, bus, camera)?.cancel(bus, at)?;
+            edited(bus, camera, clip, "cancelled");
         }
         Command::Roll(bus, old, new) => {
             Schedule::roll(schedules, bus, old, new)?;
@@ -1710,6 +1781,7 @@ fn apply_edit(
         | Command::Clear(..)
         | Command::Inspect(_)
         | Command::Instant(_, _, _, _)
+        | Command::Cue(_)
         | Command::DoubleFeed(..)
         | Command::Mark(_)
         | Command::Holds(_)
@@ -1745,19 +1817,18 @@ pub fn expected_epoch() -> Result<Option<u64>> {
 
 #[cfg(feature = "bridge")]
 pub fn preview_request(command: &str, epoch: u64, next: u64) -> Result<(), &'static str> {
-    let mut parts = command.split_ascii_whitespace();
-    if parts
-        .next()
-        .and_then(|x| x.strip_prefix('@'))
-        .and_then(|n| n.parse::<u64>().ok())
-        != Some(epoch)
-        || parts.next() != Some("before")
-        || tick(parts.next())? > next.saturating_add(25)
-    {
-        return Err("expected a current guarded preview command");
-    }
-    match parse_request(command.as_bytes(), epoch, next)? {
-        Command::Instant(Bus::Preview, _, InstantSource::Feed(_) | InstantSource::Marked(_), _)
+    match parse_packet(command.as_bytes(), epoch, next, true)? {
+        Command::Mark(MarkRequest::Exact(h))
+            if h.start < h.end
+                && h.end - h.start <= 100
+                && h.end <= next
+                && h.until > next
+                && h.until - next <= 3000 =>
+        {
+            Ok(())
+        }
+        Command::Cue(_)
+        | Command::Instant(Bus::Preview, _, InstantSource::Feed(_) | InstantSource::Marked(_), _)
         | Command::DoubleFeed(Bus::Preview, ..)
         | Command::ReturnCut(Bus::Preview, _)
         | Command::Clear(Bus::Preview, Some(_)) => Ok(()),
@@ -1897,6 +1968,14 @@ mod tests {
         dir: &Path,
         metrics: &mut crate::metrics::Metrics,
     ) -> Result<impl FnMut(&mut [Schedule; 2], &str) -> Result<String>> {
+        desk_client_with_edits(dir, metrics, |bus, _, _, _| assert_eq!(bus, Bus::Preview))
+    }
+
+    fn desk_client_with_edits(
+        dir: &Path,
+        metrics: &mut crate::metrics::Metrics,
+        mut edited: impl FnMut(Bus, usize, Clip, &'static str),
+    ) -> Result<impl FnMut(&mut [Schedule; 2], &str) -> Result<String>> {
         let server = listen(dir)?;
         let name = format!(
             "replay-desk-test-{}-{:?}",
@@ -1921,7 +2000,7 @@ mod tests {
                     pair,
                     &mut switcher,
                     &status,
-                    |bus, _, _, _| assert_eq!(bus, Bus::Preview),
+                    &mut edited,
                     |_, _, _| panic!(),
                     metrics
                 )?);
@@ -1940,6 +2019,125 @@ mod tests {
                 s.advance();
             }
         }
+    }
+
+    #[test]
+    fn parked_preview_receipts_and_telemetry_follow_only_committed_edits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut edits = Vec::new();
+        let mut request =
+            desk_client_with_edits(dir.path(), &mut metrics, |bus, camera, clip, kind| {
+                assert_eq!((bus, camera), (Bus::Preview, 1));
+                edits.push((kind, clip));
+            })?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        let park = format!("@42 before 55 cue-preview {SOURCE_B} 10 20 100 1500");
+        let parse = |reply: String| serde_json::from_str::<serde_json::Value>(&reply);
+        let mark = parse(request(&mut pair, "@42 before 55 mark-range 10 20 100")?)?;
+        assert_eq!(mark["cameras"], 2);
+        let receipt = parse(request(&mut pair, &park)?)?;
+        assert_eq!(
+            receipt,
+            serde_json::json!({
+                "id":1,"source":SOURCE_B,"start":10,"end":20,"until":100,
+                "at":33,"finish":100,"ready":false
+            })
+        );
+        let pending = parse(request(&mut pair, "monitor")?)?;
+        assert_eq!(pending["cue_limit"], 1500);
+        assert_eq!(pending["preview_cue"], receipt);
+        assert_eq!(
+            request(&mut pair, "@42 before 55 play-cue 1 --half")?,
+            "cue picture not ready"
+        );
+        advance_desk(&mut pair, 3);
+        while let Some(read) = pair[1].storage.prefetch() {
+            pair[1].storage.complete(read.buffer, true);
+        }
+        let active = parse(request(&mut pair, "monitor")?)?;
+        assert_eq!(active["preview_cue"]["ready"], true);
+        let cancelled = parse(request(&mut pair, "@42 before 55 cancel-cue 1")?)?;
+        assert_eq!(cancelled, active["preview_cue"]);
+        assert!(
+            parse(request(&mut pair, "monitor")?)?
+                .get("preview_cue")
+                .is_none()
+        );
+        assert_eq!(parse(request(&mut pair, &park)?)?["id"], 2);
+        advance_desk(&mut pair, 3);
+        while let Some(read) = pair[1].storage.prefetch() {
+            pair[1].storage.complete(read.buffer, true);
+        }
+        assert_eq!(
+            request(&mut pair, "@42 before 55 cancel-cue 1")?,
+            "stale preview cue"
+        );
+        let moving = parse(request(&mut pair, "@42 before 55 play-cue 2 --quarter")?)?;
+        assert_eq!(
+            moving,
+            serde_json::json!({
+                "source":SOURCE_B,"start":10,"end":20,"at":39,"finish":79,"speed":"quarter"
+            })
+        );
+        let monitor = parse(request(&mut pair, "monitor")?)?;
+        assert!(monitor.get("preview_cue").is_none());
+        assert_eq!(monitor["next_preview"]["at"], 39);
+        assert!(
+            pair.iter()
+                .all(|s| s.timeline(Bus::Programme).next().is_none())
+        );
+        drop(request);
+        assert_cue_edits(&edits);
+        assert_eq!(metrics.control.rejected, 2);
+        Ok(())
+    }
+
+    fn assert_cue_edits(edits: &[(&str, Clip)]) {
+        let first = Clip::freeze(10, 33, 67).unwrap();
+        assert_eq!(
+            edits,
+            [
+                ("accepted_freeze", first),
+                ("cancelled", first),
+                ("accepted_freeze", Clip::freeze(10, 36, 64).unwrap()),
+                ("trimmed", Clip::freeze(10, 36, 3).unwrap()),
+                (
+                    "accepted_quarter",
+                    Clip {
+                        start: 10,
+                        end: 20,
+                        at: 39,
+                        speed: Speed::Quarter
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn release_on_other_camera_then_restore_does_not_revive_cue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut metrics = crate::metrics::Metrics::default();
+        let mut request = desk_client(dir.path(), &mut metrics)?;
+        let mut pair = [0, 1].map(|_| Schedule::delayed(64, 10).unwrap());
+        advance_desk(&mut pair, 30);
+        request(&mut pair, "mark-range 10 20 100")?;
+        request(
+            &mut pair,
+            &format!("@42 before 55 cue-preview {SOURCE} 10 20 100 50"),
+        )?;
+        assert!(Schedule::active_cue(&pair).is_some());
+        for op in ["release", "hold"] {
+            assert_eq!(
+                request(&mut pair, &format!("{op} {SOURCE_B} 10 20 100"))?,
+                "accepted"
+            );
+        }
+        assert!(Schedule::active_cue(&pair).is_none());
+        assert_eq!(pair[0].timeline(Bus::Preview).count(), 1);
+        Ok(())
     }
 
     #[test]
@@ -2824,6 +3022,24 @@ mod tests {
             assert_eq!(view[format!("next_{name}")]["at"], 14);
             assert_eq!(view[format!("{name}_cut")]["at"], 22);
         }
+        // Retain the active shots, both queues, cuts and worst-case grades,
+        // now with a parked booking and shared mark in the same datagram.
+        pair[1].cancel(Bus::Preview, 14).unwrap();
+        pair[0].trim(Bus::Preview, 10, 13).unwrap();
+        let mark = Schedule::mark_range(
+            &mut pair,
+            Hold {
+                start: 2,
+                end: 4,
+                until: u64::MAX,
+            },
+        )
+        .unwrap();
+        Schedule::cue_preview(&mut pair, 1, mark, 9, u64::MAX).unwrap();
+        let text = monitor(&pair, &switcher, &status, &outputs, &mut response).unwrap();
+        let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(view["preview_cue"]["finish"], 22);
+        assert_eq!(view["next_preview"]["at"], 13);
     }
 
     #[test]
@@ -2917,8 +3133,12 @@ mod tests {
         status.misses = 1;
         let text = monitor(&pair, &Switcher::new(6), &status, &outputs, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
-        let example: serde_json::Value =
+        let mut example: serde_json::Value =
             serde_json::from_str(include_str!("../../desk/monitor-example.json")).unwrap();
+        // Older desk examples predate the optional transport capability.
+        if example.get("cue_limit").is_none() {
+            example["cue_limit"] = serde_json::json!(1500);
+        }
         assert_eq!(view, example, "desk snapshot no longer matches monitor");
         assert_eq!(view["inspection"]["tick"], 10);
         assert_eq!(view["inspection"]["preview"]["flow"], CAMERA);

@@ -140,7 +140,19 @@ Each page also reports pressure across the entire camera partition:
 `replay monitor SESSION` samples the next-tick `inspection`, session totals
 and `inputs` (Source, Flow, `capture` and storage `pressure` per camera) together in
 one read-only control request. The second input is null in single mode.
-These are scheduled pictures, not confirmation of eventual publication.
+`inspection` describes scheduled pictures. `programme_output` and
+`preview_output` report what the local MXL writers actually published.
+The latter is null in single mode. Each `latest` is null before the first
+publication, then reports tick `inspection.tick - 1`, `late` and a `kind`:
+
+- `present`: `camera` (0 = A, 1 = B) and `source` (session tick).
+- `black`: deliberate black, including the delay filling at startup.
+- `miss`: black substituted for missing media. `last_miss` holds the
+  intended camera, source tick, reason and any known capture gap.
+
+`consecutive_misses` resets on a frame or deliberate black. `last_miss`
+persists so a brief fault can still be diagnosed between desk updates.
+Successful local publication does not confirm downstream reception.
 
 On a Linux desktop with GPUI's native dependencies (including the
 libxkbcommon-x11 development linker library), run the optional GPUI
@@ -164,8 +176,10 @@ response from the scheduling tests:
 target/debug/replay-desk --snapshot desk/monitor-example.json
 ```
 
-The example shows a disk gap on programme and an input gap beneath the
-preview freeze. Both return candidates are still awaiting capture, not
+The example shows tick 9 published successfully on programme but
+substituted with black on preview because a read was pending. Tick 10
+has a disk gap on programme and an input gap beneath the preview freeze.
+Both return candidates are still awaiting capture, not
 confirmed lost. The latest gap range is half-open; a zero consecutive count
 after a gap means capture resumed. Save your own with
 `replay monitor SESSION > snapshot.json`. Saved snapshots are labelled

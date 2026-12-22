@@ -184,6 +184,31 @@ struct Miss {
     capture_gap: Option<Gap>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum PublishedPicture {
+    Black,
+    Present { camera: usize, source: u64 },
+    Miss,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Publication {
+    tick: u64,
+    late: bool,
+    #[serde(flatten)]
+    picture: PublishedPicture,
+}
+
+#[derive(Serialize)]
+pub struct BusReport {
+    latest: Option<Publication>,
+    misses: u64,
+    consecutive_misses: u64,
+    last_miss: Option<Miss>,
+    late: u64,
+}
+
 #[derive(Default, Clone, Copy, Serialize)]
 pub struct CameraOutput {
     pub present: u64,
@@ -220,6 +245,8 @@ struct OutputSummary {
 
 #[derive(Default, Clone, Copy, Serialize)]
 pub struct OutputHealth {
+    #[serde(skip)]
+    latest: Option<Publication>,
     cameras: [CameraOutput; 2],
     black: u64,
     pub misses: u64,
@@ -231,6 +258,16 @@ pub struct OutputHealth {
 }
 
 impl OutputHealth {
+    pub fn report(&self) -> BusReport {
+        BusReport {
+            latest: self.latest,
+            misses: self.misses,
+            consecutive_misses: self.consecutive_misses,
+            last_miss: self.last_miss,
+            late: self.late,
+        }
+    }
+
     fn summary(self) -> OutputSummary {
         OutputSummary {
             pictures: self.cameras.map(|camera| camera.present),
@@ -252,6 +289,15 @@ impl OutputHealth {
         );
         assert_eq!(self.cameras[0].miss + self.cameras[1].miss, self.misses);
         self.late += u64::from(late);
+        self.latest = Some(Publication {
+            tick,
+            late,
+            picture: match output {
+                Output::Black => PublishedPicture::Black,
+                Output::Frame { source, .. } => PublishedPicture::Present { camera, source },
+                Output::Miss { .. } => PublishedPicture::Miss,
+            },
+        });
         match output {
             Output::Black => self.black += 1,
             Output::Frame { .. } => self.cameras[camera].present += 1,
@@ -481,6 +527,13 @@ mod tests {
             assert_eq!(reason, Some(MissReason::ReadFailed));
         }
         h.publish(2, 0, Output::Black, false, |_| unreachable!());
+        let black = serde_json::to_value(h.report()).unwrap();
+        assert_eq!(
+            black["latest"],
+            serde_json::json!({"tick":2,"late":false,"kind":"black"})
+        );
+        assert_eq!(black["consecutive_misses"], 0);
+        assert_eq!(black["last_miss"]["tick"], 1);
         h.publish(3, 1, Output::Miss { source: 14 }, false, |_| {
             (Delivery::Failed, true, None)
         });
@@ -526,6 +579,12 @@ mod tests {
             |_| unreachable!(),
         );
         let report = serde_json::to_value(output.summary()).unwrap();
+        let recovered = serde_json::to_value(output.report()).unwrap();
+        assert_eq!(
+            recovered["latest"],
+            serde_json::json!({"tick":2,"kind":"present","camera":0,"source":0,"late":false})
+        );
+        assert_eq!(recovered["last_miss"], report["last_miss"]);
         assert_eq!(report["pictures"], serde_json::json!([1, 0]));
         assert_eq!(report["cameras"][0]["present"], 1);
         assert_eq!(report["cameras"][1]["input_gap"], 1);

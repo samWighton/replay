@@ -1,5 +1,6 @@
 //! A separate GPUI client. Never open the recording file or own media buffers.
 mod compare;
+mod output;
 mod preview;
 use anyhow::{Result, ensure};
 use gpui::{
@@ -19,6 +20,8 @@ use std::{
 #[derive(Deserialize)]
 struct Snapshot {
     inspection: Inspection,
+    programme_output: Option<output::Report>,
+    preview_output: Option<output::Report>,
     instant_lead: Option<u64>,
     next_programme: Option<Queued>,
     next_preview: Option<Queued>,
@@ -228,6 +231,12 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
     ensure!(s.inputs[0].is_some(), "missing primary input");
     let i = &s.inspection;
+    for report in [&s.programme_output, &s.preview_output]
+        .into_iter()
+        .flatten()
+    {
+        report.validate(i.tick, s.inputs.iter().flatten().count())?;
+    }
     for route in [&s.programme_cut, &s.preview_cut].into_iter().flatten() {
         ensure!(
             route.at >= i.tick && s.camera(&route.source) != "?",
@@ -329,8 +338,12 @@ impl Snapshot {
         picture: Option<&Picture>,
         queued: Option<&Queued>,
         cut: Option<&Route>,
+        output: Option<&output::Report>,
     ) -> gpui::Div {
         let mut card = panel(title.into(), colour);
+        if let Some(report) = output {
+            card = card.child(report.view());
+        }
         if let Some(route) = cut {
             card = card.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
                 "Feed cut to {} at {}   ·   in {} ticks",
@@ -413,6 +426,7 @@ impl Snapshot {
             s.programme.as_ref(),
             self.next_programme.as_ref(),
             self.programme_cut.as_ref(),
+            self.programme_output.as_ref(),
         ));
         if self.inputs[1].is_some() {
             buses = buses.child(self.bus(
@@ -421,6 +435,7 @@ impl Snapshot {
                 s.preview.as_ref(),
                 self.next_preview.as_ref(),
                 self.preview_cut.as_ref(),
+                self.preview_output.as_ref(),
             ));
         }
         let mut storage = div().flex().gap_3();
@@ -515,7 +530,7 @@ impl Snapshot {
         .iter()
         .any(|n| *n != 0);
         div().flex().flex_col().gap_4()
-            .child(format!("Epoch {}    /    Next tick {}    /    Scheduled pictures", s.epoch, s.tick))
+            .child(format!("Epoch {}    /    Next scheduled tick {}", s.epoch, s.tick))
             .child(buses).child(storage)
             .child(div().text_color(rgb(if warn { AMBER } else { MINT })).child(format!(
                 "Session totals    /    {} misses    ·    {} capture gaps    ·    {} late outputs    ·    {} telemetry drops",
@@ -526,8 +541,6 @@ impl Snapshot {
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
-            .id("monitor")
-            .overflow_y_scroll()
             .size_full()
             .bg(rgb(0x0e151e))
             .text_color(rgb(0xebf1f8))
@@ -540,13 +553,20 @@ impl Render for Desk {
             } else {
                 "DMF   /   REPLAY      •      Monitor"
             }));
-        let root = match &self.state {
-            Ok(s) => root.child(s.view()),
-            Err(message) => root.child(div().text_color(rgb(AMBER)).child(message.clone())),
-        };
-        match &self.controls {
+        let root = match &self.controls {
             Some(c) => root.child(c.view(self.state.as_ref().ok(), cx)),
             None => root,
+        };
+        match &self.state {
+            Ok(s) => root.child(
+                div()
+                    .id("monitor")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(s.view()),
+            ),
+            Err(message) => root.child(div().text_color(rgb(AMBER)).child(message.clone())),
         }
     }
 }

@@ -1114,6 +1114,7 @@ fn monitor<'a>(
     schedules: &[Schedule],
     switcher: &Switcher,
     status: &Status,
+    outputs: &[crate::metrics::OutputHealth; 2],
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
     #[derive(Serialize)]
@@ -1129,6 +1130,8 @@ fn monitor<'a>(
     #[derive(Serialize)]
     struct Monitor {
         inspection: Inspection,
+        programme_output: crate::metrics::BusReport,
+        preview_output: Option<crate::metrics::BusReport>,
         instant_lead: u64,
         next_programme: Option<Entry>,
         next_preview: Option<Entry>,
@@ -1165,6 +1168,8 @@ fn monitor<'a>(
         response,
         &Monitor {
             inspection: inspection(schedules, switcher, status, None)?,
+            programme_output: outputs[0].report(),
+            preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
             instant_lead: replay_app::schedule::INSTANT_LEAD,
             next_programme: queued(schedules, Bus::Programme, status.next),
             next_preview: queued(schedules, Bus::Preview, status.next),
@@ -1416,7 +1421,9 @@ pub fn service(
                 }
                 Command::Timeline(bus) => timeline(schedules, bus, &mut response),
                 Command::Status => json(&mut response, status),
-                Command::Monitor => monitor(schedules, switcher, status, &mut response),
+                Command::Monitor => {
+                    monitor(schedules, switcher, status, &metrics.outputs, &mut response)
+                }
                 Command::Metrics => json(&mut response, &metrics.summary()),
                 Command::Stop => {
                     stop = true;
@@ -2130,7 +2137,14 @@ mod tests {
                 input_flows: [CAMERA, CAMERA_B].map(|id| Some(FlowId::parse(id).unwrap())),
                 ..Default::default()
             };
-            let text = monitor(pair, &Switcher::new(6), &status, &mut response).unwrap();
+            let text = monitor(
+                pair,
+                &Switcher::new(6),
+                &status,
+                &Default::default(),
+                &mut response,
+            )
+            .unwrap();
             let view: serde_json::Value = serde_json::from_str(text).unwrap();
             for camera in 0..2 {
                 assert_eq!(
@@ -2386,10 +2400,31 @@ mod tests {
                 .unwrap();
             switcher.cut(bus, Cut { camera, at: 22 }, 10).unwrap();
         }
+        let mut outputs = [crate::metrics::OutputHealth::default(); 2];
+        for (camera, output) in outputs.iter_mut().enumerate() {
+            for tick in 0..10 {
+                output.publish(
+                    tick,
+                    camera,
+                    replay_app::schedule::Output::Miss { source: tick },
+                    true,
+                    |_| {
+                        (
+                            Delivery::Missing,
+                            false,
+                            Some(crate::metrics::Gap::WriteBuffer),
+                        )
+                    },
+                );
+            }
+        }
+        status.misses = 20;
+        status.late_outputs = 20;
         let mut response = [0; RESPONSE];
-        let text = monitor(&pair, &switcher, &status, &mut response).unwrap();
+        let text = monitor(&pair, &switcher, &status, &outputs, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
         for name in ["programme", "preview"] {
+            assert_eq!(view[format!("{name}_output")]["consecutive_misses"], 10);
             assert_eq!(view["inspection"][name]["return_point"]["at"], 22);
             assert_eq!(view[format!("next_{name}")]["at"], 14);
             assert_eq!(view[format!("{name}_cut")]["at"], 22);
@@ -2406,7 +2441,25 @@ mod tests {
         }));
         let before = pair.each_ref().map(|s| s.storage.occupancy());
         let mut response = [0; RESPONSE];
-        let text = monitor(&pair, &Switcher::new(6), &status, &mut response).unwrap();
+        use replay_app::schedule::Output;
+        let mut outputs = [crate::metrics::OutputHealth::default(); 2];
+        for tick in 0..10 {
+            for (camera, output) in outputs.iter_mut().enumerate() {
+                let picture = match tick {
+                    0..6 => Output::Black,
+                    9 if camera == 1 => Output::Miss { source: 3 },
+                    _ => Output::Frame {
+                        source: tick - 6,
+                        buffer: 4,
+                    },
+                };
+                output.publish(tick, camera, picture, false, |_| {
+                    (Delivery::Reading, false, None)
+                });
+            }
+        }
+        status.misses = 1;
+        let text = monitor(&pair, &Switcher::new(6), &status, &outputs, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
         let example: serde_json::Value =
             serde_json::from_str(include_str!("../../desk/monitor-example.json")).unwrap();

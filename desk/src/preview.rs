@@ -75,6 +75,16 @@ impl Guard {
         } else if let Action::Clear { end } | Action::ReturnCut { end, .. } = action {
             revision = Some(s.preview_revision?);
             expiry = expiry.min(*end);
+            if matches!(action, Action::Clear { .. }) {
+                // A scheduled cut taking effect doesn't change the edit
+                // revision. End must still target the displayed feed.
+                if let Some(cut) = &s.preview_cut {
+                    expiry = expiry.min(cut.at);
+                }
+                if tick < s.delay {
+                    expiry = expiry.min(s.delay);
+                }
+            }
         } else {
             if let Action::Cue {
                 range: Range::Mark([_, _, until]),
@@ -508,6 +518,29 @@ enum Link {
 }
 
 impl Snapshot {
+    fn end_label(&self) -> &'static str {
+        let Some(feed) = self
+            .inspection
+            .preview
+            .as_ref()
+            .and_then(|p| p.underlying.as_ref())
+        else {
+            return if self.inspection.tick < self.delay {
+                "End → black"
+            } else {
+                "End · End replay"
+            };
+        };
+        let gap = feed.capture_gap.is_some() || feed.delivery == "failed";
+        match (self.camera(&feed.source), gap) {
+            ("A", false) => "End → delayed A",
+            ("B", false) => "End → delayed B",
+            ("A", true) => "End → A · feed gap",
+            ("B", true) => "End → B · feed gap",
+            _ => "End · End replay",
+        }
+    }
+
     fn preview_occupied(&self) -> bool {
         self.preview_cue.is_some()
             || self
@@ -905,7 +938,7 @@ impl Controls {
             {
                 let action = Action::Clear { end: r.at };
                 if let Some(guard) = Guard::for_action(s, &action) {
-                    row = row.child(button("End · End replay", action, guard));
+                    row = row.child(button(s.end_label(), action, guard));
                 }
                 if let Some(action) = Action::alternate(s)
                     && let Action::ReturnCut { source, .. } = &action
@@ -1533,6 +1566,23 @@ mod tests {
         s.inspection.preview = None;
         assert!(a.available(&s));
         assert!(!b.available(&s));
+    }
+
+    #[test]
+    fn end_expires_before_a_feed_cut_even_if_the_booking_revision_is_unchanged() {
+        let mut s = crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        assert_eq!(s.end_label(), "End → B · feed gap");
+        let clear = Action::Clear { end: 14 };
+        s.preview_cut = Some(crate::Route {
+            source: s.inputs[0].as_ref().unwrap().source.clone(),
+            at: 12,
+        });
+        let mut displayed = Guard::for_action(&s, &clear).unwrap();
+        assert_eq!(displayed.expiry, 12);
+        s.inspection.tick = 12;
+        assert!(Guard::for_action(&s, &clear).is_none());
+        s.preview_cut = None;
+        assert!(!displayed.revalidate(Guard::for_action(&s, &clear).unwrap()));
     }
 
     #[test]

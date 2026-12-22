@@ -150,7 +150,12 @@ monitors. No extra media request is sent when jogging.
 **A/B follow the visible recipe.** In Replay and Latest mark they roll
 immediately after the server lead. In Two angles the key selects the
 first angle. In Freeze it selects the still. **End** ends a running
-preview insert. Held keys and modified shortcuts are ignored. While a
+preview insert. Its label shows the underlying feed at the sampled tick.
+That can differ from the scheduled **OUT** destination: ending early
+leaves future feed cuts in place. End expires at the next cut, so check
+the refreshed destination if the command expires. A feed gap warns of
+a missing or failed picture at the sampled tick.
+Held keys and modified shortcuts are ignored. While a
 menu is open, Esc closes it and transport shortcuts are disabled.
 
 The call line shows a scheduled angle change separately from the return
@@ -269,5 +274,7 @@ every scheduled source tick through the return,
 both proxy slots and programme isolation. A second client then changes
 the return route of another replay. The first client's older End must
 be rejected even though the return tick still matches. The drill checks
-the replay continues and returns to the chosen feed. This exercises transport and
+the replay continues and returns to the chosen feed. A third replay ends
+early: the desk verifies the immediate return to delayed A and the
+preserved cut to B at the original OUT. This exercises transport and
 scheduling without measuring frame rate or storage throughput.

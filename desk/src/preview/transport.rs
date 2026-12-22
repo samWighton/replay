@@ -139,6 +139,20 @@ mod tests {
         anyhow::bail!("no scheduled return")
     }
 
+    fn issue(
+        desk: &crate::remote::Remote,
+        s: &Snapshot,
+        action: &Action,
+    ) -> anyhow::Result<Vec<u8>> {
+        assert!(action.available(s));
+        let guard = Guard::for_action(s, action).unwrap();
+        let cmd = action.command(s.inspection.epoch, guard).unwrap();
+        let reply = desk.control(cmd.as_bytes())?;
+        eprintln!("{cmd}: {}", String::from_utf8_lossy(&reply));
+        assert!(action.receipt(&reply, guard).is_some());
+        Ok(reply)
+    }
+
     // Both desks see the same return tick. One changes the route; an End
     // rendered before that change must not shorten the second replay.
     fn competing_desks(
@@ -146,18 +160,6 @@ mod tests {
         second: &crate::remote::Remote,
         before: &Snapshot,
     ) -> anyhow::Result<()> {
-        let issue = |desk: &crate::remote::Remote,
-                     s: &Snapshot,
-                     action: &Action|
-         -> anyhow::Result<Vec<u8>> {
-            assert!(action.available(s));
-            let guard = Guard::for_action(s, action).unwrap();
-            let cmd = action.command(s.inspection.epoch, guard).unwrap();
-            let reply = desk.control(cmd.as_bytes())?;
-            eprintln!("{cmd}: {}", String::from_utf8_lossy(&reply));
-            assert!(action.receipt(&reply, guard).is_some());
-            Ok(reply)
-        };
         let replay = crate::preview::Recipe::default().action(before, 1).unwrap();
         let reply = issue(first, before, &replay)?;
         let booking: serde_json::Value = serde_json::from_slice(&reply)?;
@@ -182,10 +184,10 @@ mod tests {
                     )
                 );
                 assert_eq!(
-                    s.preview_output.unwrap().published_input(),
+                    s.preview_output.as_ref().unwrap().published_input(),
                     Some((0, tick - 10))
                 );
-                return Ok(());
+                return early_end(first, &s);
             }
             if !raced && let Some(alternate) = Action::alternate(&s) {
                 let clear = Action::Clear { end };
@@ -203,6 +205,55 @@ mod tests {
             }
         }
         anyhow::bail!("no return after second desk changed the route")
+    }
+
+    // Preview now follows A. Book B, choose B as the eventual destination,
+    // then interrupt early. The immediate return is A; the cut stays queued.
+    fn early_end(desk: &crate::remote::Remote, before: &Snapshot) -> anyhow::Result<()> {
+        let action = crate::preview::Recipe::default().action(before, 1).unwrap();
+        let booking: serde_json::Value = serde_json::from_slice(&issue(desk, before, &action)?)?;
+        let end = booking["finish"].as_u64().unwrap();
+        let mut routed = false;
+        let mut cleared = None;
+        for _ in 0..110 {
+            let s = desk.sample()?;
+            let tick = s.inspection.tick - 1;
+            assert_eq!(
+                s.programme_output.as_ref().unwrap().published_input(),
+                Some((0, tick - 10))
+            );
+            if let Some(at) = cleared {
+                if tick < at {
+                    continue;
+                }
+                let output = s.preview_output.as_ref().unwrap();
+                assert_eq!(
+                    output.published_input(),
+                    Some((usize::from(tick >= end), tick - 10))
+                );
+                assert_eq!(
+                    output.return_label(tick + 1).unwrap().0,
+                    format!("Return at {at} · Delayed A · source {} published", at - 10)
+                );
+                if tick >= end {
+                    return Ok(());
+                }
+            } else if !routed {
+                if let Some(cut) = Action::alternate(&s) {
+                    issue(desk, &s, &cut)?;
+                    routed = true;
+                }
+            } else {
+                assert_eq!(s.end_label(), "End → delayed A");
+                assert_eq!(s.preview_cut.as_ref().unwrap().at, end);
+                let receipt: serde_json::Value =
+                    serde_json::from_slice(&issue(desk, &s, &Action::Clear { end })?)?;
+                let at = receipt["at"].as_u64().unwrap();
+                assert!(at < end);
+                cleared = Some(at);
+            }
+        }
+        anyhow::bail!("early End did not return before the preserved camera cut")
     }
 
     #[test]

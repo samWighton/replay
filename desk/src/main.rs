@@ -1,5 +1,6 @@
 //! A separate GPUI client. Never open the recording file or own media buffers.
 mod compare;
+mod operator;
 mod output;
 mod preview;
 mod remote;
@@ -568,6 +569,7 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
 struct Desk {
     state: Result<Snapshot, String>,
     offline: bool,
+    diagnostics: bool,
     remote: Option<remote::Progress>,
     controls: Option<preview::Controls>,
 }
@@ -939,6 +941,13 @@ impl Snapshot {
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stale = self.remote.as_ref().is_some_and(remote::Progress::stale);
+        let proxies = self.remote.is_some()
+            || self.state.as_ref().is_ok_and(|s| {
+                s.programme_output
+                    .as_ref()
+                    .is_some_and(|o| o.proxy.is_some())
+            });
+        let operator = proxies && !self.diagnostics;
         let root = div()
             .size_full()
             .bg(rgb(0x0e151e))
@@ -949,6 +958,9 @@ impl Render for Desk {
             .p_6()
             .child(
                 div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
                     .text_xl()
                     .text_color(rgb(if stale { AMBER } else { 0xebf1f8 }))
                     .child(if self.offline {
@@ -959,6 +971,25 @@ impl Render for Desk {
                         "DMF   /   REPLAY      •      Remote monitor   /   SSH proxies"
                     } else {
                         "DMF   /   REPLAY      •      Monitor"
+                    })
+                    .when(proxies, |row| {
+                        row.child(
+                            div()
+                                .id("diagnostics")
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(rgb(MINT)))
+                                .child(if self.diagnostics {
+                                    "Show operator view"
+                                } else {
+                                    "Show diagnostics"
+                                })
+                                .on_click(cx.listener(|desk, _, _, cx| {
+                                    desk.diagnostics = !desk.diagnostics;
+                                    cx.notify();
+                                })),
+                        )
                     }),
             );
         let root = match &self.controls {
@@ -968,11 +999,15 @@ impl Render for Desk {
         match &self.state {
             Ok(s) => root.child(
                 div()
-                    .id("monitor")
+                    .id(if operator { "operator" } else { "monitor" })
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(s.view()),
+                    .child(if operator {
+                        s.operator(stale)
+                    } else {
+                        s.view()
+                    }),
             ),
             Err(message) => root.child(div().text_color(rgb(AMBER)).child(message.clone())),
         }
@@ -1102,6 +1137,7 @@ fn main() -> Result<()> {
                         return Desk {
                             state: Ok(snapshot),
                             offline: true,
+                            diagnostics: false,
                             remote: None,
                             controls: None,
                         };
@@ -1184,6 +1220,7 @@ fn main() -> Result<()> {
                     Desk {
                         state: Err("Connecting…".into()),
                         offline: false,
+                        diagnostics: false,
                         remote,
                         controls,
                     }

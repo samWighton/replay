@@ -181,7 +181,7 @@ impl Report {
         format!("Published {}  ·  {picture}{timing}", p.tick)
     }
 
-    pub fn view(&self) -> gpui::Div {
+    pub fn monitor(&self, height: f32) -> gpui::Div {
         let warn = self.consecutive_misses > 0 || self.latest.as_ref().is_some_and(|p| p.late);
         let mut row = div()
             .text_sm()
@@ -193,16 +193,24 @@ impl Report {
             row = row.child(
                 gpui::img(image.clone())
                     .w_full()
-                    .h(gpui::px(180.))
+                    .h(gpui::px(height))
                     .object_fit(gpui::ObjectFit::Contain),
             );
         } else if self.proxy_missing {
             row = row.child(
                 div()
                     .text_color(rgb(AMBER))
+                    .h(gpui::px(height))
                     .child("Proxy unavailable for this publication"),
             );
+        } else if height > 180. {
+            row = row.child(div().h(gpui::px(height)).child("Waiting for proxy"));
         }
+        row
+    }
+
+    pub fn view(&self) -> gpui::Div {
+        let mut row = self.monitor(180.);
         if let Some(still) = &self.still {
             row = row.child(still.monitor());
         }

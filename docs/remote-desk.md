@@ -55,6 +55,15 @@ create the saved example. `--remote-still` also accepts `--png`. These
 images are compressed proxies; use the original `.rpl` for scopes,
 clipping checks and byte-exact grade verification.
 
+The remote desk opens in **operator view**. Each picture is labelled
+with its published output tick. **Schedule** separately shows the next
+shot's start and duration or the time remaining until return to feed.
+Times are sampled from Linux at 50 ticks per second. They are not
+extrapolated on the laptop. A stale clock hides the operator countdown.
+A saved snapshot shows the timing as it was when captured. **Show
+diagnostics** reveals the full storage and delivery evidence. Neither
+view receives production switcher tally; replay programme may be off air.
+
 ## What crosses the link
 
 * **Pictures:** a persistent SSH process runs `replay bridge SESSION pictures`.

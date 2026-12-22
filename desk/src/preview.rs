@@ -612,11 +612,11 @@ impl Controls {
                             Mode::Recall | Mode::Replay => ["Roll A", "Roll B"],
                         };
                         if let Some(n) = recipe.action(s, 0).and_then(|a| a.running_ticks()) {
-                            row = row.child(div().text_color(rgb(MUTED)).child(format!(
-                                "{}.{:02} s out",
-                                n / 50,
-                                (n % 50) * 2
-                            )));
+                            row = row.child(
+                                div()
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("{} out", crate::operator::seconds(n))),
+                            );
                         }
                         for (i, label) in labels.into_iter().enumerate() {
                             let Some(action) = recipe.action(s, i) else {

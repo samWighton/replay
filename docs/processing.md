@@ -44,7 +44,10 @@ Start with one narrow BT.709 v210 picture. The `balance` example makes two
 distinct LUT33 ProcessLists. The first simulates a warm camera by scaling
 R′, G′ and B′ about code 64 by 1.08, 1.00 and 0.82. The second applies
 the reciprocal gains. These are fixed code-space corrections for this
-specific mismatch, not automatic white balance.
+specific mismatch, not automatic white balance. Each file's `inverseOf`
+attribute identifies the other ProcessList. `replay-lut check` and the
+MXL example report that link as `inverse_of`; it never triggers a second
+transform automatically.
 
 ```sh
 cargo build --offline --locked --release -p replay-processing --example balance
@@ -75,7 +78,9 @@ chroma to 4:4:4, convert to R′G′B′, sample the blue-fastest cube using
 tetrahedral interpolation, convert back and low-pass chroma with a
 centred 1:2:1 filter before decimation. Clamp cube coordinates to its
 domain; keep footroom and headroom inside that domain. Apply the declared
-clipping after filtering (ST 2136-10 tables 2 and 3):
+clipping after filtering (ST 2136-10 tables 2 and 3). Signal characteristics
+must follow the sequence in Figure 3 and use the default SMPTE Labels
+Register scope in Figure 4, either implicit or explicit.
 
 | OutputVideoSignalClipping | Y′ | Cb and Cr |
 | --- | --- | --- |

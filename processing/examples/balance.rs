@@ -14,18 +14,14 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn generate(out: impl Write, correct: bool) -> io::Result<()> {
-    let (id, name) = if correct {
-        (
-            "2f3d2168-0b67-48c7-822d-61c237d6d4ac",
-            "warm cast correction",
-        )
+    const CORRECT: &str = "2f3d2168-0b67-48c7-822d-61c237d6d4ac";
+    const CAST: &str = "e6215670-97f0-411b-9885-e8871a5abab7";
+    let (id, inverse, name) = if correct {
+        (CORRECT, CAST, "warm cast correction")
     } else {
-        (
-            "e6215670-97f0-411b-9885-e8871a5abab7",
-            "simulated warm cast",
-        )
+        (CAST, CORRECT, "simulated warm cast")
     };
-    lut33::write(out, id, name, |rgb| {
+    lut33::write(out, id, Some(inverse), name, |rgb| {
         let black = 64. / 1023.;
         std::array::from_fn(|i| {
             let gain = [1.08, 1., 0.82][i];
@@ -52,6 +48,8 @@ mod tests {
             clf::parse(std::str::from_utf8(&xml).unwrap()).unwrap()
         });
         assert_ne!(cast.id, correct.id);
+        assert_eq!(cast.inverse_of.as_ref(), Some(&correct.id));
+        assert_eq!(correct.inverse_of.as_ref(), Some(&cast.id));
         for y in [64u32, 260, 502, 750, 940] {
             let mut input = [0; ROW_BYTES];
             for block in input.as_chunks_mut::<8>().0 {

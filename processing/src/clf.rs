@@ -6,6 +6,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 const CORE: &str = "http://www.smpte-ra.org/ns/2136-1/2024";
 const LIVE: &str = "http://www.smpte-ra.org/ns/2136-10/2026";
+const LABELS: &str = "http://www.smpte-ra.org/reg/400/2012";
 pub const PROFILE: &str = "http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT33";
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 
@@ -31,6 +32,8 @@ impl Clipping {
 
 pub struct Transform {
     pub id: String,
+    /// Declared companion ProcessList; not a guarantee of exact inversion.
+    pub inverse_of: Option<String>,
     pub clipping: Clipping,
     pub cube: Cube,
 }
@@ -81,16 +84,26 @@ fn validate_info(info: Node<'_, '_>) -> Result<Clipping> {
     );
     for tag in ["InputCharacteristics", "OutputCharacteristics"] {
         let colour = one(info, LIVE, tag)?;
+        let mut children = colour.children().filter(Node::is_element);
         for field in [
             "ColorPrimaries",
             "TransferCharacteristic",
             "CodingEquations",
         ] {
+            let label = children
+                .next()
+                .filter(|n| n.has_tag_name((LIVE, field)))
+                .with_context(|| format!("expected {tag} {field} in signal order"))?;
             ensure!(
-                text(one(colour, LIVE, field)?)?.trim() == format!("{field}_ITU709"),
+                label.attribute("scope").unwrap_or(LABELS) == LABELS,
+                "unsupported {tag} {field} register scope"
+            );
+            ensure!(
+                text(label)?.trim() == format!("{field}_ITU709"),
                 "unsupported {tag} {field}: expected ITU709"
             );
         }
+        ensure!(children.next().is_none(), "extra {tag} characteristic");
     }
     match text(one(info, LIVE, "OutputVideoSignalClipping")?)?.trim() {
         "noClip" => Ok(Clipping::NoClip),
@@ -187,8 +200,16 @@ pub fn parse(xml: &str) -> Result<Transform> {
     ensure!(info.has_tag_name((CORE, "Info")), "expected Info");
     let clipping = validate_info(info)?;
     let list: Vec<_> = nodes.collect();
+    let inverse_of = root.attribute("inverseOf");
+    if let Some(other) = inverse_of {
+        ensure!(
+            !other.trim().is_empty() && other.len() <= 256,
+            "invalid inverseOf length"
+        );
+    }
     Ok(Transform {
         id: id.to_owned(),
+        inverse_of: inverse_of.map(str::to_owned),
         clipping,
         cube: parse_cube(&list)?,
     })

@@ -4,14 +4,16 @@ use std::io::{self, Write};
 pub fn write(
     mut out: impl Write,
     uuid: &'static str,
+    inverse: Option<&'static str>,
     description: &'static str,
     transform: impl Fn([f64; 3]) -> [f64; 3],
 ) -> io::Result<()> {
+    let link = inverse.map_or_else(String::new, |id| format!(r#" inverseOf="urn:uuid:{id}""#));
     writeln!(
         out,
         r#"<ProcessList xmlns="http://www.smpte-ra.org/ns/2136-1/2024"
   xmlns:b="http://www.smpte-ra.org/ns/2136-10/2026"
-  id="urn:uuid:{uuid}">
+  id="urn:uuid:{uuid}"{link}>
   <Description language="en">Replay BT.709 {description}</Description>
   <Info>
     <Profile>http://www.smpte-ra.org/ns/2136-10/2026#Live_Broadcast_LUT33</Profile>"#

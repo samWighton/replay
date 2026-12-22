@@ -238,6 +238,7 @@ mod tests {
             })
             .collect();
         let mut t = Transform {
+            inverse_of: None,
             id: "identity".into(),
             clipping: Clipping::NoClip,
             cube: Cube::new(points).unwrap(),

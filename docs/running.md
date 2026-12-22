@@ -1532,6 +1532,21 @@ insert or missing evidence. An intentional later edit can change what
 plays. Matching pictures prove neither command authorship nor external
 switcher tally.
 
+Use these three publication records to interpret the counts:
+
+- `difference_publication` describes the first reported mismatch inside
+  the booking, including a substitution or early return.
+- `return_publication` describes the first explicit return. Check `kind`
+  even when `first_return == finish`: a return can publish black.
+- `finish_publication` describes the tick **at** the exclusive end, even
+  if another insert follows immediately or the feed returned earlier.
+
+Each record is null if that evidence is absent. For `present`, `camera`
+and `source` identify the picture published. For `miss`, they identify
+the requested picture replaced by black; inspect `reason` and `capture_gap`.
+`offset_us >= 20000` means late. The finish tick is outside the run's
+counts, including `late` and `miss`.
+
 ## Short local regression run
 
 From the checkout, with the native build and Cargo dependencies cached:

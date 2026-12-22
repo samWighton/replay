@@ -278,6 +278,30 @@ struct Boundary {
     capture_gap: Option<Gap>,
 }
 
+impl Boundary {
+    fn publication(row: &Record<'_>) -> Result<Self> {
+        let kind = match row.kind {
+            "black" => "black",
+            "miss" => "miss",
+            "present" => "present",
+            _ => anyhow::bail!("invalid output publication"),
+        };
+        Ok(Self {
+            tick: row.due,
+            camera: row.camera,
+            source: if kind == "black" {
+                None
+            } else {
+                Some(row.source.context("missing publication source")?)
+            },
+            kind,
+            offset_us: row.offset_us.context("missing publication offset")?,
+            reason: row.reason,
+            capture_gap: row.capture_gap,
+        })
+    }
+}
+
 impl Boundaries {
     fn observe(&mut self, row: &Record<'_>) -> Result<()> {
         match row.origin {
@@ -285,26 +309,10 @@ impl Boundaries {
             Some(Origin::Insert) => self.insert_ticks += 1,
             Some(Origin::Base) => (),
             Some(Origin::Return) => {
-                let offset_us = row.offset_us.context("missing return publication offset")?;
-                let kind = match row.kind {
-                    "black" => "black",
-                    "miss" => "miss",
-                    "present" => "present",
-                    _ => anyhow::bail!("invalid return publication"),
-                };
-                let boundary = Boundary {
-                    tick: row.due,
-                    camera: row.camera,
-                    source: if kind == "black" {
-                        None
-                    } else {
-                        Some(row.source.context("missing return source")?)
-                    },
-                    kind,
-                    offset_us,
-                    reason: row.reason,
-                    capture_gap: row.capture_gap,
-                };
+                let boundary = Boundary::publication(row)?;
+                let Boundary {
+                    kind, offset_us, ..
+                } = boundary;
                 self.returns += 1;
                 self.late_returns += u64::from(offset_us >= 20_000);
                 self.black_returns += u64::from(kind == "black");

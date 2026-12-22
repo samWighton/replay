@@ -149,8 +149,11 @@ Check `selection` and `edits` first. `roll` is null if no accepted Roll
 row remains. When present, `roll.matched` counts matching insert pictures
 at the booked speed. Compare it with `finish - at`. Check `late` even
 when every picture matched. `first_return` before `finish` indicates an
-early return; `first_unreported` flags missing evidence, not a playout
-failure. See [cue evidence](running.md#preview-cue-evidence) for details.
+early return. For this drill expect `return_publication.kind` to be
+`present`, `camera` to be 1 (B), and `source` to be the return tick minus
+25. Check the return's own `offset_us` for lateness even if `late` is zero.
+`first_unreported` flags missing evidence, not a playout failure. See
+[cue evidence](running.md#preview-cue-evidence) for details.
 
 To inspect the original edit rows:
 

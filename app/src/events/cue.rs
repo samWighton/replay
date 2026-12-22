@@ -1,6 +1,6 @@
 //! Compare a retained Roll booking with actual Preview publications. Only
 //! explicit cue edits establish identity; a matching picture never does.
-use super::{Origin, Record, Segment, inspect, snapshot};
+use super::{Boundary, Origin, Record, Segment, inspect, snapshot};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::path::Path;
@@ -21,6 +21,22 @@ struct Selection {
     end: u64,
 }
 
+#[derive(Serialize)]
+struct Evidence {
+    origin: Option<Origin>,
+    #[serde(flatten)]
+    publication: Boundary,
+}
+
+impl Evidence {
+    fn from_row(row: &Record<'_>) -> Result<Self> {
+        Ok(Self {
+            origin: row.origin,
+            publication: Boundary::publication(row)?,
+        })
+    }
+}
+
 #[derive(Default, Serialize)]
 struct Roll {
     at: u64,
@@ -35,6 +51,9 @@ struct Roll {
     first_unreported: Option<u64>,
     first_difference: Option<u64>,
     first_return: Option<u64>,
+    difference_publication: Option<Evidence>,
+    return_publication: Option<Evidence>,
+    finish_publication: Option<Evidence>,
     #[serde(skip)]
     next: u64,
 }
@@ -60,12 +79,14 @@ impl Roll {
         if !(self.at..=self.finish).contains(&row.due) {
             return Ok(());
         }
-        if row.origin == Some(Origin::Return) {
-            self.first_return.get_or_insert(row.due);
+        if row.origin == Some(Origin::Return) && self.first_return.is_none() {
+            self.first_return = Some(row.due);
+            self.return_publication = Some(Evidence::from_row(row)?);
         }
         // The first tick after the booking can supply return evidence
         // but is not part of the booked run.
         if row.due == self.finish {
+            self.finish_publication = Some(Evidence::from_row(row)?);
             return Ok(());
         }
         if row.due > self.next {
@@ -89,7 +110,10 @@ impl Roll {
             "black" => self.black += 1,
             _ => unreachable!(),
         }
-        self.first_difference.get_or_insert(row.due);
+        if self.first_difference.is_none() {
+            self.first_difference = Some(row.due);
+            self.difference_publication = Some(Evidence::from_row(row)?);
+        }
         Ok(())
     }
 }
@@ -209,6 +233,10 @@ pub(crate) fn verify_drill(path: &Path, epoch: u64) -> Result<()> {
             })
             && booked.edits.len() == 3
             && run.matched == 6 * run.repeats
+            && run.return_publication.as_ref().is_some_and(|e| {
+                let p = e.publication;
+                p.kind == "present" && p.camera == Some(1) && p.source == Some(run.finish - 10)
+            })
             && run.first_return == Some(run.finish),
         "incomplete stepped Roll trace"
     );
@@ -301,6 +329,43 @@ mod tests {
     }
 
     #[test]
+    fn a_late_missed_out_is_not_part_of_the_run_or_a_successful_return_picture() -> Result<()> {
+        let mut rows = vec![edit("accepted_half", 40, 44)];
+        rows.extend((40..44).map(|tick| picture(tick, 12 + (tick - 40) / 2)));
+        rows.push(Event {
+            kind: "miss",
+            origin: Some(Origin::Return),
+            offset_us: Some(20_001),
+            reason: Some(MissReason::ReadPending),
+            camera: Some(0),
+            ..picture(44, 34)
+        });
+        let roll = trace(&history(rows)?, 2)?.roll.unwrap();
+        assert_eq!((roll.matched, roll.late, roll.miss), (4, 0, 0));
+        assert_eq!(roll.first_difference, None);
+        let out = roll.return_publication.unwrap().publication;
+        assert_eq!((out.tick, out.camera, out.source), (44, Some(0), Some(34)));
+        assert_eq!(
+            (out.kind, out.offset_us, out.reason),
+            ("miss", 20_001, Some(MissReason::ReadPending))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn another_insert_at_finish_does_not_imply_a_return() -> Result<()> {
+        let rows = history([edit("accepted_half", 40, 44), picture(44, 12)])?;
+        let roll = trace(&rows, 2)?.roll.unwrap();
+        assert!(roll.return_publication.is_none());
+        assert_eq!(
+            roll.finish_publication.unwrap().origin,
+            Some(Origin::Insert)
+        );
+        assert_eq!(roll.unreported, 4);
+        Ok(())
+    }
+
+    #[test]
     fn rotated_park_and_missing_ticks_do_not_mask_misses_or_early_returns() -> Result<()> {
         let rows = history([
             edit("accepted_quarter", 40, 48),
@@ -333,6 +398,12 @@ mod tests {
         let roll = trace(&rows, 2)?.roll.unwrap();
         assert_eq!((roll.matched, roll.late, roll.different), (1, 1, 3));
         assert_eq!((roll.miss, roll.black, roll.unreported), (1, 1, 2));
+        assert_eq!(
+            roll.difference_publication.unwrap().publication.reason,
+            Some(MissReason::ReadPending)
+        );
+        assert_eq!(roll.return_publication.unwrap().publication.tick, 45);
+        assert!(roll.finish_publication.is_none());
         assert_eq!(
             (
                 roll.first_unreported,

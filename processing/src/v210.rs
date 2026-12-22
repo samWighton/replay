@@ -41,18 +41,21 @@ fn from_rgb([r, g, b]: Rgb) -> [f32; 3] {
 }
 
 fn pack(row: &[f32], dst: &mut [u8], clipping: &Clipping) {
-    let (min, max) = match clipping {
-        Clipping::SdiClip => (4., 1019.),
-        Clipping::NoClip => (0., 1023.),
-    };
-    for (triple, word) in row
+    let [luma, chroma] = clipping
+        .limits()
+        .map(|(lo, hi)| (f32::from(lo), f32::from(hi)));
+    // The packed sequence alternates C,Y even across three-sample words.
+    let limits = [chroma, luma];
+    for (n, (triple, word)) in row
         .as_chunks::<3>()
         .0
         .iter()
         .zip(dst.as_chunks_mut::<4>().0)
+        .enumerate()
     {
         let mut bits = 0;
         for (i, v) in triple.iter().enumerate() {
+            let (min, max) = limits[(n + i) % 2];
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let code = v.round().clamp(min, max) as u32;
             bits |= code << (10 * i);
@@ -114,6 +117,30 @@ impl Transform {
 mod tests {
     use super::*;
     use crate::{Cube, POINTS};
+
+    #[test]
+    fn clipping_tracks_chroma_phase_across_packed_words() {
+        let mut values = [0.; WIDTH * 2];
+        for pair in values.as_chunks_mut::<4>().0 {
+            *pair = [-100., -100., 1200., 1200.];
+        }
+        for (mode, expected) in [
+            (Clipping::NarrowClip, [64., 64., 960., 940.]),
+            (Clipping::EbuR103Clip, [4., 20., 1019., 984.]),
+        ] {
+            let mut bytes = [0; ROW_BYTES];
+            let mut decoded = [0.; WIDTH * 2];
+            pack(&values, &mut bytes, &mode);
+            unpack(&bytes, &mut decoded);
+            assert!(
+                decoded
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pair| pair == &expected)
+            );
+        }
+    }
 
     #[test]
     fn identity_preserves_extended_neutrals_and_clips_only_at_output() {

@@ -87,7 +87,8 @@ fn main() -> Result<()> {
         "{}",
         serde_json::json!({
             "kind":"grade_open","domain":out.path(),"original":parent,"graded":flow,
-            "process_list":grade.transform.id,"input_lag":lag
+            "process_list":grade.transform.id,"input_lag":lag,
+            "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
         })
     );
     let (mut next, _) = select(now(), lag, 0)?;

@@ -9,13 +9,17 @@ no real-time throughput claim.
 ```sh
 cargo run --offline --locked --release -p replay-processing --example mono > /tmp/opencode/mono.clf
 cargo build --offline --locked --release -p replay-processing
+target/release/replay-lut check /tmp/opencode/mono.clf
 target/release/replay-lut /tmp/opencode/mono.clf < input.v210 > /tmp/opencode/mono.v210
 ```
 
 Use tightly packed 1920×1080 v210 (5,529,600 bytes), not a MOV file.
 The demonstration cube removes colour using BT.709 luma coefficients.
 Diagnostics go to stderr. XML parsing and cube preparation happen before
-reading the picture.
+reading the picture. `check` loads the complete cube without opening
+media and prints the declared profile, transform ID and accepted code
+ranges as JSON. A non-UUID name raises a warning rather than blocking
+processing. This checks syntax, not uniqueness or provenance.
 
 Supported: `Live_Broadcast_LUT33`, BT.709 primaries, transfer and coding
 both ways, narrow input and output only. Validate the mandatory noClamp
@@ -23,12 +27,21 @@ Range pair but skip their scaling per Annex B. Interpolate co-sited
 chroma to 4:4:4, convert to R′G′B′, sample the blue-fastest cube using
 tetrahedral interpolation, convert back and low-pass chroma with a
 centred 1:2:1 filter before decimation. Clamp cube coordinates to its
-domain; keep footroom and headroom inside that domain. Apply `noClip`
-(0–1023) or `sdiClip` (4–1019) after filtering. Even identity processing
+domain; keep footroom and headroom inside that domain. Apply the declared
+clipping after filtering (ST 2136-10 tables 2 and 3):
+
+| OutputVideoSignalClipping | Y′ | Cb and Cr |
+| --- | --- | --- |
+| `noClip` | 0–1023 | 0–1023 |
+| `sdiClip` | 4–1019 | 4–1019 |
+| `narrowClip` | 64–940 | 64–960 |
+| `ebur103Clip` | 20–984 | 4–1019 |
+
+Even identity processing
 can change sharp chroma edges; true bypass should copy bytes.
 
 This is not a schema validator or a complete profile implementation.
-Other colour spaces, shapers, other clipping modes and full-range video
+Other colour spaces, shapers and full-range video
 are outside this path. The caller must know the input range. XML is
 limited to 4 MiB and 8,192 nodes; DTDs are disabled.
 

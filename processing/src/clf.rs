@@ -13,12 +13,49 @@ pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub enum Clipping {
     NoClip,
     SdiClip,
+    NarrowClip,
+    EbuR103Clip,
+}
+
+impl Clipping {
+    /// ST 2136-10 tables 2 and 3, 10-bit narrow-range output.
+    pub fn limits(&self) -> [(u16, u16); 2] {
+        match self {
+            Self::NoClip => [(0, 1023); 2],
+            Self::SdiClip => [(4, 1019); 2],
+            Self::NarrowClip => [(64, 940), (64, 960)],
+            Self::EbuR103Clip => [(20, 984), (4, 1019)],
+        }
+    }
 }
 
 pub struct Transform {
     pub id: String,
     pub clipping: Clipping,
     pub cube: Cube,
+}
+
+impl Transform {
+    /// Annex C.1: warn on a malformed UUID, but still allow processing.
+    pub fn has_uuid_syntax(&self) -> bool {
+        let raw = self.id.as_bytes();
+        let id = if raw
+            .get(..9)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"urn:uuid:"))
+        {
+            &raw[9..]
+        } else {
+            raw
+        };
+        id.len() == 36
+            && id.iter().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    *b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+    }
 }
 
 fn one<'a>(n: Node<'a, '_>, ns: &str, tag: &str) -> Result<Node<'a, 'a>> {
@@ -58,6 +95,8 @@ fn validate_info(info: Node<'_, '_>) -> Result<Clipping> {
     match text(one(info, LIVE, "OutputVideoSignalClipping")?)?.trim() {
         "noClip" => Ok(Clipping::NoClip),
         "sdiClip" => Ok(Clipping::SdiClip),
+        "narrowClip" => Ok(Clipping::NarrowClip),
+        "ebur103Clip" => Ok(Clipping::EbuR103Clip),
         _ => anyhow::bail!("unsupported output clipping"),
     }
 }

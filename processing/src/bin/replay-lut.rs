@@ -1,15 +1,34 @@
 //! One offline picture, stdin → stdout. Never silently pass unprocessed media.
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use replay_processing::{clf, v210::FRAME_BYTES};
 use std::io::{Read, Write};
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    ensure!(
-        args.len() == 1,
-        "usage: replay-lut FILE.clf < input.v210 > output.v210"
-    );
-    let transform = clf::load(args[0].as_ref())?;
+    let (check, path) = match args.as_slice() {
+        [flag, path] if flag == "check" => (true, path),
+        [path] if path != "check" => (false, path),
+        _ => anyhow::bail!(
+            "usage: replay-lut check FILE.clf | replay-lut FILE.clf < input.v210 > output.v210"
+        ),
+    };
+    let transform = clf::load(path.as_ref())?;
+    let warning = (!transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID");
+    if let Some(message) = warning {
+        eprintln!("warning: {message}");
+    }
+    if check {
+        let [y, c] = transform.clipping.limits();
+        println!(
+            "{}",
+            serde_json::json!({
+                "process_list":transform.id, "profile":clf::PROFILE,
+                "input":"BT709 SDR NARROW", "output":"BT709 SDR NARROW",
+                "luma_codes":y, "chroma_codes":c, "warning":warning
+            })
+        );
+        return Ok(());
+    }
     let mut input = vec![0; FRAME_BYTES];
     let mut output = vec![0; FRAME_BYTES];
     std::io::stdin().lock().read_exact(&mut input)?;

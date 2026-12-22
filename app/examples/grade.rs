@@ -152,7 +152,7 @@ fn stage(
         "clipping":metadata.clipping,
         "labels":grade.transform.labels(),
         "process_list":grade.transform.id,"relay_verified":true,
-        "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
+        "short_decimals":grade.transform.short_decimals(),"warning":grade.transform.warning()
     });
     Ok((grade, corrected, receipt))
 }
@@ -254,7 +254,7 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
             "clipping":grade.transform.clipping.token(),
             "labels":grade.transform.labels(),
             "process_list":grade.transform.id,"input_lag":lag,
-            "warning":(!grade.transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID")
+            "short_decimals":grade.transform.short_decimals(),"warning":grade.transform.warning()
         })
     );
     run(grade, flow, lag)

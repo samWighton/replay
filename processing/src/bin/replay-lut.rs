@@ -33,8 +33,8 @@ fn process(path: &Path, fault: Fault, mut src: impl Read, mut dst: impl Write) -
     });
     match result {
         Ok(transform) => {
-            if !transform.has_uuid_syntax() {
-                eprintln!("warning: ProcessList id is not a UUID");
+            if let Some(message) = transform.warning() {
+                eprintln!("warning: {message}");
             }
             eprintln!(
                 "processed one 1080p BT.709 narrow v210 picture: {:?} {:?}",
@@ -91,7 +91,7 @@ fn rgb(
         "{}",
         serde_json::json!({"kind":"rgb444","bits":bits,"input":format!("{input:?}"),"output":format!("{output:?}"),
         "process_list":t.id,"profile":t.profile(),"clipping":t.clipping.token(),"rgb_codes":processor.limits(),
-        "warning":(!t.has_uuid_syntax()).then_some("ProcessList id is not a UUID")})
+        "short_decimals":t.short_decimals(),"warning":t.warning()})
     );
     Ok(())
 }
@@ -143,7 +143,7 @@ fn main() -> Result<()> {
         ),
     };
     let transform = clf::load(path.as_ref())?;
-    let warning = (!transform.has_uuid_syntax()).then_some("ProcessList id is not a UUID");
+    let warning = transform.warning();
     if let Some(message) = warning {
         eprintln!("warning: {message}");
     }
@@ -154,6 +154,7 @@ fn main() -> Result<()> {
             "process_list":transform.id, "profile":transform.profile(),
             "labels":transform.labels(),
             "clipping":transform.clipping.token(),
+            "short_decimals":transform.short_decimals(),
             "inverse_of":transform.inverse_of,
             "curves":transform.curves(),
             "input":"BT709 SDR NARROW", "output":"BT709 SDR NARROW",

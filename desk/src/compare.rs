@@ -164,11 +164,9 @@ impl Comparison {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" → ");
-        let warning = if transform.has_uuid_syntax() {
-            ""
-        } else {
-            "  /  non-UUID id"
-        };
+        let warning = transform
+            .warning()
+            .map_or_else(String::new, |w| format!("  /  {w}"));
         let title = transform
             .description()
             .unwrap_or_default()

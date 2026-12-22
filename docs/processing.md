@@ -21,6 +21,16 @@ media and prints the declared profile, transform ID and accepted code
 ranges as JSON. A non-UUID name raises a warning rather than blocking
 processing. This checks syntax, not uniqueness or provenance.
 
+`short_decimals` counts array values written with fewer than six decimal
+places in `[input LUT1D, LUT3D, output LUT1D]` order. An absent curve
+counts as zero. This is an advisory check against the precision requirement
+in clauses 7 and 8. It counts the position of the last supplied digit
+after exponent scaling (`1e-6` has six places, `0.123456e1` has five).
+It does not measure numerical accuracy. Short spellings trigger a warning
+in preflight, processing receipts and desk comparison. Invalid or missing
+samples stop loading with the zero-based curve index or `[R,G,B]` cube
+coordinate and output channel.
+
 The `labels` object in preflight and MXL grade receipts contains the
 primary `description` and any `input_descriptor`, `output_descriptor`
 and `keywords`, each with `language` and `text`. Following Annex C.5,

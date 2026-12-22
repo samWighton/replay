@@ -57,6 +57,7 @@ pub struct Transform {
     pub inverse_of: Option<String>,
     pub clipping: Clipping,
     labels: [Option<Label>; 4],
+    short_decimals: [usize; 3],
     before: Option<Curve>,
     cube: Cube,
     after: Option<Curve>,
@@ -109,6 +110,22 @@ fn primary(parent: Node<'_, '_>, tag: &str) -> Result<Option<Label>> {
 }
 
 impl Transform {
+    /// Array tokens with fewer than six decimal places, in processing order.
+    pub fn short_decimals(&self) -> [usize; 3] {
+        self.short_decimals
+    }
+
+    pub fn warning(&self) -> Option<&'static str> {
+        match (self.has_uuid_syntax(), self.short_decimals != [0; 3]) {
+            (true, false) => None,
+            (false, false) => Some("ProcessList id is not a UUID"),
+            (true, true) => Some("LUT samples below six decimal places"),
+            (false, true) => {
+                Some("ProcessList id is not a UUID; LUT samples below six decimal places")
+            }
+        }
+    }
+
     pub fn description(&self) -> Option<&str> {
         self.labels[0].as_ref().map(|label| label.value.as_str())
     }
@@ -146,6 +163,7 @@ impl Transform {
         Self {
             id,
             labels: Default::default(),
+            short_decimals: [0; 3],
             inverse_of: None,
             clipping,
             before: None,
@@ -189,6 +207,25 @@ impl Transform {
     }
 }
 
+// Inspect the stored decimal spelling before conversion to binary floating
+// point. The exponent shifts the last supplied digit's decimal position.
+fn sample(tokens: &mut std::str::SplitAsciiWhitespace<'_>, short: &mut usize) -> Result<f32> {
+    let token = tokens.next().context("truncated array")?;
+    let value: f32 = token.parse()?;
+    ensure!(value.is_finite(), "non-finite sample");
+    let (mantissa, exponent) = match token.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>()?),
+        None => (token, 0),
+    };
+    let digits = mantissa
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    if i64::try_from(digits)?.saturating_sub(exponent) < 6 {
+        *short += 1;
+    }
+    Ok(value)
+}
+
 struct Curve {
     samples: Box<[Rgb]>,
     channels: usize,
@@ -207,7 +244,7 @@ impl Curve {
         })
     }
 
-    fn parse(node: Node<'_, '_>) -> Result<Self> {
+    fn parse(node: Node<'_, '_>, short: &mut usize) -> Result<Self> {
         ensure!(
             node.attribute("interpolation").unwrap_or("linear") == "linear",
             "expected linear LUT1D"
@@ -232,11 +269,17 @@ impl Curve {
         let values = text(array)?;
         let mut iter = values.split_ascii_whitespace();
         let mut samples = Vec::with_capacity(count);
-        for _ in 0..count {
+        for index in 0..count {
             let mut row = [0f32; 3];
-            for v in &mut row[..channels] {
-                *v = iter.next().context("truncated LUT1D")?.parse()?;
-                ensure!(v.is_finite(), "non-finite LUT1D value");
+            for (channel, v) in row[..channels].iter_mut().enumerate() {
+                *v = sample(&mut iter, short).with_context(|| {
+                    let name = if channels == 1 {
+                        "shared"
+                    } else {
+                        ["R", "G", "B"][channel]
+                    };
+                    format!("LUT1D index {index}, {name}")
+                })?;
             }
             if channels == 1 {
                 row = [row[0]; 3];
@@ -433,18 +476,29 @@ fn parse_chain(
         .context("expected LUT3D")?;
     let after = nodes.next_if(|n| n.has_tag_name((CORE, "LUT1D")));
     ensure!(nodes.next().is_none(), "unexpected process node after cube");
+    let mut short_decimals = [0; 3];
+    let before = before
+        .map(|n| Curve::parse(n, &mut short_decimals[0]))
+        .transpose()
+        .context("input curve")?;
+    let cube = parse_cube(cube, edge, &mut short_decimals[1])?;
+    let after = after
+        .map(|n| Curve::parse(n, &mut short_decimals[2]))
+        .transpose()
+        .context("output curve")?;
     Ok(Transform {
         id,
         labels: Default::default(),
         clipping,
         inverse_of: None,
-        before: before.map(Curve::parse).transpose()?,
-        cube: parse_cube(cube, edge)?,
-        after: after.map(Curve::parse).transpose()?,
+        short_decimals,
+        before,
+        cube,
+        after,
     })
 }
 
-fn parse_cube(node: Node<'_, '_>, edge: usize) -> Result<Cube> {
+fn parse_cube(node: Node<'_, '_>, edge: usize, short: &mut usize) -> Result<Cube> {
     ensure!(
         node.attribute("interpolation") == Some("tetrahedral"),
         "expected tetrahedral interpolation"
@@ -462,10 +516,18 @@ fn parse_cube(node: Node<'_, '_>, edge: usize) -> Result<Cube> {
     let mut iter = values.split_ascii_whitespace();
     let count = edge.pow(3);
     let mut points = Vec::with_capacity(count);
-    for _ in 0..count {
+    for index in 0..count {
         let mut rgb = [0.; 3];
-        for v in &mut rgb {
-            *v = iter.next().context("truncated LUT")?.parse()?;
+        for (channel, v) in rgb.iter_mut().enumerate() {
+            *v = sample(&mut iter, short).with_context(|| {
+                format!(
+                    "LUT3D [R={}, G={}, B={}], output {}",
+                    index / edge / edge,
+                    index / edge % edge,
+                    index % edge,
+                    ["R", "G", "B"][channel]
+                )
+            })?;
         }
         points.push(rgb);
     }

@@ -95,6 +95,7 @@ pub fn run(file: &Path, path: &Path, mode: Option<&str>) -> Result<()> {
                 "source_grain":p.source_grain,"parent":p.parent_flow,"graded":p.graded_flow,
                 "output_grain":p.output_grain,"first_different_byte":first_difference,
                 "process_list":t.id,"profile":t.profile(),"clipping":t.clipping.token(),
+                "short_decimals":t.short_decimals(),"warning":t.warning(),
                 "difference":v210::difference(&expected,actual)?
             })
         );

@@ -54,6 +54,45 @@ mod tests {
     }
 
     #[test]
+    fn preflight_counts_written_places_and_locates_invalid_samples() {
+        let input = xml([BEFORE, AFTER]);
+        let original = clf::parse(&input).unwrap();
+        assert_eq!(original.warning(), None);
+        let short = input
+            .replacen("0.340000", "34e-2", 1)
+            .replacen(
+                "0.00000000 0.00000000 0.00000000",
+                "0.0 0e-6 0.000000E+1",
+                1,
+            )
+            .replacen(
+                "0.190000 0.250000 0.350000",
+                "0.19 0.25<!-- split -->0000 0.350000",
+                1,
+            );
+        let t = clf::parse(&short).unwrap();
+        assert_eq!(t.short_decimals(), [1, 2, 1]);
+        assert!(t.warning().unwrap().contains("six decimal"));
+        assert_eq!(t.apply([0.375; 3]), original.apply([0.375; 3]));
+        let invalid = |xml: &str| format!("{:#}", clf::parse(xml).err().unwrap());
+        assert!(
+            invalid(&input.replacen("0.340000", "NaN", 1))
+                .contains("input curve: LUT1D index 3, shared")
+        );
+        assert!(
+            invalid(&input.replacen("0.190000 0.250000", "0.190000 invalid", 1))
+                .contains("output curve: LUT1D index 1, G")
+        );
+        let preceding = "0 0 0 ".repeat(33 * 33 + 2 * 33 + 3);
+        let broken = input.replacen(
+            "0.00000000 0.00000000 0.00000000",
+            &format!("{preceding}0 0 invalid"),
+            1,
+        );
+        assert!(invalid(&broken).contains("LUT3D [R=1, G=2, B=3], output B"));
+    }
+
+    #[test]
     fn curves_are_independent_and_applied_in_document_order() {
         for (curves, expected) in [
             ([BEFORE, ""], [0.2, 0.2, 0.2]),

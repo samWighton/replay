@@ -1,4 +1,6 @@
 //! Offline, paced private rendering. Optional isolated MXL programme loopback.
+#[path = "paced/disk.rs"]
+mod disk;
 #[path = "paced/loopback.rs"]
 mod loopback;
 #[cfg(feature = "bridge")]
@@ -64,6 +66,7 @@ impl Grade {
 }
 
 struct Job {
+    input: Option<Pixels>,
     lease: Lease<Pixels>,
     plan: Plan,
     sent: Instant,
@@ -76,6 +79,7 @@ struct Completion {
 }
 
 struct Worker {
+    input: Option<Pixels>,
     send: SyncSender<Job>,
     done: Receiver<Completion>,
     busy: bool,
@@ -85,6 +89,7 @@ fn worker<'a>(
     scope: &'a thread::Scope<'a, '_>,
     transform: &'a Grade,
     inputs: &'a [Clip; 2],
+    from_disk: bool,
     wake: Option<SyncSender<()>>,
 ) -> Worker {
     let (send, jobs) = sync_channel::<Job>(1);
@@ -96,7 +101,12 @@ fn worker<'a>(
             let at = usize::try_from(job.plan.production.timestamp)
                 .expect("bounded fixture timestamp")
                 % clip.len();
-            let result = transform.frame(&clip[at], job.lease.pixels_mut());
+            let src = if from_disk {
+                job.input.as_ref().expect("independent disk input")
+            } else {
+                &clip[at]
+            };
+            let result = transform.frame(src, job.lease.pixels_mut());
             let finished = Instant::now();
             if reply
                 .send(Completion {
@@ -115,6 +125,9 @@ fn worker<'a>(
         }
     });
     Worker {
+        // Fault in private input pages before timed dispatch. A zeroed
+        // allocation may defer all page faults to the first picture.
+        input: from_disk.then(|| vec![0xff; FRAME_BYTES]),
         send,
         done,
         busy: false,
@@ -122,6 +135,7 @@ fn worker<'a>(
 }
 
 struct Trial {
+    disk: Option<disk::Disk>,
     trace: Option<TraceInputs>,
     output: Option<loopback::Loopback>,
     refills: usize,
@@ -174,6 +188,7 @@ impl Trial {
         };
         let slots = usize::try_from(eager + process)?;
         Ok(Self {
+            disk: None,
             trace: None,
             output: None,
             refills: 0,
@@ -230,10 +245,11 @@ impl Trial {
             .iter_mut()
             .zip(&self.plans[start..end])
         {
-            // Synthetic input: one read period, then a preloaded HQ still.
+            // Eligibility stays tick-clocked even if direct I/O finishes early.
             if *sent
                 || tick <= plan.earliest
                 || tick + u64::from(between) > plan.delivery
+                || self.disk.as_ref().is_some_and(|d| !d.ready(plan))
                 || self
                     .trace
                     .as_ref()
@@ -247,11 +263,19 @@ impl Trial {
                 Err(Blocked::Full) => break,
                 Err(e) => anyhow::bail!("invalid dispatch: {e:?}"),
             };
+            let sent_at = Instant::now();
+            if let Some(d) = &mut self.disk {
+                d.copy(
+                    plan,
+                    w.input.as_mut().context("worker has no input buffer")?,
+                )?;
+            }
             w.send
                 .try_send(Job {
+                    input: w.input.take(),
                     lease,
                     plan,
-                    sent: Instant::now(),
+                    sent: sent_at,
                 })
                 .map_err(|_| anyhow::anyhow!("worker unavailable"))?;
             w.busy = true;
@@ -283,6 +307,7 @@ impl Trial {
                 finished,
                 result,
             } = completion;
+            w.input = job.input;
             let boundary = clock(job.plan.render_by);
             let timely = finished <= boundary;
             let i = usize::try_from(job.plan.production.timestamp)?;
@@ -320,6 +345,9 @@ impl Trial {
             thread::sleep(due.saturating_duration_since(Instant::now()));
             self.wake_us = self.wake_us.max(due.elapsed().as_micros());
             self.pool.advance_to(tick);
+            if let Some(d) = &mut self.disk {
+                d.advance(tick)?;
+            }
             if let Some(t) = &mut self.trace {
                 t.advance(tick)
                     .map_err(|e| anyhow::anyhow!("arrival clock: {e:?}"))?;
@@ -345,6 +373,9 @@ impl Trial {
                 t.submit(&self.plans, &self.sent)
                     .map_err(|e| anyhow::anyhow!("arrival plan: {e:?}"))?;
             }
+            if let Some(d) = &mut self.disk {
+                d.submit(tick, &self.plans, &self.sent)?;
+            }
             if let Some(wake) = wake {
                 let next = due + PERIOD;
                 while let Some(left) = next.checked_duration_since(Instant::now()) {
@@ -365,7 +396,18 @@ impl Trial {
             output.publish(self.plans.len() - 1)?;
         }
         self.collect(workers, &clock, true)?;
-        let mut report = self.report(workers.len())?;
+        self.finish(workers.len())
+    }
+
+    fn finish(&mut self, workers: usize) -> Result<serde_json::Value> {
+        let mut report = self.report(workers)?;
+        if let Some(d) = &mut self.disk {
+            report["disk"] = d.finish()?;
+            ensure!(
+                report["disk"]["input_copies"] == report["jobs"],
+                "missing disk input"
+            );
+        }
         if let Some(t) = &self.trace {
             report["arrival_trace"] = json!({
                 "latest_read_age":self.plans[0].latest_dispatch,
@@ -498,6 +540,22 @@ fn proxy_lanes(extra: &[std::ffi::OsString]) -> Result<ProxyLoad<'_>> {
     }
 }
 
+fn disk_path(
+    args: &[std::ffi::OsString],
+    traced: bool,
+) -> Result<(&[std::ffi::OsString], Option<&Path>)> {
+    match args {
+        [flag, dir, rest @ ..] if flag == "--disk" => {
+            ensure!(
+                !traced,
+                "choose recorded disk inputs or a simulated arrival trace"
+            );
+            Ok((rest, Some(Path::new(dir))))
+        }
+        _ => Ok((args, None)),
+    }
+}
+
 fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let (args, require_clean) = match args {
         [rest @ .., flag] if flag == "--require-clean" => (rest, true),
@@ -509,7 +567,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--loop 1..8] [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--refill] [--proxy-lanes 2|4|8 [--iso-dir DIR]] [--mxl-loopback] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--loop 1..8] [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--disk DIR] [--refill] [--proxy-lanes 2|4|8 [--iso-dir DIR]] [--mxl-loopback] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -540,6 +598,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         }
         _ => (extra, 150, None),
     };
+    let (extra, disk) = disk_path(extra, trace.is_some())?;
     let (extra, refill) = match extra {
         [flag, rest @ ..] if flag == "--refill" => (rest, true),
         _ => (extra, false),
@@ -553,6 +612,9 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let inputs = [clip(a.as_ref(), count)?, clip(b.as_ref(), count)?];
     let mut trial = Trial::new(lead, pause, render, notice, frames)?;
     trial.trace = trace;
+    trial.disk = disk
+        .map(|root| disk::Disk::record(root, &inputs, frames))
+        .transpose()?;
     let report = measure(&mut trial, &transform, &inputs, workers, lanes, refill, mxl)?;
     println!("{report}");
     ensure!(
@@ -560,6 +622,20 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         "paced deadline check failed"
     );
     Ok(())
+}
+
+fn references(transform: &Grade, inputs: &[Clip; 2]) -> Result<[Clip; 2]> {
+    let grade = |clip: &Clip| {
+        clip.iter()
+            .map(|frame| transform.reference(frame))
+            .collect::<Result<Clip>>()
+    };
+    let reference = [grade(&inputs[0])?, grade(&inputs[1])?];
+    ensure!(
+        reference[0].iter().zip(&reference[1]).all(|(a, b)| a != b),
+        "choose distinct graded pictures at each timestamp"
+    );
+    Ok(reference)
 }
 
 fn measure(
@@ -571,16 +647,7 @@ fn measure(
     refill: bool,
     mxl: bool,
 ) -> Result<serde_json::Value> {
-    let grade = |clip: &Clip| {
-        clip.iter()
-            .map(|frame| transform.reference(frame))
-            .collect::<Result<Clip>>()
-    };
-    let reference = [grade(&inputs[0])?, grade(&inputs[1])?];
-    ensure!(
-        reference[0].iter().zip(&reference[1]).all(|(a, b)| a != b),
-        "choose distinct graded pictures at each timestamp"
-    );
+    let reference = references(transform, inputs)?;
     let preroll = FIRST - trial.plans[0].earliest;
     #[cfg(feature = "bridge")]
     let cameras = (load.lanes > 0)
@@ -595,7 +662,15 @@ fn measure(
         let (wake, events) = sync_channel(1);
         let events = refill.then_some(&events);
         let mut team = (0..workers)
-            .map(|_| worker(scope, transform, inputs, refill.then(|| wake.clone())))
+            .map(|_| {
+                worker(
+                    scope,
+                    transform,
+                    inputs,
+                    trial.disk.is_some(),
+                    refill.then(|| wake.clone()),
+                )
+            })
             .collect::<Vec<_>>();
         if lanes > 0 {
             #[cfg(feature = "bridge")]

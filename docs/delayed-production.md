@@ -481,7 +481,36 @@ means a declared gap. `pressure_ticks` counts ticks with recorded
 reads blocked after dispatch. If no jobs start, duration statistics
 are null and strict acceptance still fails.
 
-`--refill` after `--frames` enables completion-driven private starts.
+For real direct reads, use `--disk DIR` after the optional `--frames`
+instead of an arrival trace. Supply an existing idle recording directory
+on a supported filesystem. The trial takes the recorder's directory lock,
+preallocates an anonymous ring with four spare write slots per angle and
+requires a 20 GB free-space reserve. This mode accepts 150–200 handoffs
+(up to 2,256,076,800 bytes allocated). The ring disappears on close.
+
+```sh
+target/release/examples/paced cast.clf A.v210 B.v210 8 20 0 \
+  --loop 8 --render-ticks 8 --notice 12 --disk recordings \
+  --refill --mxl-loopback --require-clean > disk.json
+replay-desk --pipeline --paced disk.json
+```
+
+Both angles are recorded before the paced clock starts. During the trial
+the selected Flow and timestamp drive real `io_uring` reads, including
+the B insert and return to A. The coordinator only admits completed
+reads at tick boundaries. It copies the registered input into one
+reusable buffer per worker before releasing the read demand. Job time
+includes this copy. The reference remains in memory for independent
+byte comparison. Proxies still come directly from the motion fixtures.
+This tests timed read, grade and output together, without concurrent
+ingest or a live recorder session.
+
+`disk.unready_at_delivery` lists missing inputs at the last permissible
+worker start. A paused worker can miss a start even with its input ready.
+`pressure_ticks` counts ticks with eligible reads waiting for a slot,
+not device latency. `reads` includes work superseded by the insert.
+
+`--refill` after the input options enables completion-driven private starts.
 Workers signal a capacity-one wake channel after returning their lease.
 A wake lets the coordinator collect all results and immediately reuse
 idle workers for already eligible inputs with time left to start.
@@ -511,7 +540,8 @@ replay-desk --pipeline --paced trial.json
 history under `/dev/shm`. It uses a fresh UUID, the SDK TAI clock and
 a second endpoint for immediate byte-for-byte readback. The domain
 is removed on normal exit. Inputs, read eligibility and edits are still
-fixtures. No recorder, physical disk reads or external receiver is involved.
+fixtures. Only `--disk` uses physical reads. No running recorder or
+external receiver is involved.
 
 At handoff the coordinator copies the verified result to one staging
 frame. If no valid result was ready it stages narrow-range black. At

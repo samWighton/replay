@@ -36,6 +36,8 @@ struct Trial {
     proxies: Option<Proxies>,
     mxl: Option<Output>,
     arrival_trace: Option<Arrivals>,
+    disk: Option<Disk>,
+    jobs: Option<usize>,
     clean: bool,
     hq_clean: bool,
 }
@@ -58,6 +60,15 @@ struct Arrivals {
     recorded_at: Vec<Option<u64>>,
     pressure_ticks: usize,
     latest_read_age: u64,
+}
+
+#[derive(Deserialize)]
+struct Disk {
+    reads: [usize; 2],
+    pressure_ticks: usize,
+    input_copies: usize,
+    peak_copy_us: u64,
+    unready_at_delivery: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -303,6 +314,21 @@ impl Trial {
             );
             p.validate_cameras()?;
         }
+        if let Some(d) = &self.disk {
+            ensure!(
+                self.arrival_trace.is_none()
+                    && self.frames <= 200
+                    && self.jobs == Some(d.input_copies)
+                    && d.reads[0] <= self.frames
+                    && d.reads[1] <= 3
+                    && (self.verified..=d.reads.iter().sum()).contains(&d.input_copies)
+                    && valid(&d.unready_at_delivery)
+                    && d.unready_at_delivery
+                        .iter()
+                        .all(|&i| self.missed.contains(&i) && self.finish_margin_us[i].is_none()),
+                "Inconsistent direct I/O evidence"
+            );
+        }
         if let Some(trace) = &self.arrival_trace {
             ensure!(
                 self.frames == 200
@@ -386,6 +412,13 @@ impl Trial {
     }
 
     fn no_start(&self, i: usize) -> String {
+        if let Some(d) = &self.disk {
+            return if d.unready_at_delivery.contains(&i) {
+                "Disk input unavailable at latest start".into()
+            } else {
+                "Disk input ready but HQ job did not start".into()
+            };
+        }
         if let Some(t) = &self.arrival_trace {
             let Some(at) = t.recorded_at[i] else {
                 return "HQ input gap in arrival trace".into();
@@ -713,8 +746,12 @@ impl Render for View {
             }))
             .bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
             .child(div().flex().flex_col().gap_3().p_5()
-                .child(row().flex_wrap().child(div().text_2xl().child("Measured CPU trial")).child(verdict))
+                .child(row().flex_wrap().child(div().text_2xl().child(if t.disk.is_some() {"Recorded HQ trial"} else {"Measured CPU trial"})).child(verdict))
                 .child(text(t.setup(),MUTED))
+                .when_some(t.disk.as_ref(),|el,d|el.child(text(format!(
+                    "Direct reads   A {}   B {}   ·   {} ticks of read pressure   ·   Peak input copy {:.2} ms",
+                    d.reads[0],d.reads[1],d.pressure_ticks,d.peak_copy_us as f64/1000.
+                ),MUTED)))
                 .when_some(t.stages.as_ref(), |el, stages| el.child(text(format!(
                     "CLF {}   ·   {} ms render budget   ·   {} ms edit notice{}",
                     stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "), t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20,
@@ -872,6 +909,23 @@ mod tests {
         assert!(t.validate().is_err());
         t.proxies = None;
         t.validate().unwrap();
+        t.jobs = Some(152);
+        t.disk = Some(Disk {
+            reads: [150, 3],
+            pressure_ticks: 2,
+            input_copies: 152,
+            peak_copy_us: 950,
+            unready_at_delivery: vec![74],
+        });
+        t.validate().unwrap();
+        assert!(t.no_start(74).contains("unavailable"));
+        t.disk.as_mut().unwrap().unready_at_delivery[0] = 75;
+        assert!(t.validate().is_err()); // This picture actually finished.
+        t.disk.as_mut().unwrap().unready_at_delivery.clear();
+        assert!(t.no_start(74).contains("input ready"));
+        t.jobs = Some(153);
+        assert!(t.validate().is_err()); // One job has no disk input.
+        t.disk = None;
         t.render_ticks = 10;
         assert!(t.validate().is_err()); // Ten ticks of notice cannot cover twelve.
         t.edit_offset = 89;

@@ -582,3 +582,37 @@ These are short local Linux checks with actual MXL, local exec, native
 JPEG and development desk decoding. They do not include screen refresh,
 camera electronics or network transport. The fast view can legitimately
 miss an input that arrives in time for recording.
+
+### Direct reads into private grading workers
+
+Recorded 150 pictures per angle from the eight-frame motion loops into
+a 1,703,116,800-byte anonymous NVMe ring before each timed run. The
+first attempt to reserve exactly 150 disk slots per camera failed
+admission: 150 demands would consume the four-slot ingest reserve.
+The fixture now allocates 154 per camera. The production admission
+rule is unchanged.
+
+One CLF, eight workers, lead 20, render budget eight ticks, notice 12,
+no pauses: 150 A and three B reads, three invalidated results, 150
+verified returns. A contended trial during a desk build failed the
+strict check: verification overran on 93, 108 and 109 despite correct
+MXL readbacks. Peak input copy was 14.141 ms. After touching private
+buffers before dispatch and running in isolation, peak copy was
+0.898 ms and all checks passed. The two changes prevent attributing
+the improvement to page faults alone.
+
+With two ordered CLFs, lead 24, ten render ticks, notice 25, two
+12-tick dispatch pauses, eight workers and eight native JPEG lanes:
+
+* 147 A and three B direct reads, 150 independent worker copies,
+  1.096 ms peak copy. The edit preceded the affected A reads.
+* 80 ticks had reads waiting for slots. No selected input was missing
+  at its latest start. Smallest measured render margin: 82.834 ms.
+* 150/150 graded pictures verified, 150/150 MXL readbacks, no black,
+  skips or late publications. All 185 eight-angle proxy sets finished
+  within 20 ms, worst 9.918 ms.
+
+This short test demonstrates why pressure alone should not be shown as
+lost pictures. It measures pre-recorded direct reads alongside live-paced
+processing, not mixed capture writes, continuous operation or eight HQ
+input streams. Proxy generation still uses memory-resident fixtures.

@@ -90,7 +90,10 @@ impl Loopback {
         Ok(())
     }
 
-    pub fn publish(&mut self, i: usize) -> Result<()> {
+    // Return the publication decision and end of byte verification,
+    // both relative to presentation. The publication deadline is still
+    // tested immediately after the writer returns, before readback.
+    pub fn publish(&mut self, i: usize) -> Result<(u64, Option<u64>)> {
         ensure!(self.offsets.len() == i, "out-of-order MXL publication");
         let index = self.first + i as u64;
         let left = until(index)?;
@@ -98,15 +101,15 @@ impl Loopback {
         if !left.is_zero() {
             thread::sleep(left);
         }
-        let current = now();
+        let attempt = publication_offset_us(index)?;
         ensure!(
-            (index..=replay_mxl::MAX_CLOCK_INDEX).contains(&current),
+            attempt / 20_000 <= replay_mxl::MAX_CLOCK_INDEX - index,
             "invalid MXL clock at output"
         );
-        if current > index {
+        if attempt >= 20_000 {
             // Never burst a backlog of expired Grains into the output.
             self.offsets.push(None);
-            return Ok(());
+            return Ok((attempt, None));
         }
         self.writer.publish(index, &self.pending)?;
         self.offsets.push(Some(publication_offset_us(index)?));
@@ -114,7 +117,7 @@ impl Loopback {
             self.reader.try_read(index, &mut self.received)? && self.received == self.pending,
             "MXL readback mismatch at {index}"
         );
-        Ok(())
+        Ok((attempt, Some(publication_offset_us(index)?)))
     }
 
     pub fn report(&self) -> Value {

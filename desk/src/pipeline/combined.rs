@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::{io::Read, path::Path};
 
 mod payload;
+mod presentation;
 
 const READ: usize = 12;
 const PAGE: usize = 150;
@@ -573,6 +574,10 @@ impl Grade {
 #[derive(Deserialize)]
 struct Programme {
     first: u64,
+    #[serde(default)]
+    cut_slip_us: u64,
+    turn_us: Option<Vec<presentation::Turn>>,
+    slot_busy: Option<Vec<usize>>,
     offset_us: Vec<Option<u64>>,
     black_staged: Vec<usize>,
     read_back: usize,
@@ -1102,6 +1107,7 @@ impl Report {
                 && g.valid_jobs()
                 && p.offset_us.len() == n
                 && ordered(&p.black_staged, n)
+                && p.valid_turns()
                 && p.first > self.programme_delay() as u64
                 && self.first_grain.map_or(self.shared_source, |base| base
                     == p.first - self.programme_delay() as u64)
@@ -1950,28 +1956,37 @@ impl Render for View {
             "workers"
         };
         // Keep the six chart hit areas stationary while moving across
-        // sources with and without detailed JPEG timing.
+        // sources with and without detailed timings.
         let config = format!(
             "Synthetic · {shards} · {phase} · {} {workers} · Quiet {} ms{reserve}",
             r.grade.workers,
             r.grade.quiet_us as f64 / 1000.
         );
-        let batch = (self.anchor == 1)
-            .then(|| {
-                r.desk
-                    .batch_detail(i, 8 / r.proxy_shards.unwrap_or(r.shards))
-            })
-            .flatten();
-        let detail = if let Some(line) = batch {
+        let evidence = match self.anchor {
+            1 => r
+                .desk
+                .batch_detail(follow, 8 / r.proxy_shards.unwrap_or(r.shards)),
+            5 => p.turn_detail(follow),
+            _ => None,
+        };
+        let detail = if let Some(line) = evidence {
             text(format!("Synthetic · {line}"), BLUE)
-                .id("batch-config")
+                .id("timing-config")
                 .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(config.clone())).into())
                 .into_any_element()
         } else {
             text(config, MUTED).into_any_element()
         };
+        let title = if p.cut_slip_us == 0 {
+            "Eight-camera rehearsal".to_owned()
+        } else {
+            format!(
+                "8 cameras · Output +{} ms at cuts",
+                p.cut_slip_us as f64 / 1000.
+            )
+        };
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
-            .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
+            .child(row().flex_wrap().child(div().text_2xl().child(title)).child(verdict.text_xl()))
             .child(self.continuity(cx))
             .when(history_warning,|el| el.child(text("Legacy 4-slot ring · 3 ticks can reach the writer’s reserved slot · Retest with 5 slots", AMBER)))
             .when(r.cut_slip_us>0, |el|el.child(text(r.slip_label(follow,self.output.missed_cuts.len()),BLUE)
@@ -2152,6 +2167,9 @@ mod tests {
                     samples: vec![Some(98000); 188],
                 },
                 programme: Programme {
+                    cut_slip_us: 0,
+                    turn_us: None,
+                    slot_busy: None,
                     first: 1026,
                     offset_us: vec![Some(2000); 188],
                     black_staged: vec![],

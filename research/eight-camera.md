@@ -950,6 +950,56 @@ The overlap JPEG p99 was 10.315 ms and peak 16.003 ms; the latter
 does not imply all cameras were delivered. The incomplete set
 itself finished in 13.165 ms with two fewer pictures to encode.
 
+### Check the programme clock independently of the grade
+
+Append `--programme-slip-us 20000` **after** `--programme` for a
+deliberately late output at every camera change. This is a synthetic
+output-thread delay, distinct from `--cut-slip-us` on the incoming
+HQ publisher. The requested offset (1–40,000 µs) is relative to the
+original presentation boundary, after staging. Neither deadlines nor
+future Grain indices move. At +20 ms the cut has expired; at +40 ms
+the following picture has also expired. The loop skips elapsed ticks
+instead of publishing a catch-up burst. Never count an unpublished
+black substitution as a received black picture.
+
+`grade.programme.cut_slip_us` records the requested output offset;
+the top-level `cut_slip_us` still describes HQ input publication.
+`grade.programme.turn_us` contains `[stage, start, verified]` for
+each source. `stage` is the end of private handoff relative to the
+**previous** tick, shared with the previous Grain's readback.
+`start` is the decision to publish or skip relative to presentation.
+`offset_us` remains the actual end of publication. `verified` is the
+end of exact local MXL readback and byte comparison, also relative to
+presentation. A skip leaves both end times null. `slot_busy` lists
+nonblocking handoffs that staged black on result-lock contention.
+Verification can consume time needed by the next handoff but does not
+extend the publication deadline or measure any downstream receiver.
+
+Select Programme in the inspector. **J** goes to the next cut when
+there is no HQ injection; **C** goes to a missed cut. Stage is shown
+as a signed offset from presentation, followed by start offset, write
+duration and verification duration. **T** moves the same selection to
+the release clock and **O** inspects the grade for that source.
+
+Four 500-turn runs at 2 s presentation delay (HQ +70, capture +72,
+15 grade ticks, 4 HQ and 8 proxy shards) each delivered all 500 JPEG
+sets and 488 timely grades. None staged black or hit a busy slot.
+
+| Requested output offset at cuts | Timely programme | Skipped | Missed cuts | Local verdict |
+|---|---:|---:|---:|---|
+| No injection | 488 | 0 | 0 / 19 | Pass |
+| 16 ms | 488 | 0 | 0 / 19 | Pass |
+| 20 ms | 469 | 19 | 19 / 19 | Fail |
+| 40 ms | 450 | 38 | 19 / 19 | Fail |
+
+At 16 ms, the worst cut finished publication at +16.534 ms and
+verification at +17.629 ms. In the 40 ms test, source 13 was staged
+16.829 ms ahead of presentation but skipped at +40.067 ms. Source
+14 also expired (+20.068 ms). Source 15 staged 69 µs **after**
+its boundary, published at +1.934 ms and verified at +3.167 ms.
+The output clock recovered without reassigning any grade. These are
+injected timing tests, not a bound on natural scheduling delays.
+
 ### Trade grade time for sampling slack at a cut
 
 Use `--paired-clips "$clips" --cut-slip-us 30000 --hq-phase-us 4000`
@@ -1229,6 +1279,18 @@ mean fitting. At 100 Mbit/s source 5,387 was worst: 8.676 ms ready,
 This used the pre-row-quantisation binary at `a6f2dd5`. It is one
 successful volatile trial, with synthetic clocked releases and
 looped fixtures, not a disk recording or a measured network path.
+
+A repeat at `b822a53` after row quantisation, HQ block packing and
+JPEG buffer reuse also passed all counts, with one successful header
+recheck and identical JPEG payload bytes. Peaks in table order were
+11.202, 14.434, 17.038, 15.066, 153.124 and 7.308 ms. Both the HQ
+publication and programme publication maxima occurred in the tail.
+At D source 1,605 the last JPEG sampler started at +2.908 ms, spent
+8.682 ms sampling and 2.844 ms encoding (0.744 ms CPU). The minimum
+modelled 20 ms rates were 62 Mbit/s alone and 75 Mbit/s with either
+competing profile. At 75 Mbit/s paced traffic left just 60 µs; at
+100 Mbit/s it left 4.065 ms. Two successful runs with different
+binaries do not establish a production failure rate.
 
 `--proxy-cpus 0:8:4:12` after the HQ phase and before `--hq-cpus`
 assigns one distinct Linux logical CPU to each proxy shard, in camera

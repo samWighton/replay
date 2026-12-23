@@ -755,7 +755,8 @@ pub(super) struct GradeConfig<'a> {
     pub nice: i32,
     pub lanes: usize,
     pub path: &'a Path,
-    pub programme: bool,
+    // None disables output; zero runs with no injected delay.
+    pub programme: Option<u64>,
     pub quiet_us: u64,
     pub reserve_us: u64,
 }

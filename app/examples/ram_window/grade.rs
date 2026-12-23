@@ -7,7 +7,7 @@ use replay_processing::{clf, v210::ROW_BYTES};
 use std::{
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, TryLockError,
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
     thread::{self, JoinHandle},
@@ -50,20 +50,30 @@ impl Results {
         Ok(us)
     }
 
-    fn play(&self, base: u64, lag: u64, count: usize) -> Result<serde_json::Value> {
+    fn play(&self, base: u64, lag: u64, count: usize, slip_us: u64) -> Result<serde_json::Value> {
         let frames = count - DELAY;
         let preroll = lag + (DELAY + self.0.len() - 1) as u64;
         let mut output = loopback::Loopback::new(preroll, frames, Some(base))?;
+        let mut turns = Vec::with_capacity(frames);
+        let mut busy = Vec::with_capacity(frames);
         thread::sleep(
             output
                 .start
                 .saturating_duration_since(std::time::Instant::now()),
         );
         for i in 0..frames {
-            super::wake(base + preroll + i as u64, 0)?;
+            let handoff = base + preroll + i as u64;
+            super::wake(handoff, 0)?;
             {
                 // Never wait for a processor, including at the deadline.
-                let mut slot = self.0[i % self.0.len()].try_lock().ok();
+                let mut slot = match self.0[i % self.0.len()].try_lock() {
+                    Ok(slot) => Some(slot),
+                    Err(TryLockError::WouldBlock) => {
+                        busy.push(i);
+                        None
+                    }
+                    Err(TryLockError::Poisoned(_)) => anyhow::bail!("grade result slot poisoned"),
+                };
                 output.stage(
                     i,
                     slot.as_mut()
@@ -71,9 +81,20 @@ impl Results {
                         .map(|s| &mut s.pixels),
                 )?;
             }
-            output.publish(i)?;
+            let staged = publication_offset_us(handoff)?;
+            // Delay only this output decision. Do not move the presentation
+            // clock, extend grade eligibility or replay expired pictures.
+            if slip_us != 0 && (i + DELAY).is_multiple_of(super::CUT_INTERVAL) {
+                super::wake(handoff + 1 + slip_us / 20_000, slip_us % 20_000)?;
+            }
+            let (attempt, checked) = output.publish(i)?;
+            turns.push((staged, attempt, checked));
         }
-        Ok(output.report())
+        let mut report = output.report();
+        report["cut_slip_us"] = serde_json::json!(slip_us);
+        report["turn_us"] = serde_json::json!(turns);
+        report["slot_busy"] = serde_json::json!(busy);
+        Ok(report)
     }
 }
 
@@ -322,7 +343,7 @@ pub(super) struct Pool {
     quiet_us: u64,
     reserve_us: u64,
     reference: Arc<Reference>,
-    results: Option<Arc<Results>>,
+    results: Option<(Arc<Results>, u64)>,
     programme: Option<serde_json::Value>,
 }
 
@@ -343,7 +364,7 @@ impl Pool {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = config.inherited_priority()?;
-        let results = config.programme.then(|| Arc::new(Results::new(lead)));
+        let results = config.programme.map(|_| Arc::new(Results::new(lead)));
         let reference = Arc::new(Reference::new(mode, config.path)?);
         let (jobs, rx) = sync_channel::<Job>(lead);
         let rx = Arc::new(Mutex::new(rx));
@@ -388,7 +409,7 @@ impl Pool {
             quiet_us,
             reserve_us,
             reference,
-            results,
+            results: results.zip(config.programme),
             programme: None,
         })
     }
@@ -397,7 +418,7 @@ impl Pool {
         self.programme = self
             .results
             .as_ref()
-            .map(|r| r.play(base, lag, count))
+            .map(|(r, slip)| r.play(base, lag, count, *slip))
             .transpose()?;
         Ok(())
     }

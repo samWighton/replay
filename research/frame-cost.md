@@ -971,6 +971,12 @@ was mixed: 8.52 → 7.89 ms wide but 8.32 → 8.39 ms isolation, with
 isolation p95 reaching 11.50 ms. The main target remains the serial
 whole-picture worker.
 
+Separating the inverse RGB matrix from the cross-pair chroma filter
+in the 64-pixel scratch passed the same twelve full-picture checks
+but raised mean serial time from 45.22 to 46.01 ms wide and 43.19
+to 44.35 ms isolation. Four- and eight-band means also rose in both
+cases. Retained the fused conversion and filter.
+
 ### Clock the prepared pictures through MXL
 
 Added an isolated MXL output and synchronous readback to the timed

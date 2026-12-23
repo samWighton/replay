@@ -14,7 +14,84 @@ const WARM: usize = 50;
 
 struct Wire {
     mbps: u64,
-    state: Mutex<(Instant, u64)>,
+    state: Mutex<Queue>,
+}
+
+// Model a separate 24 Mbit/s output sharing the FIFO. Insert releases
+// at their exact nominal times, even while all forwarders are asleep.
+struct Background {
+    start: Instant,
+    turns: usize,
+    phase: Duration,
+    parts: usize,
+    sent: usize,
+    peak: Duration,
+    late: usize,
+}
+
+struct Queue {
+    end: Instant,
+    bytes: u64,
+    bulk: Option<Background>,
+}
+
+fn service(bytes: u64, mbps: u64) -> Duration {
+    Duration::from_nanos((8000 * bytes).div_ceil(mbps))
+}
+
+impl Queue {
+    fn advance(&mut self, now: Instant, mbps: u64) {
+        let Some(b) = &mut self.bulk else { return };
+        while b.sent < b.turns * b.parts {
+            let tick = b.start + PERIOD * (b.sent / b.parts) as u32;
+            let release = tick + b.phase + (PERIOD / b.parts as u32) * (b.sent % b.parts) as u32;
+            if release > now {
+                break;
+            }
+            self.end = self.end.max(release) + service(60_000 / b.parts as u64, mbps);
+            b.sent += 1;
+            if b.sent.is_multiple_of(b.parts) {
+                let elapsed = self.end.duration_since(tick);
+                b.peak = b.peak.max(elapsed);
+                b.late += usize::from(elapsed >= PERIOD);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_respects_release_phase_and_carries_proxy_backlog_across_ticks() {
+        let start = Instant::now();
+        let mut q = Queue {
+            end: start + Duration::from_millis(11),
+            bytes: 0,
+            bulk: Some(Background {
+                start,
+                turns: 3,
+                phase: Duration::from_millis(8),
+                parts: 1,
+                sent: 0,
+                peak: Duration::ZERO,
+                late: 0,
+            }),
+        };
+        q.advance(start + Duration::from_millis(7), 40);
+        assert_eq!(q.bulk.as_ref().unwrap().sent, 0);
+        q.advance(start + Duration::from_millis(8), 40);
+        assert_eq!(q.end - start, Duration::from_millis(23));
+        q.end += service(40_000, 40);
+        q.advance(start + Duration::from_millis(100), 40);
+        let b = q.bulk.unwrap();
+        assert_eq!(b.sent, 3);
+        // First two are blocked for 3 ms; the last ends exactly at 20 ms.
+        assert_eq!(b.peak, Duration::from_millis(23));
+        assert_eq!(b.late, 3);
+        assert_eq!(q.end - start, Duration::from_millis(60));
+    }
 }
 
 impl Wire {
@@ -29,10 +106,11 @@ impl Wire {
             }
             let end = {
                 let mut state = self.state.lock().unwrap();
-                state.0 = state.0.max(Instant::now())
-                    + Duration::from_nanos((8000 * n as u64).div_ceil(self.mbps));
-                state.1 += n as u64;
-                state.0
+                let now = Instant::now();
+                state.advance(now, self.mbps);
+                state.end = state.end.max(now) + service(n as u64, self.mbps);
+                state.bytes += n as u64;
+                state.end
             };
             thread::sleep(end.saturating_duration_since(Instant::now()));
             sink.write_all(&chunk[..n]).unwrap();
@@ -204,14 +282,31 @@ fn angle(
     times
 }
 
-pub(super) fn trial(references: &[Vec<u8>], turns: usize, rate: Option<u64>) {
-    for spread in [false, true] {
+pub(super) fn trial(references: &[Vec<u8>], turns: usize, rate: Option<u64>, share: bool) {
+    let cases: &[(bool, u64, usize)] = if share {
+        &[(true, 0, 1), (true, 0, 20), (true, 8, 1)]
+    } else {
+        &[(false, 0, 0), (true, 0, 0)]
+    };
+    for &(spread, phase_ms, parts) in cases {
+        let start = Instant::now() + Duration::from_millis(500);
         let wire = rate.map(|mbps| Wire {
             mbps,
-            state: Mutex::new((Instant::now(), 0)),
+            state: Mutex::new(Queue {
+                end: Instant::now(),
+                bytes: 0,
+                bulk: share.then_some(Background {
+                    start,
+                    turns: turns + WARM + 5,
+                    phase: Duration::from_millis(phase_ms),
+                    parts,
+                    sent: 0,
+                    peak: Duration::ZERO,
+                    late: 0,
+                }),
+            }),
         });
         let wire = wire.as_ref();
-        let start = Instant::now() + Duration::from_millis(500);
         let times = thread::scope(|scope| {
             let tasks = references
                 .iter()
@@ -235,7 +330,18 @@ pub(super) fn trial(references: &[Vec<u8>], turns: usize, rate: Option<u64>) {
                 .max()
                 .unwrap()
                 .duration_since(start);
-            let bytes = wire.state.lock().unwrap().1;
+            let mut queue = wire.state.lock().unwrap();
+            queue.advance(start + PERIOD * times[0].len() as u32, wire.mbps);
+            if let Some(b) = &queue.bulk {
+                assert_eq!(b.sent, b.turns * b.parts);
+                println!(
+                    "other_mbps=24 phase_ms={phase_ms} parts={parts} other_turns={} other_peak_us={} other_ge20ms={}",
+                    b.turns,
+                    b.peak.as_micros(),
+                    b.late
+                );
+            }
+            let bytes = queue.bytes;
             let mbit = bytes as f64 * 400. / times[0].len() as f64 / 1e6;
             println!(
                 "wire_mbps={} nut_bytes={} stream_mbps={mbit:.3} first_set_us={}",

@@ -201,13 +201,24 @@ fn main() {
     let rejoin = args.first().is_some_and(|s| s == "--rejoin");
     let args = &args[usize::from(rejoin)..];
     let (args, pace) = match args {
+        [flag, turns, mbps, rest @ ..] if flag == "--share" => {
+            let rate = mbps.parse::<u64>().unwrap();
+            assert!((32..=1000).contains(&rate));
+            (
+                rest,
+                Some((turns.parse::<usize>().unwrap(), Some(rate), true)),
+            )
+        }
         [flag, turns, mbps, rest @ ..] if flag == "--wire" => {
             let rate = mbps.parse::<u64>().unwrap();
             assert!((5..=1000).contains(&rate));
-            (rest, Some((turns.parse::<usize>().unwrap(), Some(rate))))
+            (
+                rest,
+                Some((turns.parse::<usize>().unwrap(), Some(rate), false)),
+            )
         }
         [flag, turns, rest @ ..] if flag == "--pace" => {
-            (rest, Some((turns.parse::<usize>().unwrap(), None)))
+            (rest, Some((turns.parse::<usize>().unwrap(), None, false)))
         }
         args => (args, None),
     };
@@ -241,10 +252,10 @@ fn main() {
         assert_eq!(raw.len(), n * FRAME);
         references.push(raw);
     }
-    if let Some((turns, rate)) = pace {
+    if let Some((turns, rate, share)) = pace {
         assert!(!rejoin);
         assert!((100..=3000).contains(&turns));
-        return pace::trial(&references, turns, rate);
+        return pace::trial(&references, turns, rate, share);
     }
     if rejoin {
         for gop in [10, 25] {

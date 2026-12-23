@@ -151,6 +151,47 @@ use and visibly confirm fresh advancing pictures before enabling a
 camera workflow. A warm 15 ms peak is only 5 ms away from the budget
 before any actual WAN path or display work.
 
+### Sharing the link with delayed output
+
+```sh
+/tmp/opencode/proxy-rate --share 1500 40 450 141 "$dir"/{wide,isolation,backboard,baseline,corner,overhead,right,tight}-%d.jpg
+```
+
+Keep the eight real encoder/decoder pairs with spread refresh. Now add
+the **synthetic** 24 Mbit/s programme and returns example to the same
+FIFO: 60,000 bytes every 20 ms. Compare queuing all those bytes at
+the tick, pacing 3,000 bytes every millisecond, and queuing the whole
+batch 8 ms into the tick. Background releases use their nominal time,
+even if no proxy forwarder was runnable then. There is no background
+codec, real programme, network stack or packet overhead. The FIFO
+models already queued competing bytes, not a preemptive link.
+
+The last column measures background serialization from the **original**
+tick, including warmup and tail (1,555 releases). The proxy columns
+measure 1,500 warm sets. At 40 Mbit/s the competing batch takes 12 ms
+on its own: a release at +8 ms cannot finish **before** +20 ms. Only
+shift output whose receiver has explicitly budgeted that extra time.
+Keep time-critical returns separate if they cannot tolerate it.
+
+| Link Mbit/s | Competing release | Proxy median / p95 / peak ms | Proxy sets ≥20 ms | Other peak ms / count ≥20 ms |
+| ---: | --- | ---: | ---: | ---: |
+| 40 | At tick | 16.791 / 18.245 / 21.280 | 4 | 13.982 / 0 |
+| 40 | Every ms | 9.858 / 12.850 / 19.583 | 0 | 24.331 / 3 |
+| 40 | +8 ms | 6.284 / 7.899 / 23.312 | 5 | 22.141 / 1,555 |
+| 50 | At tick | 13.791 / 15.039 / 20.372 | 1 | 11.196 / 0 |
+| 50 | Every ms | 7.477 / 9.612 / 14.406 | 0 | 22.504 / 2 |
+| 50 | +8 ms | 5.843 / 7.460 / 19.820 | 0 | 19.327 / 0 |
+
+Each trial carried the same 23,375,327 proxy stream bytes (6.013
+Mbit/s). On 50 Mbit/s the +8 ms offset recovered nearly the uncontended
+proxy p95 of 7.449 ms, but left only **180 µs** at the peak. A single
+slow camera can still get stuck behind a full batch. For a delayed
+outbound feed test paced release first: it had the lowest proxy peak
+at both rates. Allow for the output queue in its presentation budget
+and measure the receiver separately. First complete proxy sets still
+took 64.6–69.3 ms at 40 and 41.9–47.6 ms at 50. A 10–30 second HQ
+deadline buys scheduling freedom, not additional sustained bandwidth.
+
 ### Joining without earlier pictures
 
 Replace `--pace 1500` with `--rejoin` to split the CRF 23 spread

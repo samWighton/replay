@@ -332,5 +332,28 @@ never started and one finished 130 µs late; 1,431 pictures verified.
 Median margin among started jobs fell from 392 ms in the first three
 seconds to 51 ms in the last three. All 1,531 proxy sets completed;
 two exceeded 20 ms (29.44 ms peak). The coordinator only checked for
-free workers every 20 ms. Test completion-driven refill separately
-before treating this as a CPU limit.
+free workers every 20 ms.
+
+### Refill a free worker without waiting for another picture tick
+
+Compared the previous 30-second run with two `--refill` runs and
+another tick-only run, in that order. Same two-function chain,
+eight HQ workers, eight proxy lanes, no pauses. Each wake can start
+already eligible private jobs. Publication still has one scheduled
+handoff per tick. All delivered pictures passed byte and revision
+checks within the downstream allowance.
+
+| Dispatch | Starts between ticks | HQ verified / 1,500 | Job p95 ms | Last proxy peak ms | Sets over 20 ms / 1,531 |
+|---|---:|---:|---:|---:|---:|
+| Tick | 0 | 1,431 | 186.93 | 29.44 | 2 |
+| Refill | 725 | 1,500 | 189.06 | 26.14 | 1 |
+| Refill | 1,292 | 1,500 | 190.23 | 28.14 | 3 |
+| Tick | 0 | 1,436 | 187.03 | 20.14 | 1 |
+
+Refill recovered the HQ handoffs without making individual grades
+faster. Median finish margins among starts in the last three seconds
+were about 431 and 328 ms with refill versus 51 and 59 ms without.
+**None** of the two-stage runs passed both budgets. One single-stage
+control with refill passed both: no between-tick starts, 77.77 ms
+job p95, 16.06 ms proxy peak. Keep the private scheduling decision
+independent of public release and measure camera returns under load.

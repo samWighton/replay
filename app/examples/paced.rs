@@ -71,6 +71,7 @@ fn worker<'a>(
     scope: &'a thread::Scope<'a, '_>,
     transform: &'a Grade,
     inputs: &'a [Pixels; 2],
+    wake: Option<SyncSender<()>>,
 ) -> Worker {
     let (send, jobs) = sync_channel::<Job>(1);
     let (reply, done) = sync_channel(1);
@@ -89,6 +90,10 @@ fn worker<'a>(
             {
                 break;
             }
+            // One wake covers all completed workers. Never block on a stale wake.
+            if let Some(wake) = &wake {
+                let _ = wake.try_send(());
+            }
         }
     });
     Worker {
@@ -99,6 +104,7 @@ fn worker<'a>(
 }
 
 struct Trial {
+    refills: usize,
     edit: u64,
     budget: Budget,
     pause: u64,
@@ -153,6 +159,7 @@ impl Trial {
         };
         let slots = usize::try_from(eager + process)?;
         Ok(Self {
+            refills: 0,
             edit: FIRST + INSERT.start as u64 + 1 - notice,
             budget,
             pause,
@@ -185,7 +192,7 @@ impl Trial {
         Ok(())
     }
 
-    fn dispatch(&mut self, tick: u64, workers: &mut [Worker]) -> Result<()> {
+    fn dispatch(&mut self, tick: u64, workers: &mut [Worker], between: bool) -> Result<()> {
         if PAUSES
             .iter()
             .any(|&offset| (FIRST + offset..FIRST + offset + self.pause).contains(&tick))
@@ -207,7 +214,7 @@ impl Trial {
             .zip(&self.plans[start..end])
         {
             // Synthetic input: one read period, then a preloaded HQ still.
-            if *sent || tick <= plan.earliest || tick > plan.delivery {
+            if *sent || tick <= plan.earliest || tick + u64::from(between) > plan.delivery {
                 continue;
             }
             let Some(w) = idle.next() else { break };
@@ -224,6 +231,7 @@ impl Trial {
                 })
                 .map_err(|_| anyhow::anyhow!("worker unavailable"))?;
             w.busy = true;
+            self.refills += usize::from(between);
             *sent = true;
         }
         Ok(())
@@ -279,6 +287,7 @@ impl Trial {
         workers: &mut [Worker],
         reference: &[Pixels; 2],
         start: Instant,
+        wake: Option<&Receiver<()>>,
     ) -> Result<serde_json::Value> {
         let begin = self.plans[0].earliest;
         let clock = |t: u64| start + PERIOD * u32::try_from(t - begin).unwrap();
@@ -297,7 +306,19 @@ impl Trial {
             }
             self.peak = self.peak.max(self.pool.ready());
             if due.elapsed() < PERIOD {
-                self.dispatch(tick, workers)?;
+                self.dispatch(tick, workers, false)?;
+            }
+            if let Some(wake) = wake {
+                let next = due + PERIOD;
+                while let Some(left) = next.checked_duration_since(Instant::now()) {
+                    if wake.recv_timeout(left).is_err() {
+                        break;
+                    }
+                    self.collect(workers, &clock, false)?;
+                    if Instant::now() < next {
+                        self.dispatch(tick, workers, true)?;
+                    }
+                }
             }
         }
         self.collect(workers, &clock, true)?;
@@ -321,6 +342,7 @@ impl Trial {
         Ok(json!({
             "schema": "replay-paced-1", "hz": 50, "insert": [INSERT.start, INSERT.end],
             "edit_offset": self.edit-FIRST, "pause_offsets": PAUSES,
+            "between_tick_starts": self.refills,
             "offline": true, "workers": workers, "lead": self.budget.eager, "render_ticks":self.budget.process,
             "pause_ticks": self.pause, "frames": self.plans.len(), "missed": self.missed,
             "misses_by_stage": {"not_started":not_started, "late":late, "unavailable":unavailable},
@@ -376,7 +398,7 @@ fn main() -> Result<()> {
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000] [--proxy-lanes 2|4|8] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000] [--refill] [--proxy-lanes 2|4|8] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -399,6 +421,10 @@ fn main() -> Result<()> {
     let (extra, frames) = match extra {
         [flag, n, rest @ ..] if flag == "--frames" => (rest, usize::try_from(parse(n)?)?),
         _ => (extra, 150),
+    };
+    let (extra, refill) = match extra {
+        [flag, rest @ ..] if flag == "--refill" => (rest, true),
+        _ => (extra, false),
     };
     let lanes = match extra {
         [] => 0,
@@ -426,7 +452,7 @@ fn main() -> Result<()> {
     );
     let inputs = [picture(a.as_ref())?, picture(b.as_ref())?];
     let mut trial = Trial::new(lead, pause, render, notice, frames)?;
-    let report = measure(&mut trial, &transform, &inputs, workers, lanes)?;
+    let report = measure(&mut trial, &transform, &inputs, workers, lanes, refill)?;
     println!("{report}");
     ensure!(
         !require_clean || report["clean"] == true,
@@ -441,6 +467,7 @@ fn measure(
     inputs: &[Pixels; 2],
     workers: usize,
     lanes: usize,
+    refill: bool,
 ) -> Result<serde_json::Value> {
     let reference = [
         transform.reference(&inputs[0])?,
@@ -451,8 +478,10 @@ fn measure(
         "choose distinct graded pictures"
     );
     let mut report = thread::scope(|scope| {
+        let (wake, events) = sync_channel(1);
+        let events = refill.then_some(&events);
         let mut team = (0..workers)
-            .map(|_| worker(scope, transform, inputs))
+            .map(|_| worker(scope, transform, inputs, refill.then(|| wake.clone())))
             .collect::<Vec<_>>();
         if lanes > 0 {
             #[cfg(feature = "bridge")]
@@ -461,15 +490,16 @@ fn measure(
                 inputs,
                 trial.plans.len(),
                 FIRST - trial.plans[0].earliest,
-                |start| trial.run(&mut team, &reference, start),
+                |start| trial.run(&mut team, &reference, start, events),
             );
             #[cfg(not(feature = "bridge"))]
             unreachable!();
         }
-        trial.run(&mut team, &reference, Instant::now())
+        trial.run(&mut team, &reference, Instant::now(), events)
     })?;
     let clean = report["hq_clean"] == true && (lanes == 0 || report["proxies"]["clean"] == true);
     report["clean"] = json!(clean);
+    report["refill"] = json!(refill);
     report["process_list"] = json!(transform.second.is_none().then_some(&transform.first.id));
     report["stages"] = json!(
         std::iter::once(&transform.first)

@@ -12,6 +12,10 @@ use std::{cell::Cell, io::Read, path::Path, rc::Rc};
 struct Trial {
     #[serde(default = "legacy_budget")]
     render_ticks: usize,
+    #[serde(default)]
+    refill: bool,
+    #[serde(default)]
+    between_tick_starts: usize,
     stages: Option<Vec<Stage>>,
     schema: String,
     offline: bool,
@@ -60,6 +64,8 @@ impl Trial {
                 && self.offline
                 && self.hz == 50
                 && (150..=3000).contains(&self.frames)
+                && self.between_tick_starts <= self.frames + 3
+                && (self.refill || self.between_tick_starts == 0)
                 && (1..=8).contains(&self.workers)
                 && self.lead <= 24
                 && (1..=16).contains(&self.render_ticks)
@@ -124,6 +130,27 @@ impl Trial {
     }
     fn len(&self) -> usize {
         self.preroll() + self.frames
+    }
+
+    fn page_target(&self, start: usize) -> Option<usize> {
+        (start..(start + PAGE).min(self.len())).find(|&i| self.fault(i))
+    }
+
+    fn setup(&self) -> String {
+        let pauses = if self.pause_ticks == 0 {
+            "No pauses".into()
+        } else {
+            format!("2 × {} ms pause", self.pause_ticks * 20)
+        };
+        let mode = if self.refill {
+            format!("{} between-tick starts", self.between_tick_starts)
+        } else {
+            "Tick starts only".into()
+        };
+        format!(
+            "Offline 50 Hz   ·   {} workers   ·   {} extra ticks   ·   {pauses}   ·   {mode}",
+            self.workers, self.lead
+        )
     }
     fn hq_fault(&self, i: usize) -> bool {
         self.missed.binary_search(&i).is_ok()
@@ -202,6 +229,37 @@ struct View {
 const PAGE: usize = 200;
 
 impl View {
+    // Keep the whole run visible while each chart retains one bar per release.
+    fn overview(&self, cx: &Context<Self>) -> gpui::Div {
+        let t = &self.trial;
+        let mut strip = div().flex().w_full().gap_1();
+        for start in (0..t.len()).step_by(PAGE) {
+            let fault = t.page_target(start);
+            let selected = (start..start + PAGE).contains(&self.slot);
+            strip = strip.child(
+                div()
+                    .id(("trial-page", start))
+                    .flex_1()
+                    .h(px(18.))
+                    .py(px(3.))
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(rgb(if selected { 0xffffff } else { 0x0e1722 }))
+                    .hover(|el| el.border_color(rgb(BLUE)))
+                    .child(div().size_full().bg(rgb(if fault.is_some() {
+                        AMBER
+                    } else {
+                        0x32685e
+                    })))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.slot = fault.unwrap_or(start);
+                        cx.notify();
+                    })),
+            );
+        }
+        strip
+    }
+
     fn chart(&self, proxy: bool, cx: &Context<Self>) -> gpui::Div {
         let t = &self.trial;
         let start = self.slot / PAGE * PAGE;
@@ -364,7 +422,7 @@ impl Render for View {
             .bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
             .child(div().flex().flex_col().gap_3().p_5()
                 .child(row().flex_wrap().child(div().text_2xl().child("Measured CPU trial")).child(verdict))
-                .child(text(format!("Offline   ·   50 Hz   ·   {} workers   ·   {} frames ahead   ·   2 × {} tick pause", t.workers,t.lead,t.pause_ticks),MUTED))
+                .child(text(t.setup(),MUTED))
                 .when_some(t.stages.as_ref(), |el, stages| el.child(text(format!(
                     "CLF {}   ·   {} ms render budget   ·   {} ms edit notice",
                     stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "), t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20
@@ -375,8 +433,9 @@ impl Render for View {
                     .child(format!("Proxy time   ·   Lower is better   ·   {} lanes   ·   {} incomplete   ·   {} over 20 ms",p.lanes,p.sets-p.complete,p.over_period))
                     .child(self.chart(true,cx)))
                 .when(t.proxies.is_none(), |el| el.child(text("Proxies not measured", MUTED)))
+                .when(t.len()>PAGE, |el| el.child(self.overview(cx)))
                 .child(text(if t.len()>PAGE {
-                    format!("Page {}/{}   ·   PgUp / PgDn   ·   {} handoffs total   ·   Amber = missed budget",self.slot/PAGE+1,t.len().div_ceil(PAGE),t.frames)
+                    format!("Page {}/{}   ·   PgUp / PgDn   ·   {} handoffs total   ·   Click amber to inspect first fault on page",self.slot/PAGE+1,t.len().div_ceil(PAGE),t.frames)
                 } else { "Amber = missed budget   ·   Vertical marks = edit, insert, return".into() }, MUTED))
                 .child(self.detail())
                 .child(text("Click or ← → inspect   ·   M next incident   ·   E edit   ·   I insert   ·   O return", BLUE)))
@@ -395,7 +454,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
         .find(|&i| trial.fault(i))
         .unwrap_or(trial.preroll() + trial.insert[0]);
     Application::new().run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(900.), px(648.)), cx);
+        let bounds = Bounds::centered(None, size(px(900.), px(682.)), cx);
         cx.on_window_closed(|cx| cx.quit()).detach();
         cx.open_window(
             WindowOptions {
@@ -462,6 +521,15 @@ mod tests {
         t.validate().unwrap();
         assert!(t.stage(112).contains("Edit received"));
         assert!(t.stage(123).contains("B insert"));
+        t.frames = 401;
+        t.verified = 399;
+        t.missed.push(377);
+        t.finish_margin_us.resize(t.frames, Some(1000));
+        t.finish_margin_us[377] = None;
+        t.validate().unwrap();
+        assert_eq!(t.page_target(0), Some(97));
+        assert_eq!(t.page_target(200), None);
+        assert_eq!(t.page_target(400), Some(400));
         t.finish_margin_us[73] = Some(-1);
         assert!(t.validate().is_err());
     }

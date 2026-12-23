@@ -458,6 +458,14 @@ single insert and two optional pauses. It does not repeat the startup
 credit, grow the result pool or record footage. Use the final seconds
 to check for eroding margins even when the initial insert succeeded.
 
+`--refill` after `--frames` enables completion-driven private starts.
+Workers signal a capacity-one wake channel after returning their lease.
+A wake lets the coordinator collect all results and immediately reuse
+idle workers for already eligible inputs with time left to start.
+`between_tick_starts` counts these starts. Inputs still open on ticks,
+both dispatch pauses apply, edits and handoffs stay clocked, and no
+future public Flow is written. Omit the flag for tick-only dispatch.
+
 `missed` lists zero-based picture indices without a valid result at
 handoff. `finished_late` counts jobs whose measured finish exceeded
 their scheduled handoff, including any obsolete work. `invalidated`
@@ -520,7 +528,9 @@ maximum). It begins at the first budget failure or, for a clean run,
 the insert. Both charts use the same wall-clock offsets, including
 proxy preroll before the first HQ handoff. Long trials show four seconds
 per page. **Page Up / Down** step through pages, **Home / End** go to
-the first and last release. Counts cover the entire trial.
+the first and last release. The strip under the charts shows every
+page; click an amber segment to jump to that page's first failure.
+Counts cover the entire trial.
 **Click** either chart or
 use **← →** to inspect a release. **M** jumps to the start of the next
 incident, including a new HQ miss during a proxy slowdown. **E**, **I**

@@ -3260,6 +3260,23 @@ runs matched the corresponding earlier camera sequences after
 accounting for the epoch, all three proof pictures and all 70
 independent replay images. Each returned 788 Programme pictures.
 
+**Immediate proxy verification.** Each publisher now compares all
+161,280 bytes of its just-published proxy Grain against the source
+buffer directly in the SDK mapping. The shared MXL bridge checks
+metadata before and after comparison. The separate JPEG sampler
+still owns a full copy. This removes one temporary destination per
+publisher shard and 1,032,192,000 bytes of copying across 800 turns.
+
+In copy / compare / compare / copy order, median completion of the
+slowest proxy publisher was +3.463 / 3.209 / 3.240 / 3.438 ms.
+The p95 for all eight JPEGs was +5.679 / 5.270 / 5.278 / 5.456 ms.
+All four runs passed with 1,576 complete HQ comparisons, 512
+resident slots verified after drain and 788 independent returns.
+The 70 selected camera and return positions, five alternative
+originals and proof triplets matched across runs. This includes
+rotating JPEG history and early Programme copying. Peak capture
+time still varied from +15.825 to +17.444 ms.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

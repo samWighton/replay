@@ -142,6 +142,16 @@ impl ProxyReader {
         self.read_for(index, frame, Duration::ZERO)
     }
 
+    /// Compare an exact, complete proxy Grain, including row padding.
+    /// Nonblocking. Missing, recycled or unequal pictures fail the check.
+    pub fn verify(&mut self, index: u64, expected: &[u8]) -> Result<()> {
+        ensure!(
+            index <= super::MAX_CLOCK_INDEX && expected.len() == PROXY_BYTES,
+            "invalid proxy comparison"
+        );
+        self.0.compare(index, expected)
+    }
+
     /// Give a pending proxy at most one period of wait budget. Zero
     /// samples immediately. A timeout does not imply permanent loss.
     /// The copy, validation and scheduling overhead are additional.
@@ -336,12 +346,21 @@ fn proxy_is_exact_and_cannot_attach_as_production() -> Result<()> {
     let t = super::now();
     let mut output = vec![0; PROXY_BYTES];
     let input = vec![71; PROXY_BYTES];
+    assert!(reader.verify(t, &input).is_err());
     assert_eq!(
         reader.sample_for(t, &mut output, Duration::ZERO)?,
         ProxySample::Pending
     );
     assert!(writer.publish(t, &input[1..]).is_err());
     writer.publish(t, &input)?;
+    reader.verify(t, &input)?;
+    assert!(reader.verify(t, &input[1..]).is_err());
+    assert!(reader.verify(super::MAX_CLOCK_INDEX + 1, &input).is_err());
+    for i in [0, PROXY_BYTES / 2, PROXY_BYTES - 1] {
+        output.copy_from_slice(&input);
+        output[i] ^= 1;
+        assert!(reader.verify(t, &output).is_err());
+    }
     assert!(reader.try_read(t, &mut output)?);
     assert_eq!(input, output);
     assert!(
@@ -354,11 +373,14 @@ fn proxy_is_exact_and_cannot_attach_as_production() -> Result<()> {
         ProxySample::Pending
     );
     writer.publish(t + 2, &input)?;
+    assert!(reader.verify(t + 1, &input).is_err());
     assert_eq!(
         reader.sample_for(t + 1, &mut output, Duration::ZERO)?,
         ProxySample::Rejected
     );
     writer.publish(t + 10, &input)?;
+    assert!(reader.verify(t, &input).is_err());
+    reader.verify(t + 10, &input)?;
     assert_eq!(
         reader.sample_for(t, &mut output, Duration::ZERO)?,
         ProxySample::Expired
@@ -367,6 +389,7 @@ fn proxy_is_exact_and_cannot_attach_as_production() -> Result<()> {
     let slot = domain.join(format!("{proxy}.mxl-flow/grains/data.{}", t % 10));
     let file = std::fs::OpenOptions::new().write(true).open(slot)?;
     file.write_all_at(&t.to_ne_bytes(), 8)?;
+    assert!(reader.verify(t + 10, &input).is_err());
     assert_eq!(
         reader.sample_for(t + 10, &mut output, Duration::ZERO)?,
         ProxySample::WrongIndex

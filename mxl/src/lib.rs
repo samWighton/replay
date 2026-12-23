@@ -620,6 +620,13 @@ impl Reader {
 }
 
 impl Endpoint {
+    fn compare(&mut self, index: u64, expected: &[u8]) -> Result<()> {
+        // SAFETY: the bridge checks layout before memcmp, reads exactly
+        // expected.len() bytes at most and retains neither pointer.
+        let rc = unsafe { replay_compare(self, index, expected.as_ptr(), expected.len()) };
+        check(rc).with_context(|| format!("verify MXL grain {index}"))
+    }
+
     fn definition(&self, flow: &str, w: u32, h: u32) -> Result<Value> {
         let id = CString::new(flow)?;
         let mut definition = [0xff; 16 * 1024];
@@ -660,10 +667,7 @@ impl Reader {
             index != u64::MAX && expected.len() == BYTES,
             "invalid MXL comparison"
         );
-        // SAFETY: the bridge checks layout before memcmp, reads exactly
-        // expected.len() bytes at most and retains neither pointer.
-        let rc = unsafe { replay_compare(&mut self.0, index, expected.as_ptr(), expected.len()) };
-        check(rc).with_context(|| format!("verify MXL grain {index}"))
+        self.0.compare(index, expected)
     }
 
     /// Try one exact nonblocking copy. A false result leaves the bytes

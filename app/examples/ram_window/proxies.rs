@@ -2,7 +2,7 @@
 //! regenerates the source or borrows the publisher's immutable bank.
 use super::handoff::{self, Inbox, Offer};
 use super::{Camera, RunQueue, pair};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use replay_mxl::{PROXY_BYTES, ProxyReader, ProxyWriter, publication_offset_us, until};
 use replay_processing::v210::small_frame;
 use std::{path::Path, thread};
@@ -433,7 +433,6 @@ pub(super) fn run(
     let mut angles = (first..first + width)
         .map(|id| Angle::open(domain, id, !matches!(source, Feed::Bars)))
         .collect::<Result<Vec<_>>>()?;
-    let mut got = vec![0; PROXY_BYTES];
     let mut offsets = vec![0; count];
     let mut expired = vec![0; count];
     let mut production =
@@ -470,11 +469,10 @@ pub(super) fn run(
             }
             drop(frames);
             for angle in &mut angles {
-                ensure!(
-                    angle.reader.try_read(index, &mut got)? && got == angle.small,
-                    "proxy {} mismatch at {index}",
-                    angle.id
-                );
+                angle
+                    .reader
+                    .verify(index, &angle.small)
+                    .with_context(|| format!("proxy {} mismatch at {index}", angle.id))?;
             }
             *finish = publication_offset_us(index)?;
         }

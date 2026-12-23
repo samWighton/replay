@@ -932,6 +932,7 @@ impl Controls {
         &self,
         key: &str,
         epoch: u64,
+        review: &crate::samples::Review,
         cx: &Context<Desk>,
     ) -> Option<impl IntoElement> {
         let (_, action, guard) = self.rendered.iter().find(|(k, _, _)| *k == key)?.clone();
@@ -939,11 +940,17 @@ impl Controls {
             return None;
         };
         let shown = *mark;
+        let tick = review.tick();
+        let range = review.selection();
         let ticket = self.interaction;
         let label = if key == "a" { "Cue A" } else { "Cue B" };
         Some(
             div()
-                .id(label)
+                // Cancel a press if a jog or local trim replaces the
+                // displayed target before release.
+                .id(gpui::SharedString::from(format!(
+                    "cue-{key}-{ticket}-{tick}"
+                )))
                 .px_3()
                 .py_1()
                 .rounded_md()
@@ -958,10 +965,12 @@ impl Controls {
                             .controls
                             .as_ref()
                             .is_some_and(|c| c.interaction == ticket)
-                        && desk
-                            .reviewing
-                            .as_ref()
-                            .is_some_and(|r| r.mark == shown && r.can_cue())
+                        && desk.reviewing.as_ref().is_some_and(|r| {
+                            r.mark == shown
+                                && r.tick() == tick
+                                && r.selection() == range
+                                && r.can_cue()
+                        })
                     {
                         desk.preview(action.clone(), epoch, guard, cx);
                     }

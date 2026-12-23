@@ -243,6 +243,8 @@ impl Samples {
             parked: None,
             range: [start, end],
             initial: [start, end],
+            undo: Vec::new(),
+            redo: Vec::new(),
             displayed: None,
             warning: None,
             index: pairs.len().checked_sub(1)?,
@@ -256,6 +258,8 @@ pub(crate) struct Review {
     parked: Option<u64>,
     range: [u64; 2],
     initial: [u64; 2],
+    undo: Vec<[u64; 2]>,
+    redo: Vec<[u64; 2]>,
     displayed: Option<u64>,
     warning: Option<&'static str>,
     pairs: Vec<Arc<Pair>>,
@@ -458,25 +462,48 @@ impl Review {
         self.displayed = Some(self.tick());
     }
 
+    // History belongs to this open comparison only. Never roll back
+    // a recorder action or move the picture under the operator.
+    fn restore(&mut self, undo: bool) {
+        let (from, to) = if undo {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
+        if let Some(saved) = from.pop() {
+            to.push(self.range);
+            self.range = saved;
+            self.warning = None;
+        }
+    }
+
     // O names the final included frame; transport always uses [in,out).
     fn edit(&mut self, key: &str) {
         if self.parked.is_some() {
             return;
         }
+        if matches!(key, "z" | "y") {
+            return self.restore(key == "z");
+        }
+        let old = self.range;
+        self.warning = None;
         if key == "r" {
             self.range = [self.mark[0], self.mark[1]];
-            self.warning = None;
-            return;
-        }
-        let Some(tick) = self.displayed.filter(|t| *t == self.tick()) else {
+        } else if let Some(tick) = self.displayed.filter(|t| *t == self.tick()) {
+            match key {
+                "i" if tick < self.range[1] => self.range[0] = tick,
+                "o" if tick >= self.range[0] => self.range[1] = tick + 1,
+                _ => self.warning = Some("In must not follow Out · correct the trim or R to reset"),
+            }
+        } else {
             self.warning = Some("Picture changed · set In or Out again, or R to reset");
-            return;
-        };
-        self.warning = None;
-        match key {
-            "i" if tick < self.range[1] => self.range[0] = tick,
-            "o" if tick >= self.range[0] => self.range[1] = tick + 1,
-            _ => self.warning = Some("In must not follow Out · correct the trim or R to reset"),
+        }
+        if old != self.range {
+            if self.undo.len() == 64 {
+                self.undo.remove(0);
+            }
+            self.undo.push(old);
+            self.redo.clear();
         }
     }
     pub(crate) fn view(
@@ -532,7 +559,7 @@ impl Review {
         for ((name, key), image) in [("A", "a"), ("B", "b")].into_iter().zip(self.images()) {
             let cue = controls
                 .filter(|_| self.can_cue())
-                .and_then(|c| c.review_cue(key, s.inspection.epoch, cx));
+                .and_then(|c| c.review_cue(key, s.inspection.epoch, self, cx));
             pair = pair.child(
                 div()
                     .flex_1()
@@ -715,11 +742,29 @@ impl Review {
         let mark = self.mark;
         row.children(
             [
-                ("i", "I · Set In"),
-                ("o", "O · Set Out"),
-                ("r", "R · Reset"),
+                ("i", "I · Set In", true),
+                ("o", "O · Set Out", true),
+                (
+                    "r",
+                    "R · Reset",
+                    self.range != [self.mark[0], self.mark[1]] || self.warning.is_some(),
+                ),
+                ("z", "Z · Undo", !self.undo.is_empty()),
+                ("y", "Y · Redo", !self.redo.is_empty()),
             ]
-            .map(|(key, label)| {
+            .into_iter()
+            .filter(|(key, _, _)| {
+                !matches!(*key, "z" | "y") || !self.undo.is_empty() || !self.redo.is_empty()
+            })
+            .map(|(key, label, active)| {
+                if !active {
+                    return div()
+                        .id(label)
+                        .px_2()
+                        .py_1()
+                        .text_color(rgb(MUTED))
+                        .child(label);
+                }
                 div()
                     .id(label)
                     .px_2()
@@ -729,8 +774,9 @@ impl Review {
                     .bg(rgb(0x1b2937))
                     .hover(|el| el.bg(rgb(0x26444b)))
                     .child(label)
-                    .on_click(cx.listener(move |desk, _, _, cx| {
-                        if desk.role == crate::Role::Replay
+                    .on_click(cx.listener(move |desk, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() == 1
+                            && desk.role == crate::Role::Replay
                             && ticket.is_some()
                             && ticket == desk.controls.as_ref().map(|c| c.interaction)
                             && desk.reviewing.as_ref().is_some_and(|r| {
@@ -841,7 +887,7 @@ impl Desk {
         if let Some(review) = &mut self.reviewing {
             match key {
                 "escape" | "j" => self.close_review(cx),
-                "i" | "o" | "r"
+                "i" | "o" | "r" | "z" | "y"
                     if review.parked.is_none()
                         && self.state.as_ref().is_ok_and(|s| s.cue_range) =>
                 {
@@ -1129,6 +1175,37 @@ mod tests {
         r.edit("i");
         assert_eq!(r.selection(), [2, 6]);
         assert!(r.can_cue());
+    }
+
+    #[test]
+    fn undo_restores_the_trim_not_the_picture_or_the_shared_mark() {
+        let mut samples = Samples::default();
+        for tick in [2, 5, 7] {
+            samples.observe(Some(&snapshot(tick)));
+        }
+        let mut r = samples.review([1, 10, 40]).unwrap();
+        r.present();
+        r.edit("i");
+        r.step(false);
+        r.present();
+        r.edit("z");
+        assert_eq!(r.selection(), [1, 10]);
+        assert!(r.can_cue());
+        r.edit("y");
+        assert_eq!(r.selection(), [7, 10]);
+        assert_eq!(r.tick(), 5);
+        assert!(!r.can_cue());
+        r.edit("r");
+        r.edit("z");
+        assert_eq!(r.selection(), [7, 10]);
+        r.edit("o"); // invalid Out must not erase the redo
+        r.edit("y");
+        assert_eq!(r.selection(), [1, 10]);
+        r.edit("z");
+        r.edit("i");
+        r.edit("y"); // new branch
+        assert_eq!(r.selection(), [5, 10]);
+        assert_eq!(r.mark, [1, 10, 40]);
     }
 
     #[test]

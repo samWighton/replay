@@ -373,6 +373,10 @@ No cache can recover a sample the desk never received. Where a proxy
 is missing, both returns show the same camera, or the mark predates the
 cache, some or all samples can be absent. **Set In** and **Set Out** (**I/O**)
 select the displayed first and last pictures, both included. **Reset** (**R**) restores the full mark.
+**Z** undoes and **Y** redoes up to 64 local trim changes, including
+Reset. The displayed picture stays put. If the restored range excludes
+it, return to a selected sample before Cue. Closing the comparison
+clears this history; it never reverses a recorder command.
 If In would follow Out, or you press **I/O** before the next picture is
 displayed, cueing pauses. Set a valid endpoint or press **R** to resume.
 The desk never silently cues the previous range after a rejected trim.

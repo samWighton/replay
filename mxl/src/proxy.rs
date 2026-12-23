@@ -6,7 +6,7 @@ use serde_json::json;
 use std::path::Path;
 
 pub const PROXY_BYTES: usize = 896 * 180;
-const OFFSET: &str = "replay:publication-offset-ticks";
+pub(super) const OFFSET: &str = "replay:publication-offset-ticks";
 
 /// Local timing contract, not an MXL clock adjustment. Untagged writers
 /// publish against the original source boundary.

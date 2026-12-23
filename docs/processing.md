@@ -352,7 +352,8 @@ target/release/examples/grade "$domain" "$flow" /tmp/opencode/mono.clf 3
 ```
 
 The final argument is how many ticks **behind the clock** to sample the
-input. It must be positive and less than producer history. Allow another
+input. It must exceed the input's declared publication offset (zero by
+default) by a positive number of ticks less than producer history. Allow another
 768 MiB free in `/dev/shm` including headroom for a receiver. The
 `grade_open` JSON line gives `domain`, `original`, `graded` and the
 `process_list` ID. In another terminal, assign the first three to
@@ -389,8 +390,24 @@ nonblank ProcessList ID of at most 256 UTF-8 bytes without control characters.
 These are producer declarations, not proof of which transform ran.
 
 The receiver's lag is measured **from the original tick**, not from the time
-the transform completes. It must cover sampling and processing and fit
-inside output history. Eight is illustrative, not a verified budget.
+the transform completes. The relay and grade keep the input's upstream
+Source UUID when declared, its original Grain indices and its nominal
+publication offset. The grade receives a new Flow UUID. The downstream
+sampling slack must cover input sampling and processing and fit inside
+output history. Eight is illustrative, not a verified budget.
+
+For example, with the practice producer at `--hq-lag 50 --burst-b 4`,
+let it warm up for a little over a second. Pass `54` to `grade` for
+camera B. Inspect the resulting pair with
+`replay inputs "$out" "$a" "$b" --offset 50 --lag 58 --sample 150`.
+This leaves four ticks between grade input and receiver sampling.
+Both Flows should name the same `input_sources` UUID. They are two
+renditions of one camera, not two independently captured angles.
+The serial reference path is too slow for continuous output here:
+in a local LUT33 trial it published 45 pairs and skipped 119 indices
+over 164 source periods. It reported zero missing inputs on attempted
+reads. The downstream probe completed every pass inside 20 ms but
+found gaps on both Flows. Sampling later cannot restore skipped work.
 
 This is a sparse reference producer, not a continuous programme. It samples
 at most one current candidate per turn, skips intervening ticks if behind,

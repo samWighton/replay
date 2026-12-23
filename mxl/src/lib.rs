@@ -366,6 +366,17 @@ impl Writer {
         profile: Option<&str>,
         clipping: Option<&str>,
     ) -> Result<Self> {
+        let def = Self::grade_definition(flow, parent, process, profile, clipping)?;
+        Endpoint::open(domain, flow.text(), Some(def)).map(Self)
+    }
+
+    fn grade_definition(
+        flow: FlowId,
+        parent: FlowId,
+        process: &str,
+        profile: Option<&str>,
+        clipping: Option<&str>,
+    ) -> Result<Value> {
         ensure!(flow != parent, "grade needs a distinct output Flow");
         ensure!(
             !process.trim().is_empty()
@@ -393,7 +404,7 @@ impl Writer {
         }
         def["component_range"] = json!("NARROW");
         def["transfer_characteristic"] = json!("SDR");
-        Endpoint::open(domain, flow.text(), Some(def)).map(Self)
+        Ok(def)
     }
 
     /// Publish one complete frame. Indices must increase.
@@ -407,6 +418,39 @@ impl Writer {
 }
 
 impl Reader {
+    /// A time-preserving rendition of this input, in the relay's timing
+    /// domain. Processing time must fit in downstream sampling slack.
+    pub fn graded_writer(
+        &self,
+        domain: &Path,
+        flow: FlowId,
+        process: &str,
+        profile: &str,
+        clipping: &str,
+    ) -> Result<Writer> {
+        let parent = FlowId::parse(
+            self.definition()["id"]
+                .as_str()
+                .context("missing parent Flow")?,
+        )?;
+        let mut def =
+            Writer::grade_definition(flow, parent, process, Some(profile), Some(clipping))?;
+        if let Some(source) = self.source_id()? {
+            ensure!(flow != source, "grade Flow collides with Source");
+            def["source_id"] = json!(source);
+        }
+        let offset = publication_offset(self.definition())?;
+        if offset != 0 {
+            def["tags"][proxy::OFFSET] = json!([offset.to_string()]);
+        }
+        let ep = Endpoint::open(domain, flow.text(), Some(def.clone()))?;
+        ensure!(
+            ep.definition(flow.text(), 1920, 1080)? == def,
+            "grade Flow definition differs from request"
+        );
+        Ok(Writer(ep))
+    }
+
     /// The producer's Source is distinct from any local editorial alias.
     /// Legacy unpaired writers can omit this identity.
     pub fn source_id(&self) -> Result<Option<FlowId>> {

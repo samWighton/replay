@@ -35,15 +35,13 @@ struct Grade {
 
 impl Grade {
     fn new(input: Reader, domain: &Path, flow: FlowId, transform: Transform) -> Result<Self> {
-        let parent = FlowId::parse(input.definition()["id"].as_str().unwrap())?;
         let original = input.relay(domain)?;
-        let corrected = Writer::graded_with_tags(
+        let corrected = input.graded_writer(
             domain,
             flow,
-            parent,
             &transform.id,
-            Some(transform.profile()),
-            Some(transform.clipping.token()),
+            transform.profile(),
+            transform.clipping.token(),
         )?;
         Ok(Self {
             input,
@@ -234,9 +232,10 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
     let parent = FlowId::parse(parent)?;
     let input = Reader::new(&external_domain(Path::new(domain))?, parent.text())?;
     let lag: u64 = lag.parse()?;
+    let offset = replay_mxl::publication_offset(input.definition())?;
     ensure!(
-        (1..input.history()).contains(&lag),
-        "lag must be positive and below input history"
+        lag <= MAX_CLOCK_INDEX && lag > offset && lag - offset < input.history(),
+        "lag must exceed publication offset by less than input history"
     );
     let flow = fresh_id()?;
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
@@ -249,6 +248,7 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
         "{}",
         serde_json::json!({
             "kind":"grade_open","domain":out.path(),"original":parent,"graded":flow,
+            "input_source":grade.input.source_id()?,"publication_offset":offset,"sampling_slack":lag-offset,
             "inverse_of":grade.transform.inverse_of,
             "curves":grade.transform.curves(),
             "profile":grade.transform.profile(),
@@ -439,7 +439,8 @@ mod tests {
         let (input, output) = (fixture_domain()?, fixture_domain()?);
         let a = "a5696e53-ea10-4f31-b427-6b13ec12bc7c";
         let b = "dad2bb46-4d21-4e82-82ef-5ba40d81f051";
-        let mut camera = Writer::new(input.path(), a)?;
+        let pair = replay_mxl::ProxyPair::new(replay_app::SOURCE, a, fresh_id()?.text())?;
+        let mut camera = pair.delayed_writer(input.path(), 450)?;
         let source = Reader::new(input.path(), a)?;
         let transform = Transform::from_cube(
             "test-black".into(),
@@ -449,6 +450,13 @@ mod tests {
         let mut grade = Grade::new(source, output.path(), FlowId::parse(b)?, transform)?;
         let mut original = Reader::new(output.path(), a)?;
         let mut corrected = Reader::new(output.path(), b)?;
+        for reader in [&original, &corrected] {
+            assert_eq!(
+                reader.source_id()?,
+                Some(FlowId::parse(replay_app::SOURCE)?)
+            );
+            assert_eq!(replay_mxl::publication_offset(reader.definition())?, 450);
+        }
         let mut raw = vec![0; BYTES];
         let mut got = vec![0; BYTES];
         let mut black = vec![0; BYTES];

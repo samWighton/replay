@@ -54,6 +54,7 @@ connection sharing and requires an already trusted host key.
 
 # With a running session: export one pair, monitor, or edit preview.
 "$desk" --check-remote "$host" "$session" --preview
+"$desk" --measure-remote "$host" "$session" 50
 "$desk" --remote "$host" "$session" --png > buses.png
 "$desk" --remote "$host" "$session"
 "$desk" --remote "$host" "$session" --preview
@@ -84,6 +85,27 @@ remain visible. Invalid Preview images block parked Roll, and an incomplete
 pair cannot enter comparison history. Packet framing or metadata failures
 still invalidate the entire update. The check and remote still commands
 reject malformed images.
+
+`--measure-remote HOST SESSION COUNT` uses the read-only picture channel.
+It reports one setup request separately (`setup_us`, including SSH attach)
+then measures 2–100 requests, targeting 40 ms between starts. JSON includes
+median, p95 and maximum elapsed microseconds, the longest gap between
+completed samples, requests exceeding 40 ms, repeated monitor ticks and
+decoded counts per bus. `preview_decoded: null` means no Preview bus.
+Clock confirmation is independent of JPEG validity. A successful command
+can report a stopped clock or a missing bus image; inspect the counts.
+An exchange failure, epoch change, backwards clock or changed camera
+identity ends the measurement rather than combining unrelated samples.
+
+**Engineering** shows the latest 100 accepted remote picture replies,
+including attachment. Amber indicates a missing decode, p95 over the
+request interval or a gap of at least 500 ms. A repeated tick counts as
+another response but cannot refresh the safety clock. The window resets
+on link failure, backwards clock or a new run. Durations include bridge
+work, transport and JPEG decoding, plus UI scheduling in the windowed
+desk. They exclude time before the request and actual screen presentation:
+these are not camera-to-display measurements. Sampled tick gaps are
+expected at 25 requests/s and do not count as recorder drops.
 
 The check does not seed the live desk's review cache. With `--preview`
 it independently requests a monitor report through the control link, even

@@ -1,6 +1,8 @@
 //! Two independent SSH processes. Each channel has at most one in-flight
 //! request. Discard a failed stream; never resend a control operation.
 mod check;
+mod delivery;
+pub const PICTURE_INTERVAL: Duration = Duration::from_millis(40);
 use crate::{Snapshot, compare, decode};
 use anyhow::{Context, Result, ensure};
 use image::ImageDecoder;
@@ -19,6 +21,7 @@ use std::{
 /// A responsive SSH channel can still be serving a stopped media clock.
 #[derive(Default)]
 pub struct Progress {
+    delivery: delivery::Window,
     network: bool,
     last: Option<(u64, u64, Instant)>,
     notified: bool,
@@ -29,6 +32,16 @@ pub struct Progress {
 }
 
 impl Progress {
+    pub fn record(&mut self, s: &Snapshot, started: Instant) {
+        if self.network {
+            self.delivery.record(s, started);
+        }
+    }
+
+    pub fn delivery(&self) -> Option<(String, bool)> {
+        self.delivery.label()
+    }
+
     pub fn new(network: bool) -> Self {
         Self {
             network,
@@ -44,6 +57,7 @@ impl Progress {
         if let Some((_, t, _)) = previous
             && tick < t
         {
+            self.delivery.clear();
             self.confirmed = false;
             self.interrupted = true;
             self.fault = Some(format!(
@@ -68,6 +82,7 @@ impl Progress {
     }
 
     pub fn failed(&mut self, reason: &str) {
+        self.delivery.clear();
         self.confirmed = false;
         self.interrupted = true;
         self.failures = self.failures.saturating_add(1);

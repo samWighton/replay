@@ -680,7 +680,7 @@ impl Desk {
                         return;
                     }
                 }
-                Ok(_) => {}
+                Ok(s) => progress.record(s, started),
             }
         }
         if let Some(c) = &mut self.controls {
@@ -1138,17 +1138,33 @@ impl Render for Desk {
                             ),
                         },
                         Role::Director => s.director(stale, layout),
-                        Role::Engineering if stale => div()
+                        Role::Engineering => div()
                             .flex()
                             .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_color(rgb(AMBER))
-                                    .child(self.remote.as_ref().unwrap().diagnostic()),
+                            .gap_2()
+                            .when_some(
+                                self.remote.as_ref().and_then(remote::Progress::delivery),
+                                |el, (label, warn)| {
+                                    el.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(if warn { AMBER } else { MUTED }))
+                                            .child(label),
+                                    )
+                                },
                             )
-                            .child(s.operator(true, None, layout)),
-                        Role::Engineering => s.view(),
+                            .when(stale, |el| {
+                                el.child(
+                                    div()
+                                        .text_color(rgb(AMBER))
+                                        .child(self.remote.as_ref().unwrap().diagnostic()),
+                                )
+                            })
+                            .child(if stale {
+                                s.operator(true, None, layout)
+                            } else {
+                                s.view()
+                            }),
                     }),
             ),
             Err(message) => root.child(div().text_color(rgb(AMBER)).child(message.clone())),
@@ -1158,6 +1174,18 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, host, path, count] = args.as_slice()
+        && flag == "--measure-remote"
+    {
+        return remote::Remote::new(
+            host.to_str().unwrap_or_default(),
+            path.to_str().unwrap_or_default(),
+        )?
+        .measure(
+            count.to_str().unwrap_or_default().parse()?,
+            expected_epoch()?,
+        );
+    }
     if let [flag, rest @ ..] = args.as_slice()
         && flag == "--pipeline"
     {
@@ -1370,7 +1398,7 @@ fn main() -> Result<()> {
                             let interval = if state.is_err() {
                                 Duration::from_secs(1)
                             } else if session.remote.is_some() {
-                                Duration::from_millis(40)
+                                remote::PICTURE_INTERVAL
                             } else {
                                 Duration::from_millis(250)
                             };

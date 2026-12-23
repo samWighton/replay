@@ -85,6 +85,25 @@ would be 5.40 Mbit/s for both pictures before report and protocol bytes.
 Content changes that figure. A 40 ms request interval is not a 40 ms
 glass-to-glass latency guarantee.
 
+### Development desk receive path
+
+Use [`--measure-remote HOST SESSION 50`](../docs/remote-desk.md) to time
+the picture request through decode. In this Linux test the SSH executable
+was replaced by a local exec adapter launching the actual release bridge.
+The recorder used its generated dual 1080p50 inputs, a 64-slot anonymous
+NVMe ring and 12 ticks of delay. The development desk ran headlessly.
+Each run used a separate session; setup is excluded from percentiles.
+
+| Desk profile | Median ms | p95 ms | Peak ms | Longest arrival gap ms |
+|---|---:|---:|---:|---:|
+| Development, previous | 37.03 | 38.38 | 40.21 | 42.64 |
+| Development, `image` + `zune-jpeg` opt-level 2 | 20.87 | 21.81 | 22.03 | 44.87 |
+
+All 50 pairs decoded in each run. Recorder status after each sample window
+showed zero capture gaps, misses or late outputs. The desk still requests
+at 40 ms intervals. This comparison measures development build overhead,
+not a change in release performance, SSH latency or presentation delay.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

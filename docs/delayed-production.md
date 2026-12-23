@@ -491,6 +491,26 @@ still a capture and proxy workload, never a fallback for missing A.
 The desk labels the alternate and restoration points. `grade_insert`
 names the alternate; `stages` describes the original transform.
 
+With either disk mode, put `--retain 0..24` immediately after the
+directory to keep recent processor inputs (default zero). For example:
+
+```sh
+target/release/examples/paced cast.clf A.v210 B.v210 8 24 0 \
+  --loop 8 --switch-grade correct.clf --render-ticks 8 --notice 14 \
+  --rolling recordings --retain 20 --refill --mxl-loopback --require-clean
+```
+
+The FIFO follows actual dispatch order. At edit time, pin only exact
+production Flow and timestamp matches for the three revised plans. A
+pin survives FIFO eviction and can start on the edit tick without a new
+read. It cannot change camera or satisfy a different revision. Cold
+admission still applies; retaining an input does not guarantee an idle
+worker or an output slot. The processor preallocates
+`workers + depth + min(depth, 3)` picture buffers. Shared immutable
+ownership ends when all workers, reservations and history release that
+buffer. `disk.private.reused` lists actual warm starts, not lookup hits
+that never ran. Each job accounts for either a copy or a warm start.
+
 For real direct reads, use `--disk DIR` after the optional `--frames`
 instead of an arrival trace. Supply an existing idle recording directory
 on a supported filesystem. The trial takes the recorder's directory lock,

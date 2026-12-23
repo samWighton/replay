@@ -20,6 +20,7 @@ const ARRIVAL: u64 = 450;
 const HISTORY: usize = 64;
 
 pub struct Source<'a> {
+    pub depth: usize,
     pub root: &'a Path,
     pub rolling: bool,
 }
@@ -56,7 +57,7 @@ fn offset(camera: usize, disk: usize) -> u64 {
 
 impl Disk {
     pub fn record(source: Source<'_>, inputs: &[Clip; 2], plans: &[Plan]) -> Result<Self> {
-        let Source { root, rolling } = source;
+        let Source { root, rolling, .. } = source;
         let frames = plans.len();
         ensure!(
             frames <= 200 && root.is_dir(),
@@ -171,11 +172,20 @@ impl Disk {
         Ok(())
     }
 
-    pub fn submit(&mut self, tick: u64, plans: &[Plan], sent: &[bool]) -> Result<()> {
+    pub fn submit(
+        &mut self,
+        tick: u64,
+        plans: &[Plan],
+        sent: &[bool],
+        private: &super::private::Inputs,
+    ) -> Result<()> {
         for list in &mut self.demands {
             list.clear();
         }
         for (&p, &started) in plans.iter().zip(sent) {
+            if private.pinned(p) {
+                continue;
+            }
             if !started && tick == p.delivery && !self.ready(p) {
                 self.not_ready
                     .push(usize::try_from(p.production.timestamp)?);
@@ -226,6 +236,10 @@ impl Disk {
         self.peak_copy_us = self.peak_copy_us.max(start.elapsed().as_micros());
         self.copied += 1;
         Ok(())
+    }
+
+    pub fn copies(&self) -> usize {
+        self.copied
     }
 
     pub fn finish(&mut self) -> Result<serde_json::Value> {

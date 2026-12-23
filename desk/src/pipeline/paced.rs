@@ -66,12 +66,20 @@ struct Arrivals {
 
 #[derive(Deserialize)]
 struct Disk {
+    private: Option<PrivateInputs>,
     rolling: Option<Rolling>,
     reads: [usize; 2],
     pressure_ticks: usize,
     input_copies: usize,
     peak_copy_us: u64,
     unready_at_delivery: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+struct PrivateInputs {
+    depth: usize,
+    buffers: usize,
+    reused: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -383,10 +391,18 @@ impl Trial {
             p.validate_cameras()?;
         }
         if let Some(d) = &self.disk {
+            let hits = d.private.as_ref().map_or(0, |p| p.reused.len());
+            if let Some(p) = &d.private {
+                ensure!(p.depth<=24 && p.buffers==self.workers+p.depth+p.depth.min(3)
+                    && hits<=p.depth.min(3) && (hits==0 || self.grade_insert.is_some())
+                    && valid(&p.reused) && p.reused.iter().all(|&i|(100..103).contains(&i)
+                    && self.finish_margin_us[i].is_some()),"Inconsistent processor input reuse");
+            }
             ensure!(
                 self.arrival_trace.is_none()
                     && self.frames <= 200
-                    && self.jobs == Some(d.input_copies)
+                    && d.input_copies <= self.frames + 3
+                    && self.jobs == Some(d.input_copies + hits)
                     && if self.grade_insert.is_some() {
                         d.reads[0] <= self.frames + 3 && d.reads[1] == 0
                     } else {
@@ -892,8 +908,9 @@ impl Render for View {
                     r.submit_us.as_ref().map(|_|format!("   ·   {} late submissions",r.late())).unwrap_or_default()
                 ),if r.clean {MUTED}else{AMBER})))
                 .when_some(t.disk.as_ref(),|el,d|el.child(text(format!(
-                    "Direct reads   A {}   B {}   ·   {} ticks of read pressure   ·   Peak input copy {:.2} ms",
-                    d.reads[0],d.reads[1],d.pressure_ticks,d.peak_copy_us as f64/1000.
+                    "Direct reads   A {}   B {}   ·   {} ticks of read pressure   ·   Peak input copy {:.2} ms{}",
+                    d.reads[0],d.reads[1],d.pressure_ticks,d.peak_copy_us as f64/1000.,
+                    d.private.as_ref().filter(|p|p.depth>0).map(|p|format!("   ·   {} input hits (depth {})",p.reused.len(),p.depth)).unwrap_or_default()
                 ),MUTED)))
                 .when_some(t.stages.as_ref(), |el, stages| el.child(text(format!(
                     "CLF {}{}   ·   {} ms render budget   ·   {} ms edit notice{}",
@@ -1085,6 +1102,7 @@ mod tests {
         t.validate().unwrap();
         t.jobs = Some(152);
         t.disk = Some(Disk {
+            private: None,
             rolling: None,
             reads: [150, 3],
             pressure_ticks: 2,

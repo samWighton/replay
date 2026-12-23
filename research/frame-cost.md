@@ -657,3 +657,12 @@ and zero B reads for 153 jobs. All 150 outputs matched the intended
 grade byte for byte and passed MXL readback. Finish margins for the
 three replacements were 164.138, 185.316 and 206.469 ms. Picture 103
 retained its prepared result with 568.388 ms to spare.
+
+Repeating with `--retain 20` pinned all three exact A inputs. This
+removed three reads and three 5,529,600-byte copies (150 reads for
+153 jobs), with all 150 MXL outputs still verified. Replacement margins
+were 189.451, 208.656 and 229.393 ms. One read period was avoided;
+the remaining difference includes normal timing variation. The cost
+was a 31-picture processor input pool versus eight without retention,
+an extra 127,180,800 bytes. This is a tradeoff for rapid same-input
+changes, not an argument for retaining every camera at every tick.

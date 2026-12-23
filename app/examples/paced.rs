@@ -21,6 +21,7 @@ const COUNT: usize = 150;
 const PERIOD: Duration = Duration::from_millis(20);
 const FIRST: u64 = 499;
 const EDIT: u64 = 590;
+const PAUSES: [u64; 2] = [35, 60];
 const INSERT: std::ops::Range<usize> = 100..103;
 const RENDER: u64 = 5;
 type Pixels = Vec<u8>;
@@ -80,6 +81,7 @@ struct Trial {
     pool: Pool<Pixels>,
     plans: Vec<Plan>,
     sent: [bool; COUNT],
+    margin_us: [Option<i64>; COUNT],
     missed: Vec<usize>,
     costs: Vec<u128>,
     discarded: usize,
@@ -128,6 +130,7 @@ impl Trial {
                 .map(|i| plan(budget, i, false))
                 .collect::<Result<_>>()?,
             sent: [false; COUNT],
+            margin_us: [None; COUNT],
             missed: Vec::with_capacity(COUNT),
             costs: Vec::with_capacity(COUNT + INSERT.len()),
             discarded: 0,
@@ -146,14 +149,15 @@ impl Trial {
         for i in INSERT {
             self.plans[i] = plan(self.budget, i, true)?;
             self.sent[i] = false;
+            self.margin_us[i] = None;
         }
         Ok(())
     }
 
     fn dispatch(&mut self, tick: u64, workers: &mut [Worker]) -> Result<()> {
-        if [FIRST + 35, FIRST + 60]
+        if PAUSES
             .iter()
-            .any(|&t| (t..t + self.pause).contains(&tick))
+            .any(|&offset| (FIRST + offset..FIRST + offset + self.pause).contains(&tick))
         {
             return Ok(());
         }
@@ -204,7 +208,16 @@ impl Trial {
                 finished,
                 result,
             } = completion;
-            let timely = finished <= clock(job.plan.render_by);
+            let boundary = clock(job.plan.render_by);
+            let timely = finished <= boundary;
+            let i = usize::try_from(job.plan.production.timestamp)?;
+            if self.plans[i] == job.plan {
+                self.margin_us[i] = Some(if timely {
+                    i64::try_from(boundary.duration_since(finished).as_micros())?
+                } else {
+                    -i64::try_from(finished.duration_since(boundary).as_nanos().div_ceil(1000))?
+                });
+            }
             self.costs
                 .push(finished.duration_since(job.sent).as_micros());
             self.late += usize::from(!timely);
@@ -245,12 +258,31 @@ impl Trial {
             }
         }
         self.collect(workers, &clock, true)?;
+        self.report(workers.len())
+    }
+
+    fn report(&mut self, workers: usize) -> Result<serde_json::Value> {
         self.costs.sort_unstable();
         let n = self.costs.len();
         ensure!(n > 0, "no work completed");
+        let mut not_started = Vec::new();
+        let mut late = Vec::new();
+        let mut unavailable = Vec::new();
+        for &i in &self.missed {
+            match self.margin_us[i] {
+                None => not_started.push(i),
+                Some(v) if v < 0 => late.push(i),
+                Some(_) => unavailable.push(i),
+            }
+        }
         Ok(json!({
-            "offline": true, "workers": workers.len(), "lead": self.budget.eager,
+            "schema": "replay-paced-1", "hz": 50, "insert": [INSERT.start, INSERT.end],
+            "edit_offset": EDIT-FIRST, "pause_offsets": PAUSES,
+            "offline": true, "workers": workers, "lead": self.budget.eager,
             "pause_ticks": self.pause, "frames": COUNT, "missed": self.missed,
+            "misses_by_stage": {"not_started":not_started, "late":late, "unavailable":unavailable},
+            "finish_margin_us": &self.margin_us[..],
+            "hq_clean":self.missed.is_empty() && self.overrun.is_empty(),
             "verified": COUNT - self.missed.len(), "jobs": n, "invalidated": self.discarded,
             "unkept_completions": self.retired, "finished_late": self.late,
             "peak_ready": self.peak, "max_wake_us": self.wake_us,
@@ -295,9 +327,13 @@ fn picture(path: &Path) -> Result<Pixels> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [clf, a, b, workers, lead, pause, extra @ ..] = args.as_slice() else {
+    let (args, require_clean) = match args.as_slice() {
+        [rest @ .., flag] if flag == "--require-clean" => (rest, true),
+        args => (args, false),
+    };
+    let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--proxy-lanes 2|4|8]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--proxy-lanes 2|4|8] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -329,7 +365,7 @@ fn main() -> Result<()> {
         "choose distinct graded pictures"
     );
     let mut trial = Trial::new(lead, pause)?;
-    let report = thread::scope(|scope| {
+    let mut report = thread::scope(|scope| {
         let mut team = (0..workers)
             .map(|_| worker(scope, &transform, &inputs))
             .collect::<Vec<_>>();
@@ -343,6 +379,10 @@ fn main() -> Result<()> {
         }
         trial.run(&mut team, &reference, Instant::now())
     })?;
+    let clean = report["hq_clean"] == true && (lanes == 0 || report["proxies"]["clean"] == true);
+    report["clean"] = json!(clean);
+    report["process_list"] = json!(transform.id);
     println!("{report}");
+    ensure!(!require_clean || clean, "paced deadline check failed");
     Ok(())
 }

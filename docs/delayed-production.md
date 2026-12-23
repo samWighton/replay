@@ -437,6 +437,26 @@ cover complete sets only. This measures conversion and JPEG encoding,
 excluding transport and display. No timing dependency on the HQ worker
 pool is imposed beyond competition for the host.
 
+Append `--require-clean` to make the command fail after printing its
+JSON if either path missed its budget. `hq_clean` requires every picture
+verified before presentation. If proxy lanes are enabled, `proxies.clean`
+requires all eight images for every release within 20 ms, including
+preroll. `clean` combines the enabled checks. The default command still
+allows deliberate overload experiments to complete successfully.
+
+`finish_margin_us[i]` records the final decision's remaining time at
+worker completion, relative to its **handoff**, in microseconds. A
+negative number means late, zero means less than a microsecond of
+margin, and null means the job never started. The pre-edit result
+cannot contribute a margin to a replacement. `misses_by_stage` splits
+missed indices between `not_started`, `late` and `unavailable` (worker
+finished on time but the result wasn't ready at the coordinator).
+Inspect actual margins around the insert and return, for example:
+
+```sh
+jq '{clean, misses_by_stage, insert_and_return: .finish_margin_us[100:104]}' trial.json
+```
+
 ## Exercise one real picture
 
 The [recut example](../app/examples/recut.rs) runs the reference CLF

@@ -282,3 +282,18 @@ case exceeded 20 ms throughout the edit window (handoff offsets 91–102,
 mean 27.28 ms), despite clean HQ. This overlap is observed, not proof
 of causation. Use simultaneous per-path acceptance checks: excellent
 programme continuity alone would hide a poor camera return.
+
+The 65³ highlights fixture also verified all HQ pictures and all 176
+proxy sets within budget at 20 ticks of extra lead with six or eight
+workers and four or eight proxy lanes. Peaks for the slowest proxy
+were 18.04–19.04 ms with four lanes versus 12.59–12.79 ms with eight.
+The slowest individual grade took 105.47 ms. These four runs used the
+same original and warm stills and do not establish sustained capacity.
+
+In a follow-up 65³ run with `--require-clean`, six HQ workers and
+eight proxy lanes passed at 16 and 20 extra ticks but failed at 12:
+frames 72–76 did not start. Eight HQ workers passed at 12 ticks. Six
+workers with 20 ticks and **two** proxy lanes failed despite 150 valid
+HQ handoffs: 43 complete proxy sets exceeded 20 ms, peaking at 41.17 ms.
+`finish_margin_us` for that run showed 90.76 ms still available at
+the HQ insert. Extra HQ slack is not usable proxy slack.

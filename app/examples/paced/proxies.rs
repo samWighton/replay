@@ -39,7 +39,7 @@ pub(super) fn run(
                         let jpeg = encode(picture, &mut rgb)?;
                         ensure!(!jpeg.is_empty(), "empty JPEG");
                     }
-                    samples.push(Some(release.elapsed().as_micros()));
+                    samples.push(Some(release.elapsed().as_nanos().div_ceil(1000)));
                 }
                 Ok(samples)
             }));
@@ -60,12 +60,13 @@ pub(super) fn run(
         let mut complete: Vec<_> = last.iter().flatten().copied().collect();
         complete.sort_unstable();
         let n = complete.len();
+        let over = complete.iter().filter(|&&v| v > PERIOD.as_micros()).count();
         report["proxies"] = json!({
             "lanes": lanes, "cameras": CAMERAS, "sets": sets, "preroll":preroll, "complete": n,
             "skipped_pictures": skipped, "last_proxy_us": &last[..],
             "p95_us": (n > 0).then(|| complete[(n*95).div_ceil(100)-1]),
             "max_us": complete.last(),
-            "over_period": complete.iter().filter(|&&v| v > PERIOD.as_micros()).count(),
+            "over_period": over, "clean": n == sets && over == 0,
         });
         Ok(report)
     })

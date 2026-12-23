@@ -27,6 +27,7 @@ pub struct Source<'a> {
 struct Ingest {
     first: u64,
     masks: Vec<u8>,
+    submit_us: Vec<u64>,
     evictions: [usize; 2],
 }
 
@@ -87,6 +88,7 @@ impl Disk {
             ingest: rolling.then(|| Ingest {
                 first,
                 masks: Vec::with_capacity(frames + 50),
+                submit_us: Vec::with_capacity(frames + 50),
                 evictions: [0; 2],
             }),
         };
@@ -148,7 +150,7 @@ impl Disk {
         Ok(())
     }
 
-    pub fn advance(&mut self, tick: u64, inputs: &[Clip; 2]) -> Result<()> {
+    pub fn advance(&mut self, tick: u64, inputs: &[Clip; 2], due: Instant) -> Result<()> {
         for c in &mut self.cameras {
             c.advance_to(tick);
         }
@@ -159,8 +161,12 @@ impl Disk {
                 self.store.check_reserve()?;
             }
             let mask = self.capture(i, inputs)?;
-            self.ingest.as_mut().unwrap().masks.push(mask);
             self.poll()?;
+            let ingest = self.ingest.as_mut().unwrap();
+            ingest.masks.push(mask);
+            ingest
+                .submit_us
+                .push(u64::try_from(due.elapsed().as_micros())?);
         }
         Ok(())
     }
@@ -231,7 +237,8 @@ impl Disk {
         let rolling = self.ingest.as_ref().map(|r| {
             json!({
                 "first_source":r.first,"arrival_ticks":ARRIVAL,"history":HISTORY,
-                "gap_masks":r.masks,"evictions":r.evictions,"clean":r.masks.iter().all(|&m|m==0)
+            "gap_masks":r.masks,"evictions":r.evictions,"submit_us":r.submit_us,
+            "clean":r.masks.iter().all(|&m|m==0) && r.submit_us.iter().all(|&us|us<20_000)
             })
         });
         Ok(

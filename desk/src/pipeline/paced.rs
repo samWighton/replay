@@ -78,6 +78,7 @@ struct Rolling {
     arrival_ticks: usize,
     history: usize,
     gap_masks: Vec<u8>,
+    submit_us: Option<Vec<u64>>,
     evictions: [usize; 2],
     clean: bool,
 }
@@ -90,7 +91,11 @@ impl Rolling {
                 && self.history == 64
                 && self.gap_masks.len() == frames + preroll
                 && self.gap_masks.iter().all(|&m| m <= 3)
-                && self.clean == self.gap_masks.iter().all(|&m| m == 0),
+                && self
+                    .submit_us
+                    .as_ref()
+                    .is_none_or(|times| times.len() == self.gap_masks.len())
+                && self.clean == (self.gap_masks.iter().all(|&m| m == 0) && self.late() == 0),
             "Inconsistent rolling capture evidence"
         );
         for (camera, &count) in self.evictions.iter().enumerate() {
@@ -106,6 +111,14 @@ impl Rolling {
             );
         }
         Ok(())
+    }
+
+    fn late(&self) -> usize {
+        self.submit_us
+            .iter()
+            .flatten()
+            .filter(|&&us| us >= 20_000)
+            .count()
     }
 }
 
@@ -428,6 +441,13 @@ impl Trial {
             .copied()
             .unwrap_or(0)
     }
+    fn ingest_faults(&self, slot: usize) -> u8 {
+        let late = self
+            .rolling()
+            .and_then(|r| r.submit_us.as_ref()?.get(slot))
+            .is_some_and(|&us| us >= 20_000);
+        self.capture_gap(slot) | (u8::from(late) << 2)
+    }
     fn len(&self) -> usize {
         self.preroll() + self.frames + usize::from(self.mxl.is_some())
     }
@@ -492,7 +512,7 @@ impl Trial {
                 .is_ok()
     }
     fn fault(&self, slot: usize) -> bool {
-        self.capture_gap(slot) != 0
+        self.ingest_faults(slot) != 0
             || self.handoff(slot).is_some_and(|i| self.hq_fault(i))
             || self
                 .publication(slot)
@@ -524,7 +544,7 @@ impl Trial {
         let (hq, proxy, output) = state(slot);
         let (old_hq, old_proxy, old_output) =
             slot.checked_sub(1).map_or((None, [0, 0], None), state);
-        self.capture_gap(slot) & !slot.checked_sub(1).map_or(0, |s| self.capture_gap(s)) != 0
+        self.ingest_faults(slot) & !slot.checked_sub(1).map_or(0, |s| self.ingest_faults(s)) != 0
             || (hq.is_some() && hq != old_hq)
             || proxy[0] & !old_proxy[0] != 0
             || proxy[1] & !old_proxy[1] != 0
@@ -648,7 +668,7 @@ impl View {
                     .size_full(),
             );
         for slot in start..end {
-            let (height, color) = if lane == Lane::Hq && t.capture_gap(slot) != 0 {
+            let (height, color) = if lane == Lane::Hq && t.ingest_faults(slot) != 0 {
                 (92., AMBER)
             } else if lane == Lane::Mxl {
                 match t.publication(slot) {
@@ -733,6 +753,19 @@ impl View {
             .rounded_md()
             .p_3()
             .child(div().text_lg().child(t.stage(self.slot)));
+        if let Some(r) = t.rolling()
+            && let Some(&us) = r.submit_us.as_ref().and_then(|times| times.get(self.slot))
+            && us >= 20_000
+        {
+            card = card.child(text(
+                format!(
+                    "Capture submission late   ·   Source tick {}   ·   +{:.3} ms",
+                    r.first_source + self.slot,
+                    us as f64 / 1000.
+                ),
+                AMBER,
+            ));
+        }
         if let Some(r) = t.rolling()
             && t.capture_gap(self.slot) != 0
         {
@@ -826,8 +859,9 @@ impl Render for View {
                 .child(row().flex_wrap().child(div().text_2xl().child(if t.rolling().is_some() {"Rolling capture trial"} else if t.disk.is_some() {"Recorded HQ trial"} else {"Measured CPU trial"})).child(verdict))
                 .child(text(t.setup(),MUTED))
                 .when_some(t.rolling(),|el,r|el.child(text(format!(
-                    "Dual ingest   ·   {} frames per ring   ·   {} overwrites   ·   {} capture gaps",
-                    r.history,r.evictions.iter().sum::<usize>(),r.gap_masks.iter().map(|m|m.count_ones()).sum::<u32>()
+                    "Dual ingest   ·   {} frames per ring   ·   {} overwrites   ·   {} capture gaps{}",
+                    r.history,r.evictions.iter().sum::<usize>(),r.gap_masks.iter().map(|m|m.count_ones()).sum::<u32>(),
+                    r.submit_us.as_ref().map(|_|format!("   ·   {} late submissions",r.late())).unwrap_or_default()
                 ),if r.clean {MUTED}else{AMBER})))
                 .when_some(t.disk.as_ref(),|el,d|el.child(text(format!(
                     "Direct reads   A {}   B {}   ·   {} ticks of read pressure   ·   Peak input copy {:.2} ms",
@@ -910,9 +944,14 @@ mod tests {
             arrival_ticks: 450,
             history: 64,
             gap_masks: vec![0; 185],
+            submit_us: None,
             evictions: [135, 135],
             clean: true,
         };
+        r.validate(150, 35).unwrap();
+        r.submit_us = Some(vec![20_000; 185]);
+        assert!(r.validate(150, 35).is_err());
+        r.submit_us = Some(vec![19_999; 185]);
         r.validate(150, 35).unwrap();
         r.gap_masks[5] = 2;
         assert!(r.validate(150, 35).is_err());

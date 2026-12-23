@@ -345,9 +345,16 @@ impl Trial {
             let due = clock(tick);
             thread::sleep(due.saturating_duration_since(Instant::now()));
             self.wake_us = self.wake_us.max(due.elapsed().as_micros());
+            // This picture was already staged on the previous tick. Do
+            // not put the next two ingest copies in front of its clock.
+            if tick > FIRST
+                && let Some(output) = &mut self.output
+            {
+                output.publish(usize::try_from(tick - FIRST - 1)?)?;
+            }
             self.pool.advance_to(tick);
             if let Some(d) = &mut self.disk {
-                d.advance(tick, inputs)?;
+                d.advance(tick, inputs, due)?;
             }
             if let Some(t) = &mut self.trace {
                 t.advance(tick)
@@ -359,11 +366,6 @@ impl Trial {
             self.collect(workers, &clock, false)?;
             if tick >= FIRST {
                 let i = usize::try_from(tick - FIRST)?;
-                if i > 0
-                    && let Some(output) = &mut self.output
-                {
-                    output.publish(i - 1)?;
-                }
                 self.verify(i, due, reference)?;
             }
             self.peak = self.peak.max(self.pool.ready());

@@ -532,6 +532,12 @@ contains one entry per release, bit 0 for A and bit 1 for B. Any refused
 capture fails strict acceptance, even on an unselected angle. The desk
 marks it at capture time, separately from any subsequent handoff miss.
 `evictions` counts overwritten pictures including prefilled history.
+The previous staged output publishes before the new capture copies.
+`submit_us` measures elapsed time from this tick's boundary through
+the capture pass and ring poll, including MXL publication and readback
+when enabled. A pass taking 20 ms or longer fails strict acceptance,
+even if both writes later succeed. This is a coordinator deadline,
+not a bound on disk completion. Older reports omit this measurement.
 An I/O error or drain timeout stops the trial. The last MXL publication
 has no corresponding capture release.
 

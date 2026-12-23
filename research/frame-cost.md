@@ -636,3 +636,13 @@ as late as 15.024 ms into its 20 ms allowance. A clean three-second
 excerpt is not evidence of sustained tail latency. It does show the
 coordinator has much less spare time than the private grade margin
 alone would suggest.
+
+Moved the already-staged MXL publication ahead of the two new capture
+copies. Repeating that case gave p95/maximum publication offset
+1.626/2.806 ms versus 4.288/10.934 ms previously. The capture pass,
+including publication and loopback readback, finished at 4.831/8.047 ms
+(p95/maximum from the tick boundary). Verification peaked at 9.293 ms;
+all capture, grade, proxy and publication budgets passed. These are two
+short observations, not a stable estimate of improvement. The revised
+acceptance criterion also checks that the coordinator services capture
+within the period, independent of eventual storage success.

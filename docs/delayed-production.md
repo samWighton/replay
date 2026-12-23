@@ -792,6 +792,13 @@ independent return stays missing even if the immediate readback
 shows the correct picture. These checks catch conflicting evidence
 within the report. They cannot authenticate its origin.
 
+If a report would exceed 4 MiB, the rehearsal first writes the
+three camera and three readback JPEGs as Base64 strings in the
+existing `jpeg` arrays. The desk accepts either byte arrays or
+strings, preserving nulls for missing pictures. This can keep both
+long sequences available without changing the images. If they
+still exceed the limit, the camera sequence yields first.
+
 **Scan the comparison.** In the Space viewer, L starts or pauses a
 slow scan. It advances one output at a time, up to 10 per second,
 and stops at the next new issue or the last picture. Press L there

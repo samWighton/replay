@@ -1,20 +1,56 @@
 //! Preserve the complete timing evidence if an optional return sequence
 //! would put this rehearsal above the inspector's JSON size limit.
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 const LIMIT: usize = 4 * 1024 * 1024;
 
+// Preserve existing reports when they fit. For larger reports first
+// reclaim space from the six numeric byte arrays before dropping any
+// camera or Programme samples. This only runs after play has stopped.
+fn compact(report: &mut Value) -> bool {
+    let mut changed = false;
+    for path in [
+        "/grade/programme/proof/jpeg",
+        "/grade/programme/proof/inputs/jpeg",
+    ] {
+        let Some(Value::Array(triple)) = report.pointer_mut(path) else {
+            continue;
+        };
+        for image in triple {
+            if let Value::Array(bytes) = image {
+                let Some(packed) = bytes
+                    .iter()
+                    .map(|b| u8::try_from(b.as_u64()?).ok())
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                *image = Value::String(STANDARD.encode(packed));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 pub(super) fn encode(mut report: Value) -> String {
-    let bytes = report.to_string();
+    let mut bytes = report.to_string();
     // The caller appends a newline.
     if bytes.len() < LIMIT {
         return bytes;
     }
+    if compact(&mut report) {
+        bytes = report.to_string();
+        if bytes.len() < LIMIT {
+            return bytes;
+        }
+    }
     if let Some(images) = report.pointer_mut("/grade/programme/proof/cameras") {
         *images = json!({"omitted":"report_limit"});
-        let smaller = report.to_string();
-        if smaller.len() < LIMIT {
-            return smaller;
+        bytes = report.to_string();
+        if bytes.len() < LIMIT {
+            return bytes;
         }
     }
     if let Some(images) = report.pointer_mut("/grade/programme/monitor/images") {
@@ -22,6 +58,25 @@ pub(super) fn encode(mut report: Value) -> String {
         return report.to_string();
     }
     bytes
+}
+
+#[test]
+fn compact_proof_before_sacrificing_a_sequence() {
+    let mut report = json!({"grade":{"programme":{"proof":{
+        "jpeg":[[255,254,1],null,[2]],
+        "inputs":{"jpeg":[null,[1,2,3],[4,5,6]]},
+        "cameras":{"samples":"kept"}
+    }}}});
+    assert_eq!(encode(report.clone()), report.to_string());
+    report["padding"] = Value::String("x".repeat(LIMIT - report.to_string().len() - 13));
+    assert!(report.to_string().len() >= LIMIT);
+    let encoded = encode(report);
+    assert!(encoded.len() < LIMIT);
+    let saved: Value = serde_json::from_str(&encoded).unwrap();
+    let proof = &saved["grade"]["programme"]["proof"];
+    assert_eq!(proof["jpeg"], json!(["//4B", null, "Ag=="]));
+    assert_eq!(proof["inputs"]["jpeg"], json!([null, "AQID", "BAUG"]));
+    assert_eq!(proof["cameras"]["samples"], "kept");
 }
 
 #[test]

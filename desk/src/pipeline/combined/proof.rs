@@ -113,11 +113,22 @@ pub(super) fn picture(
 }
 
 fn images<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Pictures, D::Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::de::Error;
-    let bytes = <[Option<Vec<u8>>; 3]>::deserialize(d)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Jpeg {
+        Bytes(Vec<u8>),
+        Base64(String),
+    }
+    let bytes = <[Option<Jpeg>; 3]>::deserialize(d)?;
     let mut frames = std::array::from_fn(|_| None);
     for (frame, data) in frames.iter_mut().zip(bytes) {
         if let Some(data) = data {
+            let data = match data {
+                Jpeg::Bytes(b) => b,
+                Jpeg::Base64(s) => STANDARD.decode(s).map_err(D::Error::custom)?,
+            };
             if data.len() > replay_processing::proxy::MAX_JPEG {
                 return Err(D::Error::custom("Oversized readback JPEG"));
             }
@@ -129,6 +140,30 @@ fn images<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Picture
         }
     }
     Ok(frames)
+}
+
+#[test]
+fn compact_readbacks_preserve_pixels_gaps_and_limits() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+    use serde_json::json;
+    let mut a = Vec::new();
+    JpegEncoder::new(&mut a)
+        .encode(&vec![70; 320 * 180 * 3], 320, 180, ExtendedColorType::Rgb8)
+        .unwrap();
+    let triple = images(json!([a, null, STANDARD.encode(&a)])).unwrap();
+    assert!(triple[1].is_none());
+    assert_eq!(
+        triple[0].as_ref().unwrap().as_bytes(0),
+        triple[2].as_ref().unwrap().as_bytes(0)
+    );
+    for bad in [
+        "=".to_string(),
+        "!bad".to_string(),
+        STANDARD.encode(vec![0; replay_processing::proxy::MAX_JPEG + 1]),
+    ] {
+        assert!(images(json!([bad, null, null])).is_err());
+    }
 }
 
 impl Programme {

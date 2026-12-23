@@ -870,6 +870,13 @@ The means improved in all cases. Eight-band wide p95 in the reversed
 run rose from 10.69 to 11.91 ms. These in-memory figures exclude MXL,
 competing capture traffic and publication deadlines.
 
+Keeping a fourth float per cube vertex did not pay for its 33% extra
+table storage. Two more 40-picture comparisons in opposite orders
+matched the same twelve v210 references. Serial wide improved from
+47.25 to 47.02 ms and 47.90 to 46.75 ms, but isolation regressed from
+45.79 to 46.19 ms and 45.17 to 46.36 ms. Four-band isolation also
+regressed in both orders. Keep three floats per vertex.
+
 ### Clock the prepared pictures through MXL
 
 Added an isolated MXL output and synchronous readback to the timed

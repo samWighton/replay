@@ -43,6 +43,7 @@ pub(super) struct Report {
     mxl_lag: u64,
     mxl_history: Option<u64>,
     first_grain: Option<u64>,
+    setup_us: Option<u64>,
     #[serde(default)]
     hq_offset: u64,
     #[serde(default)]
@@ -55,6 +56,7 @@ pub(super) struct Report {
     hq_distribution: Option<Vec<phasing::Distribution>>,
     capture_phase_us: Option<u64>,
     delayed_reads: usize,
+    verified_read_bytes: Option<u64>,
     verified_tail_slots: Option<usize>,
     #[serde(default)]
     retained_extra_ticks: usize,
@@ -979,9 +981,14 @@ impl Report {
         let source = self.frames - READ - self.retained_extra_ticks + i;
         Some((
             format!(
-                "RAM · Read after {} ms · {} slots/camera · Last {} turns · Read peak {:.3} ms at source {source}",
+                "RAM · {} ms · {} slots/camera · {} · Last {} turns peak {:.3} ms at source {source}",
                 (READ + self.retained_extra_ticks) * 20,
                 16 + self.retained_extra_ticks,
+                if self.verified_read_bytes.is_some() {
+                    "Full read checks"
+                } else {
+                    "Stamp checks"
+                },
                 self.retained_extra_ticks,
                 peak as f64 / 1000.
             ),
@@ -1217,6 +1224,10 @@ impl Report {
             .sum::<usize>();
         ensure!(
             self.delayed_reads == reads
+                && self
+                    .verified_read_bytes
+                    .is_none_or(|bytes| self.retained_extra_ticks > 0
+                        && bytes == reads as u64 * replay_processing::v210::FRAME_BYTES as u64)
                 && self
                     .verified_tail_slots
                     .is_none_or(|slots| slots == surviving)
@@ -2175,7 +2186,7 @@ impl View {
                             2 if r.hq_offset > 0 => {
                                 format!("HQ publish  +{:.2} s", r.hq_offset as f64 / 50.)
                             }
-                            3 if r.hq_offset > 0 => {
+                            3 if r.has_delay() => {
                                 format!("HQ capture  +{:.2} s", r.mxl_lag as f64 / 50.)
                             }
                             4 if r.grade.loan || r.grade.nice_increment != 0 => {
@@ -2308,13 +2319,25 @@ impl Render for View {
             4 => r.grade.revision_detail(follow),
             _ => None,
         };
+        let setup = r.setup_us.map(|us| {
+            format!(
+                "Setup {:.3} s before the 75-tick preroll · Includes HQ history allocation",
+                us as f64 / 1_000_000.
+            )
+        });
         let detail = if let Some(line) = evidence {
+            let tip = setup.map_or_else(|| config.clone(), |time| format!("{config} · {time}"));
             text(format!("Synthetic · {line}"), BLUE)
                 .id("timing-config")
-                .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(config.clone())).into())
+                .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
                 .into_any_element()
         } else {
-            text(config, MUTED).into_any_element()
+            text(config, MUTED)
+                .id("timing-config")
+                .when_some(setup, |el, tip| {
+                    el.tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
+                })
+                .into_any_element()
         };
         let warning = self.link().and_then(|link| {
             let local_late = !r.desk.finish_us.late.is_empty()
@@ -2548,6 +2571,7 @@ mod tests {
             mxl_lag: 1,
             mxl_history: None,
             first_grain: None,
+            setup_us: None,
             hq_offset: 0,
             cut_slip_us: 0,
             cut_checks: vec![],
@@ -2556,6 +2580,7 @@ mod tests {
             hq_distribution: None,
             capture_phase_us: None,
             delayed_reads: 376,
+            verified_read_bytes: None,
             verified_tail_slots: None,
             retained_extra_ticks: 0,
             slots_per_input: None,
@@ -3313,6 +3338,13 @@ mod tests {
         assert!(r.validate().is_err());
         r.grade.programme.first += 48;
         r.validate().unwrap();
+        assert!(r.retention_label().unwrap().0.contains("Stamp checks"));
+        let total = 376 * replay_processing::v210::FRAME_BYTES as u64;
+        r.verified_read_bytes = Some(total - 1);
+        assert!(r.validate().is_err());
+        r.verified_read_bytes = Some(total);
+        r.validate().unwrap();
+        assert!(r.retention_label().unwrap().0.contains("Full read checks"));
         assert_eq!(r.release_delay(3), 1);
         assert_eq!(r.release_delay(4), 61);
         assert_eq!(r.release_delay(5), 74);

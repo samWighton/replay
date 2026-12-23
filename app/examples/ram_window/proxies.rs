@@ -302,7 +302,7 @@ pub(super) fn run(
     first: usize,
     width: usize,
     count: usize,
-    go: Receiver<u64>,
+    go: super::Start,
     desk: Option<(u64, u64)>,
     mut source: Feed,
 ) -> Result<Evidence> {
@@ -314,8 +314,8 @@ pub(super) fn run(
     let mut production =
         vec![Production::default(); if desk.is_some() { count * width } else { 0 }];
     let mut misses = Vec::<Miss>::with_capacity(KEEP);
-    let base = go.recv()?;
     let mut rows = vec![Desk::default(); if desk.is_some() { count } else { 0 }];
+    let base = go.ready()?;
     thread::scope(|scope| -> Result<()> {
         #[cfg(feature = "bridge")]
         let consumer = desk.map(|phase| {

@@ -331,7 +331,7 @@ fn drain_copies_do_not_pin_spares_when_capture_stops_wrapping() {
     };
     for i in 0..4 {
         c.copy(i);
-        c.select(i + DELAY, tx.lends(i));
+        c.select(i + DELAY, tx.lends(i), None);
         tx.submit(&mut c, i + DELAY, 100 + i as u64).unwrap();
         let job = rx.try_recv().unwrap();
         assert_ne!(job.pixels.as_ptr(), c.ring[i].as_ptr());

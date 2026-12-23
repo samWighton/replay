@@ -795,6 +795,16 @@ deadline and Programme stayed intact. **M** visits that source and
 read pair, measured from the scheduled tick. No extra HQ publication
 delay is used in this mode.
 
+With **Full read checks**, the rehearsal compares both delivered
+angles byte for byte against the stamped fixture. With **Stamp
+checks**, it verifies the camera and tick at each end. Both modes
+also verify the surviving history after the run. Missing pictures
+still count against the verdict.
+
+Hover over the **Synthetic** line for setup duration when available.
+The rehearsal allocates HQ histories before choosing its first tick.
+Timing faults from that tick onwards count even during the lead-in.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use

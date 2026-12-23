@@ -22,6 +22,7 @@ use std::{
         mpsc::{Receiver, SyncSender, sync_channel},
     },
     thread,
+    time::Instant,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -118,7 +119,7 @@ fn split_proxy_banks_keep_camera_and_time_order_without_borrowing_hq() {
 struct Publisher {
     grade: Option<grade::SendGrade>,
     sources: Vec<Source>,
-    go: Receiver<u64>,
+    go: Start,
     split: Option<Split>,
 }
 
@@ -184,13 +185,27 @@ fn pair(i: usize) -> Result<ProxyPair> {
 }
 
 struct Input {
+    reference: Vec<Vec<u8>>,
     camera: Camera,
     reader: Reader,
     valid: Vec<bool>,
 }
 
 impl Input {
-    fn open(domain: &Path, i: usize, phase: Phase<'_>) -> Result<Self> {
+    fn open_shard(
+        domain: &Path,
+        first: usize,
+        phase: Phase<'_>,
+        references: Vec<Vec<Vec<u8>>>,
+    ) -> Result<Vec<Self>> {
+        references
+            .into_iter()
+            .enumerate()
+            .map(|(i, reference)| Self::open(domain, first + i, phase, reference))
+            .collect()
+    }
+
+    fn open(domain: &Path, i: usize, phase: Phase<'_>, reference: Vec<Vec<u8>>) -> Result<Self> {
         let reader = Reader::new(domain, &id(i))?;
         ensure!(reader.history() == 5, "expected five-Grain history");
         ensure!(
@@ -199,6 +214,7 @@ impl Input {
         );
         Ok(Self {
             camera: Camera::with_history(i, phase.extra),
+            reference,
             reader,
             valid: vec![false; SLOTS + phase.extra],
         })
@@ -237,6 +253,14 @@ impl Input {
             c.select(
                 tick,
                 c.id == programme_camera(tick) && grade.is_some_and(|g| g.lends(tick - DELAY)),
+                (!self.reference.is_empty())
+                    .then(|| self.reference[(tick - DELAY) % self.reference.len()].as_slice()),
+            );
+            ensure!(
+                c.invalid == 0,
+                "retained HQ mismatch: camera {} source {}",
+                c.id,
+                tick - DELAY
             );
             if let Some(tx) = grade {
                 tx.submit(c, tick, release)?;
@@ -424,6 +448,14 @@ impl Shard {
     }
     fn verify_tail(&mut self, histories: Vec<History>, slots: usize) -> Result<()> {
         let count = self.gaps.len();
+        let expected = expected_reads(&self.gaps);
+        for (camera, _) in histories.iter().flat_map(|h| &h.rings) {
+            ensure!(
+                camera.reads == expected[camera.id],
+                "incorrect retained read count for camera {}",
+                camera.id
+            );
+        }
         self.checked = histories.into_iter().map(|h| h.verify(count)).sum();
         let absent: usize = self.gaps[count - slots..]
             .iter()
@@ -437,6 +469,29 @@ impl Shard {
     }
 }
 
+// Count scheduled deliveries independently of the dispatch loop. The final
+// DELAY captures have no read; extra history changes only the release time.
+fn expected_reads(gaps: &[u8]) -> [usize; CAMERAS] {
+    let mut counts = [0; CAMERAS];
+    for (source, &mask) in gaps[..gaps.len() - DELAY].iter().enumerate() {
+        let first = programme_camera(source + DELAY) & !1;
+        for camera in [first, first + 1] {
+            counts[camera] += usize::from(mask & (1 << camera) == 0);
+        }
+    }
+    counts
+}
+
+#[test]
+fn both_pair_members_account_for_their_own_gaps_even_after_capture_ends() {
+    let mut gaps = [0u8; 200];
+    gaps[12] = 1;
+    gaps[13] = 1 | 8;
+    gaps[187] = 128;
+    gaps[188] = 255;
+    assert_eq!(expected_reads(&gaps), [37, 38, 50, 49, 50, 50, 50, 49]);
+}
+
 fn wake(tick: u64, phase: u64) -> Result<()> {
     // Measure against the next boundary so a late worker never incurs
     // another full phase delay. The finish deadline does not move.
@@ -447,6 +502,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub check_reads: bool,
     pub extra: usize,
     pub spread: u64,
     pub proxy_shards: Option<usize>,
@@ -553,7 +609,7 @@ impl History {
     ) -> Result<Self> {
         ensure!(
             rings.iter().all(|(camera, _)| camera.invalid == 0),
-            "bad delayed stamp"
+            "bad delayed picture"
         );
         Ok(Self {
             first,
@@ -573,6 +629,20 @@ impl History {
     }
 }
 
+// Snapshot before any producer starts stamping. No file access, fixture
+// reconstruction or reference cloning is allowed on the dispatch path.
+fn reference_banks(sources: &[Source], width: usize, check: bool) -> Vec<Vec<Vec<u8>>> {
+    (0..width)
+        .map(|i| {
+            if check {
+                sources.iter().map(|bank| bank[i].clone()).collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
 fn shard(
     domain: &Path,
     first: usize,
@@ -583,20 +653,18 @@ fn shard(
     mut publisher: Publisher,
 ) -> Result<(Shard, History)> {
     let phase = phase.for_shard(first, width);
-    let mut outputs = Vec::new();
-    for i in first..first + width {
-        outputs.push(pair(i)?.delayed_writer(domain, phase.offset)?);
-    }
+    let mut outputs = (first..first + width)
+        .map(|i| pair(i)?.delayed_writer(domain, phase.offset))
+        .collect::<Result<Vec<_>>>()?;
     thread::scope(|scope| -> Result<_> {
         let (ready, wait) = sync_channel(1);
         let (start, epoch) = sync_channel(1);
         let grade = publisher.grade.take();
+        let references = reference_banks(&publisher.sources, width, phase.check_reads);
         let pair_start = 2 * (first / width);
         let consumer = scope.spawn(move || -> Result<_> {
             pin(phase.cpus.map(|ids| ids[pair_start + 1]))?;
-            let mut inputs = (first..first + width)
-                .map(|i| Input::open(domain, i, phase))
-                .collect::<Result<Vec<_>>>()?;
+            let mut inputs = Input::open_shard(domain, first, phase, references)?;
             let mut captured = vec![Transfer::default(); count + phase.extra];
             let queue = RunQueue::open();
             let mut gaps = vec![0; count];
@@ -630,7 +698,7 @@ fn shard(
         pin(phase.cpus.map(|ids| ids[pair_start]))?;
         let mut published = vec![Transfer::default(); count];
         wait.recv()?;
-        let base = publisher.go.recv()?;
+        let base = publisher.go.ready()?;
         start.send(base)?;
         publisher.publish(first, base, phase, &mut outputs, &mut published)?;
         let (captured, gaps, histories, drain) = consumer
@@ -667,7 +735,58 @@ fn timing(values: Vec<u64>) -> serde_json::Value {
     serde_json::json!({"late":late,"median":ordered[n/2],"p95":ordered[(95*n).div_ceil(100)-1],"max":ordered[n-1],"samples":values})
 }
 
-fn start_clock(starts: Vec<SyncSender<u64>>) -> Result<u64> {
+// The old fixed preroll could expire while the last shard was still
+// allocating its history. Each endpoint returns its own clock sender
+// after setup. Dropping either side releases its peer on setup failure.
+struct Start(SyncSender<SyncSender<u64>>);
+
+impl Start {
+    fn new(starts: &mut Vec<Receiver<SyncSender<u64>>>) -> Self {
+        let (tx, rx) = sync_channel(1);
+        starts.push(rx);
+        Self(tx)
+    }
+
+    fn ready(&self) -> Result<u64> {
+        let (tx, rx) = sync_channel(1);
+        self.0.send(tx)?;
+        Ok(rx.recv()?)
+    }
+}
+
+#[test]
+fn failed_setup_releases_other_shards_without_a_first_grain() {
+    let mut starts = vec![];
+    let first = Start::new(&mut starts);
+    drop(Start::new(&mut starts));
+    thread::scope(|s| {
+        let waiting = s.spawn(move || first.ready());
+        assert!(start_clock(starts).is_err());
+        assert!(waiting.join().unwrap().is_err());
+    });
+}
+
+#[test]
+fn all_shards_receive_the_same_future_epoch_after_setup() {
+    let mut starts = vec![];
+    let a = Start::new(&mut starts);
+    let b = Start::new(&mut starts);
+    thread::scope(|s| {
+        let left = s.spawn(move || a.ready().unwrap());
+        let right = s.spawn(move || b.ready().unwrap());
+        let earliest = now() + 75;
+        let base = start_clock(starts).unwrap();
+        assert!(base >= earliest);
+        assert_eq!(left.join().unwrap(), base);
+        assert_eq!(right.join().unwrap(), base);
+    });
+}
+
+fn start_clock(starts: Vec<Receiver<SyncSender<u64>>>) -> Result<u64> {
+    let starts = starts
+        .into_iter()
+        .map(|rx| rx.recv())
+        .collect::<Result<Vec<_>, _>>()?;
     // Leave room for startup, every source and the programme tail.
     const REQUIRED: u64 =
         75 + super::MAX_OFFSET + 3 + (super::MAX_TURNS + DELAY + super::MAX_GRADE_LEAD) as u64 + 2;
@@ -831,6 +950,7 @@ pub(super) fn trial(
     desk: Option<(u64, u64)>,
     grading: Option<GradeConfig<'_>>,
 ) -> Result<()> {
+    let started = Instant::now();
     let tmp = fixture(phase)?;
     let domain = tmp.path();
     let width = CAMERAS / workers;
@@ -843,7 +963,7 @@ pub(super) fn trial(
     let mut pool = grading
         .map(|config| grade::Pool::new(mode, count, config, phase.extra))
         .transpose()?;
-    let first_grain = thread::scope(|scope| -> Result<u64> {
+    let (first_grain, setup_us) = thread::scope(|scope| -> Result<_> {
         let mut tasks = Vec::new();
         let mut proxy_tasks = Vec::new();
         let mut starts = Vec::with_capacity(workers + proxy_count);
@@ -853,26 +973,24 @@ pub(super) fn trial(
             for source in feeds {
                 let shard_id = proxy_tasks.len();
                 let first = shard_id * proxy_width;
-                let (tx, rx) = sync_channel(1);
-                starts.push(tx);
+                let go = Start::new(&mut starts);
                 proxy_tasks.push(scope.spawn(move || {
                     pin(phase.proxy_cpus.map(|ids| ids[shard_id]))?;
-                    proxies::run(domain, first, proxy_width, count, rx, desk, source)
+                    proxies::run(domain, first, proxy_width, count, go, desk, source)
                 }));
             }
-            let (tx, rx) = sync_channel(1);
             let publisher = Publisher {
                 grade: pool.as_ref().map(|p| p.submit.clone()),
                 sources,
-                go: rx,
+                go: Start::new(&mut starts),
                 split,
             };
             let first = i * width;
             let job = move || shard(domain, first, width, count, lag, phase, publisher);
-            starts.push(tx);
             tasks.push(scope.spawn(job));
         }
         let base = start_clock(starts)?;
+        let setup_us = started.elapsed().as_micros();
         if let Some(p) = &mut pool {
             p.play(base, lag + phase.extra as u64, count)?;
         }
@@ -888,7 +1006,7 @@ pub(super) fn trial(
             all.merge(s, width, phase.cut_slip_us != 0);
             histories.push(history);
         }
-        Ok(base)
+        Ok((base, setup_us))
     })?;
     all.grade = pool.map(|p| p.finish(count)).transpose()?;
     all.verify_tail(histories, SLOTS + phase.extra)?;
@@ -897,7 +1015,7 @@ pub(super) fn trial(
         workers,
         lag,
         phase,
-        (first_grain, all),
+        (first_grain, setup_us, all),
         proxy_finish,
         desk.map(|us| (us, desk_rows)),
     )
@@ -908,7 +1026,7 @@ fn report(
     workers: usize,
     lag: u64,
     phase: Phase<'_>,
-    (first_grain, combined): (u64, Shard),
+    (first_grain, setup_us, combined): (u64, u128, Shard),
     proxy_finish: Option<Vec<u64>>,
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
@@ -951,6 +1069,7 @@ fn report(
             "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
             "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
             "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,
+            "setup_us":setup_us,
             "cut_slip_us":phase.cut_slip_us,
             "cut_checks":cuts,
             "mxl_history":5,
@@ -959,6 +1078,7 @@ fn report(
             "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
             "hq_spread_us":phase.spread,"hq_distribution":distribution,
             "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
+            "verified_read_bytes":if phase.check_reads {Some(reads as u64 * BYTES as u64)} else {None},
             "publisher_finish_us":transfers(published,CAMERAS/workers),
             "capture_finish_us":transfers(captured,CAMERAS/workers),
             "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean

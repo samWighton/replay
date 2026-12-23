@@ -77,10 +77,11 @@ impl Camera {
     }
     fn copy(&mut self, tick: usize) {
         Self::stamp(&mut self.input, tick, self.id);
-        Arc::get_mut(&mut self.ring[tick % SLOTS])
+        let slot = tick % self.ring.len();
+        Arc::get_mut(&mut self.ring[slot])
             .unwrap()
             .copy_from_slice(black_box(&self.input));
-        self.select(tick, false);
+        self.select(tick, false, None);
     }
     fn destination(&mut self, slot: usize) -> &mut [u8] {
         if let Some(spare) = self.replacements[slot].take() {
@@ -98,7 +99,7 @@ impl Camera {
     fn selected(&self, tick: usize) -> bool {
         tick >= DELAY && self.id / 2 == programme_camera(tick) / 2
     }
-    fn select(&mut self, tick: usize, loan: bool) {
+    fn select(&mut self, tick: usize, loan: bool, reference: Option<&[u8]>) {
         if self.selected(tick) {
             let source = tick - DELAY;
             let original = &self.ring[source % self.ring.len()];
@@ -110,7 +111,11 @@ impl Camera {
             };
             let expected = Self::tag(source, self.id);
             let n = expected.len();
-            self.invalid += usize::from(got[..n] != expected || got[BYTES - n..] != expected);
+            self.invalid += usize::from(
+                got[..n] != expected
+                    || got[BYTES - n..] != expected
+                    || reference.is_some_and(|r| got[n..BYTES - n] != r[n..BYTES - n]),
+            );
             self.reads += 1;
         }
     }
@@ -138,6 +143,22 @@ impl Camera {
         }
         checked
     }
+}
+
+#[test]
+fn retained_checks_cover_both_transfers_and_interior_bytes_after_wrap() {
+    let mut c = Camera::with_history(2, 4);
+    let reference = c.input.clone();
+    for i in 0..=20 {
+        c.copy(i);
+    }
+    c.select(20 + DELAY, false, Some(&reference));
+    c.select(20 + DELAY, true, Some(&reference));
+    assert_eq!(c.invalid, 0);
+    c.destination(0)[BYTES / 2] ^= 1;
+    c.select(20 + DELAY, false, Some(&reference));
+    c.select(20 + DELAY, true, Some(&reference));
+    assert_eq!(c.invalid, 2);
 }
 
 #[test]
@@ -628,7 +649,56 @@ fn fixture_mode(args: &[String]) -> Result<(&[String], mxl::Mode<'_>, mxl::Phase
         phase.cut_slip_us == 0 || matches!(mode, mxl::Mode::PairedClips(_)),
         "--cut-slip-us requires --paired-clips"
     );
+    let args = retention_options(args, mode, &mut phase)?;
     Ok((args, mode, phase))
+}
+
+fn retention_options<'a>(
+    args: &'a [String],
+    mode: mxl::Mode<'_>,
+    phase: &mut mxl::Phase<'_>,
+) -> Result<&'a [String]> {
+    let args = match args {
+        [rest @ .., flag] if flag == "--check-reads" => {
+            phase.check_reads = true;
+            rest
+        }
+        rest => rest,
+    };
+    let (args, extra) = option(args, "--retain-extra");
+    if let Some(value) = extra {
+        phase.extra = value.parse()?;
+        ensure!(
+            (1..=MAX_EXTRA).contains(&phase.extra)
+                && matches!(mode, mxl::Mode::PairedClips(_))
+                && phase.offset == 0,
+            "--retain-extra requires 1–48 additional ticks, paired clips and no publication offset"
+        );
+    }
+    ensure!(
+        !phase.check_reads || phase.extra > 0,
+        "--check-reads requires --retain-extra E before it"
+    );
+    Ok(args)
+}
+
+#[test]
+fn full_read_checks_require_captured_paired_clips_and_bounded_history() {
+    let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let good = args("--mxl 2 --retain-extra 48 --check-reads --paired-clips bank");
+    let (rest, _, phase) = fixture_mode(&good).unwrap();
+    assert_eq!(rest, ["--mxl", "2"]);
+    assert!(phase.check_reads);
+    assert_eq!(phase.extra, 48);
+    for bad in [
+        "--check-reads --paired-clips bank",
+        "--retain-extra 0 --check-reads --paired-clips bank",
+        "--retain-extra 49 --paired-clips bank",
+        "--retain-extra 1 --check-reads --shared-clips bank",
+        "--retain-extra 1 --check-reads --offset 2 --paired-clips bank",
+    ] {
+        assert!(fixture_mode(&args(bad)).is_err(), "{bad}");
+    }
 }
 
 fn option<'a>(args: &'a [String], key: &str) -> (&'a [String], Option<&'a str>) {
@@ -658,23 +728,13 @@ fn main() -> Result<()> {
     let (args, proxy_cpus) = option(args, "--proxy-cpus");
     let (args, proxy_shards) = option(args, "--proxy-shards");
     let (args, mode, mut phase) = fixture_mode(args)?;
-    let (args, extra) = option(args, "--retain-extra");
-    if let Some(value) = extra {
-        phase.extra = value.parse()?;
-        ensure!(
-            (1..=MAX_EXTRA).contains(&phase.extra)
-                && matches!(mode, mxl::Mode::PairedClips(_))
-                && phase.offset == 0,
-            "--retain-extra requires 1–48 additional ticks, paired clips and no publication offset"
-        );
-    }
     let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
         rest => (rest, None),
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|--retain-extra TICKS] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|--retain-extra TICKS [--check-reads]] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;

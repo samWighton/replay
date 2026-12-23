@@ -1588,6 +1588,67 @@ All 1,488 graded outputs and returns arrived on time. The first
 replacement had 83.427 ms left, peak dispatch during drain was
 5.922 ms and peak publication was 4.614 ms.
 
+For an integrity run, use `--retain-extra 48 --check-reads --paired-clips DIR`.
+Before publication the rehearsal snapshots each of the eight frames
+for each camera (353,894,400 extra bytes). At dispatch it checks both
+four-byte stamps against the requested camera and source tick and
+compares the entire interior with the corresponding snapshot. For
+a loan it checks the ring cell; for a copy it checks the destination.
+A mismatch stops that capture worker before the affected picture can
+enter grading. This work is timed, including on the final dispatches.
+Afterwards the rehearsal checks each camera's read count against
+the entire rotation and that camera's gaps, including any gaps
+whose ring cells have since been overwritten.
+
+`verified_read_bytes` counts the checked v210 bytes across both
+angles. It excludes absent reads and is null with stamp checks alone.
+The inspector reconciles this total with the camera rotation and
+capture gaps. A correct total can coexist with missing pictures;
+check the combined verdict. The snapshots come from the same fixture
+as publication, so this checks transport and retention against those
+bytes, without independently authenticating the original footage.
+
+### Choosing the first Grain
+
+The first five-minute E=48 run exposed a startup failure. Shard G/H
+began its first publish step 797.484 ms after the planned boundary.
+The run captured 119,715 of 120,000 HQ pictures and delivered 29,908
+of 29,976 reads. Programme substituted black 34 times, including
+cuts at sources 13 and 38. All 14,988 confidence pictures arrived,
+including the black substitutions. The last of 44 late HQ publication
+turns was source 43. All 22 late proxy sets, eight late camera JPEG
+sets, 44 late HQ publication turns and 41 late capture turns occurred
+before the first scheduled Programme turn. Looking only at overlap
+would have hidden all these input deadline misses.
+
+The launcher had chosen a start 75 ticks ahead while capture workers
+could still be allocating histories. Each HQ publisher now signals
+readiness after its capture worker has opened the readers and allocated
+the rings. Proxy publishers signal after their own setup. Only then
+does the launcher choose one common future epoch with the same 75-tick
+preroll. Setup failure closes the channels to release waiting workers.
+`setup_us` measures from trial entry through sending that epoch, so
+slow preparation is visible separately from first-picture timing.
+JPEG sampling threads still start during preroll. This handshake is for
+a rehearsal where we own the input clocks. A live venue cannot shift
+the event to accommodate a late recorder.
+
+Four 1,500-turn E=48 runs after the handshake passed all seven lanes.
+Order was stamps, full checks, full checks, stamps. Each full run
+compared 16,456,089,600 bytes across 2,976 delivered reads. During
+overlap, capture p95 was 11.493 / 12.513 / 12.178 / 11.316 ms in
+that order. Keep full comparison optional: it costs memory bandwidth
+on the timed path. All four proof triplets, per-picture return JPEG
+lengths and verified camera counts matched.
+
+With `--mxl 1 --retain-extra 48 --check-reads --paired-clips DIR
+--cut-slip-us 40000`, 350 turns, four HQ shards and the same look
+interval, the deliberately late publisher missed both members of its
+pair for two turns at each of 13 cuts. All 624 delivered reads passed
+comparison (3,450,470,400 bytes); 504 of 512 tail cells survived.
+The 26 missing Programme inputs became 26 black frames. The receiver
+returned all 338 pictures, including black at sources 213 and 214.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),

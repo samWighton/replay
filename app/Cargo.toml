@@ -28,7 +28,7 @@ native-jpeg = ["bridge"]
 
 [dev-dependencies]
 base64 = "0.22.1"
-rustix = { version = "1", features = ["time", "thread"] }
+rustix = { version = "1", features = ["time", "thread", "event"] }
 replay-pipeline = { path = "../pipeline" }
 replay-processing = { path = "../processing" }
 tempfile = "3"

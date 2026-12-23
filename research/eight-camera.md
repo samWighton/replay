@@ -2456,6 +2456,27 @@ Programme outputs and returns each. The 70 replay returns matched
 the respective scheduled edits. These timings concern one local
 decision on prepared alternatives.
 
+With five seconds of notice, a blocking socket receive timed out
+125.043 ms after dispatch. Waiting on a nonblocking socket with
+`poll` instead produced timeout receipts at +2.156 and +4.922 ms,
+including a take sent 10 ms after the deadline. Both retained the
+original. A take targeted 10 ms before dispatch completed with
+9.339 ms spare. Closing the listener during capture returned
+`unavailable` 423 µs after opening and retained the original.
+All four trials matched the expected 70 replay pictures with 788
+Programme outputs and independent returns each. The dispatch gate
+closes independently of controller wake-up; these samples give no
+upper bound on scheduler delay.
+
+The native decision window disabled the proposed H shot with H100
+missing and allowed the operator to replace an incomplete A shot
+with H when A100 was omitted. In the first A100 trial a concurrent
+build overlapped the run: capture peaked at +60.955 ms, 780/788
+returns arrived and the replay comparison failed. The first H100
+trial also missed B583 on the camera monitor. Isolated reruns
+matched both edits with 788 outputs and returns each. Every
+omission still failed the input check.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

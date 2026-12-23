@@ -2,7 +2,8 @@
 //! owns the listening path. The timed capture path never touches it.
 use super::Proposal;
 use anyhow::{Result, ensure};
-use std::{io::ErrorKind, os::unix::net::UnixDatagram, path::Path, time::Duration};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{os::unix::net::UnixDatagram, path::Path, time::Duration};
 
 pub(super) struct Controller {
     socket: UnixDatagram,
@@ -68,19 +69,23 @@ impl Controller {
 
     pub fn confirm(&self, dispatch: u64, outcome: &str) {
         // Loss of an acknowledgement must never reopen admission.
-        if self.socket.set_nonblocking(true).is_ok() {
-            let _ = self.socket.send(format!("{outcome} {dispatch}").as_bytes());
-        }
+        let _ = self.socket.send(format!("{outcome} {dispatch}").as_bytes());
     }
 
     fn receive(&self, dispatch: u64, remaining: Duration) -> Reply {
         if remaining.is_zero() {
             return Reply::Timeout;
         }
-        if self.socket.set_read_timeout(Some(remaining)).is_err()
-            || self.socket.set_nonblocking(false).is_err()
-        {
+        // Keep both directions nonblocking. A socket receive timeout
+        // can overshoot by several video frames on a long decision.
+        let Ok(timeout) = Timespec::try_from(remaining) else {
             return Reply::Unavailable;
+        };
+        let mut fds = [PollFd::new(&self.socket, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => return Reply::Timeout,
+            Ok(_) if fds[0].revents().contains(PollFlags::IN) => {}
+            _ => return Reply::Unavailable,
         }
         // Longer than any canonical reply, so a truncated datagram
         // cannot turn a malformed message into a valid decision.
@@ -89,9 +94,6 @@ impl Controller {
             Ok(n) if &bytes[..n] == format!("take {dispatch}").as_bytes() => Reply::Take,
             Ok(n) if &bytes[..n] == format!("keep {dispatch}").as_bytes() => Reply::Keep,
             Ok(_) => Reply::Invalid,
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                Reply::Timeout
-            }
             Err(_) => Reply::Unavailable,
         }
     }

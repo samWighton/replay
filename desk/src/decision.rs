@@ -42,6 +42,18 @@ fn local_offer_checks_every_shot_before_display() {
     let mut packet = serde_json::json!({"source":120,"cameras":[5,7],"jpeg_base64":[null,"!"]});
     o.comparison = Some(serde_json::from_value(packet.clone()).unwrap());
     assert!(o.valid(1));
+    let mut with_gap = packet.clone();
+    with_gap["mark"] = serde_json::json!([100, 125]);
+    with_gap["first_missing"] = serde_json::json!([null, null, null, null, null, null, null, 100]);
+    o.comparison = Some(serde_json::from_value(with_gap.clone()).unwrap());
+    assert!(!o.valid(1));
+    o.held = 127;
+    assert!(o.valid(1));
+    assert_eq!(o.hq_warning("H"), "HQ gap: H #100");
+    with_gap["first_missing"][7] = 125.into();
+    o.comparison = Some(serde_json::from_value(with_gap).unwrap());
+    assert!(!o.valid(1));
+    o.held = 255;
     packet["cameras"] = serde_json::json!([7, 5]);
     o.comparison = Some(serde_json::from_value(packet.clone()).unwrap());
     assert!(!o.valid(1));
@@ -105,6 +117,14 @@ struct Offer {
 }
 
 impl Offer {
+    fn hq_warning(&self, missing: &str) -> String {
+        if let [id] = missing.as_bytes()
+            && let Some(tick) = self.comparison.as_ref().and_then(|p| p.gap(id - b'A'))
+        {
+            return format!("HQ gap: {missing} #{tick}");
+        }
+        format!("HQ missing: {missing}")
+    }
     // Count presentations, including repeats and any return to an
     // earlier angle. A missing mark disqualifies the entire angle.
     fn exposure(&self, new: bool) -> Option<(u64, u64)> {
@@ -601,7 +621,7 @@ impl Render for View {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(AMBER))
-                                    .child(format!("HQ missing: {missing}")),
+                                    .child(o.hq_warning(&missing)),
                             )
                         }),
                 );

@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 pub(super) const PREVIEW_CAP: usize = 44 * 1024;
 
 pub(super) struct Comparison {
+    mark: std::ops::Range<u64>,
+    first_missing: [OnceLock<u64>; 8],
     pub observed: OnceLock<Observation>,
     pub insert: OnceLock<InsertReturns>,
     source: usize,
@@ -39,6 +41,8 @@ impl Comparison {
         let source = usize::try_from(insert.timestamp(p.first_change).unwrap()).unwrap();
         let read = usize::try_from(p.first_change).unwrap() + DELAY;
         Self {
+            mark: insert.recorded(),
+            first_missing: Default::default(),
             observed: OnceLock::new(),
             insert: OnceLock::new(),
             source,
@@ -47,12 +51,20 @@ impl Comparison {
         }
     }
 
+    pub fn missing(&self, camera: usize, tick: usize) {
+        if self.mark.contains(&(tick as u64)) {
+            let _ = self.first_missing[camera].set(tick as u64);
+        }
+    }
+
     pub fn packet(&self, output_grain: u64) -> serde_json::Value {
         let images = self
             .pictures
             .each_ref()
             .map(|cell| cell.get().map(|bytes| STANDARD.encode(bytes)));
-        serde_json::json!({"output_grain":output_grain,"source":self.source,"cameras":self.cameras,"jpeg_base64":images,"insert_returns":true})
+        let gaps = self.first_missing.each_ref().map(OnceLock::get);
+        serde_json::json!({"output_grain":output_grain,"source":self.source,"cameras":self.cameras,
+            "jpeg_base64":images,"insert_returns":true,"mark":[self.mark.start,self.mark.end],"first_missing":gaps})
     }
 
     pub fn feedback(&self, dispatch: u64, output: u64) -> Option<serde_json::Value> {
@@ -136,6 +148,13 @@ fn decision_pairs_use_the_exact_repeat_and_keep_proof_independent() {
     let proposal = super::recut::Proposal::parse("B:97:F:1", old, replay).unwrap();
     let pair = Arc::new(Comparison::new(proposal, replay));
     assert_eq!((pair.source, pair.cameras), (124, [1, 5]));
+    for (id, tick) in [(5, 99), (1, 150), (5, 100), (5, 122), (7, 149)] {
+        pair.missing(id, tick);
+    }
+    assert_eq!(
+        pair.packet(700)["first_missing"],
+        serde_json::json!([null, null, null, null, null, 100, null, 149])
+    );
     let phase = Phase {
         replay: Some(replay),
         rotation: old,

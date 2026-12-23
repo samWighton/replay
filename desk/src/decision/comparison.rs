@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 #[derive(Deserialize)]
 pub(super) struct Pair {
+    mark: Option<(u64, u64)>,
+    first_missing: Option<[Option<u64>; 8]>,
     pub output_grain: Option<u64>,
     #[serde(default)]
     pub insert_returns: bool,
@@ -74,8 +76,30 @@ fn pictures<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Pair {
+    pub(super) fn gap(&self, camera: u8) -> Option<u64> {
+        self.first_missing?[usize::from(camera)]
+    }
+
+    fn valid_mark(&self, o: &Offer) -> bool {
+        match (self.mark, self.first_missing) {
+            (None, None) => true,
+            (Some((start, end)), Some(gaps)) => {
+                (2..=50).contains(&end.saturating_sub(start))
+                    && end <= o.entry
+                    && (start..end).contains(&self.source)
+                    && gaps.into_iter().enumerate().all(|(id, gap)| {
+                        gap.is_none_or(|tick| {
+                            (start..end).contains(&tick) && o.held & (1 << id) == 0
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn matches(&self, o: &Offer) -> bool {
         self.source < o.entry
+            && self.valid_mark(o)
             && self
                 .output_grain
                 .is_none_or(|g| (13..=51).contains(&g.saturating_sub(o.dispatch_grain)))
@@ -184,6 +208,8 @@ impl Pair {
 fn feedback_binds_dispatch_output_and_verified_original() {
     use serde_json::json;
     let pair = Pair {
+        mark: None,
+        first_missing: None,
         insert_returns: true,
         output_grain: Some(1016),
         source: 120,

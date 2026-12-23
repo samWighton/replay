@@ -524,6 +524,12 @@ impl Shard {
             if let Some(gap) = self.gaps.get_mut(tick) {
                 if !input.receive(tick, index)? {
                     *gap |= 1 << input.camera.id;
+                    if let Some(pair) = grade
+                        .and_then(|g| g.gate.as_ref())
+                        .and_then(|g| g.comparison.as_ref())
+                    {
+                        pair.missing(input.camera.id, tick);
+                    }
                 }
                 let decision =
                     phase.replay.is_some() && tick + 1 == phase.mark().end + phase.mark_after;

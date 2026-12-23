@@ -851,6 +851,13 @@ The optional `comparison` object carries `source`, `cameras` and
 datagram. Each of the two JPEGs is limited to 44 KiB and becomes
 null if absent or larger. Sampling never waits for the controller.
 
+The comparison may also carry `mark` (first and exclusive end
+original indices) and `first_missing` (eight optional original
+indices, A–H). When one required angle lacks HQ the desk identifies
+the first observed gap in that mark. The comparison still can show
+a later proxy from the same camera. A null gap entry alone does
+not prove a hold: eligibility always uses the recorder's held mask.
+
 With the comparison enabled, `output_grain` identifies the first
 affected Programme presentation. After acknowledgement, the desk
 shows the selected camera proxy beside the independent return for

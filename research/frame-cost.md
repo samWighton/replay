@@ -179,6 +179,25 @@ old/new/new/old then reversed order. Median of medians, ms/picture:
 This saved about one quarter of the local downsampling time on both
 fixtures. The measurements exclude MXL copies, scheduling and encoding.
 
+### Keep packed fields in place for three rows
+
+A later version avoids moving the high field of every word. After
+masking padding, three rows total at most 3,069, which fits the top
+12 bits. Sum two such groups separately and combine after extraction.
+The middle field can stay shifted left by ten across all six rows.
+The same alternating comparison against the previous accumulator,
+with the newer display rounding in both binaries, gave:
+
+| Stage | Wide before → after (ms) | Isolation before → after (ms) |
+| --- | ---: | ---: |
+| BGRA thumbnail | 0.768 → 0.704 | 0.773 → 0.706 |
+| RGB thumbnail | 0.777 → 0.711 | 0.781 → 0.708 |
+| Small v210 | 0.489 → 0.420 | 0.493 → 0.420 |
+| Small v210 to RGB (unchanged) | 0.380 → 0.384 | 0.382 → 0.384 |
+
+This saves about 14% of isolated small-picture creation time. It
+does not measure whether an exact proxy read met its deadline.
+
 ## Picture bridge: pair latency
 
 ```sh

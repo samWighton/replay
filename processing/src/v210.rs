@@ -342,31 +342,30 @@ pub fn thumbnail_rgb(src: &[u8], dst: &mut [u8]) -> Result<()> {
 
 fn block_sums(band: &[u8; 6 * ROW_BYTES]) -> [[u32; 3]; PROXY_WIDTH] {
     let mut sums = [[0u32; 3]; PROXY_WIDTH];
-    // Sum six vertically aligned groups before deinterleaving. Each
-    // column of ten-bit codes totals at most 6 * 1023 = 6138. The outer
-    // two codes can share a u32 without carrying across the halfwords.
+    // Three ten-bit codes total at most 3069. Sum the outer fields
+    // in place in two groups of three: the high field has 12 bits
+    // once we mask away the v210 padding. Six rows would overflow.
     let lines = band.as_chunks::<ROW_BYTES>().0;
     for (x, sum) in sums.iter_mut().enumerate() {
-        let mut outer = [0u32; 4];
+        let mut outer = [[0u32; 4]; 2];
         let mut middle = [0u32; 4];
-        for line in lines {
-            let group = &line.as_chunks::<16>().0[x];
-            for (i, word) in group.as_chunks::<4>().0.iter().enumerate() {
-                let v = u32::from_le_bytes(*word);
-                outer[i] = outer[i].wrapping_add((v & 1023) | ((v >> 4) & 0x03ff_0000));
-                middle[i] = middle[i].wrapping_add((v >> 10) & 1023);
+        for (three, partial) in lines.as_chunks::<3>().0.iter().zip(&mut outer) {
+            for line in three {
+                let group = &line.as_chunks::<16>().0[x];
+                for (i, word) in group.as_chunks::<4>().0.iter().enumerate() {
+                    let v = u32::from_le_bytes(*word);
+                    partial[i] = partial[i].wrapping_add(v & 0x3ff0_03ff);
+                    middle[i] = middle[i].wrapping_add(v & 0x000f_fc00);
+                }
             }
         }
-        let [a, b, c, d] = outer;
-        let [e, f, g, h] = middle;
-        let y = b.wrapping_add(d);
-        *sum = [
-            e.wrapping_add(g)
-                .wrapping_add(y & 65535)
-                .wrapping_add(y >> 16),
-            f.wrapping_add(a & 65535).wrapping_add(c >> 16),
-            h.wrapping_add(c & 65535).wrapping_add(a >> 16),
-        ];
+        let [e, f, g, h] = middle.map(|v| v >> 10);
+        *sum = [e.wrapping_add(g), f, h];
+        for [a, b, c, d] in outer {
+            sum[0] = sum[0].wrapping_add((b & 4095) + (d & 4095) + (b >> 20) + (d >> 20));
+            sum[1] = sum[1].wrapping_add((a & 4095) + (c >> 20));
+            sum[2] = sum[2].wrapping_add((c & 4095) + (a >> 20));
+        }
     }
     sums
 }

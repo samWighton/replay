@@ -1097,6 +1097,7 @@ impl Render for Desk {
                     .justify_between()
                     .items_center()
                     .text_lg()
+                    .when(layout.compact, |bar| bar.text_base())
                     .text_color(rgb(if stale { AMBER } else { 0xebf1f8 }))
                     .child(if self.offline {
                         "DMF   /   Saved snapshot   ·   OFFLINE".to_owned()
@@ -1105,7 +1106,7 @@ impl Render for Desk {
                     } else {
                         "DMF   /   Local desk".to_owned()
                     })
-                    .child(self.role_bar(cx)),
+                    .child(self.role_bar(layout.compact, cx)),
             );
         let root = match self.controls.as_ref().filter(|_| self.role == Role::Replay) {
             Some(c) if !stale && self.reviewing.is_some() => root.children(c.last_result()),

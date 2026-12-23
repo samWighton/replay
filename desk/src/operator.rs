@@ -25,8 +25,8 @@ impl Layout {
         Self {
             compact: width < 1000. || height < 700.,
             review: image(60., 460., 280.),
-            replay: image(140., 460., 250.),
-            director: image(64., 430., 292.),
+            replay: image(140., 350., 420.),
+            director: image(64., 270., 520.),
         }
     }
 }
@@ -65,7 +65,7 @@ impl Timing {
         }
     }
 
-    fn view(self, director: bool) -> gpui::Div {
+    fn view(self, director: bool, compact: bool) -> gpui::Div {
         let mut row = div().flex().flex_wrap().gap_x_3().gap_y_1().text_sm();
         let details = self.return_picture.is_some() || self.next_picture.is_some();
         if let Some((label, colour)) = self.return_picture {
@@ -79,16 +79,26 @@ impl Timing {
         } else {
             div().text_xl()
         };
+        let title = div().text_sm().text_color(rgb(MUTED)).child("SCHEDULE");
+        let headline = line
+            .text_color(rgb(if self.emphasis { AMBER } else { MINT }))
+            .child(self.headline);
         div()
             .flex()
             .flex_col()
             .flex_none()
             .gap_1()
-            .child(div().text_sm().text_color(rgb(MUTED)).child("SCHEDULE"))
-            .child(
-                line.text_color(rgb(if self.emphasis { AMBER } else { MINT }))
-                    .child(self.headline),
-            )
+            .child(if compact && !director {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .child(title)
+                    .child(headline.text_base())
+            } else {
+                div().flex().flex_col().gap_1().child(title).child(headline)
+            })
             .when(details, |card| card.child(row))
             .when_some(self.detail, |card, (label, colour)| {
                 card.child(div().text_sm().text_color(rgb(colour)).child(label))
@@ -156,7 +166,7 @@ impl Snapshot {
             }
             card = card.child(
                 self.bus_timing(index, picture.as_ref(), next.as_ref(), stale)
-                    .view(true),
+                    .view(true, layout.compact),
             );
             cards = cards.child(card);
         }
@@ -432,7 +442,7 @@ impl Snapshot {
                     .when(stale, |cell| cell.child(stale_banner()))
                     .child(
                         self.bus_timing(index, picture.as_ref(), queued.as_ref(), stale)
-                            .view(false),
+                            .view(false, layout.compact),
                     ),
             );
         }
@@ -452,11 +462,15 @@ impl Snapshot {
                 coverage = coverage.child(
                     div()
                         .text_color(rgb(if n == 0 { AMBER } else { MINT }))
-                        .child(format!(
-                            "{}   ·   {} available",
-                            self.camera(&input.source),
-                            seconds(n)
-                        )),
+                        .child(if layout.compact {
+                            format!("{}: {} available", self.camera(&input.source), seconds(n))
+                        } else {
+                            format!(
+                                "{}   ·   {} available",
+                                self.camera(&input.source),
+                                seconds(n)
+                            )
+                        }),
                 );
             }
             if let Some([start, end, until]) = pinned.or(self.latest_mark) {

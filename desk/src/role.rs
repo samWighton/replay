@@ -71,7 +71,7 @@ impl Desk {
         cx.stop_propagation();
     }
 
-    pub fn role_bar(&self, cx: &Context<Self>) -> gpui::Div {
+    pub fn role_bar(&self, compact: bool, cx: &Context<Self>) -> gpui::Div {
         let status = if self.controls.as_ref().is_some_and(|c| c.pending) {
             "Preview edit pending"
         } else if self.state.is_err()
@@ -101,6 +101,7 @@ impl Desk {
                     .id(("role", index))
                     .px_3()
                     .py_2()
+                    .when(compact, |item| item.px_2().py_1())
                     .rounded_md()
                     .cursor_pointer()
                     .text_color(rgb(if active { MINT } else { MUTED }))

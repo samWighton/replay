@@ -142,6 +142,22 @@ verified 200 MXL output pictures with edits, no misses, no late commits
 and no capture gaps. That was a **12-tick delay** and an 80-slot ring
 to leave room for identical holds and inserts, not a 30-second soak.
 
+The next 30-second delay trial used 12 writes and six feed ticks with
+1,800 disk slots per camera. Over 2,267 clock ticks, the retained log
+showed 3,000 startup black publications, 1,534 pictures presented and no
+capture gaps, misses, late outputs or telemetry drops. All 1,534 reads
+for those presentations were dispatched five tick numbers before their
+due tick. The longest read took 34.778 ms. Of 4,534 writes, 4,533 had
+observed completions (maximum 80.046 ms); the final B write at 2266 was
+unconfirmed at shutdown. The loopback desk decoded 100/100 pairs with
+12.865 ms median and 16.547 ms p95 request-to-decode.
+
+This is a short clean output interval, about 15 seconds after startup.
+It did not exercise the earlier 205 ms write tail. Use `events SESSION
+--summary` to locate individual camera tails: in the earlier 12/2 trial
+the longest read on **each** camera was a discarded read of source 559.
+Looking only at `ready` would have excluded both.
+
 ## Sydney cost screen (USD per running hour)
 
 Use a rolling store, inputs already inside the cluster, local NVMe, x86 Linux,

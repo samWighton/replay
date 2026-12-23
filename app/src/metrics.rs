@@ -487,6 +487,12 @@ pub struct Timing {
     maximum: u64,
 }
 
+impl Serialize for Timing {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.summary().serialize(serializer)
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct Distribution {
     samples: u64,

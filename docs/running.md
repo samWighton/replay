@@ -1519,6 +1519,14 @@ read was no longer needed when it completed, for example after a replay edit.
 and OS error `code` (−1 if unavailable), or is null. Check each bus's `miss`
 count separately to see whether pictures were missed.
 
+Use `inputs[i].write_latency` and `reads[i].latency` to investigate a
+stall on camera `i`. These use the live metrics histogram bounds, but
+only for retained completions with `io_us`, including errors and discarded
+reads. `slowest` identifies the first maximum by sequence, source and
+completion kind. Missing timings contribute no samples. `at_least_20ms`
+counts transfers lasting at least one picture period, **not** missed
+deadlines: read lead and write capacity determine how much delay fits.
+
 Read `events.jsonl` and `events.jsonl.1` in the session directory, ordered
 by `seq` within each session. Every row includes the session `epoch`, even
 after the `start` event rotates out. For a `present` or `miss` event,

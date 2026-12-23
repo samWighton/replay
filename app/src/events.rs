@@ -103,6 +103,7 @@ struct Record<'a> {
     kind: &'a str,
     origin: Option<Origin>,
     offset_us: Option<u64>,
+    io_us: Option<u64>,
     camera: Option<usize>,
     source: Option<u64>,
     evicted_source: Option<u64>,
@@ -135,8 +136,45 @@ impl StorageError {
     }
 }
 
+#[derive(serde::Serialize)]
+struct Slowest {
+    seq: u64,
+    source: u64,
+    kind: &'static str,
+    io_us: u64,
+}
+
+#[derive(Default, serde::Serialize)]
+struct CompletionTimes {
+    #[serde(flatten)]
+    timing: crate::metrics::Timing,
+    at_least_20ms: u64,
+    slowest: Option<Slowest>,
+}
+
+impl CompletionTimes {
+    fn observe(&mut self, row: &Record<'_>, kind: &'static str) -> Result<()> {
+        // A retained completion is useful even if its submission rotated out.
+        let Some(io_us) = row.io_us else {
+            return Ok(());
+        };
+        self.timing.observe(io_us);
+        self.at_least_20ms += u64::from(io_us >= 20_000);
+        if self.slowest.as_ref().is_none_or(|s| io_us > s.io_us) {
+            self.slowest = Some(Slowest {
+                seq: row.seq,
+                source: row.source.context("missing completion source")?,
+                kind,
+                io_us,
+            });
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default, serde::Serialize)]
 struct Reads {
+    latency: CompletionTimes,
     queued: u64,
     withheld: u64,
     ready: u64,
@@ -161,9 +199,16 @@ impl Reads {
         match row.kind {
             "read" => stats.queued += 1,
             "withheld" => stats.withheld += 1,
-            "ready" => stats.ready += 1,
-            "discarded" => stats.discarded += 1,
+            "ready" => {
+                stats.ready += 1;
+                stats.latency.observe(row, "ready")?;
+            }
+            "discarded" => {
+                stats.discarded += 1;
+                stats.latency.observe(row, "discarded")?;
+            }
             "read_error" => {
+                stats.latency.observe(row, "read_error")?;
                 stats.errors += 1;
                 stats
                     .first_error
@@ -177,6 +222,7 @@ impl Reads {
 
 #[derive(Default, serde::Serialize)]
 struct Capture {
+    write_latency: CompletionTimes,
     first_source: Option<u64>,
     last_source: Option<u64>,
     unreported_sources: u64,
@@ -205,11 +251,14 @@ impl Capture {
         // rotated out of the log. Only attempts advance the source cursor.
         let kind = match row.kind {
             "recorded" => {
-                inputs[camera()?].recorded += 1;
+                let input = &mut inputs[camera()?];
+                input.write_latency.observe(row, "recorded")?;
+                input.recorded += 1;
                 return Ok(());
             }
             "write_error" => {
                 let input = &mut inputs[camera()?];
+                input.write_latency.observe(row, "write_error")?;
                 input
                     .first_write_error
                     .get_or_insert(StorageError::from_row(row)?);
@@ -476,6 +525,11 @@ mod tests {
             (0, 9, "withheld", 0),
         ] {
             log.record(Event {
+                io_us: match kind {
+                    "discarded" => Some(37_182),
+                    "ready" if camera == 0 => Some(20_000),
+                    _ => None,
+                },
                 camera: Some(camera),
                 source,
                 kind,
@@ -486,6 +540,13 @@ mod tests {
         log.finish()?;
         let report = summarize(&snapshot(dir.path(), Some(123))?)?;
         let [a, b] = report.reads;
+        let times = serde_json::to_value(&a.latency)?;
+        assert_eq!(times["samples"], 2);
+        assert_eq!(times["at_least_20ms"], 2);
+        assert_eq!(times["slowest"]["kind"], "discarded");
+        assert_eq!(times["slowest"]["seq"], 2);
+        assert_eq!(times["max_us"], 37_182);
+        assert!(serde_json::to_value(&b.latency)?["max_us"].is_null());
         assert_eq!((a.queued, a.ready, a.discarded, a.errors), (2, 1, 1, 0));
         assert!(a.first_error.is_none());
         assert_eq!((a.withheld, b.withheld), (1, 0));

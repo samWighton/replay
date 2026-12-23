@@ -201,8 +201,13 @@ fn main() {
     let rejoin = args.first().is_some_and(|s| s == "--rejoin");
     let args = &args[usize::from(rejoin)..];
     let (args, pace) = match args {
+        [flag, turns, mbps, rest @ ..] if flag == "--wire" => {
+            let rate = mbps.parse::<u64>().unwrap();
+            assert!((5..=1000).contains(&rate));
+            (rest, Some((turns.parse::<usize>().unwrap(), Some(rate))))
+        }
         [flag, turns, rest @ ..] if flag == "--pace" => {
-            (rest, Some(turns.parse::<usize>().unwrap()))
+            (rest, Some((turns.parse::<usize>().unwrap(), None)))
         }
         args => (args, None),
     };
@@ -236,10 +241,10 @@ fn main() {
         assert_eq!(raw.len(), n * FRAME);
         references.push(raw);
     }
-    if let Some(turns) = pace {
+    if let Some((turns, rate)) = pace {
         assert!(!rejoin);
         assert!((100..=3000).contains(&turns));
-        return pace::trial(&references, turns);
+        return pace::trial(&references, turns, rate);
     }
     if rejoin {
         for gop in [10, 25] {

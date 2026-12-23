@@ -104,6 +104,52 @@ configuration on the Ryzen 7 3700X. Simultaneous refresh took
 on more ticks. Its main benefit here is smaller link bursts, not faster
 typical CPU processing. Do not add these percentiles to the FIFO results
 as if they were a measured end-to-end distribution.
+An additional 100-set smoke check overlapping desk work missed one
+simultaneous-mode set (26.295 ms, seventh angle, phase 5) and no
+spread sets. This does not isolate the cause; local timing is not a
+hard guarantee even before adding transport.
+
+### Separate decoders behind a shared rate limit
+
+```sh
+/tmp/opencode/proxy-rate --wire 1500 25 450 141 "$dir"/{wide,isolation,backboard,baseline,corner,overhead,right,tight}-%d.jpg
+```
+
+Here `25` is a **simulated** shared 25 Mbit/s payload link. Each encoder
+flushes packets into a separate NUT stream over a local pipe. Eight
+forwarders reserve time on one serialization clock in chunks of at most
+1,400 bytes. Each waits until its reserved finish to write to its own
+decoder pipe. This interleaves busy cameras without letting a single
+stream reserve a whole GOP. Pipe backpressure, thread wakeups and
+demuxing cost real time. The framing is experimental, not a proposal
+to put NUT in MXL or use it as the desk protocol.
+
+Each of eight independent decoders must produce the full picture count
+with 1/50 time base, sequential presentation and decode indices, unit
+duration, expected byte size and a parseable frame checksum. Checksums
+are not compared to the lossy encoder input. The same last-of-eight
+deadline includes feeding, encoding, shaping, decoding and receiving
+the report. `first_set_us` is separate; `stream_mbps` includes NUT
+framing, startup and tail, averaged over the nominal source duration.
+Late counts by phase use the original tick modulo ten. Camera counts
+can overlap on a single late set. The simulation adds no propagation,
+loss, retransmission, IP headers, SSH, competing traffic or display.
+
+| Shared Mbit/s | Refresh | First set ms | Warm median / p95 / peak ms | Warm sets ≥20 ms / 1,500 |
+| ---: | --- | ---: | ---: | ---: |
+| 25 | Together | 44.644 | 5.046 / 28.244 / 30.148 | 150 |
+| 25 | Spread | 46.426 | 7.916 / 9.837 / 15.021 | 0 |
+| 50 | Together | 26.621 | 3.599 / 15.620 / 16.946 | 0 |
+| 50 | Spread | 26.247 | 5.851 / 7.449 / 9.580 | 0 |
+
+**At 25 Mbit/s every simultaneous refresh was late** and no other
+warm set was late. The two streams cost almost exactly the same in
+aggregate (6.011 vs 6.013 Mbit/s). Spreading traded a higher median for
+about 18 ms less p95 at that rate. Even doubling bandwidth did not
+deliver the **first** complete set in 20 ms. Start receivers ahead of
+use and visibly confirm fresh advancing pictures before enabling a
+camera workflow. A warm 15 ms peak is only 5 ms away from the budget
+before any actual WAN path or display work.
 
 ### Joining without earlier pictures
 

@@ -244,7 +244,11 @@ That excludes protocol overhead and assumes those returns are separate
 from the eight camera tiles. This is not a measured eight-camera WAN
 session. A separate [short-GOP payload study](proxy-rate.md) estimates
 $0.32/h for eight additional AVC tiles at CRF 23, at the cost of
-inter-picture dependencies and new codec work. Fan out once at the
+inter-picture dependencies and new codec work. The [separate decoder
+experiment](proxy-rate.md#separate-decoders-behind-a-shared-rate-limit)
+missed 150/1,500 warm sets with simultaneous refresh on a simulated
+25 Mbit/s link, and none with staggered refresh at essentially the same
+rate. The initial join exceeded 20 ms even on 50 Mbit/s. Fan out once at the
 destination when desks share a site, or
 send only selected tiles. Keep full-rate programme/preview monitoring
 independent of background multiview cadence.

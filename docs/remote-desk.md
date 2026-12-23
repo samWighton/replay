@@ -185,6 +185,16 @@ when publication succeeded. Session totals include past incidents; read
 the published and scheduled ticks separately. The desk hides the alerts
 when the connection goes stale. Saved snapshots refer to the saved tick.
 
+If a read or write has been outstanding for at least one picture period
+(20 ms) at the recorder sample, Engineering pins the count in flight
+and oldest age for that direction. This is a warning, not a missed
+deadline. Below session totals, compare the slow completion count,
+session peak and prior poll time for that peak. For example, a 47 ms
+read with a prior poll at +40 ms was still being checked near its end.
+An 88 ms write with a prior poll at +3 ms also warrants checking
+recorder scheduling. Neither measures drive latency alone. Timing is
+optional; use `metrics` and the event log for further investigation.
+
 Engineering shows the latest 100 accepted remote picture replies,
 including attachment. Amber indicates a missing decode, p95 over the
 request interval or a gap of at least 500 ms. A repeated tick counts as

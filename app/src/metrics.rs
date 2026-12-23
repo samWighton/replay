@@ -560,6 +560,7 @@ impl Timing {
 #[derive(Default)]
 pub struct Metrics {
     previous_poll: Option<Instant>,
+    slow: [Slow; 2],
     pub outputs: [OutputHealth; 2],
     pub control: ControlStats,
     started: [[Option<(Instant, bool)>; MAX_WRITES + MAX_READS]; 2],
@@ -572,6 +573,27 @@ pub struct Metrics {
     peak: usize,
     errors: u64,
     discarded: u64,
+}
+
+#[derive(Default, Clone, Copy, Serialize)]
+struct Slow {
+    count: u64,
+    peak_us: u64,
+    prior_poll_us: u64,
+}
+
+#[derive(Default, Serialize)]
+struct Direction {
+    pending: usize,
+    oldest_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slow: Option<Slow>,
+}
+
+#[derive(Serialize)]
+pub struct IoTiming {
+    reads: Direction,
+    writes: Direction,
 }
 
 #[derive(Default, Clone, Copy, Serialize)]
@@ -603,6 +625,28 @@ pub struct Summary {
 }
 
 impl Metrics {
+    pub fn io_timing(&self) -> Option<IoTiming> {
+        if self.inflight == 0 && self.slow.iter().all(|s| s.count == 0) {
+            return None;
+        }
+        let now = Instant::now();
+        let mut directions = self.slow.map(|slow| Direction {
+            slow: (slow.count > 0).then_some(slow),
+            ..Default::default()
+        });
+        for &(start, write) in self.started.as_flattened().iter().flatten() {
+            let d = &mut directions[usize::from(write)];
+            let age = now
+                .saturating_duration_since(start)
+                .as_micros()
+                .try_into()
+                .unwrap_or(u64::MAX);
+            d.pending += 1;
+            d.oldest_us = d.oldest_us.max(Some(age));
+        }
+        let [reads, writes] = directions;
+        Some(IoTiming { reads, writes })
+    }
     pub fn start(&mut self, slot: usize, write: bool) {
         let item = &mut self.started.as_flattened_mut()[slot];
         assert!(item.is_none(), "duplicate I/O ownership");
@@ -634,6 +678,14 @@ impl Metrics {
                 u64::try_from(poll.saturating_duration_since(start).as_micros()).unwrap_or(u64::MAX)
             })
         });
+        if let Some(prior_poll_us) = prior {
+            let slow = &mut self.slow[usize::from(write)];
+            slow.count += 1;
+            if elapsed > slow.peak_us {
+                slow.peak_us = elapsed;
+                slow.prior_poll_us = prior_poll_us;
+            }
+        }
         (elapsed, prior)
     }
     pub fn check(&self, active: usize) {
@@ -949,8 +1001,18 @@ mod tests {
                 now.checked_sub(Duration::from_millis(ms)).unwrap();
         }
         m.polled(now.checked_sub(Duration::from_millis(35)).unwrap());
+        let view = m.io_timing().unwrap();
+        assert_eq!(view.writes.pending, 2);
+        assert!(view.writes.oldest_us.unwrap() >= 80_000);
+        assert!(view.reads.oldest_us.is_none());
         assert_eq!(m.complete(1, true, false).1, Some(0));
         assert_eq!(m.complete(0, true, false).1, Some(45_000));
+        let view = m.io_timing().unwrap();
+        assert_eq!(view.writes.pending, 0);
+        assert!(view.writes.oldest_us.is_none());
+        let slow = view.writes.slow.unwrap();
+        assert_eq!((slow.count, slow.prior_poll_us), (2, 45_000));
+        assert!(slow.peak_us >= 80_000);
     }
 
     #[test]

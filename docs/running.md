@@ -1535,6 +1535,17 @@ zero warrants investigating the service loop too. Neither value isolates
 device latency: submission, retries, scheduling and polling all contribute.
 `events` includes this evidence on `slowest` when present; older rows
 and shorter transfers report null there.
+
+`monitor` can also carry `io_timing.reads` and `io_timing.writes`
+across both cameras. Each has `pending`, `oldest_us` (null when idle)
+and optionally `slow` with a count of terminal transfers reaching
+20,000 µs, the session `peak_us` and `prior_poll_us` **for that peak**.
+This includes failed transfers and discarded reads. The recorder omits
+`io_timing` when idle without slow history, and drops it ahead of shared
+marks if necessary to fit the bounded reply. Missing timing is not
+evidence that the ring is idle. The application collects this from its
+existing slot timers; the storage engine has no new reporting duties.
+
 The telemetry worker serializes into a fixed 768-byte buffer including the
 newline. Oversized rows count as dropped and never enter either segment.
 

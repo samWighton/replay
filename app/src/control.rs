@@ -1328,6 +1328,8 @@ struct MonitorCamera {
 #[derive(Serialize)]
 struct Monitor<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
+    io_timing: Option<crate::metrics::IoTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ingest: Option<IngestTiming>,
     inspection: Inspection,
     programme_output: crate::metrics::BusReport,
@@ -1394,7 +1396,10 @@ impl Monitor<'_> {
             if out.len <= out.bytes.len() {
                 return Ok(std::str::from_utf8(&out.bytes[..out.len]).expect("JSON is UTF-8"));
             }
-            self.shared_marks.take().ok_or("response too large")?;
+            // Preserve the complete editorial list ahead of optional timing.
+            if self.io_timing.take().is_none() {
+                self.shared_marks.take().ok_or("response too large")?;
+            }
         }
     }
 }
@@ -1403,7 +1408,7 @@ fn monitor<'a>(
     schedules: &[Schedule],
     switcher: &Switcher,
     status: &Status,
-    outputs: &[crate::metrics::OutputHealth; 2],
+    metrics: &crate::metrics::Metrics,
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
     let feed_end = Schedule::feed_end(schedules).ok();
@@ -1444,13 +1449,14 @@ fn monitor<'a>(
     let shared: &[_] = shared_mark_rows(schedules, &mut rows);
     let cue_limit = cue::limit(schedules, switcher);
     Monitor {
+        io_timing: metrics.io_timing(),
         ingest: (status.publication_offset > 0).then_some(IngestTiming {
             publication_offset: status.publication_offset,
             capture_lag: status.capture_lag,
         }),
         inspection: inspection(schedules, switcher, status, None)?,
-        programme_output: outputs[0].report(),
-        preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
+        programme_output: metrics.outputs[0].report(),
+        preview_output: (schedules.len() == 2).then(|| metrics.outputs[1].report()),
         instant_lead: replay_app::schedule::INSTANT_LEAD,
         preview_revision: switcher.preview_revision(schedules),
         cue_limit,
@@ -1771,9 +1777,7 @@ pub fn service(
                 }
                 Command::Timeline(bus) => timeline(schedules, bus, &mut response),
                 Command::Status => json(&mut response, status),
-                Command::Monitor => {
-                    monitor(schedules, switcher, status, &metrics.outputs, &mut response)
-                }
+                Command::Monitor => monitor(schedules, switcher, status, metrics, &mut response),
                 Command::Metrics => json(&mut response, &metrics.summary()),
                 Command::Cue(transport) => {
                     cue::limit(schedules, switcher).ok_or("requires delayed mode")?;
@@ -3481,12 +3485,13 @@ mod tests {
                 .unwrap();
             switcher.cut(bus, Cut { camera, at: 22 }, 10).unwrap();
         }
-        let outputs = missed_outputs();
+        let mut metrics = crate::metrics::Metrics::default();
+        metrics.outputs = missed_outputs();
         status.misses = 20;
         status.late_outputs = 20;
         status.publication_offset = 2;
         let mut response = [0; RESPONSE];
-        let text = monitor(&pair, &switcher, &status, &outputs, &mut response).unwrap();
+        let text = monitor(&pair, &switcher, &status, &metrics, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(
             view["ingest"],
@@ -3513,7 +3518,7 @@ mod tests {
             Schedule::mark_range(&mut pair, Hold { until, ..mark }).unwrap();
         }
         Schedule::cue_preview(&mut pair, 1, mark, 9, u64::MAX).unwrap();
-        let text = monitor(&pair, &switcher, &status, &outputs, &mut response).unwrap();
+        let text = monitor(&pair, &switcher, &status, &metrics, &mut response).unwrap();
         // Reserve enough room for a full-width revision as well.
         assert!(text.len() + 19 <= RESPONSE);
         let short = text.len() - 1;
@@ -3526,7 +3531,27 @@ mod tests {
         assert_eq!(view["preview_cue"]["finish"], 22);
         assert_eq!(view["next_preview"]["at"], 13);
         view.as_object_mut().unwrap().remove("shared_marks");
-        let reduced = monitor(&pair, &switcher, &status, &outputs, &mut response[..short]).unwrap();
+        check_monitor_fallback(&pair, &switcher, &status, metrics, short, view);
+    }
+
+    fn check_monitor_fallback(
+        pair: &[Schedule],
+        switcher: &Switcher,
+        status: &Status,
+        mut metrics: crate::metrics::Metrics,
+        short: usize,
+        view: serde_json::Value,
+    ) {
+        let mut response = [0; RESPONSE];
+        metrics.start(0, true);
+        let normal = monitor(pair, switcher, status, &metrics, &mut response).unwrap();
+        let normal: serde_json::Value = serde_json::from_str(normal).unwrap();
+        assert_eq!(normal["io_timing"]["writes"]["pending"], 1);
+        let full = monitor(pair, switcher, status, &metrics, &mut response[..=short]).unwrap();
+        let full: serde_json::Value = serde_json::from_str(full).unwrap();
+        assert!(full.get("io_timing").is_none());
+        assert_eq!(full["shared_marks"].as_array().unwrap().len(), MAX_HOLDS);
+        let reduced = monitor(pair, switcher, status, &metrics, &mut response[..short]).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(reduced).unwrap(),
             view
@@ -3622,7 +3647,9 @@ mod tests {
             }
         }
         status.misses = 1;
-        let text = monitor(&pair, &Switcher::new(6), &status, &outputs, &mut response).unwrap();
+        let mut metrics = crate::metrics::Metrics::default();
+        metrics.outputs = outputs;
+        let text = monitor(&pair, &Switcher::new(6), &status, &metrics, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
         let example: serde_json::Value =
             serde_json::from_str(include_str!("../../desk/monitor-example.json")).unwrap();

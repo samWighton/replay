@@ -39,7 +39,15 @@ const HELP: [&str; 10] = [
     "Keep recent processor inputs for grade changes. Each slot costs 5.53 MB.",
 ];
 
+struct Setup {
+    draft: Scenario,
+    inspect: Option<usize>,
+    trace: Option<Box<ArrivalTrace>>,
+    probe: Option<preflight::ProbeWindow>,
+}
+
 struct Lab {
+    probe: Option<preflight::ProbeWindow>,
     undo: std::collections::VecDeque<Scenario>,
     redo: Vec<Scenario>,
     sweep: sweep::Search,
@@ -369,7 +377,11 @@ impl Lab {
                             .id(i)
                             .flex_1()
                             .cursor_pointer()
-                            .child(*label)
+                            .child(if i == 0 && self.probe.is_some() {
+                                "Extra HQ wait"
+                            } else {
+                                *label
+                            })
                             .on_click(cx.listener(move |lab, _, _, cx| {
                                 lab.field = i;
                                 cx.notify();
@@ -380,7 +392,12 @@ impl Lab {
                     .child(arrow(true, next)),
             );
         }
-        list.child(text(HELP[self.field], MUTED).pt_2())
+        let help = if self.field == 0 && self.probe.is_some() {
+            "Additional delay after the assumed write. Missed HQ samples stay missing."
+        } else {
+            HELP[self.field]
+        };
+        list.child(text(help, MUTED).pt_2())
     }
 }
 
@@ -464,9 +481,9 @@ fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
                     .count()
             });
         let advice = if late > 0 && lost > 0 {
-            "More delay can help late arrivals, not lost pictures."
+            "More delay can help late arrivals, not missing HQ samples."
         } else if lost > 0 {
-            "Missing HQ in trace. More delay cannot restore lost pictures."
+            "HQ missing at capture. Check ingest timing before changing output delay."
         } else if late > 0 {
             "HQ arrives too late. Increase output delay."
         } else if read > 0 && s.read_ticks > 8 {
@@ -491,7 +508,7 @@ fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
             AMBER,
             format!("{} missed / {FRAMES}", report.misses),
             format!(
-                "First: {first}   ·   Lost {lost}   ·   Late HQ {late}   ·   Read {read}   ·   Render {render}\n{advice}"
+                "First: {first}   ·   Missing {lost}   ·   Late HQ {late}   ·   Read {read}   ·   Render {render}\n{advice}"
             ),
         )
     }
@@ -739,7 +756,8 @@ impl Render for Lab {
             .child(div().p_4().flex().flex_col().gap_3()
                 .child(self.header(cx))
                 .children(self.sample.as_ref().and_then(|m| m.controls(cx)))
-                .when(self.trace.is_some(), |el| el.child(text("A/B arrival trace added to HQ arrival   ·   Copy recipe excludes trace", BLUE)))
+                .when_some(self.probe,|el,p|el.child(text(p.label(self.inspect.unwrap_or(s.at)),BLUE)))
+                .when(self.trace.is_some() && self.probe.is_none(), |el| el.child(text("A/B arrival trace added to HQ arrival   ·   Copy recipe excludes trace", BLUE)))
                 .child(if let Some(sample) = &mut self.sample {
                     sample.panel(s, self.model.as_ref(), self.inspect, width, cx)
                 } else { div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
@@ -757,46 +775,52 @@ impl Render for Lab {
     }
 }
 
-fn open(
-    draft: Scenario,
-    sample: Option<sample::Monitor>,
-    trace: Option<Box<ArrivalTrace>>,
-    inspect: Option<usize>,
-) -> anyhow::Result<()> {
+fn open(setup: Setup, sample: Option<sample::Monitor>) -> anyhow::Result<()> {
     Application::new().run(move |cx: &mut App| {
-        let height = if sample.is_some() { 808. } else { 704. };
-        let bounds = Bounds::centered(None, size(px(940.), px(height)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
             }
         })
         .detach();
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                let focus = cx.focus_handle();
-                window.focus(&focus);
-                cx.new(|_| Lab {
-                    undo: Default::default(),
-                    redo: Vec::new(),
-                    sweep: Default::default(),
-                    sample,
-                    inspect,
-                    focus,
-                    field: 2,
-                    draft,
-                    model: Model::new(draft, trace.as_deref()),
-                    trace,
-                    notice: None,
-                })
-            },
-        )
-        .expect("open pipeline rehearsal");
+        window(cx, setup, sample).expect("open pipeline rehearsal");
         cx.activate(true);
     });
+    Ok(())
+}
+
+fn window(cx: &mut App, setup: Setup, sample: Option<sample::Monitor>) -> anyhow::Result<()> {
+    let Setup {
+        draft,
+        trace,
+        inspect,
+        probe,
+    } = setup;
+    let height = if sample.is_some() { 808. } else { 704. };
+    let bounds = Bounds::centered(None, size(px(940.), px(height)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        |window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus);
+            cx.new(|_| Lab {
+                probe,
+                undo: Default::default(),
+                redo: Vec::new(),
+                sweep: Default::default(),
+                sample,
+                inspect,
+                focus,
+                field: 2,
+                draft,
+                model: Model::new(draft, trace.as_deref()),
+                trace,
+                notice: None,
+            })
+        },
+    )?;
     Ok(())
 }

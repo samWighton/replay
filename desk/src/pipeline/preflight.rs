@@ -6,6 +6,7 @@ use gpui::{
     Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
     size,
 };
+use replay_pipeline::rehearsal::{ArrivalTrace, FRAMES, Scenario};
 use serde::Deserialize;
 use std::{io::Read, path::Path};
 
@@ -18,6 +19,45 @@ struct Report {
     proxy_flows: [String; 2],
     input_flows: [String; 2],
     sample: Sample,
+}
+
+/// A preflight tests availability, not recording. A simulated write
+/// costs one extra tick; a missed first HQ sample is skipped permanently
+/// in this rehearsal, even if the diagnostic follow-up succeeded.
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProbeWindow {
+    first_grain: u64,
+    capture_lag: u16,
+    proxy_misses: usize,
+}
+
+impl ProbeWindow {
+    pub fn validate(self, trace: Option<&ArrivalTrace>) -> Result<()> {
+        ensure!(
+            (1..=1800).contains(&self.capture_lag)
+                && self
+                    .first_grain
+                    .checked_add(FRAMES as u64 + u64::from(self.capture_lag))
+                    .is_some()
+                && self.proxy_misses <= FRAMES
+                && trace.is_some_and(|t| t
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .all(|&n| n == self.capture_lag + 1)),
+            "Invalid simulated probe window"
+        );
+        Ok(())
+    }
+    pub fn label(self, slot: usize) -> String {
+        format!(
+            "Grain {}   ·   HQ sample +{} ms   ·   Assumed write 20 ms   ·   Proxy misses: {} (outside model)",
+            self.first_grain + slot as u64,
+            self.capture_lag * 20,
+            self.proxy_misses
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,7 +134,10 @@ impl Sample {
         ]
     }
     fn missing(&self, i: usize) -> bool {
-        self.lanes().iter().any(|(_, lane)| lane.missing(i))
+        self.angles.iter().any(|lane| lane.missing(i)) || self.proxy_missed(i)
+    }
+    fn proxy_missed(&self, i: usize) -> bool {
+        self.proxies.iter().any(|lane| lane.missing(i))
             || self
                 .current
                 .as_ref()
@@ -108,6 +151,48 @@ impl Sample {
 }
 
 impl Report {
+    fn rehearsal(&self, slot: usize) -> Result<super::Setup> {
+        let s = &self.sample;
+        ensure!(
+            s.overruns() == 0,
+            "Repeat the probe without clock overruns first"
+        );
+        ensure!(
+            s.frames >= FRAMES,
+            "Sample at least 200 pictures to rehearse a cut"
+        );
+        ensure!(slot < s.frames, "Frame outside input sample");
+        let start = slot.saturating_sub(FRAMES / 2).min(s.frames - FRAMES);
+        let probe = ProbeWindow {
+            first_grain: s.first_grain + start as u64,
+            capture_lag: self.capture_lag.try_into()?,
+            proxy_misses: (start..start + FRAMES)
+                .filter(|&i| s.proxy_missed(i))
+                .count(),
+        };
+        let trace = std::array::from_fn(|i| {
+            std::array::from_fn(|camera| {
+                (!s.angles[camera].missing(start + i)).then_some(probe.capture_lag + 1)
+            })
+        });
+        let at = slot - start;
+        // Allow half a second beyond sampling, rounded up to a whole
+        // second in the lab's 10–30 second presentation range.
+        let draft = Scenario {
+            at,
+            arrival: 0,
+            stall: 0,
+            delay_seconds: u8::try_from((self.capture_lag + 25).div_ceil(50).clamp(10, 30))?,
+            ..Scenario::default()
+        };
+        Ok(super::Setup {
+            draft,
+            trace: Some(Box::new(trace)),
+            inspect: Some(at),
+            probe: Some(probe),
+        })
+    }
+
     fn validate(&self) -> Result<()> {
         let s = &self.sample;
         ensure!(
@@ -222,9 +307,45 @@ struct View {
     report: Report,
     slot: usize,
     focus: gpui::FocusHandle,
+    failed: bool,
 }
 
 impl View {
+    fn rehearse(&mut self, cx: &mut Context<Self>) {
+        if let Ok(setup) = self.report.rehearsal(self.slot) {
+            self.failed = super::window(cx, setup, None).is_err();
+            cx.notify();
+        }
+    }
+
+    fn action(&self, cx: &Context<Self>) -> gpui::Div {
+        if self.failed {
+            return text("Unable to open rehearsal", AMBER);
+        }
+        let slot = self.slot;
+        let s = &self.report.sample;
+        if s.frames < FRAMES {
+            return text("Sample 200+ frames to rehearse a cut", MUTED);
+        }
+        if s.overruns() != 0 {
+            return text("Repeat without overruns to rehearse", AMBER);
+        }
+        div().child(
+            text("R   Rehearse A → B here", BLUE)
+                .id("rehearse-cut")
+                .cursor_pointer()
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .bg(rgb(PANEL))
+                .hover(|el| el.bg(rgb(0x25435b)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if v.slot == slot {
+                        v.rehearse(cx)
+                    }
+                })),
+        )
+    }
     fn strip(&self, index: usize, cx: &Context<Self>) -> gpui::Div {
         let sample = &self.report.sample;
         let (name, lane) = sample.lanes()[index];
@@ -290,7 +411,7 @@ impl Render for View {
             text("Sample failed", AMBER)
         };
         let mut body=div().flex().flex_col().gap_2().p_4()
-            .child(row().flex_wrap().child(div().text_2xl().child("Paired input preflight")).child(verdict.text_xl()))
+            .child(row().flex_wrap().child(div().text_2xl().child("Paired input preflight")).child(verdict.text_xl()).child(self.action(cx)))
             .child(text(format!("HQ lag {} ticks   ·   History limit {}   ·   Earliest output +{} ms",r.capture_lag,r.maximum_lag,(r.capture_lag+2)*20),MUTED))
             .child(format!("{complete} / {n} complete sets   ·   {} probe overruns   ·   Baseline peak {:.2} ms",s.overruns(),s.peak_finish_us as f64/1000.))
             .child(text(r.advice(),if s.clean{MUTED}else{AMBER}))
@@ -323,6 +444,7 @@ impl Render for View {
         div().id("preflight").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|v,e:&gpui::KeyDownEvent,_,cx|{
+                if e.keystroke.key=="r" && !e.is_held {v.rehearse(cx);return;}
                 let s=&v.report.sample;
                 v.slot=match e.keystroke.key.as_str(){
                     "left"=>v.slot.saturating_sub(1),"right"=>(v.slot+1).min(s.frames-1),
@@ -335,7 +457,7 @@ impl Render for View {
     }
 }
 
-pub(super) fn open(path: &Path) -> Result<()> {
+fn load(path: &Path) -> Result<Report> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(131073)
@@ -343,10 +465,24 @@ pub(super) fn open(path: &Path) -> Result<()> {
     ensure!(bytes.len() <= 131072, "Probe exceeds 128 KiB");
     let report: Report = serde_json::from_slice(&bytes)?;
     report.validate()?;
+    Ok(report)
+}
+
+pub(super) fn rehearsal(path: &Path, slot: usize) -> Result<super::Setup> {
+    load(path)?.rehearsal(slot)
+}
+
+pub(super) fn open(path: &Path) -> Result<()> {
+    let report = load(path)?;
     let slot = report.sample.next(0).unwrap_or(0);
     Application::new().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(820.), px(574.)), cx);
-        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -357,6 +493,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 window.focus(&focus);
                 cx.new(|_| View {
                     report,
+                    failed: false,
                     slot,
                     focus,
                 })
@@ -396,6 +533,33 @@ mod tests {
                 clean: false,
             },
         }
+    }
+
+    #[test]
+    fn rehearsal_centres_or_clamps_without_using_late_rescues_or_proxy_gaps_as_hq() {
+        let mut r = paired();
+        r.sample.frames = 400;
+        r.sample.proxies[1].unavailable = vec![197];
+        r.sample.angles[1].unavailable = vec![198, 199, 399];
+        r.sample.angles[1].seen_one_tick_later = vec![199];
+        r.validate().unwrap();
+        for (slot, start, at, misses) in [(0, 0, 0, 2), (199, 99, 100, 1), (399, 200, 199, 1)] {
+            let setup = r.rehearsal(slot).unwrap();
+            assert_eq!(setup.draft.at, at);
+            let p = setup.probe.unwrap();
+            assert_eq!(p.first_grain, 1000 + start);
+            assert_eq!(p.proxy_misses, usize::from(slot != 399));
+            p.validate(setup.trace.as_deref()).unwrap();
+            let model = setup.draft.run_with(setup.trace.as_deref()).unwrap();
+            assert_eq!(model.misses, misses);
+            assert_eq!(model.frames[0].recorded, Some(55));
+        }
+        assert!(r.rehearsal(400).is_err());
+        r.sample.overruns.push(16);
+        assert!(r.rehearsal(0).is_err());
+        r.sample.overruns.clear();
+        r.sample.frames = 199;
+        assert!(r.rehearsal(0).is_err());
     }
 
     #[test]

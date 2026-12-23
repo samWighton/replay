@@ -1,4 +1,4 @@
-use super::{AMBER, BLUE, Lab, MINT, MUTED, Scenario, open, row, sample, text};
+use super::{AMBER, BLUE, Lab, MINT, MUTED, Scenario, Setup, open, preflight, row, sample, text};
 use anyhow::{Context as _, Result, bail};
 use gpui::{Bounds, Context, MouseButton, Pixels, canvas, div, prelude::*, px, relative, rgb};
 use replay_pipeline::{
@@ -23,6 +23,8 @@ fn load_trace(path: &OsString) -> Result<Box<ArrivalTrace>> {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Test {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<preflight::ProbeWindow>,
     schema: String,
     recipe: String,
     inspect: Option<usize>,
@@ -36,8 +38,10 @@ impl Test {
         inspect: Option<usize>,
         trace: Option<&ArrivalTrace>,
         fixture: Option<sample::Selection>,
+        probe: Option<preflight::ProbeWindow>,
     ) -> Self {
         Self {
+            probe,
             schema: "replay-test-1".into(),
             recipe: draft.to_string(),
             inspect,
@@ -45,10 +49,7 @@ impl Test {
             fixture,
         }
     }
-    fn load(
-        file: &OsString,
-        fixture: Option<&mut sample::Fixture>,
-    ) -> Result<(Scenario, Option<Box<ArrivalTrace>>, Option<usize>)> {
+    fn load(file: &OsString, fixture: Option<&mut sample::Fixture>) -> Result<Setup> {
         let mut bytes = Vec::new();
         std::fs::File::open(file)?
             .take(32769)
@@ -68,12 +69,24 @@ impl Test {
                     .map_err(|_| anyhow::anyhow!("Expected {FRAMES} A/B arrival pairs"))
             })
             .transpose()?;
+        if let Some(p) = t.probe {
+            anyhow::ensure!(
+                t.fixture.is_none(),
+                "Probe rehearsals have no media fixture"
+            );
+            p.validate(trace.as_deref())?;
+        }
         match (fixture, t.fixture) {
             (Some(f), Some(order)) => f.restore(&order)?,
             (None, None) => (),
             _ => bail!("Supply the same --sample or --clips fixture type as the copied test"),
         }
-        Ok((draft, trace, t.inspect))
+        Ok(Setup {
+            draft,
+            trace,
+            inspect: t.inspect,
+            probe: t.probe,
+        })
     }
 }
 
@@ -117,7 +130,13 @@ pub fn run(args: &[OsString]) -> Result<()> {
             sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref(), then, clips)
         })
         .transpose()?;
-    let (draft, trace, inspect) = settings(args, fixture.as_mut())?;
+    let setup = settings(args, fixture.as_mut())?;
+    let Setup {
+        draft,
+        ref trace,
+        inspect,
+        probe,
+    } = setup;
     match mode {
         Some("--test-json") => {
             let t = Test::new(
@@ -125,6 +144,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
                 inspect,
                 trace.as_deref(),
                 fixture.as_ref().map(sample::Fixture::selected),
+                probe,
             );
             println!("{}", serde_json::to_string(&t)?);
             Ok(())
@@ -138,6 +158,10 @@ pub fn run(args: &[OsString]) -> Result<()> {
             ),
         Some("--json" | "--sweep") => {
             let mut report = evidence(draft, trace.as_deref())?;
+            if let Some(probe) = probe {
+                report["probe"] = json!(probe);
+                report["assumed_write_ticks"] = json!(1);
+            }
             if let Some(at) = inspect {
                 report["inspection_frame"] = json!(at);
             }
@@ -155,14 +179,21 @@ pub fn run(args: &[OsString]) -> Result<()> {
             println!("{report}");
             Ok(())
         }
-        _ => open(draft, fixture.map(sample::Monitor::new), trace, inspect),
+        _ => open(setup, fixture.map(sample::Monitor::new)),
     }
 }
 
-fn settings(
-    args: &[OsString],
-    fixture: Option<&mut sample::Fixture>,
-) -> Result<(Scenario, Option<Box<ArrivalTrace>>, Option<usize>)> {
+fn settings(args: &[OsString], fixture: Option<&mut sample::Fixture>) -> Result<Setup> {
+    if let [flag, file, action, slot] = args
+        && flag == "--inputs"
+        && action == "--rehearse"
+    {
+        anyhow::ensure!(fixture.is_none(), "Probe rehearsals have no media fixture");
+        return preflight::rehearsal(
+            file.as_ref(),
+            slot.to_str().context("Expected cut frame")?.parse()?,
+        );
+    }
     if let [flag, file] = args
         && flag == "--test"
     {
@@ -183,7 +214,12 @@ fn settings(
             "usage: replay-desk --pipeline [RECIPE [--arrivals TRACE.json] | --test TEST.json] [--sample|--clips A.v210 B.v210 FILE.clf [--then SECOND.clf]] [--json|--hq [FRAME]|--sweep|--test-json]"
         ),
     };
-    Ok((draft, trace, None))
+    Ok(Setup {
+        draft,
+        trace,
+        inspect: None,
+        probe: None,
+    })
 }
 
 fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
@@ -252,7 +288,11 @@ impl Lab {
             }
         } else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.draft.to_string()));
-            ("Recipe copied", MINT)
+            if self.trace.is_some() {
+                ("Recipe only · Copy test includes trace", AMBER)
+            } else {
+                ("Recipe copied", MINT)
+            }
         });
         cx.notify();
     }
@@ -321,8 +361,13 @@ impl Lab {
                                 let current = lab.sample.as_ref().map(sample::Monitor::selected);
                                 if lab.draft == shown && lab.inspect == inspect && current == grade
                                 {
-                                    let test =
-                                        Test::new(shown, inspect, lab.trace.as_deref(), current);
+                                    let test = Test::new(
+                                        shown,
+                                        inspect,
+                                        lab.trace.as_deref(),
+                                        current,
+                                        lab.probe,
+                                    );
                                     let json = serde_json::to_string(&test).unwrap();
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
                                     lab.notice = Some(("Save as test.json", MINT));

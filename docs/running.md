@@ -737,6 +737,28 @@ press **M** for the next incomplete set, and use Page Up/Down to move
 a later check. A probe overrun is reported separately: one late pass
 can affect different proxy and HQ source indices.
 
+With at least 200 pictures and no clock overruns, select a picture and
+press **R** to open an offline A → B cut there. The original report stays
+open. The lab takes 200 pictures centred on the selection where possible,
+clamping at either end. Frame numbers in the lab are relative to this
+window; the Grain number identifies the original picture. To repeat a cut
+at zero-based sample 120:
+
+```sh
+replay-desk --pipeline --inputs inputs.json --rehearse 120 --json
+replay-desk --pipeline --inputs inputs.json --rehearse 120 --test-json > cut.json
+replay-desk --pipeline --test cut.json
+```
+
+The simulation assumes one 20 ms write after a successful HQ sample.
+**Extra HQ wait** adds to that time. The initial output delay allows
+25 ticks beyond sampling, rounded up to whole seconds and clamped to
+10–30 s. A failed first HQ check skips that picture in the model even
+if seen later. It does not establish permanent loss. Proxy misses remain
+separate; an on-time HQ simulation can still have an unusable proxy path.
+Use **Copy test** to preserve the probe window and trace. **Copy recipe**
+only shares the timing and edit settings.
+
 The command prints JSON and fails on any unavailable first sample or
 20 ms overrun, including diagnostic passes. Add `overruns` entries to
 `first_probe_tick` to locate the affected clock ticks. Check

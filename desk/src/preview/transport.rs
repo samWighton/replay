@@ -617,6 +617,48 @@ mod tests {
     }
 
     #[test]
+    fn local_moments_keep_hidden_gap_evidence_and_never_retarget_after_receipt() {
+        let (mut c, mut s) = session();
+        let inputs = s.inputs.each_ref().map(|i| i.as_ref().unwrap());
+        let sources = inputs.map(|i| i.source.clone());
+        let flows = inputs.map(|i| i.flow.clone());
+        let code = |i| {
+            crate::spot::Spot::new(100, 100 + i, &sources, &flows)
+                .unwrap()
+                .code()
+        };
+        for i in [6_u64, 17, 18, 19, 20] {
+            c.load_spot(&code(i), &s);
+        }
+        assert_eq!(c.spot.as_ref().unwrap().tick, 19);
+        assert_eq!(c.other_spots.len(), 3);
+        assert!(c.message.contains("Four local"));
+        s.inputs[0].as_mut().unwrap().upcoming_gap = Some([6, 7]);
+        c.observe(Some(&s));
+        s.inputs[0].as_mut().unwrap().upcoming_gap = None;
+        c.load_spot(&code(6), &s);
+        assert!(c.spot.as_ref().unwrap().gap(1).is_some());
+        assert_eq!(c.other_spots.len(), 3);
+        assert!(c.next_spot());
+        assert_eq!(c.spot.as_ref().unwrap().tick, 17);
+        c.load_spot(&code(19), &s);
+        let (mark, g) = c.shortcut("p", &s).unwrap();
+        c.finish(
+            100,
+            &mark,
+            g,
+            Ok(br#"{"cameras":2,"start":10,"end":20,"until":3030}"#.to_vec()),
+        );
+        c.observe(Some(&s));
+        assert!(c.spot.is_none() && c.shortcut("p", &s).is_none());
+        assert_eq!(c.other_spots.len(), 3);
+        // A change of epoch invalidates even unselected reminders.
+        s.inspection.epoch += 1;
+        c.observe(Some(&s));
+        assert!(c.spot.is_none() && !c.next_spot());
+    }
+
+    #[test]
     fn pasted_camera_moment_waits_for_both_feeds_and_does_not_retarget_mark_feed() {
         let (mut c, mut s) = session();
         let inputs = s.inputs.each_ref().map(|i| i.as_ref().unwrap());
@@ -677,6 +719,31 @@ mod tests {
             moment.command(100, g).unwrap(),
             "@100 before 57 mark-range 11 21 3032"
         );
+        s.preview_cue = Some(Parked {
+            id: 5,
+            source: s.inputs[0].as_ref().unwrap().source.clone(),
+            start: 10,
+            end: 20,
+            until: 3030,
+            at: 33,
+            finish: 50,
+            ready: true,
+        });
+        c.observe(Some(&s));
+        let (cancel, guard) = c.shortcut("escape", &s).unwrap();
+        let before = cancel.command(100, guard);
+        c.load_spot(&code, &s);
+        c.bind_keys(Some(&s));
+        assert!(
+            !c.rendered
+                .iter()
+                .any(|(key, _, _)| matches!(*key, "p" | "m"))
+        );
+        let (cancel, guard) = c.shortcut("escape", &s).unwrap();
+        assert_eq!(before, cancel.command(100, guard));
+        s.preview_cue = None;
+        c.observe(Some(&s));
+        assert!(c.shortcut("p", &s).is_some());
         let (feed, g) = c.shortcut("m", &s).unwrap();
         assert_eq!(
             feed.command(100, g).unwrap(),

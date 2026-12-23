@@ -582,7 +582,10 @@ protocol uses the equivalent half-open range `[510,520)`.
    the action happens. The clipboard records the displayed source tick,
    recorder epoch and both Source/Flow pairs. It contains no pixels.
 2. In Replay with `--preview`, close any open menu or comparison and
-   paste with **Ctrl+V** or **Cmd+V** while Preview is free. The desk
+   paste with **Ctrl+V** or **Cmd+V**. You can paste or dismiss a local
+   reminder during a cue or replay. That does not change the active
+   Preview or queue a command. **P** remains unavailable until Preview
+   is free; the history window continues moving meanwhile. The desk
    checks the session and ordered camera identities. If the moment is
    ahead of the delayed feed, a countdown shows when it will arrive.
    On a fixed-offset production path, **HQ due** and **Sample** show
@@ -601,9 +604,13 @@ protocol uses the equivalent half-open range `[510,520)`.
 4. Wait for the shared mark receipt before selecting a camera to cue.
    **X** dismisses a local moment. It never releases a shared hold.
 
-Only one local moment is kept. A valid new moment replaces it; a failed
-paste leaves the previous selection visible. Re-pasting the same moment
-retains observed gap warnings. The camera view cannot arm edits. The delayed desk rechecks
+Replay keeps up to four local moments. A valid paste selects that moment.
+**N** or **Next** cycles through the others, showing the next source tick.
+A fifth distinct paste asks you to dismiss one first. A failed paste leaves
+the previous selection visible. Gap warnings follow each moment, even
+while another is selected. After dismissing or marking a moment, explicitly
+select another before **P** can act on it. No reminder reserves history.
+The camera view cannot arm edits. The delayed desk rechecks
 history, available hold capacity, Preview state and the command deadline.
 Missing the window never moves the requested end forward or schedules
 an automatic command.

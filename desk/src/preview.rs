@@ -551,6 +551,7 @@ impl Recipe {
 
 pub struct Controls {
     spot: Option<crate::spot::Spot>,
+    other_spots: std::collections::VecDeque<crate::spot::Spot>,
     path: Endpoint,
     pub generation: u64,
     pub pending: bool,
@@ -686,6 +687,7 @@ impl Controls {
     pub fn new(path: Endpoint) -> Self {
         Self {
             spot: None,
+            other_spots: Default::default(),
             link: if path.remote.is_some() {
                 Link::Probing
             } else {
@@ -718,22 +720,34 @@ impl Controls {
                 self.uncertain = None;
                 self.message = "Session changed".into();
                 self.spot = None;
+                self.other_spots.clear();
                 self.recipe = Recipe::default();
                 self.pinned = None;
                 self.confirmed_trim = None;
                 self.menu = None;
             }
             self.epoch = Some(s.inspection.epoch);
-            if self.spot.as_ref().is_some_and(|spot| !spot.matches(s)) {
+            if self
+                .spot
+                .iter()
+                .chain(&self.other_spots)
+                .any(|spot| !spot.matches(s))
+            {
                 self.spot = None;
+                self.other_spots.clear();
                 self.retire_actions();
                 if !self.pending && self.uncertain.is_none() {
                     self.message = "Camera identities changed · moment dismissed".into();
                 }
-            } else if let Some(spot) = &mut self.spot
-                && spot.observe(s)
-            {
-                self.retire_actions();
+            } else {
+                for spot in &mut self.other_spots {
+                    spot.observe(s);
+                }
+                if let Some(spot) = &mut self.spot
+                    && spot.observe(s)
+                {
+                    self.retire_actions();
+                }
             }
             // The metadata link can stay healthy across a proxy gap. Do not
             // revive a pre-gap Roll or acknowledgement on the next image.
@@ -1055,16 +1069,44 @@ impl Controls {
             .into();
             return;
         };
-        self.retire_actions();
         if let Some(old) = &mut self.spot
             && old.tick == spot.tick
             && old.matches(s)
         {
             old.observe(s);
         } else {
+            let mut spot = if let Some(i) = self
+                .other_spots
+                .iter()
+                .position(|old| old.tick == spot.tick && old.matches(s))
+            {
+                self.other_spots.remove(i).unwrap()
+            } else if self.other_spots.len() + usize::from(self.spot.is_some()) >= 4 {
+                self.message = "Four local moments · Dismiss one before pasting another".into();
+                return;
+            } else {
+                spot
+            };
+            if let Some(old) = self.spot.take() {
+                self.other_spots.push_back(old);
+            }
+            spot.observe(s);
             self.spot = Some(spot);
         }
+        self.retire_actions();
         self.message.clear();
+    }
+
+    fn next_spot(&mut self) -> bool {
+        let Some(next) = self.other_spots.pop_front() else {
+            return false;
+        };
+        if let Some(old) = self.spot.replace(next) {
+            self.other_spots.push_back(old);
+        }
+        self.retire_actions();
+        self.message.clear();
+        true
     }
 
     fn spot_shortfall(&self, s: &Snapshot) -> String {
@@ -1211,6 +1253,8 @@ impl Controls {
             Ok(reply) => match action.receipt(&reply, guard) {
                 Some(msg) => {
                     if let Action::Transport(Transport::Mark(mark)) = action {
+                        self.other_spots
+                            .retain(|spot| spot.tick.checked_add(1) != Some(mark[1]));
                         if self
                             .spot
                             .as_ref()
@@ -1333,11 +1377,7 @@ impl Controls {
                         }
                     }))
             };
-            if let Some(spot) = self
-                .spot
-                .as_ref()
-                .filter(|_| !s.preview_occupied() && self.menu.is_none())
-            {
+            if let Some(spot) = self.spot.as_ref().filter(|_| self.menu.is_none()) {
                 let wait = spot
                     .tick
                     .saturating_add(1)
@@ -1352,7 +1392,7 @@ impl Controls {
                     .child(
                         div()
                             .text_color(rgb(MINT))
-                            .child(format!("Camera moment {}", spot.tick)),
+                            .child(format!("Local moment {}", spot.tick)),
                     );
                 let gap = spot.gap(self.recipe.frames());
                 let warning = gap.is_some();
@@ -1360,6 +1400,8 @@ impl Controls {
                     problem
                 } else if wait > 0 {
                     spot.countdown(s)
+                } else if s.preview_occupied() {
+                    "Reminder only · Preview busy".into()
                 } else if !matches!(self.recipe.mode, Mode::Replay | Mode::Park) {
                     "Choose Replay or Cue mark".to_string()
                 } else if let Some((action, guard)) = self.shortcut("p", s) {
@@ -1394,6 +1436,38 @@ impl Controls {
                                         .is_some_and(|c| ticket == c.interaction)
                                 {
                                     desk.preview_key("x", cx);
+                                }
+                            })),
+                    ),
+                );
+            }
+            if self.menu.is_none()
+                && let Some(next) = self.other_spots.front()
+            {
+                let count = self.other_spots.len();
+                let label = if self.spot.is_some() {
+                    format!("N · Next {} ({count} more)", next.tick)
+                } else {
+                    format!("N · Select local moment {} ({count} waiting)", next.tick)
+                };
+                let line = moment.take().unwrap_or_else(|| div().flex().text_sm());
+                moment = Some(
+                    line.child(
+                        div()
+                            .id("next-spot")
+                            .px_2()
+                            .py_1()
+                            .cursor_pointer()
+                            .text_color(rgb(MINT))
+                            .child(label)
+                            .on_click(cx.listener(move |desk, _, _, cx| {
+                                if desk.role == super::Role::Replay
+                                    && desk
+                                        .controls
+                                        .as_ref()
+                                        .is_some_and(|c| ticket == c.interaction)
+                                {
+                                    desk.preview_key("n", cx);
                                 }
                             })),
                     ),
@@ -1742,7 +1816,6 @@ impl Desk {
         if self.reviewing.is_some()
             || !c.enabled()
             || c.menu.is_some()
-            || s.preview_occupied()
             || self
                 .remote
                 .as_ref()
@@ -1763,15 +1836,27 @@ impl Desk {
         let (Some(c), Ok(s)) = (&mut self.controls, &self.state) else {
             return false;
         };
+        if key == "n"
+            && self.reviewing.is_none()
+            && c.enabled()
+            && c.menu.is_none()
+            && c.next_spot()
+        {
+            cx.notify();
+            return true;
+        }
         if key == "x"
             && self.reviewing.is_none()
             && c.enabled()
             && c.menu.is_none()
-            && !s.preview_occupied()
             && c.spot.take().is_some()
         {
             c.retire_actions();
-            c.message = "Moment dismissed".into();
+            c.message = if c.other_spots.is_empty() {
+                "Moment dismissed".into()
+            } else {
+                String::new()
+            };
             cx.notify();
             return true;
         }

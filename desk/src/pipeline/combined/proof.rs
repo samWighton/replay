@@ -230,6 +230,23 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
 }
 
 impl View {
+    pub(super) fn inspect_proxy(&mut self, i: usize, cx: &mut Context<Self>) {
+        let source = self.report.replayed(i).unwrap_or(i);
+        self.trace = self.report.proxy_trace(i);
+        self.miss_index = self
+            .report
+            .desk
+            .misses(source)
+            .iter()
+            .position(|m| m.camera == self.report.grade.camera(i))
+            .unwrap_or_default();
+        self.slot = source + self.report.delay(1);
+        self.anchor = 1;
+        self.showing_proof = false;
+        self.showing_return = false;
+        cx.notify();
+    }
+
     fn sampled_input(
         &self,
         inputs: &Inputs,
@@ -260,20 +277,7 @@ impl View {
             .child(picture(&inputs.jpeg[j], 128., "Proxy not sampled"))
             .hover(|el| el.bg(rgb(0x25435b)))
             .tooltip(move |_, cx| cx.new(|_| super::super::TimelineTip(tip.clone())).into())
-            .on_click(cx.listener(move |v, _, _, cx| {
-                v.trace = v.report.proxy_trace(i);
-                v.miss_index = v
-                    .report
-                    .desk
-                    .misses(source)
-                    .iter()
-                    .position(|m| m.camera == v.report.grade.camera(i))
-                    .unwrap_or_default();
-                v.slot = source + v.report.delay(1);
-                v.anchor = 1;
-                v.showing_proof = false;
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |v, _, _, cx| v.inspect_proxy(i, cx)))
             .into_any_element()
     }
 

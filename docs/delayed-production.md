@@ -776,7 +776,12 @@ readback. With `--desk-us`, the left picture shows the original
 camera proxy for the effective edit. The right picture is the
 independent Programme return. **HQ gap** identifies the first
 missing picture that ruled out the complete angle. A proxy can
-still be visible there. If the sequences would exceed the 4 MiB
+still be visible there. Click either picture to inspect its timing.
+**H** in this comparison goes to the original HQ capture or the
+first gap in the planned camera's mark. **H** again returns to
+the replay position in the timing view.
+
+If the sequences would exceed the 4 MiB
 report limit, the camera sequence is omitted first, then the
 return sequence if necessary. Timing evidence stays in the report.
 

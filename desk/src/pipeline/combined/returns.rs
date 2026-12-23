@@ -202,10 +202,21 @@ impl View {
                 let angle = r.grade.angle(i);
                 let gap = r.mark_gap(i);
                 let hq = gap.map_or_else(|| "HQ held".to_owned(), |gap| format!("HQ gap at {gap}"));
-                let side = || div().flex_1().min_w(px(0.)).flex().flex_col().gap_1();
+                let side = |id: &'static str| {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .id(id)
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(0x25435b)))
+                };
                 row()
                     .child(
-                        side()
+                        side("camera-sample")
+                            .on_click(cx.listener(move |v, _, _, cx| v.inspect_proxy(i, cx)))
                             .child(text(
                                 format!("Camera {angle} proxy · {hq}"),
                                 if gap.is_some() { AMBER } else { MUTED },
@@ -215,13 +226,25 @@ impl View {
                                 240.,
                                 "Camera proxy not sampled",
                             ))
-                            .child(text(format!("Original Grain {grain}"), MUTED)),
+                            .child(text(
+                                format!("Original Grain {grain} · Inspect proxy ›"),
+                                BLUE,
+                            )),
                     )
                     .child(
-                        side()
+                        side("programme-sample")
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.slot = i + v.report.delay(6);
+                                v.anchor = 6;
+                                v.showing_return = false;
+                                cx.notify();
+                            }))
                             .child(text("Independent Programme return", MUTED))
                             .child(proof::picture(&frames[j].image, 240., "No JPEG received"))
-                            .child(text(format!("Output Grain {}", p.first + i as u64), MUTED)),
+                            .child(text(
+                                format!("Output Grain {} · Inspect return ›", p.first + i as u64),
+                                BLUE,
+                            )),
                     )
             }
             _ => div()
@@ -244,6 +267,7 @@ impl View {
                 let key=e.keystroke.key.as_str();
                 if e.keystroke.modifiers!=Default::default() || e.is_held && !matches!(key,"left"|"right"){return;}
                 if matches!(key,"escape"|"space"){v.showing_return=false;}
+                else if key=="h"{v.trace_hq(cx);return;}
                 else {
                     let delay=v.report.delay(v.anchor);
                     let Some(next)=v.report.return_step(v.slot-delay,key) else{return;};
@@ -261,7 +285,11 @@ impl View {
                 .child(pictures)
                 .child(self.retention_row(String::new(),MUTED,cx))
                 .child(p.monitor_detail(i))
-                .child(text(format!("Output {}   ·   Flow {}",p.first+i as u64,p.flow.as_deref().unwrap()),MUTED))
+                .child(row().justify_between()
+                    .child(text(if matches!(cameras,Some(Cameras::Samples(_))){
+                        format!("Output Flow {}",p.flow.as_deref().unwrap())
+                    }else{format!("Output {}   ·   Flow {}",p.first+i as u64,p.flow.as_deref().unwrap())},MUTED))
+                    .children(self.trace_button(cx)))
                 .child(row().flex_wrap()
                     .child(text("← →  Picture     Home / End  Bounds     J  Angle change     Space  Back to timing",BLUE))
                     .when_some(r.next_replay_issue(i),|el,next|el.child(

@@ -304,6 +304,7 @@ impl View {
     }
     pub(super) fn trace_hq(&mut self, cx: &mut Context<Self>) {
         if let Some((trace, back)) = self.capture_trace() {
+            self.showing_return = false;
             (self.slot, self.anchor) = trace.target(&self.report, back);
             self.trace = (!back).then_some(trace);
             cx.notify();

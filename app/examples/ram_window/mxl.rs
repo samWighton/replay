@@ -17,6 +17,8 @@ use history::Index;
 pub(super) use history::MAX_CLIP;
 #[path = "link.rs"]
 mod link;
+#[path = "page_faults.rs"]
+mod page_faults;
 #[path = "phasing.rs"]
 mod phasing;
 #[path = "proxies.rs"]
@@ -159,7 +161,7 @@ impl Publisher {
     ) -> Result<()> {
         let count = published.len();
         let mut edges = [0; 2 * replay_processing::v210::ROW_BYTES];
-        let queue = RunQueue::open();
+        let accounting = page_faults::Accounting::open();
         for (tick, finish) in published.iter_mut().enumerate() {
             let index = base + tick as u64;
             let release = index + phase.offset;
@@ -169,12 +171,11 @@ impl Publisher {
             losses[tick] = loss;
             *finish = Transfer::begin(first, release)?;
             for (local, (frame, writer)) in source.iter().zip(&mut *outputs).enumerate() {
-                let start = queue.sample();
-                let cpu_start = thread_us();
+                let start = accounting.begin();
                 // The paired proxy was offered in prepare(). Omit only
                 // this HQ Grain; let the real reader discover the hole.
                 if phase.omit_hq == Some((first + local, tick)) {
-                    finish.mark(local, release, cpu_start, &queue, start)?;
+                    finish.mark(local, release, &accounting, start)?;
                     continue;
                 }
                 if leased & (1 << (first + local)) == 0 {
@@ -185,7 +186,7 @@ impl Publisher {
                         borrowed::bands(frame, tick, first + local, &mut edges),
                     )?;
                 }
-                finish.mark(local, release, cpu_start, &queue, start)?;
+                finish.mark(local, release, &accounting, start)?;
             }
         }
         self.split.clear();
@@ -353,6 +354,7 @@ struct Transfer {
     through: [u64; CAMERAS],
     cpu: [u64; CAMERAS],
     wait: [Option<u32>; CAMERAS],
+    faults: [Option<[u32; 2]>; CAMERAS],
     // Only the two members of the selected pair perform delayed reads.
     read_start: [Option<u64>; 2],
 }
@@ -377,12 +379,10 @@ impl Transfer {
         &mut self,
         local: usize,
         index: u64,
-        cpu_start: u64,
-        queue: &RunQueue,
-        start: Option<u64>,
+        accounting: &page_faults::Accounting,
+        start: page_faults::Start,
     ) -> Result<()> {
-        self.cpu[local] = thread_us().saturating_sub(cpu_start);
-        self.wait[local] = queue.elapsed_us(start);
+        (self.cpu[local], self.wait[local], self.faults[local]) = accounting.finish(start);
         self.through[local] = publication_offset_us(index)?;
         Ok(())
     }
@@ -408,6 +408,7 @@ fn transfers(rows: Vec<Transfer>, width: usize) -> serde_json::Value {
             serde_json::json!({"source":i,"first_camera":t.first,"start_us":t.start,
             "through_us":&t.through[..width],"step_cpu_us":&t.cpu[..width],
             "step_runqueue_us":&t.wait[..width],
+            "step_faults":&t.faults[..width],
             "read_start_us":t.read_start})
         })
         .collect::<Vec<_>>()
@@ -438,7 +439,7 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
     assert_eq!(slow.len(), 32);
     assert_eq!(
         slow[0],
-        serde_json::json!({"first_camera":2,"source":39,"start_us":4000,"through_us":[7000,20001],"step_cpu_us":[0,2002],"step_runqueue_us":[null,1002],"read_start_us":[null,null]})
+        serde_json::json!({"first_camera":2,"source":39,"start_us":4000,"through_us":[7000,20001],"step_cpu_us":[0,2002],"step_runqueue_us":[null,1002],"step_faults":[null,null],"read_start_us":[null,null]})
     );
     assert_eq!(slow[31]["source"], 8);
 }
@@ -487,14 +488,13 @@ impl Shard {
         (index, release): (u64, u64),
         phase: Phase<'_>,
         grade: Option<&grade::SendGrade>,
-        queue: &RunQueue,
+        accounting: &page_faults::Accounting,
     ) -> Result<()> {
         wake(release, phase.capture)?;
         let mut transfer = Transfer::begin(inputs[0].camera.id, release)?;
         let width = inputs.len();
         for (local, input) in inputs.iter_mut().enumerate() {
-            let start = queue.sample();
-            let cpu_start = thread_us();
+            let start = accounting.begin();
             if let Some(gap) = self.gaps.get_mut(tick) {
                 if !input.receive(tick, index)? {
                     *gap |= 1 << input.camera.id;
@@ -516,7 +516,7 @@ impl Shard {
             {
                 input.dispatch(read, tick, release, grade, &mut transfer)?;
             }
-            transfer.mark(local, release, cpu_start, queue, start)?;
+            transfer.mark(local, release, accounting, start)?;
         }
         if phase.capture_first {
             // Two capture steps followed by two delivery steps. Keep a
@@ -525,12 +525,11 @@ impl Shard {
                 *attempt = transfer.through[width - 1];
             }
             for (local, input) in inputs.iter_mut().enumerate() {
-                let start = queue.sample();
-                let cpu_start = thread_us();
+                let start = accounting.begin();
                 if let Some(read) = tick.checked_sub(phase.extra) {
                     input.dispatch(read, tick, release, grade, &mut transfer)?;
                 }
-                transfer.mark(width + local, release, cpu_start, queue, start)?;
+                transfer.mark(width + local, release, accounting, start)?;
             }
         }
         if let Some(row) = self.captured.get_mut(tick) {
@@ -818,10 +817,15 @@ fn capture_first_has_two_capture_steps_before_either_delivery() {
         ..Default::default()
     };
     t.through[..4].copy_from_slice(&[5500, 7300, 8000, 20123]);
+    t.faults[..4].copy_from_slice(&[Some([1, 0]), None, Some([0, 0]), Some([3, 2])]);
     t.read_start = [Some(7350), Some(8100)];
     let report = phase.capture_times(vec![t], 2);
     assert_eq!(report["samples"][0], 20123);
     assert_eq!(report["late"][0], 0);
+    assert_eq!(
+        report["slowest_shards"][0]["step_faults"],
+        serde_json::json!([[1, 0], null, [0, 0], [3, 2]])
+    );
     assert_eq!(
         report["slowest_shards"][0]["through_us"],
         serde_json::json!([5500, 7300, 8000, 20123])
@@ -1120,7 +1124,7 @@ fn shard(
         let consumer = scope.spawn(move || -> Result<_> {
             pin(phase.cpus.map(|ids| ids[pair_start + 1]))?;
             let mut inputs = Input::open_shard(domain, first, phase, references)?;
-            let queue = RunQueue::open();
+            let accounting = page_faults::Accounting::open();
             ready.send(())?;
             let base: u64 = epoch.recv()?;
             for tick in 0..count + phase.extra {
@@ -1131,7 +1135,7 @@ fn shard(
                     (index, index + lag),
                     phase,
                     grade.as_ref(),
-                    &queue,
+                    &accounting,
                 )?;
             }
             let histories = inputs

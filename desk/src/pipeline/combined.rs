@@ -102,6 +102,7 @@ struct Transfer {
     through_us: Vec<u64>,
     step_cpu_us: Option<Vec<u64>>,
     step_runqueue_us: Option<Vec<Option<u32>>>,
+    step_faults: Option<Vec<Option<[u32; 2]>>>,
     read_start_us: [Option<u64>; 2],
 }
 
@@ -152,6 +153,11 @@ impl CutCheck {
 
 impl Transfer {
     fn valid_cpu(&self) -> bool {
+        if self.step_faults.as_ref().is_some_and(|faults| {
+            faults.len() != self.through_us.len() || self.step_cpu_us.is_none()
+        }) {
+            return false;
+        }
         if let Some(waits) = &self.step_runqueue_us
             && (waits.len() != self.through_us.len() || self.step_cpu_us.is_none())
         {
@@ -313,6 +319,13 @@ impl Timing {
         }
         if let Some(q) = t.step_runqueue_us.as_ref().and_then(|v| v[longest.0]) {
             line.push_str(&format!(" · Run queue {:.3} ms", f64::from(q) / 1000.));
+        }
+        if let Some([minor, major]) = t.step_faults.as_ref().and_then(|v| v[longest.0]) {
+            if minor == 0 && major == 0 {
+                line.push_str(" · No page faults");
+            } else {
+                line.push_str(&format!(" · Page faults {minor} minor / {major} major"));
+            }
         }
         Some(line)
     }
@@ -3330,6 +3343,7 @@ mod tests {
                     through_us: vec![1500, t.samples[i]],
                     step_cpu_us: None,
                     step_runqueue_us: None,
+                    step_faults: None,
                 })
                 .collect(),
         );
@@ -3340,6 +3354,17 @@ mod tests {
         assert!(t.detail(51, "Capture").unwrap().contains("F 18.499 ms"));
         assert!(t.detail(32, "Capture").is_none());
         t.slowest_shards.as_mut().unwrap()[0].step_cpu_us = Some(vec![900, 8100]);
+        t.slowest_shards.as_mut().unwrap()[0].step_faults = Some(vec![None]);
+        assert!(t.check_transfers(2, Some(&[])).is_err());
+        t.slowest_shards.as_mut().unwrap()[0].step_faults = Some(vec![None, Some([52, 3])]);
+        assert!(
+            t.detail(51, "Capture")
+                .unwrap()
+                .contains("52 minor / 3 major")
+        );
+        t.slowest_shards.as_mut().unwrap()[0].step_faults = Some(vec![Some([52, 3]), None]);
+        assert!(!t.detail(51, "Capture").unwrap().contains("page faults"));
+        t.slowest_shards.as_mut().unwrap()[0].step_faults = None;
         t.check_transfers(2, Some(&[])).unwrap();
         assert!(t.detail(51, "Capture").unwrap().contains("8.100 ms CPU"));
         t.slowest_shards.as_mut().unwrap()[0].step_runqueue_us = Some(vec![None, Some(9900)]);
@@ -3388,6 +3413,7 @@ mod tests {
                     },
                     step_cpu_us: Some(vec![400, 400, 200, 200]),
                     step_runqueue_us: None,
+                    step_faults: Some(vec![None, None, Some([10, 0]), Some([0, 0])]),
                 })
                 .collect(),
         );
@@ -3395,6 +3421,7 @@ mod tests {
         assert!(t.check_transfers(4, Some(&[])).is_err());
         assert!(t.check_transfers(2, None).is_err());
         let detail = t.detail(51, "Capture").unwrap();
+        assert!(detail.contains("No page faults"));
         assert!(detail.contains("dispatch F 16.500 ms") && detail.contains("read 16.400 ms"));
         t.slowest_shards.as_mut().unwrap()[0].read_start_us[0] = Some(1000);
         assert!(t.check_transfers(2, Some(&[])).is_err());

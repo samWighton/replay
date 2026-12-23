@@ -2014,6 +2014,22 @@ CPU with zero recorded run queue delay. Last capture attempts stayed
 within +18.422 ms but the longest full turn reached +24.706 ms.
 The early concentration alone does not establish a cause.
 
+Preflight now computes graded fixture bodies only for reachable
+camera and bank positions. Include both possible cuts until the
+recut decision is settled. Include all output ticks for the base
+look, since drafts can precede revisions. Continue verifying the
+changing edge rows on every picture. `grade.reference_pictures`
+reports the number of base and alternate reference bodies.
+
+In a 727-turn full / selective / selective / full comparison,
+the B:49:F → B:49:A request needed all 64 base pictures and ten
+alternate bodies (eight B positions and one possible ending each
+on F and A). Peak RSS was 5,962 / 5,677 / 5,677 / 5,962 MiB.
+Setup took 5.255 / 3.458 / 3.461 / 5.331 s. All four passed.
+The camera and return sequences, the three readbacks, every return
+length and the verified camera counts matched. This saves rehearsal
+setup work; it does not reduce the number of live grades.
+
 For B143 → F144, the three sampled JPEGs matched byte for byte
 across a scripted cut, accepted recut and late refusal that kept
 the same cut. Withholding F144 HQ left those JPEGs unchanged.
@@ -2517,6 +2533,16 @@ and zero means no measured delay at this resolution. A sleeping MXL
 reader can spend milliseconds off CPU without being runnable. Neither
 the residual nor this counter identifies a competing task. See the
 [kernel scheduler statistics](https://docs.kernel.org/scheduler/sched-stats.html).
+
+`REPLAY_WINDOW_FAULTS=1` independently samples each HQ worker's
+`/proc/thread-self/stat` around its transfer steps. The 32 ranked
+transfers carry `step_faults` in the same order as `through_us`.
+Each available pair is the increase in minor and major page faults
+(fields 10 and 12); a null entry means no usable pair. The desk
+reports the pair for the longest step. These counts include any
+faults in the diagnostic code and say nothing about faults incurred
+by another thread. A major fault alone does not establish physical
+SSD traffic, especially with compressed RAM swap.
 
 Two observed 1,500-turn, 10 s delay trials with four grade workers
 passed locally. The inherited 16 logical CPUs allowed one F publish

@@ -2145,6 +2145,21 @@ The camera and return sequences, the three readbacks, every return
 length and the verified camera counts matched. This saves rehearsal
 setup work; it does not reduce the number of live grades.
 
+The grade verifier now reads only the planned pictures into one
+reusable buffer per look. The independent Programme monitor reads
+the two stamp rows directly for every picture. Each opens its own
+fixture and checks the exact file length before the clock starts.
+For a 12-picture quarter-speed B:17:F replay, the two verifiers
+request 77 full pictures and 128 rows: 426,434,560 bytes instead
+of 796,262,400. These are application reads from tmpfs. Publisher
+input and full-picture retained read verification are unchanged.
+
+Four 727-turn trials (full / sparse / sparse / full) passed with
+identical camera and return evidence and 7,907,328,000 checked
+read bytes each. Setup took 3.700 / 3.274 / 3.237 / 3.355 seconds.
+Peak RSS changed by only 3 MiB. Total CPU overlapped at 95.1–95.7
+seconds; the measured saving is in preflight bytes.
+
 For B143 → F144, the three sampled JPEGs matched byte for byte
 across a scripted cut, accepted recut and late refusal that kept
 the same cut. Withholding F144 HQ left those JPEGs unchanged.

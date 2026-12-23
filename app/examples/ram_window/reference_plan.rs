@@ -2,7 +2,7 @@
 //! picture per camera, bank position and look. The two changing edge
 //! rows are still verified against the actual timestamp on every use.
 use super::super::{BYTES, CAMERAS, DELAY, Mode, Phase, Rotation};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use replay_processing::clf;
 
 pub(super) struct Pictures {
@@ -18,24 +18,21 @@ impl Pictures {
         range: std::ops::Range<usize>,
         transform: &clf::Transform,
     ) -> Result<Self> {
-        let banks = match mode {
-            Mode::Clips(_) | Mode::PairedClips(_) => 8,
-            Mode::Shared => 2,
-            Mode::Independent | Mode::Hq => 1,
-        };
+        let banks = mode.bank_count();
         let masks = required(phase, range, banks);
         let mut angles = std::array::from_fn(|_| Vec::new());
         let mut count = 0;
+        let mut frame = vec![0; BYTES];
         for (id, &mask) in masks.iter().enumerate() {
             if mask == 0 {
                 continue;
             }
-            let fixtures = mode.sources(id, 1)?;
-            ensure!(fixtures.len() == banks, "unexpected reference bank length");
-            for (j, bank) in fixtures.into_iter().enumerate() {
+            let fixtures = mode.fixture_reader(id)?;
+            for j in 0..banks {
                 let expected = if mask & (1 << j) != 0 {
+                    fixtures.picture(j, &mut frame)?;
                     let mut graded = vec![0; BYTES];
-                    transform.frame(&bank[0], &mut graded)?;
+                    transform.frame(&frame, &mut graded)?;
                     count += 1;
                     Some(graded)
                 } else {

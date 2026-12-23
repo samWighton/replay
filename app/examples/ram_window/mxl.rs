@@ -5,6 +5,8 @@ use anyhow::{Context, Result, ensure};
 use replay_mxl::{ProxyPair, Reader, now, publication_offset_us, until};
 #[path = "borrowed.rs"]
 mod borrowed;
+#[path = "fixture_reader.rs"]
+mod fixture_reader;
 #[path = "handoff.rs"]
 mod handoff;
 pub(super) use handoff::Slip;
@@ -87,31 +89,14 @@ impl Mode<'_> {
         matches!(self, Self::Shared | Self::Clips(_))
     }
     fn sources(self, first: usize, width: usize) -> Result<Vec<Source>> {
-        let (Self::Clips(dir) | Self::PairedClips(dir)) = self else {
-            let n = if self.shared() { 2 } else { 1 };
-            return Ok((0..n)
-                .map(|_| {
-                    (first..first + width)
-                        .map(|id| Arc::new(Camera::pattern(id)))
-                        .collect()
-                })
-                .collect());
-        };
-        use std::io::Read;
-        let mut banks: Vec<_> = (0..8).map(|_| Vec::with_capacity(width)).collect();
+        let mut banks: Vec<_> = (0..self.bank_count())
+            .map(|_| Vec::with_capacity(width))
+            .collect();
         for id in first..first + width {
-            let label = char::from(b'A' + u8::try_from(id)?);
-            let path = dir.join(format!("{label}.v210"));
-            let mut file = File::open(&path)
-                .with_context(|| format!("open motion fixture {}", path.display()))?;
-            let meta = file.metadata()?;
-            ensure!(
-                meta.is_file() && meta.len() == (8 * BYTES) as u64,
-                "expected eight v210 frames on {label}"
-            );
-            for bank in &mut banks {
+            let reader = self.fixture_reader(id)?;
+            for (index, bank) in banks.iter_mut().enumerate() {
                 let mut frame = vec![0; BYTES];
-                file.read_exact(&mut frame)?;
+                reader.picture(index, &mut frame)?;
                 bank.push(Arc::new(frame));
             }
         }

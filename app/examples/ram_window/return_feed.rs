@@ -216,15 +216,7 @@ impl Monitor {
         ensure!(cfg!(feature = "bridge"), "programme return requires bridge");
         let mut edges = Vec::with_capacity(CAMERAS);
         for id in 0..CAMERAS {
-            let mut rows = Vec::new();
-            for bank in mode.sources(id, 1)? {
-                let input = &bank[0];
-                rows.push([
-                    input[..ROW_BYTES].to_vec(),
-                    input[BYTES - ROW_BYTES..].to_vec(),
-                ]);
-            }
-            edges.push(rows);
+            edges.push(mode.fixture_reader(id)?.edges()?);
         }
         Ok(Self {
             keep_images,

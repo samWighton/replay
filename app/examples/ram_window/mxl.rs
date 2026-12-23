@@ -245,6 +245,7 @@ fn pair(i: usize) -> Result<ProxyPair> {
 }
 
 struct Input {
+    view_partner: bool,
     replay: Option<replay_pipeline::Insert>,
     reference: Vec<Vec<u8>>,
     camera: Camera,
@@ -273,9 +274,12 @@ impl Input {
             replay_mxl::publication_offset(reader.definition())? == phase.offset,
             "wrong HQ publication offset"
         );
-        let mut camera = Camera::with_history(i, phase.slots() - SLOTS);
+        // This reader supplies the picture. Only the standalone copy
+        // experiment needs a synthetic input on each capture camera.
+        let mut camera = Camera::with_input(i, phase.slots() - SLOTS, Vec::new());
         camera.rotation = phase.rotation;
         Ok(Self {
+            view_partner: phase.view_partner,
             replay: phase.replay,
             camera,
             reference,
@@ -322,8 +326,12 @@ impl Input {
             return Ok(());
         }
         let source = replay.map(usize::try_from).transpose()?.unwrap_or(ordinal);
+        let programme = c.id == c.rotation.camera(tick);
+        // The rehearsal's second reader consumes the full picture
+        // synchronously. No reference escapes the residency callback.
+        let partner_view = self.view_partner && !programme;
         let delivery = grade
-            .filter(|_| c.id == c.rotation.camera(tick))
+            .filter(|_| programme)
             .map_or(grade::Delivery::Copy, |g| {
                 g.delivery(ordinal, self.index.marked())
             });
@@ -332,7 +340,7 @@ impl Input {
             c.select_at(
                 source,
                 slot,
-                delivery != grade::Delivery::Copy,
+                partner_view || delivery != grade::Delivery::Copy,
                 (!self.reference.is_empty())
                     .then(|| self.reference[source % self.reference.len()].as_slice()),
             );
@@ -342,7 +350,9 @@ impl Input {
                 c.id,
                 source
             );
-            if let Some(tx) = grade {
+            if partner_view {
+                c.partner_views += 1;
+            } else if let Some(tx) = grade {
                 tx.submit_at(c, tick, release, slot, delivery)?;
             }
             Ok(())
@@ -470,6 +480,7 @@ impl Transfer {
 }
 
 struct Shard {
+    partner_views: usize,
     // Latest completion of a capture attempt, before its own delayed
     // read. A different shard can finish the overall turn last.
     ingest: Vec<u64>,
@@ -559,6 +570,7 @@ impl Shard {
     }
     fn empty(count: usize) -> Self {
         Self {
+            partner_views: 0,
             ingest: vec![0; count],
             losses: vec![Loss::default(); count],
             held: 0,
@@ -599,6 +611,7 @@ impl Shard {
             }
         }
         self.reads += s.reads;
+        self.partner_views += s.partner_views;
         self.drain.resize(s.drain.len(), 0);
         for (worst, us) in self.drain.iter_mut().zip(s.drain) {
             *worst = (*worst).max(us);
@@ -643,6 +656,15 @@ impl Shard {
         let slots = phase.slots() - phase.mark_len();
         let count = self.gaps.len();
         let expected = expected_reads(&self.gaps, phase.rotation, phase.replay);
+        let views = if phase.view_partner {
+            expected_views(&self.gaps, phase.rotation, phase.replay)
+        } else {
+            0
+        };
+        ensure!(
+            views == self.partner_views,
+            "incorrect in-place partner count"
+        );
         for (camera, _) in histories.iter().flat_map(|h| &h.rings) {
             ensure!(
                 camera.reads == expected[camera.id],
@@ -678,6 +700,24 @@ impl Shard {
 fn held_mask(gaps: &[u8]) -> u8 {
     !gaps.iter().fold(0, |mask, &gap| mask | gap)
 }
+
+fn expected_views(
+    gaps: &[u8],
+    rotation: Rotation,
+    replay: Option<replay_pipeline::Insert>,
+) -> usize {
+    let held = replay.map(|r| (r.presentation(), held_mask(&gaps[recorded(r)])));
+    (0..gaps.len() - DELAY)
+        .filter(|&i| {
+            let present = held
+                .as_ref()
+                .filter(|(span, _)| span.contains(&(i as u64)))
+                .map_or(!gaps[i], |(_, mask)| *mask);
+            let partner = rotation.camera(i + DELAY) ^ 1;
+            present & (1 << partner) != 0
+        })
+        .count()
+}
 fn expected_reads(
     gaps: &[u8],
     rotation: Rotation,
@@ -707,6 +747,7 @@ fn edited_pairs_omit_incomplete_marks_even_when_the_missing_picture_was_trimmed(
     gaps[151] = 1 << 1; // B is only used through 133.
     gaps[127] = 1 << 4; // E is the read partner for the last 18.
     let partial = expected_reads(&gaps, rotation, Some(insert));
+    assert_eq!(expected_views(&gaps, rotation, Some(insert)), 715 - 18);
     let mut expected = expected_reads(&gaps, rotation, None);
     expected[1] -= 7;
     expected[4] -= 18;
@@ -772,6 +813,7 @@ pub(super) struct Phase<'a> {
     pub hold: bool,
     pub rotation: Rotation,
     pub check_reads: bool,
+    pub view_partner: bool,
     pub extra: usize,
     pub spread: u64,
     pub proxy_shards: Option<usize>,
@@ -914,6 +956,11 @@ fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
 }
 
 impl Phase<'_> {
+    fn report_experiments(self, report: &mut serde_json::Value, partner_views: usize) {
+        report["prefault_hq"] = self.prefault_hq.into();
+        report["partner_views"] = self.view_partner.then_some(partner_views).into();
+        report["latest_proxy"] = self.latest_proxy.into();
+    }
     fn capture_times(self, rows: Vec<Transfer>, width: usize) -> serde_json::Value {
         let steps = if self.capture_first { 2 * width } else { width };
         let mut times = transfers(rows, steps);
@@ -1223,6 +1270,10 @@ fn shard(
             .join()
             .map_err(|_| anyhow::anyhow!("capture shard panicked"))??;
         result.reads = histories.iter().map(|(camera, _)| camera.reads).sum();
+        result.partner_views = histories
+            .iter()
+            .map(|(camera, _)| camera.partner_views)
+            .sum();
         result.losses = losses;
         result.published = published;
         let history = History::checked(first, publisher.sources, histories)?;
@@ -1583,6 +1634,7 @@ fn report(
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
     let Shard {
+        partner_views,
         ingest,
         losses,
         held,
@@ -1645,9 +1697,8 @@ fn report(
         "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
         "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
     });
-    report["prefault_hq"] = phase.prefault_hq.into();
+    phase.report_experiments(&mut report, partner_views);
     report["setup_memory"] = serde_json::to_value(memory)?;
-    report["latest_proxy"] = phase.latest_proxy.into();
     println!("{}", report_size::encode(report));
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

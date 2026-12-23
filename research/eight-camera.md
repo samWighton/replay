@@ -2211,6 +2211,41 @@ These two cases used a byte-verified read-only fixture cache in
 place of tmpfs to keep the preflight memory reserve. All capture
 and replay storage remained volatile.
 
+The five-minute motion run with a 30-second replay entry **failed**
+the combined deadline. G/H turn 2,406 finished at +20.778 ms,
+including 8.167 ms of runnable wait on the first transfer. The
+latest ingest attempt across the run finished at +19.635 ms.
+None of the 32 slowest capture turns recorded a page fault.
+All 120,000 HQ pictures, 29,976 reads, 15,000 camera sets and
+14,988 Programme outputs and independent returns were present.
+Programme peaked at +6.529 ms; return JPEGs peaked at +14.280 ms.
+
+Moving the mark to 12,100 preserved the 50-picture loop phase but
+changed the source stamps. The encoded sequences differed in 23
+camera and 17 return entries compared to the mark at 100. Decoded
+differences were confined to the top-left and bottom-right 8×8
+JPEG blocks. The full HQ comparisons included the actual stamps.
+
+`REPLAY_WINDOW_VIEW_PARTNER=1` lets the second read in each pair
+compare its entire picture in the retained slot. It requires
+`--check-reads`. The verifier completes before returning the slot,
+and no reference escapes the read callback. `partner_views` counts
+actual comparisons, excluding missing pictures and incomplete marks.
+The Programme reader keeps the same loan and spare rules. The
+default copies the partner picture to a separate destination, which
+better represents a consumer needing its own buffer. Neither mode
+measures a second asynchronous playout.
+
+In copy / view / view / copy trials of 900 turns, p99 complete
+capture fell from +16.668 / 16.575 to +15.119 / 15.399 ms. Both
+view trials avoided copying 4,910,284,800 bytes (888 pictures).
+All four passed, with matching edited images and 1,776 full
+comparisons apiece. Whole-process CPU did not consistently improve.
+With E100 withheld, the other 785 partner reads still compared in
+place. All 103 requests for E during F's part of the insert were
+excluded. Programme and all 888 returns survived; combined
+acceptance failed as required.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

@@ -79,6 +79,7 @@ struct Camera {
     reclaimed: usize,
     output: Vec<u8>,
     reads: usize,
+    partner_views: usize,
     invalid: usize,
 }
 
@@ -98,17 +99,21 @@ impl Camera {
         Self::with_history(id, 0)
     }
     fn with_history(id: usize, extra: usize) -> Self {
+        Self::with_input(id, extra, Self::pattern(id))
+    }
+    fn with_input(id: usize, extra: usize, input: Vec<u8>) -> Self {
         assert!(extra <= 23 + mxl::MAX_CLIP);
         let slots = SLOTS + extra;
         Self {
             rotation: Rotation::All,
             id,
-            input: Self::pattern(id),
+            input,
             ring: (0..slots).map(|_| Arc::new(vec![0xff; BYTES])).collect(),
             replacements: vec![None; slots],
             reclaimed: 0,
             output: vec![0xff; BYTES],
             reads: 0,
+            partner_views: 0,
             invalid: 0,
         }
     }
@@ -909,6 +914,12 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     [--proof SOURCE]]]]";
 
 fn experiment_flags(phase: &mut mxl::Phase<'_>, mode: mxl::Mode<'_>) -> Result<()> {
+    phase.view_partner =
+        std::env::var_os("REPLAY_WINDOW_VIEW_PARTNER").as_deref() == Some("1".as_ref());
+    ensure!(
+        !phase.view_partner || phase.check_reads,
+        "partner views need --check-reads"
+    );
     phase.prefault_hq = std::env::var_os("REPLAY_WINDOW_PREFAULT").as_deref() == Some("1".as_ref());
     phase.latest_proxy =
         std::env::var_os("REPLAY_WINDOW_LATEST_PROXY").as_deref() == Some("1".as_ref());

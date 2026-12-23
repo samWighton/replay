@@ -61,6 +61,7 @@ pub(super) struct Report {
     hq_distribution: Option<Vec<phasing::Distribution>>,
     capture_phase_us: Option<u64>,
     delayed_reads: usize,
+    partner_views: Option<usize>,
     read_cycle: Option<[usize; 8]>,
     verified_read_bytes: Option<u64>,
     held_camera_mask: Option<u8>,
@@ -1507,6 +1508,15 @@ impl Report {
             self.grade.recut.as_ref().is_none_or(|c| c.valid(self))
                 && self.valid_omission()
                 && self.delayed_reads == reads
+                && self
+                    .partner_views
+                    .is_none_or(|count| self.verified_read_bytes.is_some()
+                        && count
+                            == (0..n - READ)
+                                .filter(
+                                    |&i| self.read_mask(i) & (1 << (self.grade.camera(i) ^ 1)) == 0
+                                )
+                                .count())
                 && self
                     .held_camera_mask
                     .is_none_or(|held| held
@@ -3181,6 +3191,7 @@ mod tests {
             hq_distribution: None,
             capture_phase_us: None,
             delayed_reads: 376,
+            partner_views: None,
             read_cycle: None,
             verified_read_bytes: None,
             held_camera_mask: None,
@@ -4201,6 +4212,10 @@ mod tests {
         r.verified_read_bytes = Some(total);
         r.validate().unwrap();
         assert!(r.retention_label().unwrap().0.contains("Full read checks"));
+        r.partner_views = Some(187);
+        assert!(r.validate().is_err());
+        r.partner_views = Some(188);
+        r.validate().unwrap();
         assert_eq!(r.release_delay(3), 1);
         assert_eq!(r.release_delay(4), 61);
         assert_eq!(r.release_delay(5), 74);

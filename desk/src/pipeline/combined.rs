@@ -14,6 +14,7 @@ mod look;
 mod payload;
 mod phasing;
 mod presentation;
+mod proof;
 pub(super) use cut::WindowCut;
 
 const READ: usize = 12;
@@ -633,6 +634,8 @@ impl Grade {
 }
 #[derive(Deserialize)]
 struct Programme {
+    flow: Option<String>,
+    proof: Option<proof::Proof>,
     first: u64,
     #[serde(default)]
     phase_us: u64,
@@ -1184,6 +1187,7 @@ impl Report {
                 && p.first.checked_add(self.frames as u64).is_some(),
             "Invalid output window"
         );
+        ensure!(p.valid_proof(), "Inconsistent programme readback pictures");
         ensure!(
             g.missing
                 .iter()
@@ -1236,6 +1240,7 @@ impl Report {
 }
 
 struct View {
+    showing_proof: bool,
     bank: Option<super::sample::Bank>,
     failed_open: bool,
     miss_index: usize,
@@ -2012,6 +2017,9 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.showing_proof {
+            return self.proof_panel(cx).into_any_element();
+        }
         let compact = window.viewport_size().height < px(670.);
         let narrow = window.viewport_size().width < px(980.);
         let r = &self.report;
@@ -2139,6 +2147,7 @@ impl Render for View {
                     })))) ))
             .child(detail)
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
+                .children(self.proof_button(cx))
                 .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("Proxy rechecks: {}/{n} passed",r.desk.slice_recovered.unwrap()),BLUE)))
                 .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
@@ -2166,6 +2175,7 @@ impl Render for View {
                 if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
                 if e.keystroke.key=="r" && !e.is_held && e.keystroke.modifiers==Default::default() {v.rehearse(cx);return;}
                 if e.keystroke.key=="v" && !e.is_held && e.keystroke.modifiers==Default::default() {v.next_look(cx);return;}
+                if e.keystroke.key=="p" && !e.is_held && e.keystroke.modifiers==Default::default() {v.open_proof(cx);return;}
                 if matches!(e.keystroke.key.as_str(),"o"|"j") && e.is_held {return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
@@ -2176,7 +2186,7 @@ impl Render for View {
             }))
             .child(body.child(row().flex_wrap().child(text(r.grade.look_legend(),MUTED)).children(self.look_control(cx)).children(self.cut_action(follow,cx)))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   ↑ ↓ lane   ·   W lane peak   ·   M least spare time   ·   PgUp / PgDn"} else {"← → inspect   ·   ↑ ↓ lane   ·   W peak   ·   N next lane fault run   ·   M next fault"},BLUE))
-                    .child(format!("{}–{}",start,(start+PAGE).min(n)-1))))
+                    .child(format!("{}–{}",start,(start+PAGE).min(n)-1)))).into_any_element()
     }
 }
 
@@ -2227,6 +2237,7 @@ pub(super) fn open(path: &Path, bank: Option<super::sample::Bank>) -> Result<()>
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    showing_proof: false,
                     bank,
                     failed_open: false,
                     miss_index: 0,
@@ -2360,6 +2371,8 @@ mod tests {
                     samples: vec![Some(98000); 188],
                 },
                 programme: Programme {
+                    proof: None,
+                    flow: None,
                     phase_us: 0,
                     cut_slip_us: 0,
                     turn_us: None,

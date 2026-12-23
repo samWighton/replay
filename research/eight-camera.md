@@ -1252,6 +1252,23 @@ as a signed offset from presentation, followed by start offset, write
 duration and verification duration. **T** moves the same selection to
 the release clock and **O** inspects the grade for that source.
 
+For a visual record, append `--proof SOURCE` last (requires `bridge`
+and `--programme`). Choose a source with a scheduled predecessor and
+successor. Three preallocated v210 spares (16,588,800 bytes) swap with
+the receiver buffer only after a successful byte comparison. At shutdown
+encode these received pictures as 320×180 JPEGs in
+`grade.programme.proof.jpeg`. A skip has a null slot, never a repeat
+or a photograph of staging. The centre `grain` equals `programme.first`
+plus `source`; `flow` identifies the output Flow, not the input camera.
+**P** opens these pictures without a bank. The inspector checks identity,
+index, slot presence and JPEG format. The JSON is not authenticated.
+
+Five 350-turn runs retained the A → C change at source 213. At T=8
+the replacement JPEG matched a predeclared one-frame alternate exactly;
+214 in the one-frame case matched the base run again. A 40 ms HQ slip
+produced a 2,237-byte black JPEG at 213. A 20 ms publication slip
+instead produced a null slot. Both injections failed the overall check.
+
 Four 500-turn runs at 2 s presentation delay (HQ +70, capture +72,
 15 grade ticks, 4 HQ and 8 proxy shards) each delivered all 500 JPEG
 sets and 488 timely grades. None staged black or hit a busy slot.

@@ -15,6 +15,8 @@ use std::{
 
 #[path = "../common/loopback.rs"]
 mod loopback;
+#[path = "proof.rs"]
+mod proof;
 #[path = "quiet.rs"]
 mod quiet;
 #[path = "revision.rs"]
@@ -89,6 +91,7 @@ impl Results {
         lag: u64,
         count: usize,
         timing: super::OutputTiming,
+        mut proof: Option<&mut proof::Proof>,
     ) -> Result<serde_json::Value> {
         let (phase_us, slip_us) = match timing {
             super::OutputTiming::Phase(us) => (us, 0),
@@ -130,7 +133,10 @@ impl Results {
             if target != 0 {
                 super::wake(handoff + 1 + target / 20_000, target % 20_000)?;
             }
-            let (attempt, checked) = output.publish(i)?;
+            let (attempt, checked) = match &mut proof {
+                Some(p) => p.publish(&mut output, i)?,
+                None => output.publish(i)?,
+            };
             turns.push((staged, attempt, checked));
         }
         let mut report = output.report();
@@ -489,6 +495,7 @@ impl Worker<'_> {
     }
 }
 pub(super) struct Pool {
+    proof: Option<proof::Proof>,
     decision: Option<Decision>,
     cpus: Option<Vec<usize>>,
     lead: usize,
@@ -519,6 +526,10 @@ impl Pool {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = config.inherited_priority()?;
+        let proof = config
+            .proof
+            .map(|i| proof::Proof::new(i, count - DELAY))
+            .transpose()?;
         let revision = Revision::new(&config)?.map(Arc::new);
         let results = config.programme.map(|_| Arc::new(Results::new(lead)));
         let reference = Arc::new(Looks::new(mode, count - DELAY, &config)?);
@@ -554,6 +565,7 @@ impl Pool {
             }));
         }
         Ok(Self {
+            proof,
             decision: None,
             cpus: config.cpus,
             lead,
@@ -581,7 +593,7 @@ impl Pool {
                 let edit = tx.revision.as_ref().map(|revision| {
                     s.spawn(move || revision.decide(tx, base + lag + DELAY as u64))
                 });
-                self.programme = Some(r.play(base, lag, count, *timing)?);
+                self.programme = Some(r.play(base, lag, count, *timing, self.proof.as_mut())?);
                 if let Some(edit) = edit {
                     self.decision = Some(
                         edit.join()
@@ -594,7 +606,7 @@ impl Pool {
         Ok(())
     }
 
-    pub fn finish(self, count: usize) -> Result<(bool, serde_json::Value)> {
+    pub fn finish(mut self, count: usize) -> Result<(bool, serde_json::Value)> {
         let budget = self.lead as u64 * 20_000;
         drop(self.submit.jobs);
         let mut results = vec![None; count - DELAY];
@@ -624,6 +636,7 @@ impl Pool {
                 slowest.push(row);
             }
         }
+        proof::attach(self.proof, self.programme.as_mut())?;
         declined.sort_unstable();
         let (declined, declined_at_us): (Vec<_>, Vec<_>) = declined.into_iter().unzip();
         drafts.sort_unstable_by_key(|r| r.source);

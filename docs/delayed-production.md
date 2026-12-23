@@ -734,6 +734,20 @@ inspected Grain; **Esc** closes the frame detail for sweep results.
 For probe tests **R** inside the lab resets timing and edit settings to
 the opened test. Undo still applies. It does not move the inspection.
 
+#### See what the rehearsal actually published
+
+Append `--proof 213` after `--programme` and any publication timing
+option on a bridge-enabled `ram_window` run. In the window inspector,
+press **P** to compare output from sources 212, 213 and 214. These
+are reduced pictures from the local MXL receiver. A black substitution
+has a picture and publication time. A skipped Grain has neither. The
+camera name is the planned angle even when the output is black.
+Choose **Inspect timing** beneath a picture to follow it to Programme
+on the current clock. **Esc** returns to the original selection.
+
+The report carries these three slots only. No source files or bank
+are needed to view them. Leave off `--proof` for timing-only reports.
+
 #### Inspect a cut with local pictures
 
 Use the eight original rehearsal loops (`A.v210` through `H.v210`,

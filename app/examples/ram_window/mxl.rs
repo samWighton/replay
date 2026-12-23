@@ -782,6 +782,7 @@ pub(super) enum OutputTiming {
 }
 
 pub(super) struct GradeConfig<'a> {
+    pub proof: Option<usize>,
     pub cancel_drafts: bool,
     pub revise_after: Option<usize>,
     pub look: Option<super::Look<'a>>,

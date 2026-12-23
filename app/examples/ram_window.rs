@@ -411,8 +411,20 @@ fn grade_priority(args: &[String]) -> Result<(&[String], i32, u64)> {
     Ok((args, nice, quiet_us))
 }
 
-fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
+fn output_options(
+    args: &[String],
+) -> Result<(&[String], Option<mxl::OutputTiming>, Option<usize>)> {
+    let (args, proof) = option(args, "--proof");
     let (args, programme) = programme_options(args)?;
+    ensure!(
+        proof.is_none() || programme.is_some(),
+        "--proof requires --programme"
+    );
+    Ok((args, programme, proof.map(str::parse).transpose()?))
+}
+
+fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
+    let (args, programme, proof) = output_options(args)?;
     let (args, loan) = match args {
         [rest @ .., flag] if flag == "--loan" => (rest, true),
         rest => (rest, false),
@@ -447,6 +459,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
+                    proof,
                     cancel_drafts,
                     revise_after: revise_after.map(|n| n.parse()).transpose()?,
                     look,
@@ -609,7 +622,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;

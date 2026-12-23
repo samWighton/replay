@@ -182,7 +182,7 @@ fn ordered(xs: &[usize], limit: usize) -> bool {
     xs.windows(2).all(|p| p[0] < p[1]) && xs.last().is_none_or(|&n| n < limit)
 }
 
-fn uuid(id: &str) -> bool {
+pub(super) fn uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(j, c)| {
             if matches!(j, 8 | 13 | 18 | 23) {

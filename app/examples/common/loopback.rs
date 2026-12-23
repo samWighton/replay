@@ -94,6 +94,20 @@ impl Loopback {
     // both relative to presentation. The publication deadline is still
     // tested immediately after the writer returns, before readback.
     pub fn publish(&mut self, i: usize) -> Result<(u64, Option<u64>)> {
+        self.publish_retaining(i, None)
+    }
+
+    /// An optional preallocated spare takes ownership of the verified
+    /// receiver bytes. Never expose staging memory or an earlier read.
+    pub fn publish_retaining(
+        &mut self,
+        i: usize,
+        spare: Option<&mut Vec<u8>>,
+    ) -> Result<(u64, Option<u64>)> {
+        ensure!(
+            spare.as_ref().is_none_or(|s| s.len() == FRAME_BYTES),
+            "wrong readback spare size"
+        );
         ensure!(self.offsets.len() == i, "out-of-order MXL publication");
         let index = self.first + i as u64;
         let left = until(index)?;
@@ -117,6 +131,9 @@ impl Loopback {
             self.reader.try_read(index, &mut self.received)? && self.received == self.pending,
             "MXL readback mismatch at {index}"
         );
+        if let Some(spare) = spare {
+            std::mem::swap(spare, &mut self.received);
+        }
         Ok((attempt, Some(publication_offset_us(index)?)))
     }
 

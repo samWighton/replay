@@ -3238,6 +3238,28 @@ each left 512 slots and reduced actual deliveries from 1,576 to
 output 787. The partner loss kept Programme intact. All four failed
 aggregate acceptance, as required.
 
+**Rolling proxy history.** With `REPLAY_WINDOW_ROLLING_PROXIES=1`,
+the JPEG workers rotate every successfully sampled angle. In four
+800-turn tests, each sampler moved its marked pictures out at turn
+165, concurrent with scheduled HQ capture 163. Source 100 was the
+oldest addressable original in the 66-slot JPEG ring. All samplers
+then ran through the remaining 634 turns. Selecting 25 pictures per
+angle requires 91 preallocated JPEG destinations per angle including
+the ring. At the 256 KiB limit that is 182 MiB in total. Admission
+RSS rose from 3,918.4 to 4,093.1 MiB compared with retaining only
+the predetermined proof samples and candidate camera pictures.
+
+Take retained all 200 JPEGs and passed. With H100 HQ missing, Keep
+retained all 200 JPEGs but excluded H from HQ selection. With A100
+HQ missing, Take repaired the edit with the same JPEG count. A
+three-tick H120 proxy stall left H120–122 absent and 197 JPEGs held;
+the original H pictures were available for HQ and Take succeeded.
+The three injected faults all failed combined acceptance. Camera
+JPEG completion on the selection turn was +3.888–4.835 ms. All four
+runs matched the corresponding earlier camera sequences after
+accounting for the epoch, all three proof pictures and all 70
+independent replay images. Each returned 788 Programme pictures.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

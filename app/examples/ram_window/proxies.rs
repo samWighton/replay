@@ -340,12 +340,14 @@ fn sample(
         let start = queue.sample();
         let cpu = super::thread_us();
         encode_batch(&inputs, row, samples, tick, &mut rgb, &mut jpeg)?;
+        samples.finish_tick(tick);
         row.last.encode_cpu_us = super::thread_us().saturating_sub(cpu);
         row.last.encode_runqueue_us = queue.elapsed_us(start);
         row.finish = publication_offset_us(index)?;
         previous_finish_us = Some(row.finish);
         previous_queue = queue.sample();
     }
+    samples.verify_snapshot()?;
     Ok(())
 }
 

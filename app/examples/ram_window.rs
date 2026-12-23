@@ -946,9 +946,18 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
 fn experiment_flags(
     phase: &mut mxl::Phase<'_>,
     mode: mxl::Mode<'_>,
-    loan: bool,
+    grading: Option<&mxl::GradeConfig<'_>>,
+    lag: u64,
     desk: bool,
 ) -> Result<()> {
+    let loan = grading.is_some_and(|g| g.loan);
+    if let Some(flag) = std::env::var_os("REPLAY_WINDOW_ROLLING_PROXIES") {
+        ensure!(
+            flag == "1" && desk,
+            "REPLAY_WINDOW_ROLLING_PROXIES=1 requires --desk-us"
+        );
+        phase.rolling_proxies(lag, grading.and_then(|g| g.proof))?;
+    }
     if let Some(flag) = std::env::var_os("REPLAY_WINDOW_DECISION_PROXIES") {
         ensure!(
             flag == "1" && desk && std::env::var_os("REPLAY_WINDOW_DECISION_SOCKET").is_some(),
@@ -1046,8 +1055,7 @@ fn main() -> Result<()> {
         if let Some(value) = replay {
             phase.schedule(value, lag, count, grading.as_ref())?;
         }
-        let loan = grading.as_ref().is_some_and(|g| g.loan);
-        experiment_flags(&mut phase, mode, loan, desk.is_some())?;
+        experiment_flags(&mut phase, mode, grading.as_ref(), lag, desk.is_some())?;
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }
     ensure!(

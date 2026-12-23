@@ -8,6 +8,7 @@ type Pictures = [Option<Arc<gpui::RenderImage>>; 3];
 
 #[derive(Deserialize)]
 pub(super) struct Proof {
+    proxy_mark: Option<ProxyMark>,
     pub(super) cameras: Option<returns::Cameras>,
     inputs: Option<Inputs>,
     source: usize,
@@ -15,6 +16,61 @@ pub(super) struct Proof {
     grain: u64,
     #[serde(deserialize_with = "images")]
     jpeg: Pictures,
+}
+
+#[derive(Deserialize)]
+struct ProxyMark {
+    tick: usize,
+    depth: usize,
+    pictures: [usize; 8],
+}
+
+impl ProxyMark {
+    fn valid(&self, report: &Report, centre: usize) -> bool {
+        let (Some(mark), Some(slots), Some(start)) = (
+            &report.retrospective_mark,
+            report.slots_per_input,
+            report.replay_start,
+        ) else {
+            return false;
+        };
+        let lag = report.mxl_lag as usize;
+        let originals = report.mark();
+        lag <= 3
+            && centre > start
+            && centre < start + report.grade.replay_ticks() - 1
+            && self.depth == slots + lag
+            && self.tick == originals.end - 1 + mark.after + lag
+            && self.tick < report.frames
+            && self.pictures.iter().enumerate().all(|(id, &n)| {
+                n == originals
+                    .clone()
+                    .filter(|&t| mask(&report.desk.missing_masks, t) & (1 << id) == 0)
+                    .count()
+            })
+    }
+    fn summary(&self, total: usize) -> (String, u32) {
+        let count = self.pictures.iter().sum::<usize>();
+        let missing = self
+            .pictures
+            .iter()
+            .enumerate()
+            .filter(|&(_, n)| *n < total)
+            .map(|(id, n)| format!("{} {}", char::from(b'A' + id as u8), total - n))
+            .collect::<Vec<_>>();
+        let mut line = format!(
+            "Camera history · {count}/{} JPEGs retained at turn {} · {} slots per angle",
+            total * 8,
+            self.tick,
+            self.depth
+        );
+        if missing.is_empty() {
+            (line, BLUE)
+        } else {
+            line.push_str(&format!(" · Missing: {}", missing.join(", ")));
+            (line, AMBER)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -29,6 +85,11 @@ impl Report {
         let Some(p) = &self.grade.programme.proof else {
             return true;
         };
+        if let Some(mark) = &p.proxy_mark
+            && (p.inputs.is_none() || p.cameras.is_none() || !mark.valid(self, p.source))
+        {
+            return false;
+        }
         if let Some(start) = self.replay_start {
             let monitor = self
                 .grade
@@ -234,6 +295,42 @@ fn matching_grain_numbers_cannot_hide_a_different_picture() {
 }
 
 #[test]
+fn proxy_inventory_follows_sampler_gaps_and_clock_independently_of_hq() {
+    let mut r = super::tests::fixture();
+    r.frames = 800;
+    r.mxl_lag = 2;
+    r.replay_start = Some(547);
+    r.replay_source = Some(100);
+    r.slots_per_input = Some(64);
+    r.grade.replay_len = Some(25);
+    r.held_camera_mask = Some(254);
+    r.retrospective_mark = Some(
+        serde_json::from_value(serde_json::json!({
+            "after":39,"capture":163,"finish_us":[4000,4000,4000,4000,4000,4000,4000,4000]
+        }))
+        .unwrap(),
+    );
+    r.missing_masks = vec![(100, 1)];
+    r.desk.missing_masks = vec![(99, 255), (100, 128), (124, 128), (125, 255)];
+    let mut m = ProxyMark {
+        tick: 165,
+        depth: 66,
+        pictures: [25, 25, 25, 25, 25, 25, 25, 23],
+    };
+    assert!(m.valid(&r, 548));
+    assert!(!m.valid(&r, 547));
+    assert!(!m.valid(&r, 571));
+    let (label, colour) = m.summary(25);
+    assert!(label.contains("198/200") && label.contains("H 2"));
+    assert_eq!(colour, AMBER);
+    m.tick = 163;
+    assert!(!m.valid(&r, 548));
+    m.tick = 165;
+    m.pictures.swap(0, 7);
+    assert!(!m.valid(&r, 548));
+}
+
+#[test]
 fn camera_proof_checks_original_grains_edit_and_proxy_gaps_separately() {
     let mut r = super::tests::fixture();
     r.first_grain = Some(1000);
@@ -250,6 +347,7 @@ fn camera_proof_checks_original_grains_edit_and_proxy_gaps_separately() {
         )
     });
     r.grade.programme.proof = Some(Proof {
+        proxy_mark: None,
         cameras: None,
         inputs: Some(Inputs {
             labels,
@@ -315,6 +413,7 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
     let flow = "3223289a-7d9b-42cd-bb86-060dd191e260".to_owned();
     p.flow = Some(flow.clone());
     p.proof = Some(Proof {
+        proxy_mark: None,
         cameras: None,
         inputs: None,
         source: 13,
@@ -515,7 +614,11 @@ impl View {
             .child(div().flex().flex_col().gap_2()
                 .child(row().justify_between().child("Synthetic MXL rehearsal · Programme readback")
                     .child(text("Esc · Back to timing",BLUE).id("back").cursor_pointer().on_click(cx.listener(|v,_,_,cx|{v.showing_proof=false;cx.notify();}))))
-                .child(format!("Output Flow {}",proof.flow)).child(pictures)
+                .child(format!("Output Flow {}",proof.flow))
+                .when_some(proof.proxy_mark.as_ref(),|el,m| {
+                    let (line,color)=m.summary(self.report.mark_len());
+                    el.child(text(line,color))
+                }).child(pictures)
                 .child(text("Programme from verified receiver bytes · Camera labels follow the edit plan · Times relative to presentation",MUTED)))
     }
 }

@@ -974,6 +974,25 @@ from the scheduled capture boundary and include the check for an
 incomplete angle. The held mask says which checks succeeded. Use
 **H** on a replay picture to see when its original was protected.
 
+**Retain camera previews retrospectively.** `REPLAY_WINDOW_ROLLING_PROXIES=1`
+keeps a rotating JPEG history for every angle in the rehearsal. Use
+`--desk-us`, `--mark-after`, MXL lag 1–3 and a `--proof` centre with
+both neighbours inside the replay. Each sampler swaps its encoded
+JPEG into the next cell without looking at the future edit. When the
+scheduled mark turn arrives, it moves all matching camera pictures
+into reserved buffers and continues rotating. A missing sample leaves
+a gap even if an earlier JPEG still occupies the cell. Local comparison
+stills come from these retained pictures.
+
+The proxy clock leads capture by the MXL lag. For a mark at capture
+163 with lag two, the samplers select at source turn 165, each with
+66 rolling cells when HQ has 64. Selection runs inside the sampler's
+20 ms deadline. The selection time is scheduled in advance; this
+rehearsal does not measure a live mark command reaching the samplers.
+Press **P** to see the camera counts in `grade.programme.proof.proxy_mark`.
+The desk checks them against the proxy gaps for the original interval.
+HQ eligibility still comes from the recorder.
+
 **Recheck every held angle.** Set `REPLAY_WINDOW_AUDIT_MARK=1` with
 `--replay-at` to compare every protected original against its source
 fixture after another full ring of captures. This includes shots that

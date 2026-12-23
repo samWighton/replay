@@ -843,6 +843,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub proxy_history: Option<(usize, usize)>,
     pub(super) audit: Option<mark_audit::Plan>,
     pub mark_after: usize,
     pub rolling_loans: bool,
@@ -918,6 +919,23 @@ fn insert_at_speed(
         "replay must return during capture"
     );
     Ok(replay)
+}
+
+#[test]
+fn rolling_proxy_history_covers_the_oldest_mark_at_the_sampler_clock() {
+    let mut phase = Phase {
+        extra: 23,
+        mark_after: 39,
+        replay: Some(replay_pipeline::Insert::new(100..125, 547).unwrap()),
+        ..Default::default()
+    };
+    for (lag, centre) in [(2, None), (4, Some(548)), (1, Some(547)), (2, Some(571))] {
+        assert!(phase.rolling_proxies(lag, centre).is_err());
+    }
+    phase.rolling_proxies(2, Some(548)).unwrap();
+    assert_eq!(phase.proxy_history, Some((165, 66)));
+    phase.mark_after = 0;
+    assert!(phase.rolling_proxies(2, Some(548)).is_err());
 }
 
 #[test]
@@ -1173,6 +1191,21 @@ impl Phase<'_> {
     }
     fn mark_len(self) -> usize {
         self.mark().len()
+    }
+    pub(super) fn rolling_proxies(&mut self, lag: u64, proof: Option<usize>) -> Result<()> {
+        let replay = self.replay.context("rolling proxies require a replay")?;
+        let centre = proof.context("rolling proxies require --proof")? as u64;
+        let range = replay.presentation();
+        ensure!(
+            self.mark_after > 0 && lag <= 3 && centre > range.start && centre < range.end - 1,
+            "rolling proxies require --mark-after, lag <= 3 and all three proof pictures in the insert"
+        );
+        let lag = usize::try_from(lag)?;
+        self.proxy_history = Some((
+            self.mark().end - 1 + self.mark_after + lag,
+            self.slots() + lag,
+        ));
+        Ok(())
     }
     // Delay just the shard carrying the incoming programme angle.
     // Source indices, nominal releases and receiver clocks never move.
@@ -1780,6 +1813,7 @@ pub(super) fn trial(
     grading: Option<GradeConfig<'_>>,
 ) -> Result<()> {
     let started = Instant::now();
+    let proof = grading.as_ref().and_then(|c| c.proof);
     let tmp = fixture(phase)?;
     let domain = tmp.path();
     let width = CAMERAS / workers;
@@ -1792,7 +1826,6 @@ pub(super) fn trial(
     let mut histories = Vec::with_capacity(workers);
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, proxy_count);
-    let proof = grading.as_ref().and_then(|c| c.proof);
     let mut pool = grading
         .map(|config| grade::Pool::new(mode, count, config, phase))
         .transpose()?;

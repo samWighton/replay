@@ -98,8 +98,40 @@ struct Sample {
     jpeg: Vec<u8>,
 }
 
+impl Sample {
+    fn empty(source: usize, camera: usize) -> Self {
+        let mut jpeg = vec![0xff; MAX_JPEG];
+        jpeg.clear();
+        Self {
+            source,
+            camera,
+            jpeg,
+        }
+    }
+}
+
+#[cfg(any(feature = "bridge", test))]
+struct Rolling {
+    first: usize,
+    width: usize,
+    depth: usize,
+    decision: usize,
+    cells: Vec<Sample>,
+}
+
+#[cfg(any(feature = "bridge", test))]
+impl Rolling {
+    fn cell(&mut self, source: usize, camera: usize) -> &mut Sample {
+        let index = source % self.depth * self.width + (camera - self.first);
+        &mut self.cells[index]
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Samples {
+    #[cfg(any(feature = "bridge", test))]
+    rolling: Option<Rolling>,
+    snapshot: Option<(usize, usize)>,
     #[cfg(any(feature = "bridge", test))]
     preview: Option<Preview>,
     slots: Vec<Sample>,
@@ -215,6 +247,70 @@ fn retained_camera_proof_keeps_original_indices_across_replay_entry() {
     assert_eq!(inputs["labels"][0][1], 1573);
     assert_eq!(inputs["labels"][1][1], 1127);
     assert_eq!(inputs["jpeg"], serde_json::json!([[61], null, [128]]));
+}
+
+#[test]
+fn rolling_history_freezes_all_angles_only_at_the_decision_even_if_that_sample_fails() {
+    let replay = replay_pipeline::Insert::new(12..15, 574).unwrap();
+    let previous = Rotation::Edited(replay_pipeline::AngleCut::new(replay, [7, 0], 2).unwrap());
+    let proposal = super::recut::Proposal::parse("B:1:F:1", previous, replay).unwrap();
+    let pair = Arc::new(Comparison::new(proposal, replay));
+    let phase = Phase {
+        replay: Some(replay),
+        rotation: previous,
+        proposal: Some(proposal),
+        proxy_history: Some((18, 7)),
+        ..Default::default()
+    };
+    let mut all = Samples::default();
+    let mut rows = vec![super::proxies::Desk::default(); 35];
+    rows[12].gaps = 128;
+    rows[13].gaps = 1;
+    rows[18].gaps = 255;
+    for first in (0..8).step_by(2) {
+        let mut shard = Samples::prepare(phase, Some(575), first, 2);
+        shard.compare(&pair, first, 2);
+        let mut jpeg = Vec::with_capacity(MAX_JPEG);
+        for (tick, row) in rows.iter().enumerate() {
+            for id in first..first + 2 {
+                if row.gaps & (1 << id) == 0 {
+                    jpeg.clear();
+                    jpeg.extend([tick as u8, id as u8]);
+                    shard.retain(tick, id, &mut jpeg);
+                    assert!(jpeg.capacity() >= MAX_JPEG);
+                }
+            }
+            if tick <= 18 {
+                assert!(shard.slots.iter().all(|s| s.jpeg.is_empty()));
+            }
+            if first == 0 && tick <= 18 {
+                assert!(pair.pictures[1].get().is_none());
+            }
+            shard.finish_tick(tick);
+        }
+        all.merge(shard);
+    }
+    assert!(pair.pictures[0].get().is_none());
+    assert_eq!(pair.pictures[1].get().unwrap(), &[12, 1]);
+    for cell in &all.slots {
+        if rows[cell.source].gaps & (1 << cell.camera) == 0 {
+            assert_eq!(cell.jpeg, [cell.source as u8, cell.camera as u8]);
+        } else {
+            assert!(cell.jpeg.is_empty());
+        }
+    }
+    let mut grade = serde_json::json!({"programme":{"proof":{"source":575}}});
+    all.attach(proposal.replacement, 1000, &rows, &mut grade)
+        .unwrap();
+    let proof = &grade["programme"]["proof"];
+    assert_eq!(
+        proof["proxy_mark"]["pictures"],
+        serde_json::json!([2, 3, 3, 3, 3, 3, 3, 2])
+    );
+    assert_eq!(
+        proof["inputs"]["jpeg"],
+        serde_json::json!([[12, 1], [13, 5], [14, 5]])
+    );
 }
 
 #[test]
@@ -350,6 +446,30 @@ impl Samples {
         let Some(centre) = centre else {
             return Self::default();
         };
+        #[cfg(any(feature = "bridge", test))]
+        if let Some((decision, depth)) = phase.proxy_history {
+            let mark = phase.replay.unwrap().recorded();
+            let slots = mark
+                .flat_map(|source| {
+                    (first..first + width)
+                        .map(move |camera| Sample::empty(usize::try_from(source).unwrap(), camera))
+                })
+                .collect();
+            return Self {
+                rolling: Some(Rolling {
+                    first,
+                    width,
+                    decision,
+                    depth,
+                    cells: (0..depth * width)
+                        .map(|_| Sample::empty(usize::MAX, usize::MAX))
+                        .collect(),
+                }),
+                slots,
+                replay: phase.replay,
+                ..Default::default()
+            };
+        }
         // The same original may appear both live in the readback triplet
         // and later in the replay. Reserve only one destination for it.
         let mut keys = Vec::new();
@@ -373,36 +493,25 @@ impl Samples {
         keys.sort_unstable();
         keys.dedup();
         Self {
-            #[cfg(any(feature = "bridge", test))]
-            preview: None,
             slots: keys
                 .into_iter()
-                .map(|(source, camera)| {
-                    let mut jpeg = vec![0xff; MAX_JPEG];
-                    jpeg.clear();
-                    Sample {
-                        source,
-                        camera,
-                        jpeg,
-                    }
-                })
+                .map(|(source, camera)| Sample::empty(source, camera))
                 .collect(),
             replay: phase.replay,
+            ..Default::default()
         }
     }
 
     #[cfg(any(feature = "bridge", test))]
     pub fn retain(&mut self, source: usize, camera: usize, jpeg: &mut Vec<u8>) {
-        if let Some(preview) = &mut self.preview
-            && source == preview.pair.source
-            && let Some(i) = preview.pair.cameras.iter().position(|&id| id == camera)
-            && (1..=PREVIEW_CAP).contains(&jpeg.len())
-            && let Some(mut buffer) = preview.buffers[i].take()
-        {
-            buffer.truncate(jpeg.len());
-            buffer.copy_from_slice(jpeg);
-            let _ = preview.pair.pictures[i].set(buffer);
+        if let Some(history) = &mut self.rolling {
+            let cell = history.cell(source, camera);
+            cell.source = source;
+            cell.camera = camera;
+            std::mem::swap(&mut cell.jpeg, jpeg);
+            return;
         }
+        Self::preview(&mut self.preview, source, camera, jpeg);
         if self.slots.first().is_some_and(|r| source >= r.source)
             && source <= self.slots.last().unwrap().source
             && let Ok(i) = self
@@ -413,9 +522,88 @@ impl Samples {
         }
     }
 
+    #[cfg(any(feature = "bridge", test))]
+    fn preview(preview: &mut Option<Preview>, source: usize, camera: usize, jpeg: &[u8]) {
+        if let Some(preview) = preview
+            && source == preview.pair.source
+            && let Some(i) = preview.pair.cameras.iter().position(|&id| id == camera)
+            && (1..=PREVIEW_CAP).contains(&jpeg.len())
+            && let Some(mut buffer) = preview.buffers[i].take()
+        {
+            buffer.truncate(jpeg.len());
+            buffer.copy_from_slice(jpeg);
+            let _ = preview.pair.pictures[i].set(buffer);
+        }
+    }
+
+    // The sampler clock leads HQ capture by lag ticks. Only on the
+    // scheduled mark turn can any camera leave the rotating history.
+    // Run even on a complete sampler miss, inside the JPEG deadline.
+    #[cfg(any(feature = "bridge", test))]
+    pub fn finish_tick(&mut self, tick: usize) {
+        let Some(history) = &mut self.rolling else {
+            return;
+        };
+        if tick != history.decision {
+            return;
+        }
+        for held in &mut self.slots {
+            let cell = history.cell(held.source, held.camera);
+            if (cell.source, cell.camera) == (held.source, held.camera) {
+                std::mem::swap(&mut held.jpeg, &mut cell.jpeg);
+                Self::preview(&mut self.preview, held.source, held.camera, &held.jpeg);
+            }
+        }
+        self.snapshot = Some((tick, history.depth));
+    }
+
+    #[cfg(feature = "bridge")]
+    pub fn verify_snapshot(&self) -> Result<()> {
+        ensure!(
+            self.rolling.is_none() || self.snapshot.is_some(),
+            "rolling proxy mark missed"
+        );
+        Ok(())
+    }
+
     pub fn merge(&mut self, other: Self) {
+        if !self.slots.is_empty() {
+            assert_eq!(self.snapshot, other.snapshot);
+        }
+        self.snapshot = other.snapshot;
         self.replay = other.replay;
         self.slots.extend(other.slots);
+    }
+
+    fn inventory(
+        &self,
+        rows: &[super::proxies::Desk],
+        proof: &mut serde_json::Value,
+    ) -> Result<()> {
+        if let Some((tick, depth)) = self.snapshot {
+            let mark = self.replay.unwrap().recorded();
+            let mut counts = [0usize; 8];
+            let expected = mark.flat_map(|i| (0..8).map(move |id| (i, id)));
+            ensure!(
+                self.slots
+                    .iter()
+                    .map(|s| (s.source as u64, s.camera))
+                    .eq(expected),
+                "incomplete rolling proxy inventory"
+            );
+            for s in &self.slots {
+                ensure!(
+                    s.jpeg.is_empty() == (rows[s.source].gaps & (1 << s.camera) != 0)
+                        && s.jpeg.len() <= MAX_JPEG,
+                    "wrong rolling proxy at {}/{}",
+                    s.camera,
+                    s.source
+                );
+                counts[s.camera] += usize::from(!s.jpeg.is_empty());
+            }
+            proof["proxy_mark"] = serde_json::json!({"tick":tick,"depth":depth,"pictures":counts});
+        }
+        Ok(())
     }
 
     pub fn attach(
@@ -430,6 +618,7 @@ impl Samples {
         }
         self.slots.sort_unstable_by_key(|r| (r.source, r.camera));
         let proof = &mut grade["programme"]["proof"];
+        self.inventory(rows, proof)?;
         let centre = usize::try_from(
             proof["source"]
                 .as_u64()

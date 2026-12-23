@@ -384,6 +384,39 @@ but never prior output renders. No device bandwidth ceiling, other workloads,
 temporal dependencies or downstream jitter are simulated. Verify actual
 publication independently of command acceptance.
 
+## Pace a private render pool at 50 Hz
+
+The [paced example](../app/examples/paced.rs) replaces simulated grade
+duration with actual elapsed time. Supply two distinct 1920×1080 v210
+pictures and one CLF. The last three arguments are whole-frame worker
+count (1–8), extra lead (0–24 ticks) and duration of **each** of two
+dispatch interruptions (0–20 ticks).
+
+```sh
+cargo build --offline --locked --release -p replay-app --example paced
+target/release/examples/paced look.clf A.v210 B.v210 6 0 12
+target/release/examples/paced look.clf A.v210 B.v210 6 20 12
+```
+
+The clock begins at first read eligibility, skipping the idle part of
+the ten-second programme delay. Each input is an already loaded still,
+eligible one tick after its planned read opens. A worker grades one
+entire frame into its leased result buffer. There is no worker backlog.
+The coordinator samples completions every 20 ms and pauses new starts
+at handoff offsets 35 and 60. In-flight grades continue. At tick 590
+an edit replaces A with B at presentations 600–602, leaving the return
+at 603 intact. Only the affected private jobs are invalidated.
+
+`missed` lists zero-based picture indices without a valid result at
+handoff. `finished_late` counts jobs whose measured finish exceeded
+their scheduled handoff, including any obsolete work. `invalidated`
+includes ready and in-flight cancellations; `unkept_completions` counts
+discarded worker returns, not already completed results. Every delivered
+picture is checked against its serial reference and revision. Verification
+runs inside the one-tick publication allowance. Check
+`verification_overran_presentation` separately from missing results.
+These are in-memory measurements; nothing is published or recorded.
+
 ## Exercise one real picture
 
 The [recut example](../app/examples/recut.rs) runs the reference CLF

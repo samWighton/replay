@@ -217,3 +217,42 @@ jitter, not identical service traces. The policy limits how old a job can
 be **when it starts**, not how quickly it finishes. Four lanes in that
 run delivered every set within 16.34 ms. Prefer enough proxy capacity;
 skipping stale work is a fallback, not a substitute.
+
+## Whole-frame workers with a real 50 Hz handoff clock
+
+The [paced trial](../docs/delayed-production.md#pace-a-private-render-pool-at-50-hz)
+uses a different execution strategy: each persistent worker grades a
+whole picture independently. This trades higher single-picture latency
+for the ability to work on several future timestamps concurrently. The
+coordinator checks for completions and issues new work once per tick.
+It reserves five periods per grade and one for downstream handoff.
+
+Same Ryzen host, release profile, correction 33³ on repeated original
+and warm basketball stills. Each run covers 150 handoffs, with two
+12-period interruptions to new starts and a three-frame B insert.
+Job time runs from dispatch to completion, **not** from capture.
+
+| Workers | Extra lead | Handoffs verified | Job p95 ms | Job max ms | Peak ready |
+|---:|---:|---:|---:|---:|---:|
+| 6 | 0 | 126/150 | 67.70 | 81.77 | 1 |
+| 6 | 12 | 148/150 | 68.40 | 94.11 | 13 |
+| 6 | 16 | 150/150 | 72.40 | 88.33 | 17 |
+| 6 | 20 | 150/150 | 69.14 | 95.43 | 21 |
+| 8 | 12 | 150/150 | 78.32 | 86.01 | 13 |
+| 8 | 20 | 150/150 | 94.27 | 96.04 | 21 |
+
+**No grade finished late, yet two configurations missed pictures.**
+With six workers and 12 extra ticks, the second interruption cost
+frames 75 and 76: the team could not start them by the conservative
+dispatch cutoff. At 16 ticks the same team verified every picture
+including the revised insert and return. The separate initial control
+with six workers, no interruption and no extra lead also verified 150.
+Peak ready can exceed requested lead because grades can finish earlier
+than budgeted. At 20 ticks the private pool has 25 slots (138.24 MB).
+
+Across the table, maximum clock wake delay was 0.917 ms. All delivered
+results matched their serial reference byte for byte, verification
+ending at most 1.605 ms after the scheduled handoff boundary. These
+short trials exclude live I/O, proxy load and public publication.
+The lead values are neither service guarantees nor evidence that
+whole-frame workers should replace low-latency proxy processing.

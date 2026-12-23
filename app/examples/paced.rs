@@ -1,0 +1,324 @@
+//! Offline, paced private rendering. No recorder, public MXL writer or disk ring.
+use anyhow::{Context, Result, ensure};
+use replay_pipeline::{
+    Budget, Decision, Pair, Plan,
+    renders::{Blocked, Lease, Pool},
+};
+use replay_processing::{clf, v210::FRAME_BYTES};
+use serde_json::json;
+use std::{
+    io::Read,
+    path::Path,
+    sync::mpsc::{Receiver, SyncSender, sync_channel},
+    thread,
+    time::{Duration, Instant},
+};
+
+const COUNT: usize = 150;
+const PERIOD: Duration = Duration::from_millis(20);
+const FIRST: u64 = 499;
+const EDIT: u64 = 590;
+const INSERT: std::ops::Range<usize> = 100..103;
+const RENDER: u64 = 5;
+type Pixels = Vec<u8>;
+
+struct Job {
+    lease: Lease<Pixels>,
+    plan: Plan,
+    sent: Instant,
+}
+
+struct Completion {
+    job: Job,
+    finished: Instant,
+    result: Result<()>,
+}
+
+struct Worker {
+    send: SyncSender<Job>,
+    done: Receiver<Completion>,
+    busy: bool,
+}
+
+fn worker<'a>(
+    scope: &'a thread::Scope<'a, '_>,
+    transform: &'a clf::Transform,
+    inputs: &'a [Pixels; 2],
+) -> Worker {
+    let (send, jobs) = sync_channel::<Job>(1);
+    let (reply, done) = sync_channel(1);
+    scope.spawn(move || {
+        while let Ok(mut job) = jobs.recv() {
+            let camera = usize::from(job.plan.production.flow == 6);
+            let result = transform.frame(&inputs[camera], job.lease.pixels_mut());
+            let finished = Instant::now();
+            if reply
+                .send(Completion {
+                    job,
+                    finished,
+                    result,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    Worker {
+        send,
+        done,
+        busy: false,
+    }
+}
+
+struct Trial {
+    budget: Budget,
+    pause: u64,
+    pool: Pool<Pixels>,
+    plans: Vec<Plan>,
+    sent: [bool; COUNT],
+    missed: Vec<usize>,
+    costs: Vec<u128>,
+    discarded: usize,
+    retired: usize,
+    late: usize,
+    peak: usize,
+    wake_us: u128,
+    handoff_us: u128,
+    overrun: Vec<usize>,
+}
+
+fn plan(budget: Budget, index: usize, revised: bool) -> Result<Plan> {
+    let source = if revised { 4 } else { 1 };
+    let pair = Pair {
+        source,
+        proxy: source + 1,
+        production: source + 2,
+    };
+    let timestamp = index as u64;
+    let decision = Decision {
+        source,
+        timestamp,
+        presentation: FIRST + 1 + timestamp,
+        transform: 1,
+        revision: u64::from(revised),
+    };
+    budget
+        .plan(if revised { EDIT } else { 0 }, pair, decision)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
+impl Trial {
+    fn new(eager: u64, pause: u64) -> Result<Self> {
+        let budget = Budget {
+            read: 1,
+            process: RENDER,
+            publish: 1,
+            eager,
+        };
+        let slots = usize::try_from(eager + RENDER)?;
+        Ok(Self {
+            budget,
+            pause,
+            pool: Pool::new((0..slots).map(|_| vec![0; FRAME_BYTES])),
+            plans: (0..COUNT)
+                .map(|i| plan(budget, i, false))
+                .collect::<Result<_>>()?,
+            sent: [false; COUNT],
+            missed: Vec::with_capacity(COUNT),
+            costs: Vec::with_capacity(COUNT + INSERT.len()),
+            discarded: 0,
+            retired: 0,
+            late: 0,
+            peak: 0,
+            wake_us: 0,
+            handoff_us: 0,
+            overrun: Vec::with_capacity(COUNT),
+        })
+    }
+
+    fn revise(&mut self) -> Result<()> {
+        let start = self.plans[INSERT.start].decision.presentation;
+        self.discarded = self.pool.invalidate(start..start + INSERT.len() as u64);
+        for i in INSERT {
+            self.plans[i] = plan(self.budget, i, true)?;
+            self.sent[i] = false;
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self, tick: u64, workers: &mut [Worker]) -> Result<()> {
+        if [FIRST + 35, FIRST + 60]
+            .iter()
+            .any(|&t| (t..t + self.pause).contains(&tick))
+        {
+            return Ok(());
+        }
+        let mut idle = workers.iter_mut().filter(|w| !w.busy);
+        for (sent, &plan) in self.sent.iter_mut().zip(&self.plans) {
+            // Synthetic input: one read period, then a preloaded HQ still.
+            if *sent || tick <= plan.earliest || tick > plan.delivery {
+                continue;
+            }
+            let Some(w) = idle.next() else { break };
+            let lease = match self.pool.start(plan, plan.production) {
+                Ok(lease) => lease,
+                Err(Blocked::Full) => break,
+                Err(e) => anyhow::bail!("invalid dispatch: {e:?}"),
+            };
+            w.send
+                .try_send(Job {
+                    lease,
+                    plan,
+                    sent: Instant::now(),
+                })
+                .map_err(|_| anyhow::anyhow!("worker unavailable"))?;
+            w.busy = true;
+            *sent = true;
+        }
+        Ok(())
+    }
+
+    fn collect(
+        &mut self,
+        workers: &mut [Worker],
+        clock: &impl Fn(u64) -> Instant,
+        drain: bool,
+    ) -> Result<()> {
+        for w in workers.iter_mut().filter(|w| w.busy) {
+            let completion = if drain {
+                w.done.recv_timeout(Duration::from_secs(2))?
+            } else {
+                match w.done.try_recv() {
+                    Ok(c) => c,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            w.busy = false;
+            let Completion {
+                job,
+                finished,
+                result,
+            } = completion;
+            let timely = finished <= clock(job.plan.render_by);
+            self.costs
+                .push(finished.duration_since(job.sent).as_micros());
+            self.late += usize::from(!timely);
+            let kept = self
+                .pool
+                .complete(job.lease, timely && result.is_ok())
+                .map_err(|_| anyhow::anyhow!("foreign lease"))?;
+            self.retired += usize::from(!kept);
+            result?;
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, workers: &mut [Worker], reference: &[Pixels; 2]) -> Result<()> {
+        let begin = self.plans[0].earliest;
+        let start = Instant::now();
+        let clock = |t: u64| start + PERIOD * u32::try_from(t - begin).unwrap();
+        for tick in begin..FIRST + COUNT as u64 {
+            let due = clock(tick);
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+            self.wake_us = self.wake_us.max(due.elapsed().as_micros());
+            self.pool.advance_to(tick);
+            if tick == EDIT {
+                self.revise()?;
+            }
+            self.collect(workers, &clock, false)?;
+            if tick >= FIRST {
+                let i = usize::try_from(tick - FIRST)?;
+                self.verify(i, due, reference)?;
+            }
+            self.peak = self.peak.max(self.pool.ready());
+            if due.elapsed() < PERIOD {
+                self.dispatch(tick, workers)?;
+            }
+        }
+        self.collect(workers, &clock, true)?;
+        self.costs.sort_unstable();
+        let n = self.costs.len();
+        ensure!(n > 0, "no work completed");
+        println!(
+            "{}",
+            json!({
+                "offline": true, "workers": workers.len(), "lead": self.budget.eager,
+                "pause_ticks": self.pause, "frames": COUNT, "missed": self.missed,
+                "verified": COUNT - self.missed.len(), "jobs": n, "invalidated": self.discarded,
+                "unkept_completions": self.retired, "finished_late": self.late,
+                "peak_ready": self.peak, "max_wake_us": self.wake_us,
+                "max_verified_us_after_handoff": self.handoff_us,
+                "verification_overran_presentation": self.overrun,
+                "job_p95_us": self.costs[(n*95).div_ceil(100)-1], "job_max_us": self.costs[n-1]
+            })
+        );
+        Ok(())
+    }
+
+    fn verify(&mut self, i: usize, due: Instant, reference: &[Pixels; 2]) -> Result<()> {
+        let plan = self.plans[i];
+        let Some(pixels) = self.pool.handoff(plan) else {
+            self.missed.push(i);
+            return Ok(());
+        };
+        let revised = INSERT.contains(&i);
+        ensure!(
+            plan.production.timestamp == i as u64
+                && plan.decision.revision == u64::from(revised)
+                && pixels == &reference[usize::from(revised)],
+            "wrong picture at {i}"
+        );
+        let elapsed = due.elapsed();
+        self.handoff_us = self.handoff_us.max(elapsed.as_micros());
+        if elapsed >= PERIOD {
+            self.overrun.push(i);
+        }
+        Ok(())
+    }
+}
+
+fn picture(path: &Path) -> Result<Pixels> {
+    let mut input = std::fs::File::open(path)?;
+    ensure!(
+        input.metadata()?.len() == FRAME_BYTES as u64,
+        "expected one 1080p v210 frame"
+    );
+    let mut pixels = vec![0; FRAME_BYTES];
+    input.read_exact(&mut pixels)?;
+    Ok(pixels)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [clf, a, b, workers, lead, pause] = args.as_slice() else {
+        anyhow::bail!("usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE");
+    };
+    let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
+        Ok(arg.to_str().context("expected integer")?.parse()?)
+    };
+    let workers = usize::try_from(parse(workers)?)?;
+    let (lead, pause) = (parse(lead)?, parse(pause)?);
+    ensure!(
+        (1..=8).contains(&workers) && lead <= 24 && pause <= 20,
+        "workers 1–8, lead 0–24, pause 0–20"
+    );
+    let transform = clf::load(clf.as_ref())?;
+    let inputs = [picture(a.as_ref())?, picture(b.as_ref())?];
+    let mut reference = [vec![0; FRAME_BYTES], vec![0; FRAME_BYTES]];
+    for (input, output) in inputs.iter().zip(&mut reference) {
+        transform.frame(input, output)?;
+    }
+    ensure!(
+        reference[0] != reference[1],
+        "choose distinct graded pictures"
+    );
+    let mut trial = Trial::new(lead, pause)?;
+    thread::scope(|scope| {
+        let mut team = (0..workers)
+            .map(|_| worker(scope, &transform, &inputs))
+            .collect::<Vec<_>>();
+        trial.run(&mut team, &reference)
+    })
+}

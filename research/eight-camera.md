@@ -1884,6 +1884,22 @@ respectively, then shut down normally. D paused at zero for 25
 ticks and resumed at 26: waking at a boundary does not guarantee
 the worker has released its queue before the next offer.
 
+`ingest_finish_us` measures the last capture attempt across the eight
+cameras at each source index. The stamp check and residency completion
+are included. Earlier cameras in each shard may already have delivered
+delayed reads. `capture_finish_us` still measures the complete turn,
+including final read verification and handoff. Maxima can belong to
+different shards. Their difference measures time remaining after the
+last attempt, not the cost of all reads. Missing HQ remains a failure,
+as does any turn reaching 20 ms.
+
+In a 1,600-turn shared trial all 3,176 reads and 1,588 graded
+Programme pictures and confidence returns were present. Capture
+source 264 failed: last attempt +21.771 ms, complete turn +24.260 ms.
+On C/D the first step including the delayed read used 16.065 ms
+of CPU with no measured runnable wait. Scheduling delay alone
+cannot explain this case.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),

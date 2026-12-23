@@ -851,6 +851,10 @@ skipped publication. Select the skipped proxy to find the next
 received JPEG for that camera, or confirm that the recording ended
 without another sample.
 
+On HQ capture, **Last capture check** shows when all eight attempts
+finished. **Turn end** includes the remaining read and handoff work.
+A late turn still fails even when all eight pictures arrived on time.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use

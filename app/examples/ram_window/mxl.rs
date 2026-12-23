@@ -148,9 +148,9 @@ impl Publisher {
         phase: Phase<'_>,
         outputs: &mut [replay_mxl::Writer],
         published: &mut [Transfer],
-    ) -> Result<Vec<Loss>> {
+        losses: &mut [Loss],
+    ) -> Result<()> {
         let count = published.len();
-        let mut losses = vec![Loss::default(); count];
         let mut edges = [0; 2 * replay_processing::v210::ROW_BYTES];
         let queue = RunQueue::open();
         for (tick, finish) in published.iter_mut().enumerate() {
@@ -176,7 +176,7 @@ impl Publisher {
             }
         }
         self.split.clear();
-        Ok(losses)
+        Ok(())
     }
 
     // Stamp the synthetic input once. Never overwrite a borrowed bank
@@ -407,11 +407,13 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
             t.start = if first == 0 { 8_000 } else { 4_000 };
             t.through[0] = t.start + 3_000;
             t.through[1] = 19_960 + i as u64 + first as u64;
+            s.ingest[i] = if first == 0 { 19_000 } else { 16_000 };
             t.cpu[1] = 2000 + first as u64;
             t.wait[1] = Some(1000 + u32::try_from(first).unwrap());
         }
         all.merge(s, 2, Phase::default());
     }
+    assert_eq!(all.ingest, vec![19_000; 40]);
     let report = transfers(all.captured, 2);
     assert_eq!(report["late"], serde_json::json!([38, 39]));
     let slow = report["slowest_shards"].as_array().unwrap();
@@ -443,6 +445,9 @@ impl Transfer {
 }
 
 struct Shard {
+    // Latest completion of a capture attempt, before its own delayed
+    // read. A different shard can finish the overall turn last.
+    ingest: Vec<u64>,
     losses: Vec<Loss>,
     held: u8,
     distribution: Vec<phasing::Distribution>,
@@ -457,6 +462,41 @@ struct Shard {
 }
 
 impl Shard {
+    fn capture_turn(
+        &mut self,
+        inputs: &mut [Input],
+        tick: usize,
+        (index, release): (u64, u64),
+        phase: Phase<'_>,
+        grade: Option<&grade::SendGrade>,
+        queue: &RunQueue,
+    ) -> Result<()> {
+        wake(release, phase.capture)?;
+        let mut transfer = Transfer::begin(inputs[0].camera.id, release)?;
+        let width = inputs.len();
+        for (local, input) in inputs.iter_mut().enumerate() {
+            let start = queue.sample();
+            let cpu_start = thread_us();
+            if let Some(gap) = self.gaps.get_mut(tick) {
+                if !input.receive(tick, index)? {
+                    *gap |= 1 << input.camera.id;
+                }
+                if local + 1 == width {
+                    self.ingest[tick] = publication_offset_us(release)?;
+                }
+            }
+            if let Some(read) = tick.checked_sub(phase.extra) {
+                input.dispatch(read, tick, release, grade, &mut transfer)?;
+            }
+            transfer.mark(local, release, cpu_start, queue, start)?;
+        }
+        if let Some(row) = self.captured.get_mut(tick) {
+            *row = transfer;
+        } else {
+            self.drain.push(transfer.finish());
+        }
+        Ok(())
+    }
     fn join(
         &mut self,
         task: thread::ScopedJoinHandle<'_, Result<(Self, History)>>,
@@ -471,6 +511,7 @@ impl Shard {
     }
     fn empty(count: usize) -> Self {
         Self {
+            ingest: vec![0; count],
             losses: vec![Loss::default(); count],
             held: 0,
             distribution: Vec::new(),
@@ -485,6 +526,9 @@ impl Shard {
         }
     }
     fn merge(&mut self, s: Self, width: usize, phase: Phase<'_>) {
+        for (latest, attempt) in self.ingest.iter_mut().zip(s.ingest) {
+            *latest = (*latest).max(attempt);
+        }
         for (all, worker) in self.losses.iter_mut().zip(s.losses) {
             all.merge(worker);
         }
@@ -847,66 +891,54 @@ fn shard(
         let grade = publisher.grade.take();
         let references = reference_banks(&publisher.sources, width, phase.check_reads);
         let pair_start = 2 * (first / width);
+        let mut result = Shard::empty(count);
+        let mut published = std::mem::take(&mut result.published);
+        let mut losses = std::mem::take(&mut result.losses);
+        result.drain.reserve_exact(phase.extra);
         let consumer = scope.spawn(move || -> Result<_> {
             pin(phase.cpus.map(|ids| ids[pair_start + 1]))?;
             let mut inputs = Input::open_shard(domain, first, phase, references)?;
-            let mut captured = vec![Transfer::default(); count + phase.extra];
             let queue = RunQueue::open();
-            let mut gaps = vec![0; count];
             ready.send(())?;
             let base: u64 = epoch.recv()?;
-            for (tick, row) in captured.iter_mut().enumerate() {
+            for tick in 0..count + phase.extra {
                 let index = base + tick as u64;
-                wake(index + lag, phase.capture)?;
-                let mut transfer = Transfer::begin(first, index + lag)?;
-                for (local, input) in inputs.iter_mut().enumerate() {
-                    let start = queue.sample();
-                    let cpu_start = thread_us();
-                    if tick < count && !input.receive(tick, index)? {
-                        gaps[tick] |= 1 << input.camera.id;
-                    }
-                    if let Some(read) = tick.checked_sub(phase.extra) {
-                        input.dispatch(read, tick, index + lag, grade.as_ref(), &mut transfer)?;
-                    }
-                    transfer.mark(local, index + lag, cpu_start, &queue, start)?;
-                }
-                *row = transfer;
+                result.capture_turn(
+                    &mut inputs,
+                    tick,
+                    (index, index + lag),
+                    phase,
+                    grade.as_ref(),
+                    &queue,
+                )?;
             }
-            let drain = captured.drain(count..).map(|t| t.finish()).collect();
             let histories = inputs
                 .into_iter()
                 .map(|i| (i.camera, i.index))
                 .collect::<Vec<_>>();
-            Ok((captured, gaps, histories, drain))
+            Ok((result, histories))
         });
         // Spawn first so that the consumer inherits the original mask.
         pin(phase.cpus.map(|ids| ids[pair_start]))?;
-        let mut published = vec![Transfer::default(); count];
         wait.recv()?;
         let base = publisher.go.ready()?;
         start.send(base)?;
-        let losses = publisher.publish(first, base, phase, &mut outputs, &mut published)?;
-        let (captured, gaps, histories, drain) = consumer
+        publisher.publish(
+            first,
+            base,
+            phase,
+            &mut outputs,
+            &mut published,
+            &mut losses,
+        )?;
+        let (mut result, histories) = consumer
             .join()
             .map_err(|_| anyhow::anyhow!("capture shard panicked"))??;
-        let reads = histories.iter().map(|(camera, _)| camera.reads).sum();
+        result.reads = histories.iter().map(|(camera, _)| camera.reads).sum();
+        result.losses = losses;
+        result.published = published;
         let history = History::checked(first, publisher.sources, histories)?;
-        Ok((
-            Shard {
-                losses,
-                held: 0,
-                distribution: Vec::new(),
-                cuts: Vec::new(),
-                checked: 0,
-                grade: None,
-                published,
-                captured,
-                drain,
-                gaps,
-                reads,
-            },
-            history,
-        ))
+        Ok((result, history))
     })
 }
 
@@ -1222,6 +1254,7 @@ fn report(
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
     let Shard {
+        ingest,
         losses,
         held,
         distribution,
@@ -1280,6 +1313,7 @@ fn report(
             "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
             "verified_read_bytes":if phase.check_reads {Some(reads as u64 * BYTES as u64)} else {None},
             "publisher_finish_us":transfers(published,CAMERAS/workers),
+            "ingest_finish_us":ingest,
             "capture_finish_us":transfers(captured,CAMERAS/workers),
             "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
         })

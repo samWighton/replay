@@ -75,6 +75,7 @@ pub(super) struct Report {
     proxy_slip: Option<drops::Slip>,
     publisher_finish_us: Timing,
     capture_finish_us: Timing,
+    ingest_finish_us: Option<Vec<u64>>,
     desk: Desk,
     grade: Grade,
     clean: bool,
@@ -399,12 +400,10 @@ impl Desk {
         }
         let ms = |n: u64| n as f64 / 1000.;
         let queue = |q: Option<u32>| {
-            q.map_or_else(String::new, |us| {
-                format!(", {:.3} run queue", ms(us.into()))
-            })
+            q.map_or_else(String::new, |us| format!(", {:.3} queued", ms(us.into())))
         };
         Some(format!(
-            "JPEG {cameras} · Start +{:.3} ms · Read {:.3} ms{} · Encode {:.3} ms ({:.3} CPU{})",
+            "JPEG {cameras} · ms: +{:.3} · Read {:.3}{} · Encode {:.3} ({:.3} CPU{})",
             ms(b.check_us),
             ms(b.encode_us - b.check_us),
             queue(b.sample_runqueue_us),
@@ -882,6 +881,23 @@ impl Point {
 }
 
 impl Report {
+    fn ingest_detail(&self, source: usize) -> Option<String> {
+        let ingest = *self.ingest_finish_us.as_ref()?.get(source)?;
+        let turn = self.capture_finish_us.samples[source];
+        let result = if mask(&self.missing_masks, source) != 0 {
+            "HQ incomplete"
+        } else if ingest >= PERIOD {
+            "HQ late"
+        } else {
+            "8 HQ on time"
+        };
+        Some(format!(
+            "{result} · Last capture check +{:.3} ms · Turn end +{:.3} ms",
+            ingest as f64 / 1000.,
+            turn as f64 / 1000.
+        ))
+    }
+
     // On release, the visible grade and return can be hundreds of
     // sources apart. Only compare deadlines belonging to this picture.
     fn picture_margin(&self, source: usize) -> Option<String> {
@@ -1386,6 +1402,13 @@ impl Report {
                     && self.cut_checks.iter().all(|c| c.valid(self))
             },
             "Inconsistent injected cut evidence"
+        );
+        ensure!(
+            self.ingest_finish_us.as_ref().is_none_or(|v| v.len() == n
+                && v.iter()
+                    .zip(&self.capture_finish_us.samples)
+                    .all(|(&a, &b)| a <= b)),
+            "Invalid capture completion timing"
         );
         self.publisher_finish_us
             .check_history(8 / self.shards, None, 0, None)?;
@@ -2566,6 +2589,7 @@ impl Render for View {
             1 => r
                 .desk
                 .batch_detail(follow, 8 / r.proxy_shards.unwrap_or(r.shards)),
+            3 => r.ingest_detail(follow),
             5 | 6 => p.turn_detail(follow),
             4 => r.grade.revision_detail(follow),
             _ => None,
@@ -2819,6 +2843,23 @@ mod tests {
         assert!(r.rehearsal(88).is_err());
     }
 
+    #[test]
+    fn capture_attempts_can_finish_before_a_late_turn() {
+        let mut r = fixture();
+        assert!(r.ingest_detail(13).is_none());
+        r.ingest_finish_us = Some(vec![1800; r.frames]);
+        r.validate().unwrap();
+        r.ingest_finish_us.as_mut().unwrap()[13] = 2001;
+        assert!(r.validate().is_err());
+        r.capture_finish_us.samples[13] = PERIOD + 1;
+        assert!(r.ingest_detail(13).unwrap().contains("8 HQ on time"));
+        assert!(r.point(3, 13).unwrap().fault());
+        r.ingest_finish_us.as_mut().unwrap()[13] = PERIOD;
+        assert!(r.ingest_detail(13).unwrap().contains("HQ late"));
+        r.missing_masks.push((13, 1));
+        assert!(r.ingest_detail(13).unwrap().contains("incomplete"));
+    }
+
     pub(super) fn fixture() -> Report {
         let timing = || Timing {
             slowest_shards: None,
@@ -2862,6 +2903,7 @@ mod tests {
             proxy_slip: None,
             publisher_finish_us: timing(),
             capture_finish_us: timing(),
+            ingest_finish_us: None,
             desk: Desk {
                 with_return: None,
                 slice_rechecks: None,
@@ -3152,8 +3194,8 @@ mod tests {
         );
         assert!(r.desk.valid_batches(2));
         let line = r.desk.batch_detail(90, 2).unwrap();
-        assert!(line.contains("E–F") && line.contains("16.800 ms"));
-        assert!(line.contains("0.020 run queue") && line.contains("0.300 run queue"));
+        assert!(line.contains("E–F") && line.contains("Encode 16.800"));
+        assert!(line.contains("0.020 queued") && line.contains("0.300 queued"));
         r.desk.slowest_batches.as_mut().unwrap()[0]
             .1
             .encode_runqueue_us = Some(16_800);

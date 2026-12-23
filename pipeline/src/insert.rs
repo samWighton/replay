@@ -28,6 +28,9 @@ pub struct Insert {
     start: u64,
     end: u64,
     speed: ReplaySpeed,
+    // Original offsets into the mark. Normal speed either side.
+    slow_in: u64,
+    slow_out: u64,
 }
 
 /// A single angle change during replay. Callers resolve
@@ -132,20 +135,69 @@ impl Insert {
         start: u64,
         speed: ReplaySpeed,
     ) -> Option<Self> {
-        if recorded.is_empty() || recorded.end > start {
+        let length = recorded.end.checked_sub(recorded.start)?;
+        Self::with_section(recorded, start, speed, 0..length)
+    }
+
+    /// Repeat a contiguous section within one protected mark. Both
+    /// offsets count original pictures from the start, end exclusive.
+    /// The presentation clock stays at 50 Hz throughout.
+    pub fn with_section(
+        recorded: std::ops::Range<u64>,
+        start: u64,
+        speed: ReplaySpeed,
+        section: std::ops::Range<u64>,
+    ) -> Option<Self> {
+        let length = recorded.end.checked_sub(recorded.start)?;
+        if recorded.end > start
+            || section.is_empty()
+            || section.end > length
+            || speed == ReplaySpeed::Normal && section != (0..length)
+        {
             return None;
         }
-        let duration = (recorded.end - recorded.start).checked_mul(speed.repeats())?;
+        let extra = (section.end - section.start).checked_mul(speed.repeats() - 1)?;
+        let duration = length.checked_add(extra)?;
         Some(Self {
             first: recorded.start,
             start,
             end: start.checked_add(duration)?,
             speed,
+            slow_in: section.start,
+            slow_out: section.end,
         })
     }
 
+    /// Speed inside the section. Outside it each original plays once.
     pub fn speed(self) -> ReplaySpeed {
         self.speed
+    }
+
+    /// Explicit section offsets, or None for constant-speed playback.
+    pub fn section(self) -> Option<(u64, u64)> {
+        (self.slow_in != 0 || self.slow_out != self.recorded().end - self.first)
+            .then_some((self.slow_in, self.slow_out))
+    }
+
+    fn extra(self) -> u64 {
+        (self.slow_out - self.slow_in) * (self.speed.repeats() - 1)
+    }
+
+    /// Presentations of one original timestamp, useful for stepping
+    /// across a speed change without skipping the incoming picture.
+    pub fn presentations(self, original: u64) -> Option<std::ops::Range<u64>> {
+        if !self.recorded().contains(&original) {
+            return None;
+        }
+        let n = original - self.first;
+        let before = n.min(self.slow_out).saturating_sub(self.slow_in);
+        let at = self.start + n + before * (self.speed.repeats() - 1);
+        let count = if (self.slow_in..self.slow_out).contains(&n) {
+            self.speed.repeats()
+        } else {
+            1
+        };
+        Some(at..at + count)
     }
 
     pub fn presentation(self) -> std::ops::Range<u64> {
@@ -153,17 +205,64 @@ impl Insert {
     }
 
     pub fn recorded(self) -> std::ops::Range<u64> {
-        self.first..self.first + (self.end - self.start) / self.speed.repeats()
+        self.first..self.first + (self.end - self.start - self.extra())
     }
 
     /// Outside the insert the caller continues its original schedule.
     /// A missing picture *inside* the range is still requested by its
     /// original timestamp; never fall through to a newer picture.
     pub fn timestamp(self, presentation: u64) -> Option<u64> {
-        self.presentation()
-            .contains(&presentation)
-            .then(|| self.first + (presentation - self.start) / self.speed.repeats())
+        if !self.presentation().contains(&presentation) {
+            return None;
+        }
+        let i = presentation - self.start;
+        let offset = if i < self.slow_in {
+            i
+        } else if i < self.slow_out + self.extra() {
+            self.slow_in + (i - self.slow_in) / self.speed.repeats()
+        } else {
+            i - self.extra()
+        };
+        Some(self.first + offset)
     }
+}
+
+#[test]
+fn speed_changes_round_trip_every_presentation_including_the_last_tick() {
+    for speed in [ReplaySpeed::Half, ReplaySpeed::Quarter] {
+        for a in 0..8 {
+            for b in a + 1..=8 {
+                let duration = 8 + (b - a) * (speed.repeats() - 1);
+                let start = u64::MAX - duration;
+                let clip = Insert::with_section(100..108, start, speed, a..b).unwrap();
+                assert_eq!(clip.recorded(), 100..108);
+                assert_eq!(clip.presentation(), start..u64::MAX);
+                assert_eq!(clip.timestamp(start - 1), None);
+                assert_eq!(clip.timestamp(u64::MAX), None);
+                assert_eq!(clip.presentations(99), None);
+                assert_eq!(clip.presentations(108), None);
+                let mut next = start;
+                for n in 0..8 {
+                    let count = if (a..b).contains(&n) {
+                        speed.repeats()
+                    } else {
+                        1
+                    };
+                    assert_eq!(clip.presentations(100 + n), Some(next..next + count));
+                    for i in next..next + count {
+                        assert_eq!(clip.timestamp(i), Some(100 + n));
+                    }
+                    next += count;
+                }
+                assert_eq!(next, u64::MAX);
+                assert!(Insert::with_section(100..108, start + 1, speed, a..b).is_none());
+            }
+        }
+    }
+    for range in [0..0, 3..3, 2..9, 0..u64::MAX] {
+        assert!(Insert::with_section(100..108, 600, ReplaySpeed::Half, range).is_none());
+    }
+    assert!(Insert::with_section(100..108, 600, ReplaySpeed::Normal, 1..3).is_none());
 }
 
 #[test]

@@ -2586,6 +2586,29 @@ faults in the diagnostic code and say nothing about faults incurred
 by another thread. A major fault alone does not establish physical
 SSD traffic, especially with compressed RAM swap.
 
+For an isolated first-write comparison, set `REPLAY_WINDOW_PREFAULT=1`
+in `ram_window`. Before selecting the epoch, each HQ writer checks
+every header in the newly created private domain. The pinned POSIX SDK
+initialises discrete headers with index zero and no valid slices.
+The writer opens each slot for mutation, touches its payload pages
+and cancels the mutation. No Grain is committed. Opening can change
+the header even if cancelled, so this experiment requires a fresh
+domain, a single writer and no other users during setup. Discard
+the domain on error. The report includes `prefault_hq`; setup time
+includes this work. Pages can still be reclaimed later.
+
+In four 727-turn runs (off / on / on / off), the worst HQ
+publication within the first five ticks finished at +13.670 /
+9.096 / 10.031 / 14.349 ms. The two prepared runs passed and
+showed zero faults in all 32 ranked publisher transfers each.
+Both unprepared runs showed 1,350 minor faults per camera in the
+ranked startup transfers. The first run failed on tick 224 at
++20.366 ms, with zero faults and 9.960 ms of runnable delay across
+A and B. All four delivered the same verified camera counts, proof
+JPEGs, retained camera and return images and return length vectors.
+Preparation targets startup only. Keep it opt-in while qualifying
+the private rehearsal domain.
+
 Two observed 1,500-turn, 10 s delay trials with four grade workers
 passed locally. The inherited 16 logical CPUs allowed one F publish
 step (source 1,014) to take 11.306 ms, of which 0.632 ms was thread

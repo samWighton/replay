@@ -163,6 +163,7 @@ unsafe extern "C" {
         small: bool,
     ) -> i32;
     fn replay_close(ep: &mut Endpoint);
+    fn replay_prefault_fresh(ep: &mut Endpoint) -> i32;
     fn replay_publish(ep: &mut Endpoint, index: u64, bytes: *const u8, len: usize) -> i32;
     fn replay_publish_bands(ep: &mut Endpoint, index: u64, parts: *const Part, count: usize)
     -> i32;
@@ -242,6 +243,7 @@ fn check(rc: i32) -> Result<()> {
         -8 => anyhow::bail!("invalid grain layout or payload"),
         -9 => anyhow::bail!("incomplete grain slices"),
         -10 => anyhow::bail!("grain failed post-copy validation"),
+        -11 => anyhow::bail!("expected an unused MXL history"),
         _ => anyhow::bail!("MXL status {rc}"),
     }
 }
@@ -375,6 +377,17 @@ fn validate_layout(flow: &str, buffer: &[u8], size: usize, w: u32, h: u32) -> Re
 }
 
 impl Writer {
+    /// Touch the payload pages of a fresh, private rehearsal Flow before
+    /// starting its clock. Requires exclusive ownership of the domain.
+    /// No Grains are committed. Opening and cancelling leaves incomplete
+    /// headers, so discard the domain on failure and never use this to
+    /// resume a running Flow.
+    pub fn prefault_fresh_history(&mut self) -> Result<()> {
+        // SAFETY: only the SDK's writable payload is accessed, between
+        // open and cancel. The endpoint stays alive throughout the call.
+        check(unsafe { replay_prefault_fresh(&mut self.0) })
+    }
+
     /// Create or open a video flow by UUID.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
         Endpoint::open(domain, flow, Some(video_definition(flow))).map(Self)
@@ -788,6 +801,39 @@ mod tests {
         let middle = buffer.len() / 2;
         buffer[middle] = 0;
         assert!(validate_video(FLOW, &buffer, buffer.len()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn preparing_history_never_publishes_or_replaces_a_committed_picture() -> Result<()> {
+        let domain = tempfile::tempdir()?;
+        let path = domain.path();
+        let mut writer = Writer::new(path, FLOW)?;
+        let mut reader = Reader::new(path, FLOW)?;
+        let mut bytes = vec![0; BYTES];
+        let t = now();
+        let before = reader
+            .observe_monitor_for(t, &mut bytes, Duration::ZERO)?
+            .status;
+        writer.prefault_fresh_history()?;
+        assert!(writer.prefault_fresh_history().is_err());
+        assert_eq!(
+            reader
+                .observe_monitor_for(t, &mut bytes, Duration::ZERO)?
+                .status,
+            before
+        );
+        for i in 0..reader.history() * 2 {
+            assert!(!reader.try_read(i, &mut bytes)?);
+        }
+        let mut input = vec![1; BYTES];
+        for i in 0..=reader.history() {
+            input.fill(u8::try_from(i + 1)?);
+            writer.publish(t + i, &input)?;
+            assert!(writer.prefault_fresh_history().is_err());
+            assert!(reader.try_read(t + i, &mut bytes)?);
+            assert_eq!(input, bytes);
+        }
         Ok(())
     }
 

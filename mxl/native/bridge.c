@@ -43,6 +43,39 @@ static bool layout(const mxlGrainInfo *g, size_t len) {
                                   (len == 896 * 180 && g->totalSlices == 180));
 }
 
+// Fresh, single-producer rehearsal Flows only. The pinned POSIX SDK
+// initializes every discrete header with index 0 and no valid slices.
+// Inspect the entire ring before opening any slot: cancellation does
+// not restore the header that open replaced.
+int replay_prefault_fresh(Endpoint *ep) {
+    const size_t len = 5120 * 1080;
+    for (uint64_t i = 0; i < ep->history; ++i) {
+        mxlGrainInfo g = {.size = sizeof(g)};
+        int rc = mxlFlowWriterGetGrainInfo(ep->writer, i, &g);
+        if (rc) return rc;
+        if (g.size != sizeof(g) || !layout(&g, len)) return -8;
+        if (g.index || g.validSlices || g.flags) return -11;
+    }
+    for (uint64_t i = 0; i < ep->history; ++i) {
+        mxlGrainInfo g = {.size = sizeof(g)};
+        uint8_t *payload = NULL;
+        const uint64_t index = ep->history + i;
+        int rc = mxlFlowWriterOpenGrain(ep->writer, index, &g, &payload);
+        if (rc) return rc;
+        if (!payload || g.index != index || g.validSlices || !layout(&g, len)) {
+            rc = -8;
+        } else {
+            // Include the last partial page when the header offsets the payload.
+            for (size_t pos = 0; pos < len; pos += 4096) payload[pos] = 0;
+            payload[len - 1] = 0;
+        }
+        int cancel = mxlFlowWriterCancelGrain(ep->writer);
+        if (cancel) return cancel;
+        if (rc) return rc;
+    }
+    return 0;
+}
+
 typedef struct {
     const uint8_t *bytes;
     size_t len;

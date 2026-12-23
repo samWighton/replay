@@ -755,6 +755,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub prefault_hq: bool,
     pub capture_first: bool,
     pub proposal: Option<recut::Proposal>,
     pub omit_hq: Option<(usize, usize)>,
@@ -1150,6 +1151,11 @@ fn shard(
     let mut outputs = (first..first + width)
         .map(|i| pair(i)?.delayed_writer(domain, phase.offset))
         .collect::<Result<Vec<_>>>()?;
+    if phase.prefault_hq {
+        for output in &mut outputs {
+            output.prefault_fresh_history()?;
+        }
+    }
     thread::scope(|scope| -> Result<_> {
         let (ready, wait) = sync_channel(1);
         let (start, epoch) = sync_channel(1);
@@ -1573,36 +1579,35 @@ fn report(
             .chain(&captured)
             .all(|t| t.finish() < 20_000);
     let delivery = desk.map(|(phase, d)| d.report(phase, grade.as_ref(), first_grain));
-    println!(
-        "{}",
-        report_size::encode(serde_json::json!({
-            "schema":phase.schema(),"verified_tail_slots":checked,"synthetic":true,
-            "held_camera_mask":(phase.mark_len()>0).then_some(held),
-            "replay_start":phase.replay.map(|r|r.presentation().start),
-            "replay_source":phase.replay.map(|r|r.recorded().start),
-            "retained_extra_ticks":phase.extra,"slots_per_input":phase.slots(),"read_drain_us":drain,
-            "read_cycle":phase.rotation.cycle(),
-            "proxy_drops":drops,
-            "proxy_slip":phase.proxy_slip,"omit_hq":phase.omit_hq,
-            "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
-            "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
-            "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,
-            "setup_us":setup_us,
-            "cut_slip_us":phase.cut_slip_us,
-            "cut_checks":cuts,
-            "mxl_history":5,
-            "proxy_cpus":phase.proxy_cpus,
-            "proxy_shards":phase.proxy_shards,
-            "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
-            "hq_spread_us":phase.spread,"hq_distribution":distribution,
-            "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
-            "verified_read_bytes":if phase.check_reads {Some(reads as u64 * BYTES as u64)} else {None},
-            "publisher_finish_us":transfers(published,CAMERAS/workers),
-            "ingest_finish_us":ingest,
-            "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
-            "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
-        }))
-    );
+    let mut report = serde_json::json!({
+        "schema":phase.schema(),"verified_tail_slots":checked,"synthetic":true,
+        "held_camera_mask":(phase.mark_len()>0).then_some(held),
+        "replay_start":phase.replay.map(|r|r.presentation().start),
+        "replay_source":phase.replay.map(|r|r.recorded().start),
+        "retained_extra_ticks":phase.extra,"slots_per_input":phase.slots(),"read_drain_us":drain,
+        "read_cycle":phase.rotation.cycle(),
+        "proxy_drops":drops,
+        "proxy_slip":phase.proxy_slip,"omit_hq":phase.omit_hq,
+        "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
+        "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
+        "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,
+        "setup_us":setup_us,
+        "cut_slip_us":phase.cut_slip_us,
+        "cut_checks":cuts,
+        "mxl_history":5,
+        "proxy_cpus":phase.proxy_cpus,
+        "proxy_shards":phase.proxy_shards,
+        "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
+        "hq_spread_us":phase.spread,"hq_distribution":distribution,
+        "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
+        "verified_read_bytes":if phase.check_reads {Some(reads as u64 * BYTES as u64)} else {None},
+        "publisher_finish_us":transfers(published,CAMERAS/workers),
+        "ingest_finish_us":ingest,
+        "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
+        "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
+    });
+    report["prefault_hq"] = phase.prefault_hq.into();
+    println!("{}", report_size::encode(report));
     ensure!(clean, "MXL window missed media or timing");
     Ok(())
 }

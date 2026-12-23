@@ -955,6 +955,8 @@ fn main() -> Result<()> {
         );
     }
     if let Some(lag) = lag {
+        phase.prefault_hq =
+            std::env::var_os("REPLAY_WINDOW_PREFAULT").as_deref() == Some("1".as_ref());
         validate_lag(
             lag,
             phase.offset,

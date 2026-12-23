@@ -829,6 +829,26 @@ ticks skipped before opening. All 31 recoveries wrote directly on
 their presentation tick. The other 695 prepared pictures committed
 normally. The monitor saw exactly the 726 published pictures.
 
+With early copying enabled, vary only the independent reader's start.
+Keep its +12 ms wait cutoff. Run in order 2, 0.5, 0, 1 ms and then
+reverse, 800 capture ticks each. All eight runs delivered 788 returns
+and matched the same 70 insert and three proof JPEGs. Completion p95
+from the presentation boundary, in ms:
+
+| Reader start | Return JPEG | All eight camera JPEGs, from input boundary |
+|---|---:|---:|
+| +2 ms | 7.648 / 8.592 | 5.408 / 5.388 |
+| +1 ms | 7.133 / 7.185 | 5.578 / 5.654 |
+| +0.5 ms | 7.325 / 6.765 | 5.870 / 5.601 |
+| 0 ms | 6.911 / 6.880 | 5.721 / 5.771 |
+
+Starting at the boundary improved the return p95 at some cost to
+camera sampling. Seven runs passed. The last +2 ms run failed on
+capture turn 556: last ingest +21.103 ms, complete turn +21.142 ms,
+E/F shard runnable wait 12.969 ms during F with no recorded page
+faults. There was no missing HQ. This comparison does not isolate
+the cause of that scheduling delay.
+
 To test how much variance a relaxed deadline absorbs, place
 `--grade-lead L` after any `--reserve-us` and before `--programme`.
 For `L` from 12 to 50 the experiment allocates L independent processor

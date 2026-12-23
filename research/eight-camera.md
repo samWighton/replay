@@ -1472,6 +1472,16 @@ both competing profiles missed 14,988 of 16,488 turns and the backlog
 reached over 18 seconds. Test 100 Mbit/s or more on a real link before
 adding desks; this FIFO has no headers, packet loss or decode time.
 
+The nearest local deadline was HQ capture of source 4421 on turn
+5893 (4.197 ms spare). Across the 13,500 fully concurrent turns only
+two had less than 5 ms spare on any lane. Count a turn once using the
+smallest of the seven individual margins; the grade gets 300 ms and
+the other six get 20 ms each. This does not add slack between stages.
+The closest grade at a cut was the revision itself; outside the two
+look boundaries the smallest cut grade margin was 211.092 ms.
+The largest Programme and confidence offsets at cuts were +2.961 ms
+and +9.799 ms respectively, on different pictures.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),
@@ -1501,6 +1511,36 @@ among the first four pictures (first use of a four-slot ring). At
 4.586 ms versus 3.322 and 3.029 ms in the rest of the overlap. This
 correlation does not identify page faults. Keep startup in acceptance;
 do not pre-publish filler or discard the first ring for a cleaner result.
+
+### Five-minute confirmation after pairing v210 loads
+
+Repeat the bounded +2:12 ms trial above with the paired-word build.
+The **10 s run passed** all seven lanes including startup and tail.
+Of 15,488 release turns, 14,500 had all seven lanes active. It delivered
+120,000 HQ captures, 29,976 checked reads and 15,000 complete camera
+JPEG sets. All 14,988 grades, Programme pictures and return JPEGs met
+their deadlines, including 599 cuts. Fifteen slice rechecks succeeded.
+The three proof JPEGs matched the earlier 30 s run exactly. All return
+sizes and the total camera payload also matched; sizes are not checksums.
+
+| Local stage | 10 s concurrent p99 (ms) | 10 s full peak (ms) |
+| --- | ---: | ---: |
+| Camera proxy publish | 3.978 | 9.813 |
+| Camera JPEG set | 5.834 | 13.675 |
+| HQ publish | 11.749 | 14.896 |
+| HQ capture | 11.961 | 14.340 |
+| Grade (300 ms budget) | 79.393 | 231.893 |
+| Programme publish | 2.658 | 5.962 |
+| Programme JPEG | 9.371 | 12.971 |
+
+The tightest deadline was HQ publication of source 3891 on turn 4361
+(5.104 ms spare). Grade margin at the revised cut was 68.107 ms versus
+at least 207.301 ms outside the two look boundaries at other cuts.
+The slowest cut publication took +2.862 ms and the slowest cut return
++11.820 ms. The 100 Mbit/s shared FIFO peaked at 16.279 ms burst and
+16.814 ms paced. Model minima were 71/82/82 Mbit/s including the
+return, versus 63/75/75 for cameras alone. With 75 Mbit/s, both
+competing profiles missed 14,988 turns and peaked above 19 s.
 
 ### Programme decision slips at cuts
 

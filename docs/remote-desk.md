@@ -629,8 +629,9 @@ in the mark browser, booking confirmation and unknown-outcome message.
 For example, `510–519` always contains ten pictures. The recorder
 protocol uses the equivalent half-open range `[510,520)`.
 
-1. With both camera pictures fresh, press **C** in Camera inputs when
-   the action happens. The clipboard records the displayed source tick,
+1. With both camera pictures fresh, press **C** or click **Copy moment**
+   in Camera inputs when the action happens. The picture is selected on
+   pointer press, not release. The clipboard records the displayed source tick,
    recorder epoch and both Source/Flow pairs. It contains no pixels.
 2. In Replay with `--preview`, close any open menu or comparison and
    paste with **Ctrl+V** or **Cmd+V**. You can paste or dismiss a local

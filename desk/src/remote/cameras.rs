@@ -349,6 +349,23 @@ struct View {
 }
 
 impl View {
+    fn copy_moment(&mut self, sampled: Option<(u64, u64, Instant)>, cx: &mut Context<Self>) {
+        let notice = if let Some((epoch, grain, origin)) = sampled
+            && !self.clock.stale()
+            && origin.elapsed() < Progress::LIMIT
+            && let Some(setup) = &self.identity
+            && setup.epoch == epoch
+            && let Some(spot) = crate::spot::Spot::new(epoch, grain, &setup.sources, &setup.flows)
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(spot.code()));
+            format!("Copied {} · Paste in Replay", spot.tick)
+        } else {
+            "Not copied · Need fresh A + B".into()
+        };
+        self.copy_notice = Some((notice, Instant::now()));
+        cx.notify();
+    }
+
     fn update(&mut self, result: Result<Sample>, start: Instant, cx: &mut Context<Self>) {
         let result = result.and_then(|s| {
             if let Some(a) = &self.identity {
@@ -458,25 +475,23 @@ impl Render for View {
             .gap_4()
             .when(compact, |v| v.p_2().gap_1().text_sm())
             .bg(rgb(0x101823))
-            .text_color(rgb(0xf2f6fa))
+            .text_color(rgb(0xf2f6fa));
+        let mut header = div()
+            .flex()
+            .justify_between()
+            .items_center()
             .child(
                 div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .when(!compact, |el| el.text_2xl())
-                            .child("Camera inputs"),
-                    )
-                    .child(div().text_sm().text_color(muted).child(if compact {
-                        "Before replay"
-                    } else {
-                        "Before replay   ·   Read only"
-                    })),
-            );
+                    .when(!compact, |el| el.text_2xl())
+                    .child("Camera inputs"),
+            )
+            .child(div().text_sm().text_color(muted).child(if compact {
+                "Before replay"
+            } else {
+                "Before replay   ·   Read only"
+            }));
         let Some(s) = &self.sample else {
-            return view.child(
+            return view.child(header).child(
                 div().text_color(amber).child(
                     self.error
                         .clone()
@@ -487,30 +502,40 @@ impl Render for View {
         let r = &s.report;
         let stale = self.clock.stale();
         if r.setup.flows.len() == 2 {
-            let spot = (!stale && s.images.iter().all(Option::is_some))
-                .then(|| {
-                    crate::spot::Spot::new(r.setup.epoch, r.grain, &r.setup.sources, &r.setup.flows)
-                })
-                .flatten();
-            let sampled = self.clock.last;
-            let r_epoch = r.setup.epoch;
+            let sampled = self
+                .clock
+                .last
+                .filter(|_| !stale && s.images.iter().all(Option::is_some));
+            // Capture the picture at press, not release: even a short click
+            // spans several Grains at 50 Hz.
+            header = header.child(
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .text_color(if sampled.is_some() {
+                        rgb(0x87caff)
+                    } else {
+                        muted
+                    })
+                    .child("C · Copy moment")
+                    .when(sampled.is_some(), |el| {
+                        el.cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x25435b)))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |v, _, _, cx| {
+                                    v.copy_moment(sampled, cx);
+                                }),
+                            )
+                    }),
+            );
             view = view.on_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, _, cx| {
                 if !event.is_held
                     && event.keystroke.modifiers == Default::default()
                     && event.keystroke.key == "c"
                 {
-                    let notice = if let Some(spot) = &spot
-                        && !v.clock.stale()
-                        && sampled.is_some_and(|(_, _, origin)| origin.elapsed() < Progress::LIMIT)
-                        && v.identity.as_ref().is_some_and(|a| a.epoch == r_epoch)
-                    {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(spot.code()));
-                        format!("Copied {} · Paste in Replay", spot.tick)
-                    } else {
-                        "Not copied · Need fresh A + B".into()
-                    };
-                    v.copy_notice = Some((notice, Instant::now()));
-                    cx.notify();
+                    v.copy_moment(sampled, cx);
                 }
             }));
         }
@@ -574,12 +599,16 @@ impl Render for View {
                 .child(picture);
             strip = strip.child(panel);
         }
-        view = view.child(strip);
+        view = view.child(header).child(strip);
         let age = match self.clock.last {
-            Some((_, _, origin)) if !stale && s.images.iter().any(Option::is_some) => format!(
-                "Input age at render ≤ {} ms",
-                origin.elapsed().as_micros().div_ceil(1000)
-            ),
+            Some((_, _, origin)) if !stale && s.images.iter().any(Option::is_some) => {
+                let ms = origin.elapsed().as_micros().div_ceil(1000);
+                if compact {
+                    format!("Age ≤ {ms} ms")
+                } else {
+                    format!("Input age at render ≤ {ms} ms")
+                }
+            }
             _ => "No fresh picture".to_owned(),
         };
         view.child(
@@ -589,7 +618,7 @@ impl Render for View {
                 .justify_between()
                 .text_sm()
                 .child(if compact {
-                    format!("Tick {}", r.grain - r.setup.epoch)
+                    format!("Tick {} · {age}", r.grain - r.setup.epoch)
                 } else {
                     format!("{age}   ·   Source tick {}", r.grain - r.setup.epoch)
                 })
@@ -600,8 +629,6 @@ impl Render for View {
                         .filter(|(_, at)| at.elapsed() < Duration::from_secs(3))
                     {
                         el.child(notice.clone())
-                    } else if !stale && s.images.iter().all(Option::is_some) {
-                        el.child("C · Copy moment")
                     } else {
                         el
                     }

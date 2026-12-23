@@ -914,6 +914,12 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     [--proof SOURCE]]]]";
 
 fn experiment_flags(phase: &mut mxl::Phase<'_>, mode: mxl::Mode<'_>) -> Result<()> {
+    phase.keep_last_grade =
+        std::env::var_os("REPLAY_WINDOW_KEEP_GRADE").as_deref() == Some("1".as_ref());
+    ensure!(
+        !phase.keep_last_grade || phase.share_grades,
+        "saved grades need --share-grades"
+    );
     phase.view_partner =
         std::env::var_os("REPLAY_WINDOW_VIEW_PARTNER").as_deref() == Some("1".as_ref());
     ensure!(
@@ -976,7 +982,6 @@ fn main() -> Result<()> {
         );
     }
     if let Some(lag) = lag {
-        experiment_flags(&mut phase, mode)?;
         validate_lag(
             lag,
             phase.offset,
@@ -987,6 +992,7 @@ fn main() -> Result<()> {
         if let Some(value) = replay {
             phase.schedule(value, lag, count, grading.as_ref())?;
         }
+        experiment_flags(&mut phase, mode)?;
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }
     ensure!(

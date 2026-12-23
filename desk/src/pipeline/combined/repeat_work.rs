@@ -3,6 +3,33 @@
 use super::{Grade, PERIOD, Report, clock_allowance};
 
 impl Grade {
+    fn saved(&self, i: usize) -> bool {
+        self.cached_grades
+            .as_ref()
+            .is_some_and(|rows| rows.binary_search(&i).is_ok())
+    }
+
+    fn valid_saved(&self) -> bool {
+        let Some(saved) = &self.cached_grades else {
+            return true;
+        };
+        let Some(shared) = &self.shared_grades else {
+            return false;
+        };
+        // The spare is retained only for a verified batch which had
+        // at least one in-flight follower of its own.
+        shared.len() <= 200
+            && saved.len() <= shared.len()
+            && saved.windows(2).all(|p| p[0] < p[1])
+            && saved.iter().all(|&i| {
+                self.shared_from(i).is_some_and(|from| {
+                    shared
+                        .iter()
+                        .any(|&(other, leader)| leader == from && !self.saved(other))
+                })
+            })
+    }
+
     pub(super) fn shared_from(&self, i: usize) -> Option<usize> {
         let rows = self.shared_grades.as_ref()?;
         let at = rows.binary_search_by_key(&i, |pair| pair.0).ok()?;
@@ -13,6 +40,9 @@ impl Grade {
 impl Report {
     pub(super) fn valid_repeat_work(&self) -> bool {
         let g = &self.grade;
+        if !g.valid_saved() {
+            return false;
+        }
         let Some(work) = &g.replay_work else {
             return g.shared_grades.is_none() && g.repeat_copy_cpu_us.is_none();
         };
@@ -69,6 +99,9 @@ impl Report {
         let (_, cpu) = g.replay_work.as_ref()?.iter().find(|row| row.0 == i)?;
         let finish = g.finish_us.samples[i]?;
         let operation = match g.shared_from(i) {
+            Some(from) if g.saved(i) => {
+                format!("Saved grade from {} · Transfer", self.replay_position(from))
+            }
             Some(from) => format!(
                 "Shared grade from {} · Transfer",
                 self.replay_position(from)
@@ -131,6 +164,23 @@ fn repeats_require_prior_verified_output_with_same_angle_timestamp_and_look() {
     }
     r.grade.shared_grades = Some(vec![(51, 50), (53, 52), (55, 54), (56, 54)]);
     assert!(r.valid_repeat_work());
+    for invalid in [
+        vec![54],
+        vec![56, 56],
+        vec![55, 56],
+        vec![51],
+        vec![usize::MAX],
+    ] {
+        r.grade.cached_grades = Some(invalid);
+        assert!(!r.valid_repeat_work());
+    }
+    r.grade.cached_grades = Some(vec![56]);
+    assert!(r.valid_repeat_work());
+    assert!(
+        r.repeat_detail(56)
+            .unwrap()
+            .contains("Saved grade from 9 (1/4)")
+    );
     r.grade.repeat_copy_cpu_us = Some(u64::MAX);
     assert!(!r.valid_repeat_work());
     r.grade.repeat_copy_cpu_us = Some(100);

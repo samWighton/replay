@@ -416,7 +416,8 @@ impl Looks {
             groups: phase
                 .replay
                 .filter(|_| phase.share_grades)
-                .and_then(repeats::Groups::new),
+                .and_then(repeats::Groups::new)
+                .map(|g| g.keep_last(phase.keep_last_grade)),
         })
     }
 
@@ -626,6 +627,8 @@ impl Reference {
 #[derive(serde::Serialize)]
 struct Completion {
     #[serde(skip)]
+    cached: bool,
+    #[serde(skip)]
     shared_from: Option<usize>,
     #[serde(skip)]
     copy_cpu_us: u64,
@@ -698,6 +701,9 @@ impl Completions {
             .map(|groups| groups.admit(job, alternate))
         {
             Some(repeats::Admission::Joined) => return Ok(()),
+            Some(repeats::Admission::Saved(from, pixels)) => {
+                return batch.reuse(job, from, pixels, output, worker, self);
+            }
             Some(repeats::Admission::Lead(leader)) => Some(leader),
             _ => None,
         };
@@ -725,6 +731,7 @@ impl Completions {
             "TAI moved backwards during grade"
         );
         self.graded.push(Completion {
+            cached: false,
             shared_from: None,
             copy_cpu_us,
             alternate,
@@ -838,6 +845,7 @@ impl Looks {
             "replay_repeats":slow.map(|r|r.speed().repeats()),
             "replay_work":work,
             "shared_grades":self.groups.as_ref().map(|_|repeats::receipts(rows)),
+            "cached_grades":self.groups.as_ref().and_then(|g|g.cached(rows)),
             "repeat_copy_cpu_us":self.groups.as_ref().map(|_|rows.iter().map(|row|row.copy_cpu_us).sum::<u64>()),
             "replay_cut":replay.zip(self.base.rotation().edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
         })

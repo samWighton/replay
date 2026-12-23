@@ -814,6 +814,7 @@ pub(super) struct Phase<'a> {
     pub rotation: Rotation,
     pub check_reads: bool,
     pub view_partner: bool,
+    pub keep_last_grade: bool,
     pub extra: usize,
     pub spread: u64,
     pub proxy_shards: Option<usize>,

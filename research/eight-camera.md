@@ -2266,6 +2266,24 @@ place. All 103 requests for E during F's part of the insert were
 excluded. Programme and all 888 returns survived; combined
 acceptance failed as required.
 
+With `--share-grades`, `REPLAY_WINDOW_KEEP_GRADE=1` keeps one
+additional 5,529,600-byte spare. When a verified batch has followers
+and more repeats may arrive, the worker swaps its saved copy into
+the spare after offering the leader. A later worker can borrow it
+only for the same camera, original and look. Each output still has
+its own permit, transfer, verification, offer and deadline. A busy
+slot leaves normal grading in force. `grade.cached_grades` lists
+the subset of shared outputs served from that spare.
+
+In off / on / on / off trials, final replay render and transfer
+CPU was 3.304 / 2.976 / 2.970 / 3.462 s. Seven and nine late
+arrivals used the spare. All 200 replay positions matched. The
+first baseline failed before the insert: output 103 was refused
+with `inputs_held`, and the independent return confirmed black.
+The other three passed. With a look change at output 98 just
+after the cut at 97, both runs passed with matching samples;
+12 reused the spare, reducing CPU from 3.209 to 2.776 s.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

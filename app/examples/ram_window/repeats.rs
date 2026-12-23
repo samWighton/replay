@@ -5,6 +5,8 @@ use super::{BYTES, Completion, Completions, Job, Worker, publication_offset_us};
 use anyhow::{Result, ensure};
 use replay_pipeline::Insert;
 use std::sync::Mutex;
+#[path = "last_grade.rs"]
+mod last_grade;
 
 pub(super) type Followers = [Option<Job>; 3];
 
@@ -25,11 +27,13 @@ struct Flight {
 }
 
 pub(super) struct Groups {
+    last: Option<last_grade::Last>,
     insert: Insert,
     active: Vec<Mutex<Option<Flight>>>,
 }
 
 pub(super) enum Admission<'a> {
+    Saved(usize, std::sync::Arc<Vec<u8>>),
     Independent,
     Lead(Leader<'a>),
     Joined,
@@ -43,6 +47,19 @@ pub(super) struct Batch {
 }
 
 impl Batch {
+    pub fn reuse(
+        &mut self,
+        job: &Job,
+        leader: usize,
+        pixels: std::sync::Arc<Vec<u8>>,
+        output: &mut Vec<u8>,
+        worker: &Worker<'_>,
+        completed: &mut Completions,
+    ) -> Result<()> {
+        debug_assert!(self.pending.iter().all(Option::is_none));
+        self.pending[0] = Some(job.clone());
+        self.deliver(leader, output, worker, completed, Some(pixels), true)
+    }
     pub fn new(enabled: bool) -> Self {
         Self {
             pending: Default::default(),
@@ -75,12 +92,40 @@ impl Batch {
         worker: &Worker<'_>,
         completed: &mut Completions,
     ) -> Result<()> {
+        let saved = self.pending[0].as_ref().and_then(|job| {
+            let groups = worker.reference.groups.as_ref()?;
+            let cache = groups.last.as_ref()?;
+            let next = leader + self.pending.iter().flatten().count() + 1;
+            if groups.insert.timestamp(leader as u64) != groups.insert.timestamp(next as u64) {
+                return None;
+            }
+            cache.retain(
+                leader,
+                job.angle,
+                worker.reference.select(leader).1,
+                &mut self.pixels,
+            )
+        });
+        self.deliver(leader, output, worker, completed, saved, false)
+    }
+
+    fn deliver(
+        &mut self,
+        leader: usize,
+        output: &mut Vec<u8>,
+        worker: &Worker<'_>,
+        completed: &mut Completions,
+        saved: Option<std::sync::Arc<Vec<u8>>>,
+        cached: bool,
+    ) -> Result<()> {
         let count = self.pending.iter().flatten().count();
         for (i, slot) in self.pending[..count].iter_mut().enumerate() {
             let job = slot.take().unwrap();
             let started_us = publication_offset_us(job.released)?;
             let cpu = super::super::thread_us();
-            if i + 1 == count {
+            if let Some(shared) = &saved {
+                output.copy_from_slice(shared);
+            } else if i + 1 == count {
                 std::mem::swap(output, &mut self.pixels);
             } else {
                 output.copy_from_slice(&self.pixels);
@@ -97,6 +142,7 @@ impl Batch {
                 "TAI moved backwards during repeat"
             );
             completed.graded.push(Completion {
+                cached,
                 shared_from: Some(leader),
                 copy_cpu_us: 0,
                 alternate,
@@ -122,8 +168,19 @@ impl Leader<'_> {
 }
 
 impl Groups {
+    pub fn cached(&self, rows: &[Completion]) -> Option<Vec<usize>> {
+        self.last.as_ref()?;
+        let mut saved: Vec<_> = rows.iter().filter(|r| r.cached).map(|r| r.source).collect();
+        saved.sort_unstable();
+        Some(saved)
+    }
+    pub fn keep_last(mut self, enabled: bool) -> Self {
+        self.last = enabled.then(|| last_grade::Last::new(self.insert));
+        self
+    }
     pub fn new(insert: Insert) -> Option<Self> {
         (insert.speed().repeats() > 1).then(|| Self {
+            last: None,
             insert,
             active: insert.recorded().map(|_| Mutex::default()).collect(),
         })
@@ -138,6 +195,13 @@ impl Groups {
             return Admission::Independent;
         };
         let index = usize::try_from(media - self.insert.recorded().start).unwrap();
+        if let Some((leader, pixels)) = self
+            .last
+            .as_ref()
+            .and_then(|cache| cache.find(job, alternate))
+        {
+            return Admission::Saved(leader, pixels);
+        }
         let cell = &self.active[index];
         let Ok(mut state) = cell.try_lock() else {
             return Admission::Independent;
@@ -235,6 +299,7 @@ fn racing_close_either_keeps_the_input_or_leaves_a_worker_responsible() {
                 // Simulate only one open batch. Keep any worker which
                 // arrives after close responsible for its independent job.
                 s.spawn(move || match groups.admit(&job, true) {
+                    Admission::Saved(..) => unreachable!(),
                     Admission::Independent => (false, None),
                     Admission::Joined => (true, None),
                     Admission::Lead(batch) => (false, Some(batch.close())),

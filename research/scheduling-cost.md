@@ -4,6 +4,28 @@ One **turn** is one output tick for **both** cameras and **both** buses. This
 measures CPU-only work in the production `Schedule`, `Switcher` and `Residency`
 code with successful in-memory completions. It does not run a media session.
 
+## Committed coverage at the feed boundary
+
+For the sorted committed slots below an exclusive feed end, the distance
+from each timestamp to that end is at least the number of remaining
+slots. Equality marks the uninterrupted suffix. Binary search this
+transition after checking for an empty or fully contiguous prefix.
+This needs no extra state on the write path.
+
+Isolated `recorded_suffix` means, 100,000 cycling endpoints in a
+1,800-slot store, `rustc -O -C overflow-checks=yes`, old/new/new/old:
+
+| Failed writes | Reverse scan (ns) | Indexed (ns) |
+|---|---:|---:|
+| None | 698 / 694 | 29 / 29 |
+| Every 701st | 279 / 278 | 51 / 51 |
+| Every seventh | 42 / 41 | 54 / 54 |
+
+The frequent-gap case regressed slightly. Each endpoint agreed with
+the independent coverage iterator. In `window_cost` with monitoring
+and 1,800 slots, median turn time at delay 50 fell from 10.65–11.16
+to 9.43–9.46 µs. At delay 1,500 the ranges overlapped. No device I/O.
+
 ## Repeat locally
 
 Use a quiet host and an already populated offline release build cache. The

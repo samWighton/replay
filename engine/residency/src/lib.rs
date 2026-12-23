@@ -436,18 +436,28 @@ impl Residency {
     }
 
     /// Longest uninterrupted committed run ending exactly at `end`
-    /// (exclusive). Bound the reverse index by physical capacity even
-    /// when the timeline is sparse or old pictures are held across wraps.
+    /// (exclusive). In the ordered committed prefix, a tick has no
+    /// subsequent gap iff its distance to `end` equals the number of
+    /// remaining cells, including itself. Once true it stays true.
     pub fn recorded_suffix(&self, end: u64) -> Range<u64> {
-        let mut start = end;
-        for &slot in self.by_source[..self.before(end)].iter().rev() {
-            let n = self.tick(slot);
-            if n + 1 != start {
-                break;
-            }
-            start = n;
+        let count = self.before(end);
+        if count == 0 || self.tick(self.by_source[count - 1]) != end - 1 {
+            return end..end;
         }
-        start..end
+        let first = self.tick(self.by_source[0]);
+        if end - first == count as u64 {
+            return first..end;
+        }
+        let (mut lo, mut hi) = (0, count);
+        while lo < hi {
+            let i = lo + (hi - lo) / 2;
+            if end - self.tick(self.by_source[i]) == (count - i) as u64 {
+                hi = i;
+            } else {
+                lo = i + 1;
+            }
+        }
+        end - (count - lo) as u64..end
     }
 
     /// Snapshot maximal half-open recorded ranges in source-time order.

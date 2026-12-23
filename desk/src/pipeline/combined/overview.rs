@@ -9,6 +9,49 @@ struct Segment {
 }
 
 impl Report {
+    fn shot(&self, i: usize) -> Option<(String, usize, String)> {
+        let (start, _, cut, _) = self.grade.replay_cut?;
+        let end = start + self.grade.replay_ticks();
+        if !(start..end).contains(&i) {
+            return None;
+        }
+        let last = self.grade.second_cut.map_or(end, |(at, _)| at);
+        let count = if last == end { 2 } else { 3 };
+        let (number, first, after) = if i < cut {
+            (1, start, cut)
+        } else if i < last {
+            (2, cut, last)
+        } else {
+            (3, last, end)
+        };
+        let length = after - first;
+        let duration = if length < 50 {
+            format!("{} ms", length * 20)
+        } else {
+            format!("{:.2} s", length as f64 / 50.)
+        };
+        let detail = format!(
+            "Shot {number}/{count}  ·  {}  ·  {duration}  ·  Output {}/{length}",
+            self.grade.angle(i),
+            i - first + 1
+        );
+        let target = self.return_step(i, "j")?;
+        let action = if target == i {
+            "At cut"
+        } else if target < i {
+            "First cut"
+        } else {
+            "Next cut"
+        };
+        let label = format!(
+            "{action}  ·  {}→{} at {:.2} s",
+            self.grade.angle(target - 1),
+            self.grade.angle(target),
+            (target - start) as f64 / 50.
+        );
+        Some((detail, target, label))
+    }
+
     fn segment(&self, at: usize) -> Segment {
         let first = self.replay_start.unwrap();
         let page = self.replay_page(at);
@@ -77,9 +120,39 @@ fn cut_navigation_cycles_between_repeats_and_overview_shows_both() {
     assert_eq!(r.segment(50).label, "1–50   B→F→B");
     assert_eq!(r.return_step(98, "j"), Some(99));
     assert_eq!(r.replayed(98), r.replayed(99));
+    assert_eq!(
+        r.shot(98),
+        Some((
+            "Shot 2/3  ·  F  ·  20 ms  ·  Output 1/1".into(),
+            99,
+            "Next cut  ·  F→B at 0.98 s".into()
+        ))
+    );
+    assert_eq!(r.shot(99).unwrap().2, "First cut  ·  B→F at 0.96 s");
+    assert!(r.shot(49).is_none() && r.shot(154).is_none());
+    r.grade.second_cut = None;
+    assert_eq!(r.shot(98).unwrap().2, "At cut  ·  B→F at 0.96 s");
 }
 
 impl View {
+    pub(super) fn shot_row(&self, i: usize, cx: &Context<Self>) -> Option<gpui::Div> {
+        let (detail, target, label) = self.report.shot(i)?;
+        Some(row().justify_between().child(detail).child(if i == target {
+            text(label, MINT).into_any_element()
+        } else {
+            text(format!("J  {label} ›"), BLUE)
+                .id("next-replay-cut")
+                .cursor_pointer()
+                .hover(|el| el.bg(rgb(0x25435b)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.stop_scan();
+                    v.slot = target + v.report.delay(v.anchor);
+                    cx.notify();
+                }))
+                .into_any_element()
+        }))
+    }
+
     pub(super) fn replay_overview(&self, i: usize, cx: &Context<Self>) -> impl IntoElement {
         let r = &self.report;
         let first = r.replay_start.unwrap();

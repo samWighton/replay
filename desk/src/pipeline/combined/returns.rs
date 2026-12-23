@@ -83,15 +83,20 @@ fn camera_frames<'de, D: serde::Deserializer<'de>>(
         return Err(D::Error::custom("Invalid original proxy count"));
     }
     let mut frames: Vec<(usize, u64, Frame)> = Vec::with_capacity(rows.len());
-    for (i, (id, grain, entry)) in rows.iter().enumerate() {
+    for (id, grain, entry) in &rows {
         // Two presentations of one camera Grain share a single sample.
         // The same timestamp from another camera is a different Flow.
-        let sample = if let Some((last_id, last_grain, decoded)) = frames.last()
-            && (last_id, last_grain) == (id, grain)
-        {
-            let repeated =
-                rows.len() > 50 && entry.as_deref() == Some("=") && decoded.image.is_some();
-            if !repeated && &rows[i - 1].2 != entry {
+        // A cut away and back can revisit the same Grain. Compare
+        // explicit samples with the first occurrence, while "=" may
+        // only refer to the immediately preceding presentation.
+        let same = |(camera, time, _): &(usize, u64, Frame)| (camera, time) == (id, grain);
+        let sample = if let Some(first) = frames.iter().position(same) {
+            let decoded = &frames[first].2;
+            let repeated = rows.len() > 50
+                && entry.as_deref() == Some("=")
+                && frames.last().is_some_and(same)
+                && decoded.image.is_some();
+            if !repeated && &rows[first].2 != entry {
                 return Err(D::Error::custom("Conflicting camera samples for one Grain"));
             }
             decoded.clone()
@@ -425,6 +430,7 @@ impl View {
                     .child(text(format!("Programme: {}",fault.unwrap_or("On time")),if fault.is_some(){AMBER}else{MINT}))
                     .child(text(status,if received.is_none_or(|us|us>=PERIOD){AMBER}else{BLUE})))
                 .child(pictures)
+                .children(self.shot_row(i,cx))
                 .when(frames.len()>50,|el|el.child(self.replay_overview(i,cx)))
                 .child(self.retention_row(String::new(),MUTED,cx))
                 .child(p.monitor_detail(i))
@@ -516,6 +522,46 @@ fn repeated_proxy_positions_must_agree_on_the_one_sample() {
         panic!()
     };
     assert!(error.to_string().contains("Conflicting camera samples"));
+}
+
+#[test]
+fn returning_to_an_angle_reuses_the_original_grain_without_crossing_the_cut() {
+    use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+    use serde_json::json;
+    let jpeg = |value| {
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .encode(
+                &vec![value; 320 * 180 * 3],
+                320,
+                180,
+                ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        STANDARD.encode(bytes)
+    };
+    let b = jpeg(60);
+    let f = jpeg(128);
+    let read = |last: serde_json::Value| {
+        let mut rows = vec![
+            json!([1, 124, b]),
+            json!([5, 124, f]),
+            json!([5, 124, "="]),
+            json!([1, 124, last]),
+        ];
+        rows.extend((125..175).map(|i| json!([1, i, null])));
+        serde_json::from_value::<Cameras>(json!({"samples":rows}))
+    };
+    for invalid in [json!(null), json!("="), json!(f)] {
+        assert!(read(invalid).is_err());
+    }
+    let Cameras::Samples(frames) = read(json!(b)).unwrap() else {
+        panic!()
+    };
+    assert!(Arc::ptr_eq(
+        frames[0].2.image.as_ref().unwrap(),
+        frames[3].2.image.as_ref().unwrap()
+    ));
 }
 
 #[test]

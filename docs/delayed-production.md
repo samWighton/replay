@@ -784,6 +784,10 @@ checks failed there. A single missing camera sample can affect
 several repeats. Click a section to visit its first affected output,
 otherwise its first cut or first picture. **J** cycles through the
 cuts inside the insert, wrapping to the first after the last.
+For a scripted edit the shot line shows the selected angle, shot
+duration and output position within that shot. Click the named
+cut to inspect its incoming picture. Cut times run from replay
+entry; a 40 ms shot is two outputs even at quarter speed.
 Restarting a scan at the end stops on the first picture if that
 picture has a fault.
 

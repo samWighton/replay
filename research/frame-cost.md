@@ -242,6 +242,24 @@ service took 1.826 ms median, 2.100 ms p95. This short local trial
 checked scheduling and capture counters, not sustained continuity,
 network jitter or byte-exact bus output.
 
+### Bounded arrival variation
+
+`practice paired … --hq-lag 50 --burst-b 4` grouped B's production
+pictures into ordered bursts while A and both proxies kept their
+normal cadence. Sampling at source + 51 verified 60/60 A but only
+23/60 B. Sampling at +54 verified 150/150 on both, including across
+the loop boundary. Neither pass missed any proxy. A separate six-picture
+burst at zero nominal offset verified 10/60 B with one tick of slack
+and 150/150 with six. These are observations, not a formula: producer
+and verifier can race at an exact release boundary.
+
+With four-picture bursts, the actual recorder at +54 and a two-second
+output delay recorded 190/190 per angle over 244 ticks with no reported
+gaps, misses, late outputs or dropped events. All 100 early proxy
+pairs were available. The additional three ticks of sampling slack cost
+60 ms of downstream time. This was a local, ordered burst rehearsal;
+neither reordering nor transport loss was simulated.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

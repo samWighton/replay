@@ -531,7 +531,7 @@ instead takes the **producer** lag and 1–1500 pictures per camera.
 
 The check reads each proxy one period after its boundary, then reads
 the same HQ index after the specified additional lag. It regenerates
-the small frame and checks every byte including padding. At lags of
+the small frame and checks every byte including padding. At declared offsets of
 two ticks or more, HQ must still be unavailable at the first probe.
 JSON lists zero-based missing or different pictures per angle. The
 check exits unsuccessfully on any mismatch, unexpected early HQ or
@@ -540,6 +540,25 @@ times, not the exact instant HQ arrived. It holds at most
 `min(count, lag + 1)` small pictures per angle. To check nine seconds
 of separation without a recorder, use `--hq-lag 450` and
 `verify-pairs "$domain" 450 150`.
+
+To rehearse uneven arrivals, append `--burst-b 2..6` to `paired`.
+Camera A stays clocked. B releases each group of HQ pictures together,
+in order, on the final picture's boundary. Both proxies still run at
+50 Hz. The publication offset is the nominal schedule; the burst adds
+zero to `group size − 1` ticks of lateness. The producer swaps up to
+five extra frame buffers and never changes a Grain's original index.
+
+```sh
+target/release/examples/practice paired A.mp4 B.mp4 --hq-lag 50 --burst-b 4
+# In another terminal, with the printed domain:
+target/release/examples/practice verify-pairs "$domain" 50 60
+target/release/examples/practice verify-pairs "$domain" 53 150
+```
+
+The first probe deliberately samples too soon for some B pictures.
+The second samples at source + 54 (one proxy period plus 53), matching
+the printed recorder `--lag 54`. This uses four ticks of the ten-slot
+history. It tests bounded publication jitter on local shared memory.
 
 The viewer targets 20 ms between requests with one outstanding at a time.
 Input age is estimated from the scheduled Grain boundary at render time,

@@ -206,6 +206,29 @@ impl Drop for Decoder {
 }
 
 impl Camera {
+    // Rehearse ordered transport bursts on one angle only. Swap decoder
+    // buffers instead of copying full pictures into a second queue.
+    fn release(
+        &mut self,
+        index: u64,
+        source: u64,
+        held: &mut [Vec<u8>],
+        on_time: bool,
+    ) -> Result<()> {
+        let picture = &mut self.delayed.as_mut().unwrap_or(&mut self.current).picture;
+        let position = usize::try_from(source % (held.len() as u64 + 1))?;
+        if position < held.len() {
+            std::mem::swap(picture, &mut held[position]);
+        } else if on_time {
+            let first = index - held.len() as u64;
+            for (n, bytes) in held.iter().enumerate() {
+                self.writer.publish(first + n as u64, bytes)?;
+            }
+            self.writer.publish(index, picture)?;
+        }
+        Ok(())
+    }
+
     fn open(path: &Path, writer: Writer, lag: u64) -> Result<Self> {
         // Predecode the first delayed frame. The other decoder is free
         // to run ahead without retaining seconds of uncompressed media.
@@ -235,7 +258,7 @@ impl Camera {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).take(7).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).take(8).collect();
     if let [op, domain, lag, count] = args.as_slice()
         && op == "verify-pairs"
     {
@@ -250,7 +273,17 @@ fn main() -> Result<()> {
     {
         return cues::run(&args[1..], op == "upcoming");
     }
-    let (left, right, check, paired) = match args.as_slice() {
+    let (args, burst) = match args.as_slice() {
+        [prefix @ .., flag, n]
+            if flag == "--burst-b" && prefix.first().is_some_and(|v| v == "paired") =>
+        {
+            let size = n.to_str().context("invalid burst")?.parse::<usize>()?;
+            ensure!((2..=6).contains(&size), "expected --burst-b 2..6");
+            (prefix, size)
+        }
+        rest => (rest, 1),
+    };
+    let (left, right, check, paired) = match args {
         [left, right] => (left, right, false, None),
         [op, left, right] if op == "check" => (left, right, true, None),
         [op, left, right] if op == "paired" => (left, right, false, Some(0)),
@@ -261,7 +294,7 @@ fn main() -> Result<()> {
         }
         _ => {
             anyhow::bail!(
-                "usage: practice [check|paired] ANGLE_A.mp4 ANGLE_B.mp4 [--hq-lag 0..1450]"
+                "usage: practice [check|paired] ANGLE_A.mp4 ANGLE_B.mp4 [--hq-lag 0..1450] [--burst-b 2..6]"
             )
         }
     };
@@ -273,11 +306,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
-    play(left, right, count, paired)
+    play(left, right, count, paired, burst)
 }
 
-fn play(left: &Path, right: &Path, count: u64, paired: Option<u64>) -> Result<()> {
+fn play(left: &Path, right: &Path, count: u64, paired: Option<u64>, burst: usize) -> Result<()> {
     let lag = paired.unwrap_or_default();
+    let mut held = vec![vec![0; BYTES]; burst - 1];
     let domain = tempfile::Builder::new()
         .prefix("practice-")
         .tempdir_in("/dev/shm")?;
@@ -313,7 +347,7 @@ fn play(left: &Path, right: &Path, count: u64, paired: Option<u64>) -> Result<()
             println!(
                 "--input {} {A} {B}{offset} --lag {}",
                 domain.path().display(),
-                (lag + 1).max(3)
+                (lag + burst as u64).max(3)
             );
             if !proxies.is_empty() {
                 println!("--proxies {PA} {PB}");
@@ -328,12 +362,10 @@ fn play(left: &Path, right: &Path, count: u64, paired: Option<u64>) -> Result<()
             for (writer, small) in &mut proxies {
                 writer.publish(index, small)?;
             }
-            if elapsed >= lag {
-                for camera in &mut cameras {
-                    let picture = &camera.delayed.as_ref().unwrap_or(&camera.current).picture;
-                    camera.writer.publish(index - lag, picture)?;
-                }
-            }
+        }
+        if let Some(source) = elapsed.checked_sub(lag) {
+            cameras[0].release(index - lag, source, &mut [], on_time)?;
+            cameras[1].release(index - lag, source, &mut held, on_time)?;
         }
         elapsed += 1;
     }

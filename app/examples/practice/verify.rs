@@ -11,6 +11,7 @@ struct Pending {
 
 struct Check {
     hq: Reader,
+    offset: u64,
     proxy: ProxyReader,
     queue: Vec<Pending>,
     verified: usize,
@@ -30,7 +31,7 @@ impl Check {
             self.missing_proxy.push(i);
             slot.index = None;
         }
-        if len > 2 && self.hq.try_read(index, frame)? {
+        if self.offset >= 2 && self.hq.try_read(index, frame)? {
             self.early += 1;
         }
         Ok(())
@@ -60,8 +61,8 @@ impl Check {
 
 pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
     ensure!(
-        lag <= 1450 && (1..=1500).contains(&count),
-        "expected HQ lag 0–1450 and 1–1500 comparisons"
+        lag <= 1455 && (1..=1500).contains(&count),
+        "expected HQ probe delay 0–1455 and 1–1500 comparisons"
     );
     let path = replay_app::shm::external_domain(domain)?;
     let mut checks = Vec::new();
@@ -75,6 +76,7 @@ pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
             "production Source mismatch"
         );
         checks.push(Check {
+            offset: replay_mxl::publication_offset(hq.definition())?,
             hq,
             proxy: ProxyReader::new(&path, pair)?,
             queue: (0..count.min(lag + 1))
@@ -97,14 +99,14 @@ pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
         .iter()
         .map(|c| {
             serde_json::json!({
-                "verified":c.verified,"missing_proxy":c.missing_proxy,"missing_hq":c.missing_hq,
+                "publication_offset":c.offset,"verified":c.verified,"missing_proxy":c.missing_proxy,"missing_hq":c.missing_hq,
                 "different":c.different,"unexpected_early_hq":c.early
             })
         })
         .collect::<Vec<_>>();
     println!(
         "{}",
-        serde_json::json!({"first":first,"frames":count,"hq_lag":lag,"early_check":lag>=2,
+        serde_json::json!({"first":first,"frames":count,"hq_lag":lag,"early_check":checks.iter().all(|c|c.offset>=2),
         "overruns":timing.overruns,"peak_wake_us":timing.wake,"peak_finish_us":timing.finish,
         "peak_work_us":timing.work,"cameras":cameras,"clean":clean})
     );

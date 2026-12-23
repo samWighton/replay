@@ -265,23 +265,12 @@ pub(crate) struct Review {
 // Offsets are source frames, not indices in the sparse sample list.
 struct Coverage {
     frames: u64,
-    offsets: Vec<u64>,
+    count: usize,
+    edges: Option<[u64; 2]>,
     longest_gap: u64,
 }
 
 impl Coverage {
-    fn endpoints(&self) -> &'static str {
-        match (
-            self.offsets.first() == Some(&0),
-            self.offsets.last() == Some(&(self.frames - 1)),
-        ) {
-            (true, true) => "In and Out sampled",
-            (false, true) => "In unsampled",
-            (true, false) => "Out unsampled",
-            (false, false) => "In and Out unsampled",
-        }
-    }
-
     fn view(&self, review: &Review, ticket: Option<u64>, cx: &Context<Desk>) -> gpui::Div {
         let [start, end] = review.range;
         let mark = review.mark;
@@ -311,18 +300,7 @@ impl Coverage {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(0xffffff)))
                     .on_click(cx.listener(move |desk, _, _, cx| {
-                        if desk.role == crate::Role::Replay
-                            && ticket.is_some()
-                            && ticket == desk.controls.as_ref().map(|c| c.interaction)
-                            && !desk
-                                .remote
-                                .as_ref()
-                                .is_some_and(crate::remote::Progress::stale)
-                            && let Some(review) = &mut desk.reviewing
-                            && review.mark == mark
-                        {
-                            review.move_to(tick, cx);
-                        }
+                        desk.inspect_pair(ticket, mark, [start, end], tick, cx);
                     }))
                     .absolute()
                     .left(width(offset))
@@ -344,24 +322,70 @@ impl Coverage {
                     ),
             );
         }
-        let mut evidence = format!(
-            "Selection: {} / {} sampled",
-            self.offsets.len(),
-            self.frames
-        );
-        if self.longest_gap > 0 {
-            evidence.push_str(&format!(
-                "   ·   Longest unsampled span {}   ·   {}",
-                crate::operator::seconds(self.longest_gap),
-                self.endpoints()
-            ));
-        }
         div()
             .flex()
             .flex_col()
             .gap_1()
             .child(strip)
-            .child(div().text_sm().text_color(rgb(MUTED)).child(evidence))
+            .child(self.summary(review, ticket, cx))
+    }
+
+    fn summary(&self, review: &Review, ticket: Option<u64>, cx: &Context<Desk>) -> gpui::Div {
+        let mark = review.mark;
+        let [start, end] = review.range;
+        let mut evidence = format!("Desk samples: {} / {}", self.count, self.frames);
+        if self.longest_gap > 0 {
+            evidence.push_str(&format!(
+                "   ·   Longest gap {}",
+                crate::operator::seconds(self.longest_gap)
+            ));
+        }
+        let mut summary = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_3()
+            .text_sm()
+            .text_color(rgb(MUTED))
+            .child(evidence);
+        if let Some(edges) = self.edges {
+            for (last, distance) in [false, true].into_iter().zip(edges) {
+                if distance == 0 {
+                    continue;
+                }
+                let (key, label, tick) = if last {
+                    (
+                        "end",
+                        format!(
+                            "End · Last {} before Out ›",
+                            crate::operator::seconds(distance)
+                        ),
+                        end - 1 - distance,
+                    )
+                } else {
+                    (
+                        "home",
+                        format!(
+                            "Home · First {} after In ›",
+                            crate::operator::seconds(distance)
+                        ),
+                        start + distance,
+                    )
+                };
+                summary = summary.child(
+                    div()
+                        .id(key)
+                        .cursor_pointer()
+                        .text_color(rgb(AMBER))
+                        .hover(|el| el.bg(rgb(0x25435b)))
+                        .child(label)
+                        .on_click(cx.listener(move |desk, _, _, cx| {
+                            desk.inspect_pair(ticket, mark, [start, end], tick, cx);
+                        })),
+                );
+            }
+        }
+        summary
     }
 }
 
@@ -397,20 +421,24 @@ impl Review {
     fn coverage(&self) -> Coverage {
         let [start, end] = self.range;
         let frames = end - start;
-        let mut offsets = Vec::new();
+        let mut count = 0;
+        let mut first = None;
         let mut next = 0;
         let mut longest_gap = 0;
         for pair in &self.pairs {
             if (start..end).contains(&pair.tick) {
                 let offset = pair.tick - start;
                 longest_gap = longest_gap.max(offset - next);
-                offsets.push(offset);
+                first.get_or_insert(offset);
+                count += 1;
                 next = offset + 1;
             }
         }
         Coverage {
             frames,
-            offsets,
+            count,
+            // Out is inclusive, and next is one past the last sample.
+            edges: first.map(|offset| [offset, frames - next]),
             longest_gap: longest_gap.max(frames - next),
         }
     }
@@ -777,6 +805,26 @@ impl Review {
 }
 
 impl Desk {
+    fn inspect_pair(
+        &mut self,
+        ticket: Option<u64>,
+        mark: [u64; 3],
+        range: [u64; 2],
+        tick: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.role == crate::Role::Replay
+            && ticket.is_some()
+            && ticket == self.controls.as_ref().map(|c| c.interaction)
+            && self.remote.as_ref().is_some_and(|p| !p.stale())
+            && let Some(review) = &mut self.reviewing
+            && review.mark == mark
+            && review.range == range
+        {
+            review.move_to(tick, cx);
+        }
+    }
+
     pub(crate) fn close_review(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = self.reviewing.take() {
             if let Some(c) = &mut self.controls {
@@ -1016,7 +1064,7 @@ mod tests {
         }
         let mut review = samples.review([10, 25, 50]).unwrap();
         let full = review.coverage();
-        assert_eq!(full.offsets, [4, 5, 8]);
+        assert_eq!(full.count, 3);
         assert_eq!(
             (review.edge(false), review.edge(true)),
             (Some(14), Some(18))
@@ -1024,34 +1072,34 @@ mod tests {
         assert_eq!(review.sample_index(17), None);
         assert_eq!(review.sample_index(18), Some(2));
         assert_eq!(full.longest_gap, 6);
-        assert_eq!(full.endpoints(), "In and Out unsampled");
+        assert_eq!(full.edges, Some([4, 6]));
         assert_eq!(crate::operator::seconds(full.frames), "0.30 s");
 
         review.present();
         review.edit("o");
         assert_eq!(review.coverage().longest_gap, 4);
-        assert_eq!(review.coverage().endpoints(), "In unsampled");
+        assert_eq!(review.coverage().edges, Some([4, 0]));
         review.step(false);
         review.present();
         review.edit("i");
         let trimmed = review.coverage();
-        assert_eq!(trimmed.offsets, [0, 3]);
+        assert_eq!(trimmed.count, 2);
         assert_eq!(review.axis(), [10, 25]);
         assert_eq!(review.sample_index(14), Some(0));
         assert_eq!(review.sample_index(17), None);
         assert_eq!(review.edge(false), Some(15));
         assert_eq!((trimmed.frames, trimmed.longest_gap), (4, 2));
-        assert_eq!(trimmed.endpoints(), "In and Out sampled");
+        assert_eq!(trimmed.edges, Some([0, 0]));
 
         review.edit("o");
         let single = review.coverage();
         assert_eq!((single.frames, single.longest_gap), (1, 0));
-        assert_eq!(single.offsets, [0]);
+        assert_eq!((single.count, single.edges), (1, Some([0, 0])));
         assert_eq!(review.edge(true), Some(15));
         review.edit("r");
-        assert_eq!(review.coverage().offsets, full.offsets);
+        assert_eq!(review.coverage().edges, full.edges);
         review.edit("i");
-        assert_eq!(review.coverage().endpoints(), "Out unsampled");
+        assert_eq!(review.coverage().edges, Some([0, 6]));
     }
 
     #[test]
@@ -1179,8 +1227,10 @@ mod tests {
         let open = samples.review(mark).unwrap();
         samples.observe(Some(&snapshot(6)));
         samples.observe(Some(&snapshot(6)));
-        assert_eq!(open.coverage().offsets, [0]);
-        assert_eq!(samples.review(mark).unwrap().coverage().offsets, [0, 1]);
+        assert_eq!(open.coverage().edges, Some([0, 1]));
+        let updated = samples.review(mark).unwrap();
+        assert_eq!(updated.coverage().edges, Some([0, 0]));
+        assert_eq!(updated.len(), 2);
     }
 
     #[test]
@@ -1207,7 +1257,7 @@ mod tests {
             "J · Compare · 3/7 mark frames"
         );
         assert_eq!(reopened.selection(), [1, 8]);
-        assert_eq!(reopened.coverage().offsets, [0, 3, 6]);
+        assert!(reopened.pairs.iter().map(|p| p.tick).eq([1, 4, 7]));
         assert_eq!(samples.review([10, 60, 4000]).unwrap().len(), MAX_PAIRS);
         assert!(samples.review([1, 8, 3001]).is_none());
         samples.retain_mark(None);

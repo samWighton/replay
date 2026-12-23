@@ -348,6 +348,9 @@ Click a coloured segment to inspect that exact pair. Dark gaps cannot
 be selected. **Home** and **End** jump to the first and last available
 samples inside the current selection. In comparison these keys only
 move the local cursor, including when inspecting a parked cue.
+When either endpoint lacks a desk picture, an amber shortcut below the
+strip shows how far the first sample is after In or the last sample
+is before Out. Click it to inspect that sample without changing the trim.
 Only matching source ticks from both delayed feeds are retained, in A/B
 order regardless of routing. The **J** hint counts paired frames across
 the full mark; the open review shows coverage of the selected trim.

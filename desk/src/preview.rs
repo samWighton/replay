@@ -724,6 +724,8 @@ impl Controls {
                 if !self.pending && self.uncertain.is_none() {
                     self.message = "Camera identities changed · moment dismissed".into();
                 }
+            } else if let Some(spot) = &mut self.spot {
+                spot.observe(s);
             }
             // The metadata link can stay healthy across a proxy gap. Do not
             // revive a pre-gap Roll or acknowledgement on the next image.
@@ -1038,7 +1040,8 @@ impl Controls {
     fn spot_mark(&self, s: &Snapshot) -> Option<Transport> {
         let spot = self.spot.as_ref().filter(|spot| spot.matches(s))?;
         let end = spot.tick.checked_add(1)?;
-        if end > s.inspection.tick.checked_sub(s.delay)? {
+        if end > s.inspection.tick.checked_sub(s.delay)? || spot.gap(self.recipe.frames()).is_some()
+        {
             return None;
         }
         Some(Transport::Mark([
@@ -1297,8 +1300,12 @@ impl Controls {
                             .text_color(rgb(MINT))
                             .child(format!("Camera moment {}", spot.tick)),
                     );
-                let label = if wait > 0 {
-                    format!("Reaches feed in {}", crate::operator::seconds(wait))
+                let gap = spot.gap(self.recipe.frames());
+                let warning = gap.is_some();
+                let label = if let Some(problem) = gap {
+                    problem
+                } else if wait > 0 {
+                    spot.countdown(s)
                 } else if !matches!(self.recipe.mode, Mode::Replay | Mode::Park) {
                     "Choose Replay or Cue mark".to_string()
                 } else if let Some((action, guard)) = self.shortcut("p", s) {
@@ -1312,7 +1319,12 @@ impl Controls {
                     "Need both angles · check length and history".to_string()
                 };
                 moment = Some(
-                    line.child(label).child(
+                    line.child(
+                        div()
+                            .when(warning, |el| el.text_color(rgb(super::AMBER)))
+                            .child(label),
+                    )
+                    .child(
                         div()
                             .id("dismiss-spot")
                             .cursor_pointer()

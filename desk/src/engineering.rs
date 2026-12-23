@@ -2,6 +2,41 @@
 use super::{AMBER, Input, MUTED, Snapshot};
 use gpui::{div, prelude::*, rgb};
 
+#[derive(serde::Deserialize)]
+pub(super) struct IngestTiming {
+    pub publication_offset: u64,
+    pub capture_lag: u64,
+}
+
+impl IngestTiming {
+    pub fn validate(&self, delay: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.capture_lag <= 1800
+                && self.publication_offset < self.capture_lag
+                && (delay == 0 || (self.capture_lag + 2..=1800).contains(&delay)),
+            "invalid external ingest timing"
+        );
+        Ok(())
+    }
+
+    pub fn budget(&self, delay: u64) -> String {
+        use crate::operator::seconds;
+        let after = if delay == 0 {
+            String::new()
+        } else {
+            format!(
+                "   ·   {} from sample to feed",
+                seconds(delay - self.capture_lag)
+            )
+        };
+        format!(
+            "HQ schedule   /   Publish +{}   ·   Sample {} ms later{after}",
+            seconds(self.publication_offset),
+            (self.capture_lag - self.publication_offset) * 20
+        )
+    }
+}
+
 impl Input {
     fn capture_alert(&self) -> Option<String> {
         if let Some(h) = &self.capture

@@ -34,6 +34,7 @@ use std::{
 
 #[derive(Deserialize)]
 struct Snapshot {
+    ingest: Option<engineering::IngestTiming>,
     #[serde(skip)]
     reply_bytes: usize,
     return_timing: Option<remote::ReturnTiming>,
@@ -538,6 +539,9 @@ impl Snapshot {
 fn decode(bytes: &[u8]) -> Result<Snapshot> {
     let s: Snapshot = serde_json::from_slice(bytes)?;
     s.validate_identity()?;
+    if let Some(timing) = &s.ingest {
+        timing.validate(s.delay)?;
+    }
     let i = &s.inspection;
     if let Some(cue) = &s.preview_cue {
         cue.validate(&s)?;
@@ -1072,6 +1076,9 @@ impl Snapshot {
             .flex_col()
             .gap_2()
             .child(self.session_totals())
+            .when_some(self.ingest.as_ref(), |el, timing| {
+                el.child(div().text_sm().child(timing.budget(self.delay)))
+            })
             .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
                 "Epoch {}    /    Next scheduled tick {}",
                 s.epoch, s.tick

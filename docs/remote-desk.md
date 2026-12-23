@@ -556,6 +556,13 @@ Camera pictures never confirm bus publication, recording or switcher tally.
    paste with **Ctrl+V** or **Cmd+V** while Preview is free. The desk
    checks the session and ordered camera identities. If the moment is
    ahead of the delayed feed, a countdown shows when it will arrive.
+   On a fixed-offset production path, **HQ due** and **Sample** show
+   the scheduled handoffs before that feed boundary. These are not
+   recording confirmations. Engineering shows the configured time
+   from publication to sampling and from sampling to the delayed feed.
+   If a reported capture gap intersects your selection, Replay names
+   the affected angles and bounds the length you could still use. A
+   gap on the copied picture itself requires a different moment.
    Copying and pasting are local: **nothing is protected yet**.
 3. Choose the length under Replay or Cue mark. Once both feeds cover
    the interval, check its inclusive endpoints and press **P** or click

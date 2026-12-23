@@ -634,6 +634,32 @@ mod tests {
         assert!(crate::spot::Spot::parse(&format!("{code}:roll"), &s).is_none());
         c.spot = crate::spot::Spot::parse(&code, &s);
         assert!(c.shortcut("p", &s).is_none());
+        let mut spot = c.spot.clone().unwrap();
+        s.ingest = Some(crate::engineering::IngestTiming {
+            publication_offset: 6,
+            capture_lag: 7,
+        });
+        s.inspection.tick = 22;
+        assert_eq!(spot.countdown(&s), "HQ due in 0.08 s   ·   Feed in 0.16 s");
+        s.inputs[0].as_mut().unwrap().upcoming_gap = Some([12, 14]);
+        spot.observe(&s);
+        assert_eq!(
+            spot.gap(10).as_deref(),
+            Some("A gap · At most 7 frames fit")
+        );
+        assert!(spot.gap(7).is_none());
+        s.inputs[1].as_mut().unwrap().upcoming_gap = Some([20, 21]);
+        spot.observe(&s);
+        s.inputs[1].as_mut().unwrap().upcoming_gap = Some([22, 23]);
+        spot.observe(&s);
+        assert_eq!(spot.code(), code);
+        assert_eq!(
+            spot.gap(10).as_deref(),
+            Some("B missed this picture · Choose another moment")
+        );
+        for input in s.inputs.iter_mut().flatten() {
+            input.upcoming_gap = None;
+        }
         s.inspection.tick = 32;
         s.inputs[0].as_mut().unwrap().feed_range = Some([0, 22]);
         assert!(c.shortcut("p", &s).is_none());

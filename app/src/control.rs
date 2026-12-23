@@ -1325,6 +1325,8 @@ struct MonitorCamera {
 }
 #[derive(Serialize)]
 struct Monitor<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ingest: Option<IngestTiming>,
     inspection: Inspection,
     programme_output: crate::metrics::BusReport,
     preview_output: Option<crate::metrics::BusReport>,
@@ -1349,6 +1351,12 @@ struct Monitor<'a> {
     capture_gaps: u64,
     late_outputs: u64,
     dropped: u64,
+}
+
+#[derive(Serialize)]
+struct IngestTiming {
+    publication_offset: u64,
+    capture_lag: u64,
 }
 
 impl Monitor<'_> {
@@ -1434,6 +1442,10 @@ fn monitor<'a>(
     let shared: &[_] = shared_mark_rows(schedules, &mut rows);
     let cue_limit = cue::limit(schedules, switcher);
     Monitor {
+        ingest: (status.publication_offset > 0).then_some(IngestTiming {
+            publication_offset: status.publication_offset,
+            capture_lag: status.capture_lag,
+        }),
         inspection: inspection(schedules, switcher, status, None)?,
         programme_output: outputs[0].report(),
         preview_output: (schedules.len() == 2).then(|| outputs[1].report()),
@@ -3464,9 +3476,14 @@ mod tests {
         }
         status.misses = 20;
         status.late_outputs = 20;
+        status.publication_offset = 2;
         let mut response = [0; RESPONSE];
         let text = monitor(&pair, &switcher, &status, &outputs, &mut response).unwrap();
         let view: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            view["ingest"],
+            serde_json::json!({"publication_offset":2,"capture_lag":3})
+        );
         for name in ["programme", "preview"] {
             assert_eq!(view[format!("{name}_output")]["last_return"]["tick"], 9);
             assert_eq!(view[format!("{name}_output")]["consecutive_misses"], 10);

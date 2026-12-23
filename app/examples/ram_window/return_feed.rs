@@ -237,9 +237,8 @@ impl Monitor {
             .transpose()?
             .unwrap_or(source);
         let (picture, expected) = reference.outputs.get(camera, media)?;
-        let middle = ROW_BYTES..BYTES - ROW_BYTES;
         ensure!(
-            frame[middle.clone()] == expected[middle],
+            crate::rows::matches(frame, expected, ROW_BYTES),
             "wrong return body at {source}"
         );
         let stamp = Camera::tag(media, camera);

@@ -72,12 +72,12 @@ impl Report {
     }
     pub(super) fn valid_drops(&self) -> bool {
         let workers = self.proxy_shards.unwrap_or(self.shards);
-        if self.latest_proxy && (!self.shared_source || self.clip_frames != 8) {
+        if self.latest_proxy && (!self.shared_source || !matches!(self.clip_frames, 8 | 50)) {
             return false;
         }
         if let Some(s) = &self.proxy_slip
             && (workers != 8
-                || self.clip_frames != 8
+                || !matches!(self.clip_frames, 8 | 50)
                 || s.camera >= 8
                 || s.source >= self.frames
                 || !(1..=25).contains(&s.ticks)

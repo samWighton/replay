@@ -1,6 +1,6 @@
 //! Independent paced MXL publishers and capture shards. Each endpoint
 //! stays on its creating thread. A miss invalidates that slot immediately.
-use super::{BYTES, CAMERAS, CUT_INTERVAL, Camera, DELAY, Rotation, SLOTS};
+use super::{BYTES, CAMERAS, CUT_INTERVAL, Camera, DELAY, Rotation, SLOTS, rows};
 use anyhow::{Context, Result, ensure};
 use replay_mxl::{ProxyPair, Reader, now, publication_offset_us, until};
 #[path = "borrowed.rs"]
@@ -53,11 +53,18 @@ pub(super) enum Mode<'a> {
     Independent,
     Shared,
     Clips(&'a Path),
+    Rows(&'a Path),
     PairedClips(&'a Path),
 }
 type Source = Vec<Arc<Vec<u8>>>;
 
 impl Mode<'_> {
+    pub(super) fn shared_motion(self) -> bool {
+        matches!(self, Self::Clips(_) | Self::Rows(_))
+    }
+    pub(super) fn motion(self) -> bool {
+        self.shared_motion() || matches!(self, Self::PairedClips(_))
+    }
     fn feeds(self, sources: &[Source], width: usize, latest: bool) -> (Split, Vec<proxies::Feed>) {
         if self.shared() {
             handoff::channels(sources[0].len() / width, latest)
@@ -88,7 +95,7 @@ impl Mode<'_> {
         }
     }
     fn shared(self) -> bool {
-        matches!(self, Self::Shared | Self::Clips(_))
+        self == Self::Shared || self.shared_motion()
     }
     fn sources(self, first: usize, width: usize) -> Result<Vec<Source>> {
         let mut banks: Vec<_> = (0..self.bank_count())
@@ -97,7 +104,7 @@ impl Mode<'_> {
         for id in first..first + width {
             let reader = self.fixture_reader(id)?;
             for (index, bank) in banks.iter_mut().enumerate() {
-                let mut frame = vec![0; BYTES];
+                let mut frame = vec![0; self.picture_bytes()];
                 reader.picture(index, &mut frame)?;
                 bank.push(Arc::new(frame));
             }
@@ -130,6 +137,7 @@ fn split_proxy_banks_keep_camera_and_time_order_without_borrowing_hq() {
 }
 
 struct Publisher {
+    scratch: Option<rows::Scratch>,
     grade: Option<grade::SendGrade>,
     sources: Vec<Source>,
     go: Start,
@@ -196,7 +204,12 @@ impl Publisher {
         previous: &mut [Loss],
     ) -> Result<(&Source, u8, Loss)> {
         let bank = tick % self.sources.len();
-        let source = &mut self.sources[bank];
+        // Expand the next synthetic picture during the preceding
+        // interval. Each proxy sees the same full picture as HQ.
+        let source = match &mut self.scratch {
+            Some(pool) => pool.prepare(&self.sources[bank])?,
+            None => &mut self.sources[bank],
+        };
         wake(index, if self.split.is_empty() { phase } else { 0 })?;
         let mut leased = 0;
         for (i, frame) in source.iter_mut().enumerate() {
@@ -1523,6 +1536,7 @@ pub(super) fn trial(
                 }));
             }
             let publisher = Publisher {
+                scratch: matches!(mode, Mode::Rows(_)).then(|| rows::Scratch::new(width)),
                 grade: pool.as_ref().map(|p| p.submit.clone()),
                 sources,
                 go: Start::new(&mut starts),
@@ -1614,7 +1628,7 @@ fn report(
         "proxy_drops":drops,
         "proxy_slip":phase.proxy_slip,"omit_hq":phase.omit_hq,
         "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
-        "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
+        "clip_frames":if mode.motion(){mode.bank_count()}else{0},
         "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,
         "setup_us":setup_us,
         "cut_slip_us":phase.cut_slip_us,

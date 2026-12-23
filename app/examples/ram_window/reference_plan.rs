@@ -1,9 +1,9 @@
 //! Preflight only. Each repeating fixture body needs one comparison
 //! picture per camera, bank position and look. The two changing edge
 //! rows are still verified against the actual timestamp on every use.
-use super::super::{BYTES, CAMERAS, DELAY, Mode, Phase, Rotation};
+use super::super::{CAMERAS, DELAY, Mode, Phase, Rotation, rows};
 use anyhow::{Context, Result};
-use replay_processing::clf;
+use replay_processing::{clf, v210::ROW_BYTES};
 
 pub(super) struct Pictures {
     angles: [Vec<Option<Vec<u8>>>; CAMERAS],
@@ -22,7 +22,7 @@ impl Pictures {
         let masks = required(phase, range, banks);
         let mut angles = std::array::from_fn(|_| Vec::new());
         let mut count = 0;
-        let mut frame = vec![0; BYTES];
+        let mut frame = vec![0; mode.picture_bytes()];
         for (id, &mask) in masks.iter().enumerate() {
             if mask == 0 {
                 continue;
@@ -31,8 +31,17 @@ impl Pictures {
             for j in 0..banks {
                 let expected = if mask & (1 << j) != 0 {
                     fixtures.picture(j, &mut frame)?;
-                    let mut graded = vec![0; BYTES];
-                    transform.frame(&frame, &mut graded)?;
+                    let mut graded = vec![0; frame.len()];
+                    // CLF is scanline-local. Keep only one copy of each
+                    // repeated row in the independent comparison image.
+                    for (src, dst) in frame
+                        .as_chunks::<ROW_BYTES>()
+                        .0
+                        .iter()
+                        .zip(graded.as_chunks_mut::<ROW_BYTES>().0)
+                    {
+                        transform.row(src, dst)?;
+                    }
                     count += 1;
                     Some(graded)
                 } else {
@@ -57,8 +66,8 @@ impl Pictures {
     }
 }
 
-fn required(phase: Phase<'_>, range: std::ops::Range<usize>, banks: usize) -> [u8; CAMERAS] {
-    assert!((1..=8).contains(&banks));
+fn required(phase: Phase<'_>, range: std::ops::Range<usize>, banks: usize) -> [u64; CAMERAS] {
+    assert!((1..=rows::FRAMES).contains(&banks));
     let mut masks = [0; CAMERAS];
     for i in range {
         let source = phase
@@ -103,6 +112,12 @@ fn late_recut_needs_both_possible_endings_at_the_original_bank_phase() {
     assert_eq!(required(phase, 574..624, 8), [1, 255, 0, 0, 0, 1, 0, 0]);
     assert_eq!(required(phase, 574..575, 8), [0, 128, 0, 0, 0, 0, 0, 0]);
     assert_eq!(required(phase, 623..624, 8), [1, 0, 0, 0, 0, 1, 0, 0]);
+    let all = (1u64 << 50) - 1;
+    let last = 1u64 << 26;
+    assert_eq!(
+        required(phase, 574..624, 50),
+        [last, all ^ last, 0, 0, 0, last, 0, 0]
+    );
     assert_eq!(required(phase, 574..624, 2), [1, 3, 0, 0, 0, 1, 0, 0]);
     // The ordinary feed resumes at output 624, read tick 636 (C).
     assert_eq!(required(phase, 624..625, 8), [0, 0, 1, 0, 0, 0, 0, 0]);

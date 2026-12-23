@@ -1461,11 +1461,11 @@ impl Report {
                 } else {
                     self.clip_frames == 8
                 })
-                && matches!(self.clip_frames, 0 | 8)
+                && matches!(self.clip_frames, 0 | 8 | 50)
                 && (100..=MAX_FRAMES).contains(&n)
                 && matches!(self.shards, 1 | 2 | 4 | 8)
                 && valid_placement(self.hq_cpus.as_deref(), 2 * self.shards)
-                && self.proxy_shards.is_none_or(|p| self.clip_frames == 8
+                && self.proxy_shards.is_none_or(|p| self.clip_frames > 0
                     && matches!(p, 1 | 2 | 4 | 8)
                     && p >= self.shards)
                 && valid_placement(
@@ -1724,7 +1724,7 @@ impl Report {
                 == Some(extra + 16 + usize::from(self.replay_start.is_some()) * self.mark_len())
             && self.verified_tail_slots.is_some()
             && self.read_drain_us.len() == extra
-            && self.clip_frames == 8
+            && matches!(self.clip_frames, 8 | 50)
             && self.first_grain.is_some()
             && self.hq_offset == 0
     }
@@ -2817,10 +2817,16 @@ impl Render for View {
         if r.hq_spread_us > 0 {
             phase.push_str(&format!(" · Spread {} ms", r.hq_spread_us as f64 / 1000.));
         }
-        if r.clip_frames == 8 {
+        if r.clip_frames > 0 {
             phase = format!(
                 "{} · {phase} · Delay {} s",
-                if r.shared_source { "Shared" } else { "Paired" },
+                if r.clip_frames == 50 {
+                    "Shared · 1 s loop"
+                } else if r.shared_source {
+                    "Shared"
+                } else {
+                    "Paired"
+                },
                 r.programme_delay() as f64 / 50.
             );
         }
@@ -4142,6 +4148,14 @@ mod tests {
         r.shared_source = true;
         r.proxy_shards = Some(8);
         r.validate().unwrap();
+        r.clip_frames = 50;
+        r.validate().unwrap();
+        r.shared_source = false;
+        assert!(r.validate().is_err());
+        r.shared_source = true;
+        r.clip_frames = 49;
+        assert!(r.validate().is_err());
+        r.clip_frames = 50;
         r.first_grain = None;
         assert!(r.validate().is_err());
         r.first_grain = Some(1000);

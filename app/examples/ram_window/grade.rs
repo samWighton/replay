@@ -609,9 +609,8 @@ impl Reference {
             .transpose()?
             .unwrap_or(j.source);
         let (_, expected) = self.outputs.get(expected_camera, media)?;
-        let middle = ROW_BYTES..BYTES - ROW_BYTES;
         ensure!(
-            expected[middle.clone()] == output[middle],
+            crate::rows::matches(output, expected, ROW_BYTES),
             "graded body mismatch"
         );
         // The synthetic time stamp changes the edge rows on every turn.

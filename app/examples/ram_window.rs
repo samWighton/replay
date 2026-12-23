@@ -6,6 +6,8 @@ use replay_mxl::BYTES;
 mod angles;
 #[path = "ram_window/mxl.rs"]
 mod mxl;
+#[path = "ram_window/rows.rs"]
+mod rows;
 use std::{
     hint::black_box,
     sync::{Arc, Barrier},
@@ -189,7 +191,7 @@ impl Camera {
         let n = expected.len();
         got[..n] == expected
             && got[BYTES - n..] == expected
-            && reference.is_none_or(|r| got[n..BYTES - n] == r[n..BYTES - n])
+            && reference.is_none_or(|r| rows::matches(got, r, n))
     }
     fn verify<'a>(
         &self,
@@ -740,6 +742,9 @@ fn fixture_mode(args: &[String]) -> Result<(&[String], mxl::Mode<'_>, mxl::Phase
         [rest @ .., flag, dir] if flag == "--shared-clips" => {
             (rest, mxl::Mode::Clips(std::path::Path::new(dir)))
         }
+        [rest @ .., flag, dir] if flag == "--shared-rows" => {
+            (rest, mxl::Mode::Rows(std::path::Path::new(dir)))
+        }
         [rest @ .., flag, dir] if flag == "--paired-clips" => {
             (rest, mxl::Mode::PairedClips(std::path::Path::new(dir)))
         }
@@ -793,9 +798,7 @@ fn retention_options<'a>(
     if let Some(value) = extra {
         phase.extra = value.parse()?;
         ensure!(
-            (1..=MAX_EXTRA).contains(&phase.extra)
-                && matches!(mode, mxl::Mode::PairedClips(_) | mxl::Mode::Clips(_))
-                && phase.offset == 0,
+            (1..=MAX_EXTRA).contains(&phase.extra) && mode.motion() && phase.offset == 0,
             "--retain-extra requires 1–48 additional ticks, motion clips and no publication offset"
         );
     }
@@ -870,11 +873,7 @@ fn option<'a>(args: &'a [String], key: &str) -> (&'a [String], Option<&'a str>) 
 fn proxy_count(value: Option<&str>, mode: mxl::Mode, workers: usize) -> Result<Option<usize>> {
     let count = value.map(str::parse).transpose()?;
     ensure!(
-        count.is_none_or(
-            |n| matches!(mode, mxl::Mode::PairedClips(_) | mxl::Mode::Clips(_))
-                && matches!(n, 1 | 2 | 4 | 8)
-                && n >= workers
-        ),
+        count.is_none_or(|n| mode.motion() && matches!(n, 1 | 2 | 4 | 8) && n >= workers),
         "--proxy-shards requires motion clips and 1/2/4/8 shards, at least as many as HQ"
     );
     Ok(count)
@@ -889,7 +888,7 @@ fn pause(
 ) -> Result<Option<mxl::Slip>> {
     let Some(value) = value else { return Ok(None) };
     ensure!(
-        matches!(mode, mxl::Mode::Clips(_)) && workers == CAMERAS && sampling,
+        mode.shared_motion() && workers == CAMERAS && sampling,
         "--proxy-slip needs shared clips, eight proxy workers and desk sampling"
     );
     mxl::Slip::parse(value, count).map(Some)
@@ -899,7 +898,7 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     [--offset D|[--replay-at TURN[:SOURCE[:LENGTH]] [--replay-speed half|quarter [--share-grades]] [--replay-cut FROM:AFTER:TO \
     [--recut FROM:AFTER:TO:NOTICE] [--omit-hq CAMERA:SOURCE]]] \
     --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] \
-    (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] \
+    (--shared-clips DIR|--shared-rows DIR|--paired-clips DIR [--cut-slip-us US])] \
     [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--capture-first] \
     [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] \
     [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] \
@@ -914,8 +913,8 @@ fn experiment_flags(phase: &mut mxl::Phase<'_>, mode: mxl::Mode<'_>) -> Result<(
     phase.latest_proxy =
         std::env::var_os("REPLAY_WINDOW_LATEST_PROXY").as_deref() == Some("1".as_ref());
     ensure!(
-        !phase.latest_proxy || matches!(mode, mxl::Mode::Clips(_)),
-        "latest proxy needs --shared-clips"
+        !phase.latest_proxy || mode.shared_motion(),
+        "latest proxy needs --shared-clips or --shared-rows"
     );
     Ok(())
 }

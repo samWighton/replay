@@ -2169,6 +2169,48 @@ The camera and return sequences, the three readbacks, every return
 length and the verified camera counts matched. This saves rehearsal
 setup work; it does not reduce the number of live grades.
 
+`--shared-rows DIR` exercises a longer synthetic motion loop.
+Each `A.rows` through `H.rows` contains 50 packed 1920×180 v210
+pictures in time order (5,120 bytes per row, 46,080,000 bytes per
+file). The publisher repeats each row six times to prepare the next
+full picture before release. It stamps one 1920×1080 buffer and
+shares it with the proxy producer. Three preallocated buffers per
+angle cover the active, queued and next inputs. This adds 132,710,400
+bytes of scratch across eight angles. No scaling takes place in
+the recorder or storage engine.
+
+The immutable reference snapshot uses the compact rows. Since
+these CLF transforms are scanline-local, preflight can grade one
+reference row per group. Read, render and independent return checks
+still compare every repeated row, treating the changing stamps
+separately. Live grades process all 1,080 rows. The local desk lab
+accepts only its original eight-picture `--bank` format; use saved
+camera and return samples to review the longer loop.
+
+The motion test used archive JPEGs 500–549 for wide, isolation,
+overhead, corner, baseline, backboard, right and tight. All 400
+input pictures were distinct before stamping. The held second
+started at source 100, so none of its 50 positions wrapped within
+the mark. A one-tick recut from B:199:A to B:97:F switched angles
+between repeats of original 124. Both 900-turn trials (sharing
+off and on) passed with 7,200 captured HQ pictures, 1,776 full
+reads, 900 complete camera sets and 888 Programme outputs and
+returns each. Sharing reused 133 of 200 final grades and reduced
+render plus transfer CPU from 8.514 to 3.379 seconds.
+
+The 30-second entry passed all 1,900 turns, 3,776 checked reads
+and 1,888 outputs and returns. All 200 camera and return positions
+matched the 10-second edit byte for byte. Each sequence contained
+51 distinct pictures, including both angles of source 124.
+
+Pausing F124 proxy production for nine ticks removed 35 camera
+positions from the insert. Withholding F100 HQ instead refused the
+recut and kept the original B to A edit. Both deliberately failed
+combined acceptance, with all 888 Programme outputs and returns.
+These two cases used a byte-verified read-only fixture cache in
+place of tmpfs to keep the preflight memory reserve. All capture
+and replay storage remained volatile.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

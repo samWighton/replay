@@ -548,6 +548,7 @@ struct Grade {
     process_list: Option<String>,
     camera_cycle: Option<[usize; 8]>,
     replay_cut: Option<(usize, usize, usize, usize)>,
+    second_cut: Option<(usize, usize)>,
     replay_len: Option<usize>,
     replay_repeats: Option<usize>,
     replay_work: Option<Vec<(usize, u64)>>,
@@ -727,6 +728,11 @@ impl Grade {
         if let Some((start, a, change, b)) = self.replay_cut
             && (start..start + self.replay_ticks()).contains(&source)
         {
+            if let Some((next, c)) = self.second_cut
+                && source >= next
+            {
+                return c;
+            }
             return if source < change { a } else { b };
         }
         self.camera_cycle
@@ -1197,6 +1203,14 @@ impl Report {
         };
         if let Some(start) = self.replay_start {
             let reads = self.grade.replay_cut.map_or(reads, |(_, _, change, _)| {
+                if let Some((next, _)) = self.grade.second_cut {
+                    return format!(
+                        "{} → {} → {}",
+                        self.grade.angle(start),
+                        self.grade.angle(change),
+                        self.grade.angle(next)
+                    );
+                }
                 format!(
                     "{} → {} at {}",
                     self.grade.angle(start),
@@ -1248,21 +1262,30 @@ impl Report {
         i > 0 && self.grade.camera(i) != self.grade.camera(i - 1)
     }
     fn cuts(&self) -> impl Iterator<Item = usize> {
-        // The insert has exactly one internal cut. Either boundary
-        // can match the adjacent camera on the running feed.
+        // Either boundary can match the adjacent camera on the running feed.
         let end = self.frames - READ;
         let (first, after, candidates) =
             self.grade
                 .replay_cut
                 .map_or((end, end, None), |(s, _, change, _)| {
                     let exit = s + self.grade.replay_ticks();
-                    (s, exit + 1, Some([s, change, exit]))
+                    (
+                        s,
+                        exit + 1,
+                        Some([
+                            Some(s),
+                            Some(change),
+                            self.grade.second_cut.map(|c| c.0),
+                            Some(exit),
+                        ]),
+                    )
                 });
         (25 - READ..first)
             .step_by(25)
             .chain(
                 candidates
                     .into_iter()
+                    .flatten()
                     .flatten()
                     .filter(|&i| self.angle_change(i)),
             )
@@ -1452,7 +1475,7 @@ impl Report {
                 "replay-window-1" => self.grade.camera_cycle.is_none(),
                 "replay-window-2" | "replay-window-3" | "replay-window-4" | "replay-window-5"
                 | "replay-window-6" | "replay-window-7" | "replay-window-8" | "replay-window-9"
-                | "replay-window-10" =>
+                | "replay-window-10" | "replay-window-11" =>
                     self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
                 _ => false,
             }) && self.valid_retention()
@@ -1664,6 +1687,7 @@ impl Report {
                 | "replay-window-8"
                 | "replay-window-9"
                 | "replay-window-10"
+                | "replay-window-11"
         ) != self.replay_start.is_some()
             || (self.grade.replay_cut.is_none()
                 && (self.schema == "replay-window-6") != (first > 0))
@@ -1697,6 +1721,7 @@ impl Report {
                 | "replay-window-8"
                 | "replay-window-9"
                 | "replay-window-10"
+                | "replay-window-11"
         ) {
             if self.held_camera_mask.is_none()
                 || self.verified_read_bytes.is_none()
@@ -1725,6 +1750,7 @@ impl Report {
                 | "replay-window-8"
                 | "replay-window-9"
                 | "replay-window-10"
+                | "replay-window-11"
         ) {
             return extra == 0
                 && self.read_drain_us.is_empty()
@@ -3230,6 +3256,7 @@ mod tests {
                 process_list: None,
                 camera_cycle: None,
                 replay_cut: None,
+                second_cut: None,
                 replay_len: None,
                 replay_repeats: None,
                 replay_work: None,

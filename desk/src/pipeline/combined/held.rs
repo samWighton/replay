@@ -35,6 +35,10 @@ impl Report {
         }
     }
     pub(super) fn valid_length(&self) -> bool {
+        if self.schema == "replay-window-11" {
+            return matches!(self.grade.replay_len, Some(2..=50))
+                && matches!(self.grade.replay_repeats, None | Some(2 | 4));
+        }
         if matches!(self.schema.as_str(), "replay-window-9" | "replay-window-10")
             || self.grade.replay_repeats.is_some()
         {
@@ -82,15 +86,26 @@ impl Report {
     }
 
     pub(super) fn valid_replay_cut(&self) -> bool {
+        if (self.schema == "replay-window-11") != self.grade.second_cut.is_some() {
+            return false;
+        }
         let Some((start, a, change, b)) = self.grade.replay_cut else {
             return !matches!(
                 self.schema.as_str(),
-                "replay-window-7" | "replay-window-8" | "replay-window-9" | "replay-window-10"
+                "replay-window-7"
+                    | "replay-window-8"
+                    | "replay-window-9"
+                    | "replay-window-10"
+                    | "replay-window-11"
             );
         };
         matches!(
             self.schema.as_str(),
-            "replay-window-7" | "replay-window-8" | "replay-window-9" | "replay-window-10"
+            "replay-window-7"
+                | "replay-window-8"
+                | "replay-window-9"
+                | "replay-window-10"
+                | "replay-window-11"
         ) && self.replay_start == Some(start)
             && self.replay_source.is_some()
             && self.grade.camera_cycle == Some([0, 2, 4, 6, 1, 3, 5, 7])
@@ -102,6 +117,13 @@ impl Report {
             && start < MAX_FRAMES
             && change > start
             && change < start + self.grade.replay_ticks()
+            && self.grade.second_cut.is_none_or(|(next, c)| {
+                self.grade.recut.is_none()
+                    && next > change
+                    && next < start + self.grade.replay_ticks()
+                    && c < 8
+                    && c != b
+            })
     }
     fn replay_cell(&self, output: usize) -> Option<ReplayCell> {
         let source = self.replayed(output)?;
@@ -487,6 +509,32 @@ fn omitted_hq_requires_an_observed_gap_and_has_independent_proxy_evidence() {
         r.omit_hq = Some(invalid);
         assert!(!r.valid_omission());
     }
+}
+
+#[test]
+fn two_cuts_are_versioned_and_bounded_by_the_same_mark() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(50);
+    r.replay_source = Some(0);
+    r.grade.replay_len = Some(25);
+    r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+    r.grade.replay_cut = Some((50, 1, 57, 5));
+    r.schema = "replay-window-11".into();
+    assert!(!r.valid_replay_cut());
+    for invalid in [(56, 1), (57, 1), (74, 5), (75, 1), (60, 8), (usize::MAX, 1)] {
+        r.grade.second_cut = Some(invalid);
+        assert!(!r.valid_replay_cut());
+    }
+    for i in 58..75 {
+        r.grade.second_cut = Some((i, 1));
+        assert!(r.valid_replay_cut() && r.valid_length());
+        assert!(
+            r.cuts()
+                .eq((1..r.frames - READ).filter(|&at| r.angle_change(at)))
+        );
+    }
+    r.schema = "replay-window-7".into();
+    assert!(!r.valid_replay_cut());
 }
 
 #[test]

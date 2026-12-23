@@ -593,7 +593,23 @@ impl Reference {
             {
                 cut.angles()[usize::from(j.source as u64 >= cut.change())]
             }
-            super::Rotation::All | super::Rotation::Edited(_) => (visit % 4) * 2 + (visit / 4) % 2,
+            super::Rotation::Sequence(seq)
+                if self
+                    .replay
+                    .is_some_and(|r| r.presentation().contains(&(j.source as u64))) =>
+            {
+                let [(at, b), (next, c)] = *seq.changes();
+                if (j.source as u64) < at {
+                    seq.first()
+                } else if (j.source as u64) < next {
+                    b
+                } else {
+                    c
+                }
+            }
+            super::Rotation::All | super::Rotation::Edited(_) | super::Rotation::Sequence(_) => {
+                (visit % 4) * 2 + (visit / 4) % 2
+            }
             super::Rotation::Ab => visit % 2,
             super::Rotation::Cd => 2 + visit % 2,
             super::Rotation::Ef => 4 + visit % 2,
@@ -848,6 +864,7 @@ impl Looks {
             "cached_grades":self.groups.as_ref().and_then(|g|g.cached(rows)),
             "repeat_copy_cpu_us":self.groups.as_ref().map(|_|rows.iter().map(|row|row.copy_cpu_us).sum::<u64>()),
             "replay_cut":replay.zip(self.base.rotation().edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
+            "second_cut":self.base.rotation().second_cut(),
         })
     }
 }

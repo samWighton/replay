@@ -12,11 +12,15 @@ impl Report {
     fn segment(&self, at: usize) -> Segment {
         let first = self.replay_start.unwrap();
         let page = self.replay_page(at);
-        let cut = self
+        let mut cuts = self
             .grade
             .replay_cut
             .map(|(_, _, i, _)| i)
+            .into_iter()
+            .chain(self.grade.second_cut.map(|(i, _)| i))
             .filter(|i| page.contains(i));
+        let cut = cuts.next();
+        let second = cuts.next();
         let mut affected = 0;
         let mut fault = None;
         for i in page.clone() {
@@ -28,6 +32,14 @@ impl Report {
         let angle = cut.map_or_else(
             || self.grade.angle(page.start).to_string(),
             |i| {
+                if let Some(j) = second {
+                    return format!(
+                        "{}→{}→{}",
+                        self.grade.angle(i - 1),
+                        self.grade.angle(i),
+                        self.grade.angle(j)
+                    );
+                }
                 format!(
                     "{}→{} at {:.2} s",
                     self.grade.angle(i - 1),
@@ -43,6 +55,28 @@ impl Report {
             target: fault.or(cut).unwrap_or(page.start),
         }
     }
+}
+
+#[test]
+fn cut_navigation_cycles_between_repeats_and_overview_shows_both() {
+    let mut r = super::super::tests::fixture();
+    r.replay_start = Some(50);
+    r.replay_source = Some(8);
+    r.grade.replay_len = Some(26);
+    r.grade.replay_repeats = Some(4);
+    r.grade.replay_cut = Some((50, 1, 99, 5));
+    r.grade.second_cut = Some((101, 1));
+    assert_eq!(r.segment(100).label, "51–100   F→B at 1.02 s");
+    assert_eq!(r.segment(100).target, 101);
+    assert_eq!(r.return_step(99, "j"), Some(101));
+    assert_eq!(r.return_step(101, "j"), Some(99));
+    r.grade.second_cut = Some((100, 1));
+    assert_eq!(r.segment(100).target, 100);
+    r.grade.replay_cut = Some((50, 1, 98, 5));
+    r.grade.second_cut = Some((99, 1));
+    assert_eq!(r.segment(50).label, "1–50   B→F→B");
+    assert_eq!(r.return_step(98, "j"), Some(99));
+    assert_eq!(r.replayed(98), r.replayed(99));
 }
 
 impl View {

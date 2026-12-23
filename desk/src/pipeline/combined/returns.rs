@@ -227,9 +227,9 @@ impl Report {
                 .filter(|&j| j <= last),
             "n" => self.next_replay_issue(i),
             "c" => self.proxy_gap(i)?.resume,
-            "j" => {
-                (first + 1..=last).find(|&at| self.grade.camera(at) != self.grade.camera(at - 1))
-            }
+            "j" => (i + 1..=last)
+                .chain(first + 1..=i)
+                .find(|&at| self.angle_change(at)),
             _ => None,
         }
     }

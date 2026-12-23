@@ -39,12 +39,13 @@ enum Rotation {
     Ef,
     Gh,
     Edited(replay_pipeline::AngleCut<usize>),
+    Sequence(replay_pipeline::AngleSequence<usize, 2>),
 }
 
 impl Rotation {
     fn cycle(self) -> [usize; CAMERAS] {
         let a = match self {
-            Self::All | Self::Edited(_) => return PROGRAMME_CYCLE,
+            Self::All | Self::Edited(_) | Self::Sequence(_) => return PROGRAMME_CYCLE,
             Self::Ab => 0,
             Self::Cd => 2,
             Self::Ef => 4,
@@ -53,20 +54,33 @@ impl Rotation {
         [a, a + 1, a, a + 1, a, a + 1, a, a + 1]
     }
     fn camera(self, read: usize) -> usize {
-        if let Self::Edited(cut) = self
-            && let Some(i) = read.checked_sub(DELAY)
-            && let Some((id, _)) = cut.select(i as u64)
+        if let Some(i) = read.checked_sub(DELAY)
+            && let Some((id, _)) = match self {
+                Self::Edited(cut) => cut.select(i as u64),
+                Self::Sequence(seq) => seq.select(i as u64),
+                _ => None,
+            }
         {
             return id;
         }
         self.cycle()[(read / CUT_INTERVAL) % CAMERAS]
     }
     fn edit(self) -> Option<(usize, u64, usize)> {
+        if let Self::Sequence(seq) = self {
+            let (at, b) = seq.changes()[0];
+            return Some((seq.first(), at, b));
+        }
         let Self::Edited(cut) = self else {
             return None;
         };
         let [a, b] = cut.angles();
         Some((a, cut.change(), b))
+    }
+    fn second_cut(self) -> Option<(u64, usize)> {
+        match self {
+            Self::Sequence(seq) => Some(seq.changes()[1]),
+            _ => None,
+        }
     }
 }
 
@@ -900,7 +914,7 @@ fn pause(
 }
 
 const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|\
-    [--offset D|[--replay-at TURN[:SOURCE[:LENGTH]] [--replay-speed half|quarter [--share-grades]] [--replay-cut FROM:AFTER:TO \
+    [--offset D|[--replay-at TURN[:SOURCE[:LENGTH]] [--replay-speed half|quarter [--share-grades]] [--replay-cut FROM:AFTER:TO[:AFTER:LAST] \
     [--recut FROM:AFTER:TO:NOTICE] [--omit-hq CAMERA:SOURCE]]] \
     --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] \
     (--shared-clips DIR|--shared-rows DIR|--paired-clips DIR [--cut-slip-us US])] \

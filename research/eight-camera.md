@@ -2284,6 +2284,22 @@ The other three passed. With a look change at output 98 just
 after the cut at 97, both runs passed with matching samples;
 12 reused the spare, reducing CPU from 3.209 to 2.776 s.
 
+**Two cuts in the held second.** At quarter speed B:97:F:151:H
+passed at both 10 and 30 seconds. The camera and return sequences
+matched across both ages, with 52 distinct returns in 200 outputs.
+B:97:F:99:B showed two views of the same timestamp in the order
+B/F/F/B, with identical results with and without the retained grade.
+Omitting H100 excluded the entire H mark and produced black on the
+last 49 outputs. A nine-tick F124 proxy stall in the B/F/B edit
+affected only the two F presentations. The independent monitor
+received all 888 outputs in both fault trials.
+
+At normal speed A:1:C:49:H delivered all 50 distinct replay
+pictures, but C/D capture turn 351 took +22.523 ms with 9.476 ms
+of runnable wait. This failed combined acceptance before replay.
+One earlier startup refused admission with 1,382,940 KiB of
+anonymous memory swapped; no epoch was issued.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

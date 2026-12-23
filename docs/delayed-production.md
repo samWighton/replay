@@ -782,9 +782,21 @@ output numbers and camera. Cut times are relative to replay entry.
 An amber count includes each affected output once, even if several
 checks failed there. A single missing camera sample can affect
 several repeats. Click a section to visit its first affected output,
-otherwise its cut or first picture. **J** always finds the cut.
+otherwise its first cut or first picture. **J** cycles through the
+cuts inside the insert, wrapping to the first after the last.
 Restarting a scan at the end stops on the first picture if that
 picture has a fault.
+
+For three shots use, for example, `--replay-cut B:97:F:151:H`.
+Both numbers count **output ticks from entry**. B plays for 97
+outputs, F for 54 and H for the remainder. The last camera can
+also return to B. At quarter speed `B:97:F:99:B` shows F for
+two presentations of the same original picture between views
+from B. Each selection still requires the complete protected mark.
+These two-cut rehearsals use `replay-window-11` and do not accept
+`--recut`. The scheduled first and second changes appear in
+`grade.replay_cut` and `grade.second_cut` as absolute output
+ordinals, independent of the incoming camera timestamps.
 
 When a camera proxy is missing, the comparison shows how many
 original samples are missing and how many outputs they affect on

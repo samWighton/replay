@@ -89,6 +89,47 @@ pub(super) fn parse(value: &str, insert: Insert) -> Result<AngleCut<usize>> {
         .context("replay cut requires different cameras and at least one picture on each side")
 }
 
+pub(super) fn sequence(value: &str, insert: Insert) -> Result<super::Rotation> {
+    let mut parts = value.split(':');
+    let first = camera(parts.next())?;
+    let mut change = || -> Result<_> {
+        let after = parts.next().context("expected cut offset")?.parse()?;
+        Ok((after, camera(parts.next())?))
+    };
+    let cuts = [change()?, change()?];
+    ensure!(parts.next().is_none(), "expected FROM:AFTER:TO:AFTER:LAST");
+    replay_pipeline::AngleSequence::new(insert, first, cuts)
+        .map(super::Rotation::Sequence)
+        .context("expected increasing offsets and distinct adjacent replay cameras")
+}
+
+#[test]
+fn two_cuts_can_return_to_the_original_angle_between_repeats() {
+    let insert = Insert::at_speed(100..150, 547, replay_pipeline::ReplaySpeed::Quarter).unwrap();
+    let r = sequence("B:97:F:99:B", insert).unwrap();
+    assert_eq!(r.edit(), Some((1, 644, 5)));
+    assert_eq!(r.second_cut(), Some((646, 1)));
+    assert_eq!(
+        [643, 644, 645, 646].map(|i| r.camera(i + super::DELAY)),
+        [1, 5, 5, 1]
+    );
+    for i in [546, 747] {
+        assert_eq!(
+            r.camera(i + super::DELAY),
+            super::Rotation::All.camera(i + super::DELAY)
+        );
+    }
+    for bad in [
+        "B:97:F:97:A",
+        "B:97:F:98:F",
+        "B:97:F:200:G",
+        "B:97:F:98:I",
+        "B:97:F:98:B:99:A",
+    ] {
+        assert!(sequence(bad, insert).is_err());
+    }
+}
+
 #[test]
 fn slow_motion_requires_an_explicit_edit() {
     let args = [

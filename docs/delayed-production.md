@@ -766,7 +766,21 @@ models sending them together. It uses actual image sizes and ready times
 on a shared FIFO. **Y** adds the modelled 24 Mbit/s outgoing traffic,
 **L** changes the link rate and **K** inspects the final batch at the
 worst turn. With the shared model enabled the peak can be on either
-lane. **T** shows which live cameras competed with that delayed return.
+lane. The link row shows the source and ready time of the other JPEG
+delivery on the same turn. **Tab** or a click follows it; during the
+lead-in or tail only one delivery is scheduled. Coincident local faults
+take priority over link navigation. **T** lines up all lanes by release.
+When the model misses 20 ms, the amber summary shows how many turns
+missed and the minimum whole Mbit/s that passed this trace. “JPEG already
+late” means the local encoder path exhausted the deadline before the
+link could send the final bytes. A faster link alone cannot fix that.
+
+**F** jumps between the first and last release turns with all lanes
+running. The all-lanes label counts affected turns once, even when
+several lanes fail. On a clear interval it shows the smallest margin
+to any local deadline. Hover to see the closest clear turn and how
+many clear turns had less than 5 ms spare. This is a diagnostic, not
+a new deadline. The full verdict also checks the lead-in and tail.
 The model does not change the local verdict.
 
 When a selected fault coincides with another fault, press **Tab** or

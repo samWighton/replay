@@ -2,25 +2,31 @@
 use super::*;
 
 impl Report {
-    fn concurrent_fault(&self, slot: usize, lane: usize) -> Option<(usize, usize, usize)> {
+    pub(super) fn concurrent_fault(
+        &self,
+        slot: usize,
+        lane: usize,
+    ) -> Option<(usize, usize, usize)> {
         if !self.point(lane, slot)?.fault() {
             return None;
         }
-        let turn = slot - self.delay(lane) + self.release_delay(lane);
+        let turn = self.release_turn(slot, lane);
         (1..LANES).find_map(|step| {
             let other = (lane + step) % LANES;
-            let source = turn.checked_sub(self.release_delay(other))?;
-            let next = source + self.delay(other);
-            self.point(other, next)?
-                .fault()
-                .then_some((turn, next, other))
+            let (next, point) = self.at_turn(turn, other)?;
+            point.fault().then_some((turn, next, other))
         })
     }
 }
 
 impl View {
     pub(super) fn same_turn(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, next, lane)) = self.report.concurrent_fault(self.slot, self.anchor) {
+        let target = self
+            .report
+            .concurrent_fault(self.slot, self.anchor)
+            .map(|(_, slot, lane)| (slot, lane))
+            .or_else(|| self.peer().map(|(slot, lane, _)| (slot, lane)));
+        if let Some((next, lane)) = target {
             self.slot = next;
             self.anchor = lane;
             cx.notify();

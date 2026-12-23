@@ -120,6 +120,25 @@ impl Rate {
 }
 
 impl Model {
+    pub(super) fn late(&self, index: usize) -> bool {
+        self.rates[index % self.rates.len()].late_20ms > 0
+    }
+
+    pub(super) fn warning(&self, index: usize, local_late: bool) -> Option<String> {
+        let count = self.rates[index % self.rates.len()].late_20ms;
+        if count == 0 {
+            return None;
+        }
+        let reason = if local_late {
+            "JPEG already late".to_owned()
+        } else if let Some(rate) = self.minimum_20ms_mbps {
+            format!("Min {rate} Mb/s")
+        } else {
+            "No pass ≤1000 Mb/s".to_owned()
+        };
+        Some(format!("Model: {count} late at 20 ms · {reason}"))
+    }
+
     // Adding traffic to the same FIFO cannot make any JPEG finish
     // earlier. Neither of the two sharing patterns dominates the other.
     fn includes_load(&self, solo: &Self, same_length: bool) -> bool {
@@ -134,10 +153,21 @@ impl Model {
     }
 
     pub(super) fn valid(&self, frames: usize, complete: usize, ready: &[u64]) -> bool {
+        // A nonempty final JPEG still needs wire time after its release.
+        // A late local reply cannot be repaired by a higher link rate.
+        let mut local = [0usize; 2];
+        let mut latest = 0;
+        for &us in ready {
+            local[0] += usize::from(us >= 20_000);
+            local[1] += usize::from(us >= 40_000);
+            latest = latest.max(us);
+        }
         let near = self.minimum_20ms_mbps.unwrap_or(1001);
         let far = self.minimum_40ms_mbps.unwrap_or(1001);
         complete == frames
             && ready.len() == frames
+            && (local[0] == 0 || self.minimum_20ms_mbps.is_none())
+            && (local[1] == 0 || self.minimum_40ms_mbps.is_none())
             && (1..=near).contains(&far)
             && self.minimum_20ms_mbps.is_none_or(|v| v <= 1000)
             && self.minimum_40ms_mbps.is_none_or(|v| v <= 1000)
@@ -147,6 +177,9 @@ impl Model {
                 .zip([50, 75, 100, 150, 250])
                 .all(|(r, mbps)| {
                     r.mbps == mbps
+                        && r.late_20ms >= local[0]
+                        && r.late_40ms >= local[1]
+                        && r.max_us > latest
                         && r.peak.as_ref().is_none_or(|p| p.valid(r, ready))
                         && r.late_40ms <= r.late_20ms
                         && r.late_20ms <= frames
@@ -195,7 +228,7 @@ impl Model {
                 format!("{:.3} ms", ms(p.queued_bits))
             };
             return format!(
-                "L  Model {} Mb/s › · ready {:.3} + queue {queue} + send {:.3} ms",
+                "L  Model {} Mb/s › · last {:.3} + queue {queue} + send {:.3} ms",
                 r.mbps,
                 ready as f64 / 1000.,
                 ms(p.batch_bits)
@@ -210,7 +243,9 @@ impl Model {
         )
     }
     pub(super) fn tip(&self) -> String {
-        let rate = |v: Option<u64>| v.map_or_else(|| ">1000".to_string(), |v| v.to_string());
+        let rate = |v: Option<u64>| {
+            v.map_or_else(|| "no pass through 1000".to_string(), |v| v.to_string())
+        };
         format!(
             "Payload model · Minimum Mbit/s for all sets: {} at 20 ms, {} at 40 ms",
             rate(self.minimum_20ms_mbps),
@@ -234,6 +269,9 @@ mod tests {
         let old: Link = serde_json::from_value(base.clone()).unwrap();
         let samples = [6000; 150];
         assert!(old.valid(150, 150, &samples));
+        let mut delayed = samples;
+        delayed[11] = 18_000;
+        assert!(!old.valid(150, 150, &delayed));
         assert!(!old.has_comparison());
         let mut longer: Link = serde_json::from_value(base.clone()).unwrap();
         longer.solo.rates[4].p95_us -= 100;
@@ -279,6 +317,9 @@ mod tests {
         };
         let ready = [10_000; 150];
         assert!(model.valid(150, 150, &ready));
+        assert!(model.warning(2, false).is_none());
+        assert!(model.warning(1, false).unwrap().contains("Min 100 Mb/s"));
+        assert!(model.warning(1, true).unwrap().contains("already late"));
         assert!(!model.valid(150, 149, &ready));
         model.rates[2].peak = Some(Peak {
             source: 149,

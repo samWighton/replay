@@ -223,7 +223,16 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
     assert_eq!(r.link_target(12), (12, 1));
     assert_eq!(r.link_target(r.programme_delay() + 12), (12, 6));
     assert_eq!(r.link_target(r.programme_delay() + n - 1), (n - 1, 6));
+    let overlap = r.programme_delay() + 12;
+    assert_eq!(r.link_peer(0, 1), None);
+    assert_eq!(r.link_peer(n - 1, 6), None);
+    let cameras = r.desk.finish_us.samples[overlap];
+    assert_eq!(r.link_peer(12, 6), Some((overlap, 1, cameras)));
+    assert_eq!(r.link_peer(overlap, 1), Some((12, 6, 8000)));
+    assert_eq!(r.link_peer(overlap + 1, 1), None);
     r.release = true;
+    assert_eq!(r.link_peer(overlap, 1), Some((overlap, 6, 8000)));
+    assert_eq!(r.link_peer(overlap, 6), Some((overlap, 1, cameras)));
     assert_eq!(
         r.link_target(r.programme_delay() + 12),
         (r.programme_delay() + 12, 6)

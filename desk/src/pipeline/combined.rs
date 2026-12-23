@@ -746,8 +746,14 @@ struct Point {
     black: bool,
 }
 impl Point {
+    fn spare(&self) -> u64 {
+        if self.missing != 0 || self.black {
+            return 0;
+        }
+        self.budget.saturating_sub(self.us.unwrap_or(self.budget))
+    }
     fn fault(&self) -> bool {
-        self.missing != 0 || self.black || self.us.is_none_or(|v| v >= self.budget)
+        self.spare() == 0
     }
     fn label(&self) -> String {
         let mut s = self.us.map_or_else(
@@ -975,6 +981,15 @@ impl Report {
             5 | 6 => self.programme_delay(),
             _ => 0,
         }
+    }
+    fn release_turn(&self, slot: usize, lane: usize) -> usize {
+        slot - self.delay(lane) + self.release_delay(lane)
+    }
+
+    fn at_turn(&self, turn: usize, lane: usize) -> Option<(usize, Point)> {
+        let source = turn.checked_sub(self.release_delay(lane))?;
+        let slot = source + self.delay(lane);
+        self.point(lane, slot).map(|point| (slot, point))
     }
     fn width(&self) -> usize {
         self.frames + self.delay(5).saturating_sub(READ)
@@ -1337,8 +1352,53 @@ impl Incidents {
     }
 }
 
+#[derive(Default)]
+struct Overlap {
+    faults: usize,
+    tight: usize,
+    closest: Option<(u64, usize)>,
+}
+
+impl Overlap {
+    fn measure(report: &Report) -> Self {
+        let mut result = Self::default();
+        if report.release && report.hq_offset > 0 {
+            for turn in report.overlap() {
+                // Collapse simultaneous faults and near misses on the
+                // release clock. Each lane has its own deadline.
+                let spare = (0..LANES)
+                    .filter_map(|lane| report.point(lane, turn))
+                    .map(|point| point.spare())
+                    .min();
+                match spare {
+                    Some(0) => result.faults += 1,
+                    Some(us) => {
+                        result.tight += usize::from(us < 5_000);
+                        if result.closest.is_none_or(|(best, _)| us < best) {
+                            result.closest = Some((us, turn));
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        result
+    }
+
+    fn tip(&self) -> String {
+        let Some((us, turn)) = self.closest else {
+            return "No clear turns with all lanes running".into();
+        };
+        format!(
+            "Clear turns with <5 ms spare: {} · Least spare {:.3} ms on turn {turn} · Excludes lead-in and tail",
+            self.tight,
+            us as f64 / 1000.
+        )
+    }
+}
+
 struct Axis {
-    overlap_faults: usize,
+    overlap: Overlap,
     incidents: [Incidents; LANES],
     pages: Vec<Page>,
     closest: usize,
@@ -1418,18 +1478,8 @@ impl Axis {
             .map_or(self.closest, |p| p.jump)
     }
     fn new(report: &Report) -> Self {
-        let overlap_faults = if report.release && report.hq_offset > 0 {
-            report
-                .overlap()
-                .filter(|&turn| {
-                    (0..LANES).any(|lane| report.point(lane, turn).is_some_and(|p| p.fault()))
-                })
-                .count()
-        } else {
-            0
-        };
         Self {
-            overlap_faults,
+            overlap: Overlap::measure(report),
             incidents: std::array::from_fn(|lane| Incidents::new(report, lane)),
             pages: report.pages(),
             closest: report.closest(),
@@ -1589,12 +1639,7 @@ impl View {
         if let Some(link) = self.link() {
             let joint = self.joint;
             let (tick, ready) = if joint {
-                let tick = self.slot - self.report.delay(self.anchor)
-                    + if self.anchor == 6 {
-                        self.report.programme_delay()
-                    } else {
-                        0
-                    };
+                let tick = self.report.release_turn(self.slot, self.anchor);
                 (tick, self.report.link_ready(tick).0)
             } else {
                 (self.slot, desk.finish_us.samples[self.slot])
@@ -1603,14 +1648,17 @@ impl View {
             let (model, label) = link.selected(traffic);
             let tip = model.tip();
             let rate = self.rate;
-            let summary = text(model.summary(rate, tick, ready), BLUE)
-                .id("jpeg-link")
-                .cursor_pointer()
-                .bg(rgb(PANEL))
-                .px_2()
-                .hover(|el| el.bg(rgb(0x25435b)))
-                .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
-                .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)));
+            let summary = text(
+                model.summary(rate, tick, ready),
+                if model.late(rate) { AMBER } else { BLUE },
+            )
+            .id("jpeg-link")
+            .cursor_pointer()
+            .bg(rgb(PANEL))
+            .px_2()
+            .hover(|el| el.bg(rgb(0x25435b)))
+            .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
+            .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)));
             return row()
                 .flex_wrap()
                 .when(desk.with_return.is_some(),|el|el.child(self.joint_button(cx)))
@@ -1716,13 +1764,18 @@ impl View {
             })
             .when(self.report.hq_offset > 0, |el| {
                 let span = self.report.overlap();
-                let faults = if release {
-                    self.axis.overlap_faults
+                let overlap = if release {
+                    &self.axis.overlap
                 } else {
-                    self.other_axis.overlap_faults
+                    &self.other_axis.overlap
                 };
+                let tip = overlap.tip();
+                let faults = overlap.faults;
                 let result = match faults {
-                    0 => "clear".into(),
+                    0 => overlap.closest.map_or_else(
+                        || "no turns".into(),
+                        |(us, _)| format!("min {:.3} ms spare", us as f64 / 1000.),
+                    ),
                     1 => "1 affected turn".into(),
                     n => format!("{n} affected turns"),
                 };
@@ -1740,6 +1793,7 @@ impl View {
                         if faults == 0 { BLUE } else { AMBER },
                     )
                     .id("overlap")
+                    .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
                     .cursor_pointer()
                     .bg(rgb(PANEL))
                     .px_2()
@@ -2144,7 +2198,7 @@ impl Render for View {
         } else {
             "workers"
         };
-        // Keep the six chart hit areas stationary while moving across
+        // Keep the chart hit areas stationary while moving across
         // sources with and without detailed timings.
         let config = format!(
             "Synthetic · {shards} · {phase} · {} {workers} · Quiet {} ms{reserve}",
@@ -2167,6 +2221,11 @@ impl Render for View {
         } else {
             text(config, MUTED).into_any_element()
         };
+        let warning = self.link().and_then(|link| {
+            let local_late = !r.desk.finish_us.late.is_empty()
+                || (self.joint && self.axis.incidents[6].total > 0);
+            link.selected(self.traffic).0.warning(self.rate, local_late)
+        });
         let title = if p.phase_us != 0 {
             format!("8 cameras · Output phase +{} ms", p.phase_us as f64 / 1000.)
         } else if p.cut_slip_us == 0 {
@@ -2197,13 +2256,17 @@ impl Render for View {
                         cx.notify();
                     })))) ))
             .child(detail)
-            .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
+            .child(row().flex_wrap().child(match warning {
+                Some(message) => text(message,AMBER),
+                None => text(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames),0xf2f6fa),
+            })
                 .children(self.proof_button(cx))
                 .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("Proxy rechecks: {}/{n} passed",r.desk.slice_recovered.unwrap()),BLUE)))
                 .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
             .child(row().flex_wrap().child(text(format!("{anchor} · Source {follow}"),BLUE))
-                .when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE))
+                .when(self.sharing(),|el|el.child(self.shared_turn(cx)))
+                .when(!self.sharing(),|el|el.when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE)))
                 .when_some(counterpart, |el,(next,lane)|el.child(text(if lane==5 {"O  Output ›"}else{"O  Grade ›"},BLUE)
                     .id("same-picture").cursor_pointer().bg(rgb(PANEL)).px_2()
                     .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(move|v,_,_,cx|{
@@ -2563,7 +2626,13 @@ mod tests {
         r.publisher_finish_us.samples[26] = 20000;
         r.publisher_finish_us.samples[99] = 20000;
         r.publisher_finish_us.samples[100] = 20000;
-        assert_eq!(Axis::new(&r).overlap_faults, 2);
+        r.proxy_finish_us.samples[127] = 19_000;
+        r.publisher_finish_us.samples[27] = 19_500;
+        r.publisher_finish_us.samples[28] = 15_000;
+        let overlap = Axis::new(&r).overlap;
+        assert_eq!(overlap.faults, 2);
+        assert_eq!(overlap.tight, 1);
+        assert_eq!(overlap.closest, Some((500, 127)));
     }
 
     #[test]

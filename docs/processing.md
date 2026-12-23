@@ -414,7 +414,8 @@ processing with bounded recovery. `--bands` (1–16, default 1) splits
 one picture into independent groups of complete scanlines. Persistent
 workers share the input and immutable transform. A fault on any row
 withholds the entire grade; all workers must return the input before
-the next read. This does not parallelise across different pictures.
+the next read. While they work, the coordinator publishes the unchanged
+relay from that same immutable input. Only one picture is in flight.
 Once all bands succeed, the MXL writer copies their rows into one
 Grain and commits it once. No intermediate assembled frame is needed.
 
@@ -427,7 +428,13 @@ render before the downstream sampler. For example, four ticks between
 samplers allow 80 ms total, including any catch-up. `grade_stop`
 reports `behind_at_start` (count of such starts), `peak_behind_ticks`
 and `peak_pair_finish_us` from scheduled input sample to successful
-publication of both pictures, including lateness.
+publication of both pictures, including lateness. `peak_pair_grain`
+names that input. For successful pairs only, `pair_work` counts elapsed
+time from starting the read through both commits, and `pair_finish`
+includes time already spent waiting to start. Each counter counts all
+pairs reaching or exceeding its threshold (20, 40, 60 or 80 ms).
+Do not sum the counters. Compare them with `skipped`, `missing_input`
+and `relay_only`: a fast finish on the surviving pairs can hide holes.
 
 This is a sparse reference producer, not a continuous programme. It samples
 at most one candidate per turn, skips ticks beyond its catch-up allowance,

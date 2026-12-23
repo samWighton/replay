@@ -312,6 +312,16 @@ speedup. A separate MXL readback test compared both seven-band
 publications to the serial grade and rejected incomplete and misaligned
 scanline groups before opening a Grain.
 
+Two further 30-second windows compared dispatching the eight bands
+after the relay copy versus letting them work during that copy. Both
+published 1,513 pairs and passed 1,500 downstream samples. With the
+relay first, 17 turns took ≥20 ms but 30 finished ≥20 ms after the
+scheduled sample, 12 ≥40 ms and three ≥60 ms. With overlap the counts
+were three, ten, zero and zero respectively. Worst finish was 61.580
+versus 37.950 ms, both **before** the downstream observation window
+started. Include startup when sizing headroom. These are two local
+observations, not controlled estimates of tail probability.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

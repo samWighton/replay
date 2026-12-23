@@ -81,13 +81,18 @@ impl Grade {
         )? {
             return Ok(Publication::Missing);
         }
-        self.original.publish(index, &self.raw)?;
         match &mut self.output {
-            Output::Parallel(pool) => match pool.render(&self.raw) {
-                Ok(rows) => self.corrected.publish_bands(index, rows)?,
-                Err(error) => return Ok(Publication::RelayOnly(error)),
-            },
+            Output::Parallel(pool) => {
+                let (relay, graded) =
+                    pool.render_while(&self.raw, || self.original.publish(index, &self.raw));
+                relay?;
+                match graded {
+                    Ok(rows) => self.corrected.publish_bands(index, rows)?,
+                    Err(error) => return Ok(Publication::RelayOnly(error)),
+                }
+            }
             Output::Serial(frame) => {
+                self.original.publish(index, &self.raw)?;
                 if let Err(error) = self.transform.frame(&self.raw, frame) {
                     return Ok(Publication::RelayOnly(error));
                 }
@@ -327,6 +332,27 @@ struct Continuity {
     behind_at_start: u64,
     peak_behind_ticks: u64,
     peak_pair_finish_us: u64,
+    peak_pair_grain: Option<u64>,
+    pair_finish: Periods,
+    pair_work: Periods,
+}
+
+/// Counts crossing each 20 ms boundary. Exact ties have no margin.
+#[derive(Default, serde::Serialize)]
+struct Periods {
+    at_least_20ms: u64,
+    at_least_40ms: u64,
+    at_least_60ms: u64,
+    at_least_80ms: u64,
+}
+
+impl Periods {
+    fn observe(&mut self, us: u64) {
+        self.at_least_20ms += u64::from(us >= 20_000);
+        self.at_least_40ms += u64::from(us >= 40_000);
+        self.at_least_60ms += u64::from(us >= 60_000);
+        self.at_least_80ms += u64::from(us >= 80_000);
+    }
 }
 
 impl Continuity {
@@ -367,13 +393,19 @@ fn run(mut grade: Grade, flow: FlowId, lag: u64, catch_up: u64) -> Result<()> {
         let behind = clock - lag - index;
         stats.behind_at_start += u64::from(behind > 0);
         stats.peak_behind_ticks = stats.peak_behind_ticks.max(behind);
+        let start_work = std::time::Instant::now();
         let publication = grade.step(index)?;
+        let work = start_work.elapsed();
         stats.observe(index, jump, &publication);
         match publication {
             Publication::Pair => {
-                stats.peak_pair_finish_us = stats
-                    .peak_pair_finish_us
-                    .max(replay_mxl::publication_offset_us(index + lag)?);
+                let finish = replay_mxl::publication_offset_us(index + lag)?;
+                stats.pair_finish.observe(finish);
+                stats.pair_work.observe(work.as_micros().try_into()?);
+                if stats.peak_pair_grain.is_none() || finish > stats.peak_pair_finish_us {
+                    stats.peak_pair_grain = Some(index);
+                    stats.peak_pair_finish_us = finish;
+                }
                 if let Some(first) = first_fault.take() {
                     println!(
                         "{}",
@@ -584,6 +616,14 @@ mod tests {
             );
             ensure!(actual == serial, "band mismatch on {tick}");
         }
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = pool.render_while(&input, || panic!("interrupted relay"));
+        }));
+        assert!(interrupted.is_err());
+        let (relayed, rows) = pool.render_while(&input, || true);
+        assert!(relayed && rows.is_err());
+        drop(rows);
+        assert!(Arc::get_mut(&mut input).is_some());
         Ok(())
     }
 

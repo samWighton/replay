@@ -70,8 +70,31 @@ impl Bands {
     /// Return all input references before the caller can refill the frame,
     /// even if one transform failed. Only a complete frame is exposed.
     pub fn render(&mut self, input: &Arc<Vec<u8>>) -> Result<impl Iterator<Item = &[u8]>> {
+        self.render_while(input, || ()).1
+    }
+
+    /// Run independent coordinator work once, even if dispatch fails.
+    /// Drain every launched job before either result reaches the caller.
+    pub fn render_while<T>(
+        &mut self,
+        input: &Arc<Vec<u8>>,
+        work: impl FnOnce() -> T,
+    ) -> (T, Result<impl Iterator<Item = &[u8]>>) {
+        let dispatched = self.submit(input);
+        let other = work();
+        let rows = dispatched.and_then(|()| self.collect());
+        (other, rows)
+    }
+
+    fn submit(&mut self, input: &Arc<Vec<u8>>) -> Result<()> {
         ensure!(input.len() == FRAME_BYTES, "expected 1080p v210 frame");
         ensure!(!self.lanes.is_empty(), "CLF workers stopped");
+        // A caller that caught a panic in its callback must never see
+        // the abandoned response as the result of a new dispatch.
+        if self.lanes.iter().any(|lane| lane.output.is_empty()) {
+            self.stop();
+            anyhow::bail!("interrupted CLF render");
+        }
         for lane in &mut self.lanes {
             if lane
                 .submit
@@ -82,6 +105,10 @@ impl Bands {
                 anyhow::bail!("CLF worker stopped");
             }
         }
+        Ok(())
+    }
+
+    fn collect(&mut self) -> Result<impl Iterator<Item = &[u8]>> {
         let mut result = Ok(());
         for lane in &mut self.lanes {
             let Ok((bytes, status)) = lane.done.recv() else {

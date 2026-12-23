@@ -393,6 +393,41 @@ impl GradeJob {
     }
 }
 impl Grade {
+    // All indices here are source-relative, including on the release axis.
+    fn next_refused(&self, source: usize) -> Option<usize> {
+        let rows = self.refused.as_ref()?;
+        let next = rows.partition_point(|&(i, _)| i <= source);
+        rows.get(next).or_else(|| rows.first()).map(|&(i, _)| i)
+    }
+
+    fn black_summary(&self) -> String {
+        let black = self.programme.black_staged.len();
+        let late = self.late.len();
+        let declined = self.declined.len();
+        let refused = self.refused.as_ref().map_or(0, Vec::len);
+        let handoff = black - self.missing.len() - late;
+        let absent = self.missing.len() - declined - refused;
+        let mut line = format!("{black} black staged");
+        for (count, why) in [
+            (
+                absent,
+                if self.refused.is_some() {
+                    "HQ missing"
+                } else {
+                    "not submitted"
+                },
+            ),
+            (declined, "declined"),
+            (late, "late grades"),
+            (handoff, "handoff misses"),
+        ] {
+            if count > 0 {
+                line.push_str(&format!("  ·  {count} {why}"));
+            }
+        }
+        line
+    }
+
     fn refusal(&self, source: usize) -> &'static str {
         let Some(rows) = &self.refused else {
             return "Grade not submitted";
@@ -1754,15 +1789,6 @@ impl Render for View {
         // Timely results can also miss the handoff. Staging does not
         // establish publication when transport skipped a tick.
         let black = p.black_staged.len();
-        let misses = r.grade.missing.len() + r.grade.late.len();
-        let substitutions = if misses == black {
-            format!("{misses} grade misses → {black} black staged")
-        } else {
-            format!(
-                "{black} black staged · {misses} grade misses, {} handoff misses",
-                black - misses
-            )
-        };
         let anchor = if narrow {
             ["Proxy", "JPEG", "Publish", "Capture", "Grade", "Programme"][self.anchor]
         } else {
@@ -1785,7 +1811,16 @@ impl Render for View {
                 .hover(|el|el.bg(rgb(0x25435b)))
                 .on_click(cx.listener(|v,_,_,cx|v.jump_cut(cx)))))
             .child(self.diagnosis(cx))
-            .when(black>0,|el|el.child(text(substitutions,AMBER)))
+            .when(black>0,|el|el.child(row().flex_wrap().child(text(r.grade.black_summary(),AMBER))
+                .when_some(r.grade.next_refused(follow), |el,next|el.child(
+                    text(format!("{} refused at dispatch ›",r.grade.refused.as_ref().unwrap().len()),BLUE)
+                    .id("next-refusal").cursor_pointer().bg(rgb(PANEL)).px_2()
+                    .hover(|el|el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(move|v,_,_,cx|{
+                        v.anchor=5;
+                        v.slot=next+v.report.delay(5);
+                        cx.notify();
+                    })))) ))
             .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
                 .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("Proxy rechecks: {}/{n} passed",r.desk.slice_recovered.unwrap()),BLUE)))
@@ -2376,6 +2411,8 @@ mod tests {
         r.grade.declined.clear();
         r.grade.loaned -= 1;
         r.validate().unwrap();
+        assert_eq!(r.grade.next_refused(0), Some(0));
+        assert_eq!(r.grade.black_summary(), "1 black staged");
         assert!(
             r.output_fault(r.delay(5))
                 .unwrap()
@@ -2386,6 +2423,8 @@ mod tests {
         assert!(r.validate().is_err());
         r.grade.refused = Some(vec![]);
         r.validate().unwrap();
+        assert_eq!(r.grade.next_refused(0), None);
+        assert!(r.grade.black_summary().contains("1 HQ missing"));
         r.grade.declined.push(0);
         r.grade.loaned += 1;
         assert!(r.validate().is_err());

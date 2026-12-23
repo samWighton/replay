@@ -755,6 +755,9 @@ the channel could not accept the job. Dispatch never waits for either.
 The inspector checks that each missing grade has exactly one explanation:
 absent selected HQ, refused at dispatch or declined at dequeue. Older
 reports lack dispatch reasons.
+The black count separates late grades, missing inputs, worker declines
+and handoff misses. Click **refused at dispatch** to follow the next
+affected source to its programme turn and read the recorded reason.
 
 In two 600-turn paired-fixture overload trials (2 s presentation,
 40 ms sampling slack, 300 ms grade budget, two workers, 5 ms quiet,

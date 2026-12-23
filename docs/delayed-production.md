@@ -166,7 +166,8 @@ replay-desk --pipeline DMFP4:10:50:8:20:57:9:grade:73:15:5:101:2 --json
 
 `DMFP4` appends a processor input count (1–16) to the DMFP3 fields.
 Use return frame 200 for no return. Off uses earlier codes. The model
-reconstructs the last N actual starts at the edit, in dispatch order,
+keeps the last N actual starts in the same fixed processor history as
+the recut example, in dispatch order,
 including starts beyond the insert. Only exact production Flow and
 timestamp matches may skip the second storage read. `reused_input`
 marks each hit; `resident` then means available from the processor at
@@ -400,15 +401,19 @@ cmp direct.v210 revised.v210
 The fixture makes a 320×180 BGRA proxy and uses its source tick 100
 to plan output at 600. It steps the real residency state machine with
 in-memory bytes and synthetic write/read completions. A first private
-pass-through result is ready before the edit. The last argument sets notice
+pass-through result is ready before the edit. The processor takes its own
+copy of the input, drops the read demand immediately and checks that only
+the disk recording remains. A separate hold protects the disk picture.
+The last argument sets notice
 in frames, from 0 to 20. At 3, the revision arrives at tick 597; the
-resident input survives replanning, the previous result is discarded, and
-the same private buffer is reused for the grade. The input expires before
-the output is borrowed at 599. Only the revised HQ bytes go to stdout;
+processor finds the exact HQ Grain in its one-slot history without a
+second storage read. It discards the previous result and reuses the
+private result buffer for the grade. The output is borrowed at 599.
+Only the revised HQ bytes go to stdout;
 stderr reports the fixture identities, ProcessList and tick mapping.
 
 At 2 frames the conservative cold-read budget refuses the change, even
-though this particular input is already resident. The example verifies
+though the processor retains this particular input. The example verifies
 the original handoff byte for byte, exits unsuccessfully and emits **no**
 revised picture. A future warm-input admission policy would have to pin
 that exact input and reserve downstream capacity atomically. The example

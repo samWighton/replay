@@ -1,5 +1,5 @@
 //! Deterministic, tick-stepped capacity model. No pictures or live endpoints.
-use crate::renders::{Lease, Pool};
+use crate::renders::{Lease, Pool, Recent};
 use crate::{Budget, Decision, Pair, Plan, Refusal};
 mod inputs;
 mod recipe;
@@ -248,15 +248,15 @@ impl Scenario {
         frames: &mut [Outcome],
         inputs: &Inputs,
         pool: &mut Pool<usize>,
+        retained: &Recent<()>,
     ) -> Result<usize, Refusal> {
         let start = frames[self.at].plan.decision.presentation;
         let invalidated = pool.invalidate(start..start + (self.end - self.at) as u64);
-        let retained = recent_inputs(frames, self.reuse);
         for (i, frame) in frames.iter_mut().enumerate().take(self.end).skip(self.at) {
             let revised = self.frame(i, true, tick, inputs)?;
             *frame = Outcome {
                 superseded: frame.started.map(|start| (start, frame.plan.production)),
-                reused: retained.contains(&revised.plan.production),
+                reused: retained.get(revised.plan.production).is_some(),
                 ..revised
             };
         }
@@ -275,6 +275,7 @@ impl Scenario {
             return Err(Refusal::Late);
         }
         let mut inputs = Inputs::new(self.arrival, trace);
+        let mut retained = Recent::new(usize::from(self.reuse));
         let mut frames = (0..FRAMES)
             .map(|i| self.frame(i, false, 0, &inputs))
             .collect::<Result<Vec<_>, _>>()?
@@ -302,7 +303,7 @@ impl Scenario {
             inputs.advance(tick);
             pool.advance_to(tick);
             if tick == edit {
-                invalidated = self.apply_edit(tick, &mut frames, &inputs, &mut pool)?;
+                invalidated = self.apply_edit(tick, &mut frames, &inputs, &mut pool, &retained)?;
             }
             if tick == edit || tick == begin {
                 inputs.revise(&frames, tick)?;
@@ -329,6 +330,7 @@ impl Scenario {
                 &mut inputs,
                 &mut pool,
                 &mut workers[..usize::from(lanes)],
+                (tick < edit).then_some(&mut retained),
             )?;
             inputs.dispatch(tick, self.read_ticks);
         }
@@ -344,34 +346,15 @@ impl Scenario {
     }
 }
 
-/// One edit per rehearsal. Reconstruct the processor FIFO at that boundary
-/// from actual starts, including work outside the insert. Dispatch breaks
-/// ties by frame index. Hits are pinned for the revised worker; no result
-/// pixels or storage buffers are reused here.
-fn recent_inputs(frames: &[Outcome], count: u8) -> Vec<crate::Grain> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let mut starts: Vec<_> = frames
-        .iter()
-        .enumerate()
-        .filter_map(|(i, f)| Some((f.started?, i)))
-        .collect();
-    starts.sort_unstable();
-    starts
-        .into_iter()
-        .rev()
-        .take(usize::from(count))
-        .map(|(_, i)| frames[i].plan.production)
-        .collect()
-}
-
+// One edit per rehearsal. Freeze history at the edit so that all matched
+// inputs stay pinned until the revised worker starts or the deadline passes.
 fn dispatch(
     tick: u64,
     frames: &mut [Outcome],
     inputs: &mut Inputs,
     pool: &mut Pool<usize>,
     workers: &mut [Option<Lease<usize>>],
+    mut retained: Option<&mut Recent<()>>,
 ) -> Result<(), Refusal> {
     let mut started = 0;
     for (index, frame) in frames.iter_mut().enumerate() {
@@ -394,6 +377,9 @@ fn dispatch(
             };
             *job.pixels_mut() = index;
             frame.started = Some(tick);
+            if let Some(history) = &mut retained {
+                history.remember(plan.production, ());
+            }
             *worker = Some(job);
             started += 1;
         } else {

@@ -5,6 +5,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
 
+/// Fixed-depth processor input history for one session. Store independent
+/// immutable HQ inputs, never references to storage slots or graded results.
+pub struct Recent<T> {
+    slots: Box<[Option<(Grain, T)>]>,
+    next: usize,
+}
+
+impl<T> Recent<T> {
+    pub fn new(depth: usize) -> Self {
+        Self {
+            slots: std::iter::repeat_with(|| None).take(depth).collect(),
+            next: 0,
+        }
+    }
+
+    /// Record one actual worker start. Return the displaced input to the
+    /// owner for recycling, or the incoming input if retention is disabled.
+    pub fn remember(&mut self, input: Grain, pixels: T) -> Option<T> {
+        if self.slots.is_empty() {
+            return Some(pixels);
+        }
+        let old = self.slots[self.next].replace((input, pixels));
+        self.next = (self.next + 1) % self.slots.len();
+        old.map(|(_, pixels)| pixels)
+    }
+
+    /// Borrowing pins the entry. An asynchronous worker can instead clone
+    /// an immutable shared owner, with its own bounded in-flight capacity.
+    pub fn get(&self, input: Grain) -> Option<&T> {
+        self.slots
+            .iter()
+            .flatten()
+            .find_map(|(id, pixels)| (*id == input).then_some(pixels))
+    }
+}
+
 pub struct Pool<T> {
     id: u64,
     tick: u64,

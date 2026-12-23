@@ -1,7 +1,35 @@
 use replay_pipeline::{
-    Budget, Decision, Pair, Plan,
-    renders::{Blocked, Pool},
+    Budget, Decision, Grain, Pair, Plan,
+    renders::{Blocked, Pool, Recent},
 };
+
+#[test]
+fn processor_history_returns_evicted_owners_and_workers_keep_their_input() {
+    use std::sync::Arc;
+    let a = Grain {
+        flow: 3,
+        timestamp: 100,
+    };
+    let b = Grain { flow: 6, ..a };
+    let next = Grain {
+        timestamp: 101,
+        ..a
+    };
+    let mut history = Recent::new(2);
+    assert!(history.remember(a, Arc::new([7])).is_none());
+    assert!(history.get(b).is_none());
+    assert!(history.get(next).is_none());
+    let worker = Arc::clone(history.get(a).unwrap());
+    assert!(history.remember(b, Arc::new([8])).is_none());
+    let displaced = history.remember(next, Arc::new([9])).unwrap();
+    assert!(Arc::ptr_eq(&displaced, &worker));
+    assert!(history.get(a).is_none());
+    assert_eq!(**history.get(b).unwrap(), [8]);
+    assert_eq!(**history.get(next).unwrap(), [9]);
+    drop(displaced);
+    assert_eq!(*worker, [7]);
+    assert_eq!(Recent::new(0).remember(a, 42), Some(42));
+}
 
 fn frame(at: u64, revision: u64) -> Plan {
     Budget {

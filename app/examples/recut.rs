@@ -1,8 +1,11 @@
 //! One offline source picture, one proxy decision, one revised HQ handoff.
 //! No clock, disk I/O service, MXL publisher or network.
 use anyhow::{Context, Result, ensure};
-use replay_engine::residency::Residency;
-use replay_pipeline::{Budget, Decision, Grain, Pair, Plan, renders::Pool};
+use replay_engine::residency::{Delivery, Hold, Residency};
+use replay_pipeline::{
+    Budget, Decision, Grain, Pair, Plan,
+    renders::{Pool, Recent},
+};
 use replay_processing::{
     clf,
     v210::{self, FRAME_BYTES, PROXY_BYTES},
@@ -66,7 +69,7 @@ fn main() -> Result<()> {
 
     let mut store = Residency::new(16);
     let mut pool = Pool::new([vec![0; FRAME_BYTES]].into_iter());
-    let (input, buffer) = prepare(initial, &mut store, &mut pool, &source)?;
+    let inputs = prepare(initial, &mut store, &mut pool, &source)?;
     let edit = decision.presentation - notice;
     let revised = match BUDGET.plan(
         edit,
@@ -88,9 +91,7 @@ fn main() -> Result<()> {
         }
     };
     ensure!(revised.proxy == shown && revised.production == initial.production);
-    let output = revise(
-        edit, revised, &mut store, &mut pool, buffer, &input, &transform,
-    )?;
+    let output = revise(edit, revised, &mut store, &mut pool, &inputs, &transform)?;
     io::stdout().lock().write_all(output)?;
     eprintln!(
         "{}",
@@ -99,6 +100,7 @@ fn main() -> Result<()> {
             "handoff":revised.render_by, "presentation":decision.presentation,
             "process_list":transform.id, "revision":revised.decision.revision,
             "proxy_bytes":proxy.len(), "hq_bytes":output.len(), "reads":1,
+            "processor_input_hits":1, "read_slot_released":true,
             "discarded":1, "source":format!("{:032x}", CAMERA.source),
             "proxy_flow":format!("{:032x}", shown.flow),
             "production_flow":format!("{:032x}", revised.production.flow),
@@ -112,7 +114,8 @@ fn prepare(
     store: &mut Residency,
     pool: &mut Pool<Vec<u8>>,
     recorded: &[u8],
-) -> Result<(Vec<u8>, usize)> {
+) -> Result<Recent<Vec<u8>>> {
+    let mut inputs = Recent::new(1);
     // Simulate one write and one read completion. Residency owns only
     // addresses; the fixture keeps the opaque recorded bytes in memory.
     store.advance_to(150);
@@ -120,6 +123,13 @@ fn prepare(
         .capture(initial.production.timestamp)
         .context("no write slot")?;
     store.complete(write.buffer, true);
+    store
+        .hold(Hold {
+            start: write.source,
+            end: write.source + 1,
+            until: initial.expiry,
+        })
+        .map_err(anyhow::Error::msg)?;
     store
         .replace(&[initial.demand()])
         .map_err(anyhow::Error::msg)?;
@@ -135,9 +145,12 @@ fn prepare(
         .start(initial, initial.production)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     old.pixels_mut().copy_from_slice(&input);
+    ensure!(inputs.remember(initial.production, input).is_none());
+    store.replace(&[]).map_err(anyhow::Error::msg)?;
+    ensure!(store.delivery(read.source) == Delivery::Recorded);
     pool.advance_to(initial.earliest + 2);
     ensure!(matches!(pool.complete(old, true), Ok(true)));
-    Ok((input, read.buffer))
+    Ok(inputs)
 }
 
 fn revise<'a>(
@@ -145,20 +158,16 @@ fn revise<'a>(
     revised: Plan,
     store: &mut Residency,
     pool: &'a mut Pool<Vec<u8>>,
-    buffer: usize,
-    input: &[u8],
+    inputs: &Recent<Vec<u8>>,
     transform: &clf::Transform,
 ) -> Result<&'a [u8]> {
     // Transform 1 names exactly the loaded CLF for this fixture's lifetime.
     let source = revised.production.timestamp;
     store.advance_to(edit);
-    store
-        .replace(&[revised.demand()])
-        .map_err(anyhow::Error::msg)?;
-    ensure!(
-        store.ready(source) == Some(buffer),
-        "lost resident HQ on edit"
-    );
+    ensure!(store.delivery(source) == Delivery::Recorded && store.prefetch().is_none());
+    let input = inputs
+        .get(revised.production)
+        .context("lost processor input")?;
     pool.advance_to(edit);
     ensure!(pool.invalidate_from(revised.decision.presentation) == 1);
     let mut job = pool

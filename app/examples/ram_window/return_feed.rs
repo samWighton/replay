@@ -67,6 +67,7 @@ pub(super) struct Evidence {
     wait_until: u64,
     rechecks: Vec<usize>,
     misses: Vec<(usize, Option<ProxySample>)>,
+    miss_costs: Vec<return_cost::Read>,
     rows: Vec<Turn>,
     black: Vec<usize>,
     phase: u64,
@@ -86,6 +87,7 @@ impl Evidence {
             wait_until: monitor.wait_until,
             rechecks: Vec::with_capacity(frames),
             misses: Vec::with_capacity(32),
+            miss_costs: Vec::with_capacity(32),
             phase: monitor.phase,
             rows: Vec::with_capacity(frames),
             black: Vec::with_capacity(frames),
@@ -112,6 +114,7 @@ impl Evidence {
         let slowest = self.costs.slowest(&self.rows);
         output["monitor"] = json!({"phase_us":self.phase,"turn_us":self.rows,"received":received,"late":late,"black":self.black,"clean":clean,"slowest":slowest,
             "wait_until_us":self.wait_until,"slice_rechecks":self.rechecks,"miss_checks":self.misses,
+            "miss_costs":self.miss_costs,
             "replay":self.replay});
         if let Some(images) = self.images {
             output["monitor"]["images"] = images.report();
@@ -276,7 +279,7 @@ impl Monitor {
             let start = publication_offset_us(index)?;
             let before = evidence.costs.sample();
             let observation = self.observe(&mut reader, index, start, &mut frame)?;
-            let wait = evidence.costs.elapsed(before);
+            let cost = evidence.costs.elapsed(i, before);
             let read = publication_offset_us(index)?;
             if observation.is_some_and(|o| o.rechecked_slices) {
                 evidence.rechecks.push(i);
@@ -288,6 +291,7 @@ impl Monitor {
             if status != Some(ProxySample::Complete) {
                 if evidence.misses.len() < 32 {
                     evidence.misses.push((i, status));
+                    evidence.miss_costs.push(cost);
                 }
                 evidence.rows.push((start, read, None, 0));
                 if let Some(f) = reply {
@@ -297,7 +301,7 @@ impl Monitor {
             }
             evidence
                 .costs
-                .encode(i, wait, || encode_into(&frame, &mut rgb, &mut jpeg))?;
+                .encode(cost, || encode_into(&frame, &mut rgb, &mut jpeg))?;
             let finish = publication_offset_us(index)?;
             evidence.rows.push((start, read, Some(finish), jpeg.len()));
             let verified = if self.substitutions[i].load(Ordering::Acquire) {

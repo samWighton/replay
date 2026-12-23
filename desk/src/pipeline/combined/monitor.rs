@@ -11,6 +11,7 @@ pub(super) struct Monitor {
     wait_until_us: Option<u64>,
     slice_rechecks: Option<Vec<usize>>,
     miss_checks: Option<Vec<(usize, Option<ProxyStatus>)>>,
+    miss_costs: Option<Vec<ReadCost>>,
     pub phase_us: u64,
     pub turn_us: Vec<(u64, u64, Option<u64>, usize)>,
     received: usize,
@@ -20,26 +21,63 @@ pub(super) struct Monitor {
 }
 
 #[derive(Deserialize)]
-struct Cost {
+struct ReadCost {
     source: usize,
     read_wait_us: Option<u32>,
+    read_cpu_us: Option<u64>,
+    read_faults: Option<[u32; 2]>,
+}
+
+impl ReadCost {
+    fn valid(&self, wall: u64) -> bool {
+        self.read_cpu_us
+            .unwrap_or_default()
+            .saturating_add(u64::from(self.read_wait_us.unwrap_or_default()))
+            <= clock_allowance(wall)
+    }
+    fn detail(&self, encode_faults: Option<[u32; 2]>) -> Option<String> {
+        let cpu = self.read_cpu_us?;
+        let mut label = format!("MXL read CPU {:.3} ms", cpu as f64 / 1000.);
+        if let Some(wait) = self.read_wait_us {
+            label.push_str(&format!(" · Queued {:.3} ms", f64::from(wait) / 1000.));
+        }
+        for (stage, faults) in [("Read", self.read_faults), ("JPEG", encode_faults)] {
+            if let Some([minor, major]) = faults
+                && (minor != 0 || major != 0)
+            {
+                label.push_str(&format!(" · {stage} faults {minor} minor / {major} major"));
+            }
+        }
+        Some(label)
+    }
+}
+
+#[derive(Deserialize)]
+struct Cost {
+    #[serde(flatten)]
+    read: ReadCost,
+    encode_faults: Option<[u32; 2]>,
     encode_cpu_us: u64,
     encode_wait_us: Option<u32>,
 }
 
 impl Cost {
     fn label(&self) -> String {
-        let mut line = format!("CPU {:.3}", self.encode_cpu_us as f64 / 1000.);
+        let mut line = format!("JPEG CPU {:.3}", self.encode_cpu_us as f64 / 1000.);
         let ms = |v: Option<u32>| {
             v.map_or_else(
                 || "—".to_owned(),
                 |n| format!("{:.3}", f64::from(n) / 1000.),
             )
         };
-        if self.read_wait_us.is_some() || self.encode_wait_us.is_some() {
+        if self.read.read_cpu_us.is_some() {
+            if self.encode_wait_us.is_some() {
+                line.push_str(&format!(" · Queued {}", ms(self.encode_wait_us)));
+            }
+        } else if self.read.read_wait_us.is_some() || self.encode_wait_us.is_some() {
             line.push_str(&format!(
                 " · Queued read/encode {}/{}",
-                ms(self.read_wait_us),
+                ms(self.read.read_wait_us),
                 ms(self.encode_wait_us)
             ));
         }
@@ -83,6 +121,22 @@ impl Report {
 
 impl Monitor {
     fn valid_costs(&self) -> bool {
+        if let Some(rows) = &self.miss_costs {
+            let Some(checks) = &self.miss_checks else {
+                return false;
+            };
+            if rows.len() != checks.len()
+                || !rows.iter().zip(checks).all(|(cost, &(i, _))| {
+                    cost.source == i
+                        && cost.read_cpu_us.is_some()
+                        && self.turn_us.get(i).is_some_and(|&(start, read, ..)| {
+                            cost.valid(read.saturating_sub(start))
+                        })
+                })
+            {
+                return false;
+            }
+        }
         let Some(costs) = &self.slowest else {
             return true;
         };
@@ -99,9 +153,8 @@ impl Monitor {
                 .zip(ranked)
                 .all(|(c, (std::cmp::Reverse(end), i))| {
                     let (start, read, ..) = self.turn_us[i];
-                    c.source == i
-                        && u64::from(c.read_wait_us.unwrap_or_default())
-                            <= clock_allowance(read - start)
+                    c.read.source == i
+                        && c.read.valid(read - start)
                         && c.encode_cpu_us
                             .saturating_add(u64::from(c.encode_wait_us.unwrap_or_default()))
                             <= clock_allowance(end - read)
@@ -203,24 +256,35 @@ impl Programme {
                 Some(t) if read < t => "Check ended before publisher returned",
                 Some(_) => "Grain unavailable at check",
             };
-            return text(format!("{prefix} · No JPEG · {why}"), AMBER);
+            let line = text(format!("{prefix} · No JPEG · {why}"), AMBER);
+            let cost = monitor.miss_costs.iter().flatten().find(|c| c.source == i);
+            if start < PERIOD
+                && let Some(detail) = cost.and_then(|c| c.detail(None))
+            {
+                return div().child(line).child(text(detail, MUTED));
+            }
+            return line;
         };
         let black = monitor.black.binary_search(&i).is_ok();
         let label = if black { "Black JPEG" } else { "JPEG" };
-        let tail = monitor
+        let cost = monitor
             .slowest
             .iter()
             .flatten()
-            .find(|c| c.source == i)
-            .map_or_else(|| format!("{bytes} B"), Cost::label);
-        text(
+            .find(|c| c.read.source == i);
+        let tail = cost.map_or_else(|| format!("{bytes} B"), Cost::label);
+        let line = text(
             format!(
                 "{prefix} · Read {:.3} ms · {label} {:.3} ms · {tail}",
                 ms(read - start),
                 ms(end - read)
             ),
             if black || end >= PERIOD { AMBER } else { BLUE },
-        )
+        );
+        if let Some(detail) = cost.and_then(|c| c.read.detail(c.encode_faults)) {
+            return div().child(line).child(text(detail, MUTED));
+        }
+        line
     }
 }
 
@@ -243,6 +307,7 @@ fn returned_images_require_the_right_position_length_and_presence() {
         wait_until_us: None,
         slice_rechecks: None,
         miss_checks: None,
+        miss_costs: None,
         phase_us: 2000,
         received: 1,
         late: 0,
@@ -283,6 +348,7 @@ fn replay_verification_binds_original_picture_to_actual_output_grain() {
         wait_until_us: None,
         slice_rechecks: None,
         miss_checks: None,
+        miss_costs: None,
         phase_us: 2000,
         turn_us: rows,
         received: 187,
@@ -327,6 +393,7 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
         wait_until_us: Some(6000),
         slice_rechecks: Some(vec![12]),
         miss_checks: Some(vec![(13, Some(ProxyStatus::Pending))]),
+        miss_costs: None,
         phase_us: 4000,
         turn_us: rows,
         received: n - 1,
@@ -365,13 +432,32 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
     );
     r.release = false;
     let m = r.grade.programme.monitor.as_mut().unwrap();
+    let miss = |source, read_wait_us| ReadCost {
+        source,
+        read_cpu_us: Some(51),
+        read_wait_us: Some(read_wait_us),
+        read_faults: Some([0, 3]),
+    };
+    m.miss_costs = Some(vec![miss(13, 20)]);
+    assert!(m.valid_costs());
+    assert!(miss(13, 20).detail(None).unwrap().contains("3 major"));
+    for bad in [vec![], vec![miss(14, 20)], vec![miss(13, 1000)]] {
+        m.miss_costs = Some(bad);
+        assert!(!m.valid_costs());
+    }
+    m.miss_costs = None;
     let costs = m.slowest.insert(
         std::iter::once(14)
             .chain((0..).filter(|&i| i != 13 && i != 14))
             .take(32)
             .map(|source| Cost {
-                source,
-                read_wait_us: None,
+                read: ReadCost {
+                    source,
+                    read_wait_us: None,
+                    read_cpu_us: None,
+                    read_faults: None,
+                },
+                encode_faults: None,
                 encode_cpu_us: 2000,
                 encode_wait_us: Some(500),
             })

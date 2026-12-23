@@ -1439,6 +1439,14 @@ inside their respective intervals. Waiting for a future Grain may also
 block the reader. An absent counter is unknown. Do not add these times
 to wall latency or attribute the remainder to a particular task.
 
+`read_cpu_us` measures thread CPU during the check, including the
+MXL copy on success. With `REPLAY_WINDOW_FAULTS=1`, `read_faults`
+and `encode_faults` count minor and major thread faults separately.
+`monitor.miss_costs` follows `miss_checks` in the same order and
+includes only the check interval. An already expired tick incurs
+accounting overhead but makes no MXL request. The inspector shows
+nonzero faults for these checks and the ranked returns.
+
 Two 350-turn trials starting at +2 ms without waiting missed 39 and
 35 of 338 returns despite intact Programme. Starting at +2 ms with a
 +12 ms cutoff received all 338 in both trials, p95 ready +8.607 and

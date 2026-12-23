@@ -119,6 +119,8 @@ impl Results {
         };
         let mut turns = Vec::with_capacity(frames);
         let mut busy = Vec::with_capacity(frames);
+        output.prepare_early =
+            std::env::var_os("REPLAY_WINDOW_EARLY_OUTPUT").as_deref() == Some("1".as_ref());
         thread::sleep(
             output
                 .start
@@ -146,14 +148,11 @@ impl Results {
             let staged = publication_offset_us(handoff)?;
             // Delay only this output decision. Do not move the presentation
             // clock, extend grade eligibility or replay expired pictures.
-            let target = if (i + DELAY).is_multiple_of(super::CUT_INTERVAL) {
+            output.target_us = if (i + DELAY).is_multiple_of(super::CUT_INTERVAL) {
                 phase_us + slip_us
             } else {
                 phase_us
             };
-            if target != 0 {
-                super::wake(handoff + 1 + target / 20_000, target % 20_000)?;
-            }
             let (attempt, checked) = match &mut proof {
                 Some(p) => p.publish(output, i)?,
                 None => output.publish(i)?,

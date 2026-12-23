@@ -101,6 +101,36 @@ static int publish(Endpoint *ep, uint64_t index, const Part *parts, size_t count
     return rc;
 }
 
+// Single producer. Opening reserves one history slot immediately.
+// Leave validSlices at zero and the Flow head unchanged until commit.
+int replay_prepare(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t len) {
+    mxlGrainInfo g = {.size = sizeof(g)};
+    uint8_t *payload = NULL;
+    int rc = mxlFlowWriterOpenGrain(ep->writer, index, &g, &payload);
+    if (rc) return rc;
+    if (!payload || g.size != sizeof(g) || g.index != index || g.validSlices ||
+        g.flags || !layout(&g, len)) {
+        mxlFlowWriterCancelGrain(ep->writer);
+        return -8;
+    }
+    memcpy(payload, bytes, len);
+    return 0;
+}
+
+int replay_commit(Endpoint *ep, uint64_t index) {
+    mxlGrainInfo g = {.size = sizeof(g)};
+    int rc = mxlFlowWriterGetGrainInfo(ep->writer, index, &g);
+    if (rc) return rc;
+    if (g.size != sizeof(g) || g.index != index || g.validSlices ||
+        g.flags || !layout(&g, 5120 * 1080)) return -8;
+    g.validSlices = g.totalSlices;
+    return mxlFlowWriterCommitGrain(ep->writer, &g);
+}
+
+void replay_cancel(Endpoint *ep) {
+    mxlFlowWriterCancelGrain(ep->writer);
+}
+
 int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t len) {
     const Part part = {bytes, len};
     return publish(ep, index, &part, 1, len);

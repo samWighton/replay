@@ -840,6 +840,7 @@ struct Programme {
     #[serde(default)]
     cut_slip_us: u64,
     turn_us: Option<Vec<presentation::Turn>>,
+    early_copy_us: Option<Vec<Option<(u64, u64)>>>,
     slot_busy: Option<Vec<usize>>,
     offset_us: Vec<Option<u64>>,
     black_staged: Vec<usize>,
@@ -3326,6 +3327,7 @@ mod tests {
                     phase_us: 0,
                     cut_slip_us: 0,
                     turn_us: None,
+                    early_copy_us: None,
                     slot_busy: None,
                     first: 1026,
                     offset_us: vec![Some(2000); 188],

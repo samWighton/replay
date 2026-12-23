@@ -9,7 +9,9 @@ pub(super) struct Turn(u64, u64, Option<u64>);
 impl Programme {
     pub(super) fn valid_turns(&self) -> bool {
         let (turns, busy) = match (&self.turn_us, &self.slot_busy) {
-            (None, None) => return self.cut_slip_us == 0 && self.phase_us == 0,
+            (None, None) => {
+                return self.cut_slip_us == 0 && self.phase_us == 0 && self.early_copy_us.is_none();
+            }
             (Some(turns), Some(busy)) => (turns, busy),
             _ => return false,
         };
@@ -17,6 +19,10 @@ impl Programme {
             || self.phase_us >= PERIOD
             || (self.phase_us != 0 && self.cut_slip_us != 0)
             || turns.len() != self.offset_us.len()
+            || self
+                .early_copy_us
+                .as_ref()
+                .is_some_and(|rows| rows.len() != turns.len())
             || !ordered(busy, turns.len())
             || busy
                 .iter()
@@ -34,6 +40,14 @@ impl Programme {
             // One clocked output thread: it must finish checking (or
             // skipping) i-1 before it can stage i, on the same boundary.
             if previous > stage || stage.saturating_sub(PERIOD) > start {
+                return false;
+            }
+            if let Some((begin, finish)) = self.early_copy_us.as_ref().and_then(|rows| rows[i])
+                && (begin < stage
+                    || begin >= PERIOD
+                    || finish < begin
+                    || finish.saturating_sub(PERIOD) > start)
+            {
                 return false;
             }
             previous = match (published, checked) {
@@ -56,9 +70,17 @@ impl Programme {
         };
         let ms = |t: u64| t as f64 / 1000.;
         let mut line = format!("{label} {:+.3} ms", ms(stage) - ms(PERIOD));
+        let write = if let Some((begin, finish)) =
+            self.early_copy_us.as_ref().and_then(|rows| rows[source])
+        {
+            line.push_str(&format!(" · Copy {:.3}", ms(finish - begin)));
+            "Commit"
+        } else {
+            "Write"
+        };
         if let (Some(end), Some(check)) = (self.offset_us[source], checked) {
             line.push_str(&format!(
-                " · Start +{:.3} · Write {:.3} · Verify {:.3} ms",
+                " · Start +{:.3} · {write} {:.3} · Verify {:.3} ms",
                 ms(start),
                 ms(end - start),
                 ms(check - end)
@@ -73,6 +95,7 @@ impl Programme {
 #[test]
 fn an_output_slip_can_skip_a_cut_and_its_successor_without_staging_black() {
     let mut p = Programme {
+        early_copy_us: None,
         monitor: None,
         proof: None,
         flow: None,
@@ -112,6 +135,7 @@ fn an_output_slip_can_skip_a_cut_and_its_successor_without_staging_black() {
 #[test]
 fn readback_can_run_into_the_next_tick_but_not_past_the_next_stage() {
     let mut p = Programme {
+        early_copy_us: None,
         monitor: None,
         proof: None,
         flow: None,
@@ -131,6 +155,20 @@ fn readback_can_run_into_the_next_tick_but_not_past_the_next_stage() {
         clean: false,
     };
     assert!(p.valid_turns());
+    p.early_copy_us = Some(vec![Some((12, 1012)), None]);
+    assert!(p.valid_turns());
+    assert!(
+        p.turn_detail(0)
+            .unwrap()
+            .contains("Copy 1.000 · Start +0.500 · Commit 1.000")
+    );
+    for bad in [(9, 11), (13, 12), (20_000, 20_100), (15, 20_501)] {
+        p.early_copy_us = Some(vec![Some(bad), None]);
+        assert!(!p.valid_turns());
+    }
+    p.early_copy_us = Some(vec![None]);
+    assert!(!p.valid_turns());
+    p.early_copy_us = None;
     p.phase_us = 501;
     assert!(!p.valid_turns());
     p.phase_us = 500;

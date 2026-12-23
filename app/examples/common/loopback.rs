@@ -19,6 +19,9 @@ pub(super) struct Loopback {
     pub(super) flow: FlowId,
     pub(super) first: u64,
     pub start: Instant,
+    pub target_us: u64,
+    pub prepare_early: bool,
+    preparation: Vec<Option<(u64, u64)>>,
     staged: bool,
     pending: Vec<u8>,
     black: Vec<usize>,
@@ -104,6 +107,9 @@ impl Ready {
             flow,
             first,
             start: Instant::now() + wait,
+            target_us: 0,
+            prepare_early: false,
+            preparation: Vec::with_capacity(frames),
             staged: false,
             pending,
             black: Vec::with_capacity(frames),
@@ -151,6 +157,27 @@ impl Loopback {
         ensure!(self.staged, "missing private handoff");
         self.staged = false;
         let index = self.first + i as u64;
+        // Open at most one future slot, after private handoff. Only
+        // this isolated four-slot Flow allows the extra reservation.
+        let prepared = if self.prepare_early {
+            let start = publication_offset_us(index - 1)?;
+            if start < 20_000 {
+                let pending = self.writer.prepare(index, &self.pending)?;
+                let finish = publication_offset_us(index - 1)?;
+                ensure!(start <= finish, "TAI moved backwards during Programme copy");
+                self.preparation.push(Some((start, finish)));
+                Some(pending)
+            } else {
+                self.preparation.push(None);
+                None
+            }
+        } else {
+            None
+        };
+        if self.target_us != 0 {
+            let remaining = Duration::from_micros(20_000 - self.target_us % 20_000);
+            thread::sleep(until(index + 1 + self.target_us / 20_000)?.saturating_sub(remaining));
+        }
         let left = until(index)?;
         ensure!(left <= PERIOD * 2, "TAI clock moved backwards");
         if !left.is_zero() {
@@ -166,7 +193,13 @@ impl Loopback {
             self.offsets.push(None);
             return Ok((attempt, None));
         }
-        self.writer.publish(index, &self.pending)?;
+        match prepared {
+            Some(pending) => pending.commit()?,
+            None => {
+                drop(prepared);
+                self.writer.publish(index, &self.pending)?;
+            }
+        }
         self.offsets.push(Some(publication_offset_us(index)?));
         if let Some(spare) = spare {
             ensure!(
@@ -185,10 +218,26 @@ impl Loopback {
         let n = times.len();
         let late = times.iter().filter(|&&us| us >= 20_000).count();
         json!({"flow":self.flow,"first":self.first,"offset_us":self.offsets,
+            "early_copy_us":self.prepare_early.then_some(&self.preparation),
             "black_staged":self.black,"read_back":n,"late":late,"skipped":self.offsets.len()-n,
             "p95_us":(n>0).then(||times[(n*95).div_ceil(100)-1]),"max_us":times.last(),
             "clean":late==0 && n==self.offsets.len() && self.black.is_empty()})
     }
+}
+
+#[test]
+fn expired_early_output_consumes_handoff_without_opening_a_grain() {
+    let mut output = Ready::new(1, true).unwrap().start(3, None).unwrap();
+    output.first = now() - 2;
+    output.prepare_early = true;
+    let mut pixels = vec![7; FRAME_BYTES];
+    output.stage(0, Some(&mut pixels)).unwrap();
+    let (attempt, checked) = output.publish(0).unwrap();
+    assert!(attempt >= 20_000 && checked.is_none());
+    assert!(!output.staged);
+    assert_eq!(output.preparation, [None]);
+    assert_eq!(output.offsets, [None]);
+    assert!(!output.reader.try_read(output.first, &mut pixels).unwrap());
 }
 
 #[test]

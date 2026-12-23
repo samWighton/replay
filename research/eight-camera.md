@@ -796,6 +796,39 @@ separately and any black, skip or publication at least 20 ms late fails
 combined acceptance. This uses the same isolated four-Grain loopback
 as the paced two-input rehearsal. It adds no public recorder output.
 
+`REPLAY_WINDOW_EARLY_OUTPUT=1` moves the Programme copy into the
+interval between handoff and presentation. The single producer opens
+one SDK Grain, copies the staged picture and leaves zero valid slices.
+The Flow head advances only at commit, after the presentation boundary
+and any injected delay. If the tick expires the writer cancels the open
+Grain. A handoff already at presentation uses the ordinary write path.
+`early_copy_us` records `[begin, finish]` from the handoff boundary, or
+null for that fallback. For prepared pictures the interval from attempt
+to publication now measures commit. Verification still uses the receiver.
+
+Opening a Grain immediately recycles the corresponding history slot.
+Cancellation cannot restore it. A process with direct access to shared
+memory can see the payload before commit. Use only on the isolated
+four-Grain rehearsal Flow with current-tick readers. This does not
+extend the private edit deadline or change the live recorder.
+
+In four alternating 800-turn trials the early copy reduced p95
+publication offset from 2.714/2.769 ms to 0.106/0.107 ms. Copying
+before the boundary took 1.317/1.096 ms p95 across 788 Grains each.
+All four passed with identical three proof JPEGs and 70 insert returns.
+The independent return p95 was 7.702/7.504 ms without early copy and
+8.153/7.898 ms with it. Faster publication alone did not improve the
+observed return tail. Delaying commit to +6 ms while sampling at the
+boundary without waiting produced zero returns out of 788, despite
+all 788 pictures being prepared in advance and read back after commit.
+
+A second comparison with per-picture receipts also passed all four
+ordinary trials. At 31 injected 40 ms slips on the rotating schedule,
+31 prepared pictures were cancelled and the 31 following expired
+ticks skipped before opening. All 31 recoveries wrote directly on
+their presentation tick. The other 695 prepared pictures committed
+normally. The monitor saw exactly the 726 published pictures.
+
 To test how much variance a relaxed deadline absorbs, place
 `--grade-lead L` after any `--reserve-us` and before `--programme`.
 For `L` from 12 to 50 the experiment allocates L independent processor

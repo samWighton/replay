@@ -164,6 +164,9 @@ unsafe extern "C" {
     ) -> i32;
     fn replay_close(ep: &mut Endpoint);
     fn replay_prefault_fresh(ep: &mut Endpoint) -> i32;
+    fn replay_prepare(ep: &mut Endpoint, index: u64, bytes: *const u8, len: usize) -> i32;
+    fn replay_commit(ep: &mut Endpoint, index: u64) -> i32;
+    fn replay_cancel(ep: &mut Endpoint);
     fn replay_publish(ep: &mut Endpoint, index: u64, bytes: *const u8, len: usize) -> i32;
     fn replay_publish_bands(ep: &mut Endpoint, index: u64, parts: *const Part, count: usize)
     -> i32;
@@ -318,6 +321,34 @@ impl Drop for Endpoint {
 }
 
 pub struct Writer(Endpoint);
+
+/// A complete copy in an open SDK slot. Dropping cancels publication;
+/// cancellation cannot restore the old contents of the reserved slot.
+#[must_use]
+pub struct Prepared<'a> {
+    writer: &'a mut Writer,
+    index: u64,
+    open: bool,
+}
+
+impl Prepared<'_> {
+    /// Advance the Flow head and make all slices available together.
+    pub fn commit(mut self) -> Result<()> {
+        // The exclusive writer borrow spans the entire open interval.
+        check(unsafe { replay_commit(&mut self.writer.0, self.index) })?;
+        self.open = false;
+        Ok(())
+    }
+}
+
+impl Drop for Prepared<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            // Includes failed commit, early return and unwinding.
+            unsafe { replay_cancel(&mut self.writer.0) }
+        }
+    }
+}
 pub struct Reader(Endpoint, Value);
 
 #[cfg(test)]
@@ -459,6 +490,22 @@ impl Writer {
         def["component_range"] = json!("NARROW");
         def["transfer_characteristic"] = json!("SDR");
         Ok(def)
+    }
+
+    /// Copy one picture before its clock boundary on a single-producer Flow.
+    /// This immediately consumes a history slot and invalidates skipped
+    /// indices. Readers must allow for that reservation. A raw mapping may
+    /// see the bytes; only commit signals a complete Grain.
+    pub fn prepare(&mut self, index: u64, frame: &[u8]) -> Result<Prepared<'_>> {
+        ensure!(index <= MAX_CLOCK_INDEX, "invalid MXL index");
+        ensure!(frame.len() == BYTES, "expected {BYTES} bytes");
+        // No pointer to the input survives the synchronous copy.
+        check(unsafe { replay_prepare(&mut self.0, index, frame.as_ptr(), frame.len()) })?;
+        Ok(Prepared {
+            writer: self,
+            index,
+            open: true,
+        })
     }
 
     /// Publish one complete frame. Indices must increase.
@@ -850,6 +897,40 @@ mod tests {
             assert!(reader.try_read(t + i, &mut bytes)?);
             assert_eq!(input, bytes);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_frames_require_commit_even_after_wrap_and_cancel() -> Result<()> {
+        let domain = tempfile::tempdir()?;
+        let mut writer = Writer::new(domain.path(), FLOW)?;
+        writer.prefault_fresh_history()?;
+        let mut reader = Reader::new(domain.path(), FLOW)?;
+        let t = now();
+        let mut bytes = vec![23; BYTES];
+        let mut observed = vec![0; BYTES];
+        assert!(writer.prepare(t, &bytes[1..]).is_err());
+        assert!(writer.prepare(u64::MAX, &bytes).is_err());
+        for i in 0..=reader.history() * 2 {
+            let index = t + i;
+            let pending = writer.prepare(index, &bytes)?;
+            assert!(!reader.try_read(index, &mut observed)?);
+            assert!(reader.verify(index, &bytes).is_err());
+            if i > 0 {
+                reader.verify(index - 1, &bytes)?;
+            }
+            bytes[0] ^= 1;
+            pending.commit()?;
+            bytes[0] ^= 1;
+            reader.verify(index, &bytes)?;
+        }
+        let next = t + reader.history() * 2 + 1;
+        drop(writer.prepare(next, &bytes)?);
+        assert!(!reader.try_read(next, &mut observed)?);
+        reader.verify(next - 1, &bytes)?;
+        writer.publish(next + 1, &bytes)?;
+        reader.verify(next + 1, &bytes)?;
+        assert!(reader.verify(next, &bytes).is_err());
         Ok(())
     }
 

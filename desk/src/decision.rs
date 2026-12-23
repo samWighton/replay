@@ -60,6 +60,18 @@ fn local_offer_checks_every_shot_before_display() {
     let mut packet = serde_json::json!({"source":120,"cameras":[5,7],"jpeg_base64":[null,"!"]});
     o.comparison = Some(serde_json::from_value(packet.clone()).unwrap());
     assert!(o.valid(1));
+    assert_eq!(o.entry_timing(1_500_000), None);
+    packet["output_grain"] = 517.into();
+    o.comparison = Some(serde_json::from_value(packet.clone()).unwrap());
+    assert_eq!(
+        o.entry_timing(1_500_000),
+        Some("Entry scheduled in 0.5 s".into())
+    );
+    assert_eq!(o.entry_timing(980_000), Some("Scheduled entry now".into()));
+    assert_eq!(
+        o.entry_timing(400_000),
+        Some("0.5 s past scheduled entry".into())
+    );
     let mut with_gap = packet.clone();
     with_gap["mark"] = serde_json::json!([100, 125]);
     with_gap["first_missing"] = serde_json::json!([null, null, null, null, null, null, null, 100]);
@@ -197,6 +209,23 @@ impl Offer {
         Some((gaps.next()?, 1 + gaps.count() as u64))
     }
 
+    // Only a clock estimate. An operator can still revise a later shot
+    // after scheduled entry, even without any returned pictures yet.
+    fn entry_timing(&self, left: u64) -> Option<String> {
+        let output = self.comparison.as_ref()?.output_grain?;
+        let lead = output.checked_sub(self.dispatch_grain)?;
+        let until_change = left + lead * 20_000;
+        let elapsed = (self.first_change - self.entry) * 20_000;
+        let tenths = until_change.abs_diff(elapsed) / 100_000;
+        let seconds = tenths as f64 / 10.;
+        Some(if tenths == 0 {
+            "Scheduled entry now".into()
+        } else if until_change > elapsed {
+            format!("Entry scheduled in {seconds:.1} s")
+        } else {
+            format!("{seconds:.1} s past scheduled entry")
+        })
+    }
     fn prompt(&self, left: u64) -> (String, u32) {
         // Rounding up gives the operator time they may not have.
         let time = if left < 100_000 {
@@ -605,6 +634,11 @@ impl Render for View {
                 .offer
                 .as_ref()
                 .is_some_and(|o| !o.missing(false).is_empty());
+        let entry = self
+            .offer
+            .as_ref()
+            .filter(|_| enabled)
+            .and_then(|o| o.entry_timing(left));
         let mut page = div()
             .size_full()
             .bg(rgb(0x0e1722))
@@ -627,7 +661,10 @@ impl Render for View {
                 div()
                     .text_sm()
                     .text_color(rgb(MUTED))
-                    .child("LOCAL REHEARSAL    /    REPLAY EDIT"),
+                    .flex()
+                    .justify_between()
+                    .child("LOCAL REHEARSAL    /    REPLAY EDIT")
+                    .when_some(entry, |el, text| el.child(text)),
             )
             .child(
                 div()

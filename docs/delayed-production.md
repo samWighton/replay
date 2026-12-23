@@ -867,7 +867,12 @@ a later proxy from the same camera. A null gap entry alone does
 not prove a hold: eligibility always uses the recorder's held mask.
 
 With the comparison enabled, `output_grain` identifies the first
-affected Programme presentation. After acknowledgement, the desk
+affected Programme presentation. During a decision the header
+estimates time to or since the scheduled replay entry. A suffix
+change can remain open after entry. The larger countdown is time
+left to decide. Both use the recorder's estimated dispatch deadline;
+only the independent return confirms actual output.
+After acknowledgement, the desk
 shows the selected camera proxy beside the independent return for
 that presentation. The time shown is from presentation to JPEG
 availability on the recorder. It excludes subsequent pixel checks,

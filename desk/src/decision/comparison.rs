@@ -181,7 +181,7 @@ impl Pair {
                     (true, ..) => ("Selected", MUTED),
                     (false, Some(_), 0) => ("K   Keep", MUTED),
                     (false, Some(true), 1) => ("T   Take", 0x87caff),
-                    (false, Some(false), 1) => ("Unavailable", crate::AMBER),
+                    (false, Some(false), 1) => ("Take blocked", crate::AMBER),
                     _ => (label, MUTED),
                 };
                 (

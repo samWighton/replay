@@ -875,6 +875,40 @@ The slowest pinned capture finished at 31.986 ms; 16.476 ms of the
 grade tail did not buy a better capture tail. Keep inherited affinity
 as the default. This test did not isolate the capture threads.
 
+After [batching CLF colour conversion](frame-cost.md#batch-colour-conversion-within-a-scanline),
+three 30-second loan runs used the same grade budget, quiet interval,
+4 ms HQ phase and 2–15 ms desk sampling. Five and six workers each
+passed the combined check with 1,488 graded programme outputs and
+1,500 complete JPEG sets. Grade peaks were 158.028 and 138.782 ms.
+Four workers still overloaded: 166 missing grades and 959 late,
+1,125 staged black and 44 missed cuts despite 1,488 successful MXL
+readbacks. A short pass is not a sustained operating margin.
+
+To test HQ placement separately, put `--hq-cpus 0:1:2:3:4:5:6:7`
+after `--hq-phase-us 4000` and before `--desk-us`. Each consecutive
+pair lists the publisher then capture CPU for the next shard in
+camera order. IDs must be distinct within this list and allowed by
+the inherited mask. `hq_cpus` records the requested, checked placement.
+Proxy and JPEG workers still inherit their normal affinity.
+
+One 30-second screen per placement on the Ryzen 3700X with six grade
+workers and the batched transform gave the following results. A missing
+set means at least one camera absent; a late turn is counted separately.
+
+| HQ placement | Grade placement | Absent HQ / JPEG sets | Late HQ publish / capture | Grade peak (ms) |
+|---|---|---:|---:|---:|
+| Logical 0–7 | Inherited | 0 / 1 | 6 / 12 | 158.923 |
+| Logical 0–7 | `9:10:11:13:14:15` | 3 / 2 | 6 / 3 | 176.215 |
+| Inherited | Inherited | 0 / 0 | 1 / 0 | 157.887 |
+| `0:8:1:9:4:12:5:13` | Inherited | 0 / 0 | 0 / 0 | 115.219 |
+
+Only the last passed, sharing one physical core per publisher/capture
+pair via SMT. All four delivered every scheduled graded picture. In the
+second run five individual HQ pictures were absent over three sources;
+none happened to be selected for a delayed read. Its slowest publisher
+finished at 41.170 ms with 30.235 ms outside thread CPU after starting
+at 4.067 ms. These are short runs with no exclusive CPU reservation.
+
 Use **T** or click the time-axis label to align by **scheduled release
 tick**. The blue lane name identifies the observation that stays selected.
 Click a lane's bar first to follow a particular measurement. Each row
@@ -884,6 +918,11 @@ to its publication boundary. The display includes the output tail
 after input stops. Press **T** again to follow the selected observation
 back to its source picture. Coinciding release ticks are a clue to
 resource contention, not evidence that jobs ran simultaneously.
+
+Press **O** from an input or grade to inspect the scheduled output for
+that source. From programme, **O** returns to the corresponding grade.
+In release mode the cursor changes turns to preserve the picture.
+There is no output link for the final twelve unselected source frames.
 
 For runs longer than one minute the overview has one segment per
 three-second page. Amber marks a page with a fault. Click it to reach

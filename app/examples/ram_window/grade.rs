@@ -202,17 +202,7 @@ struct Completions {
 }
 impl Completions {
     fn start(count: usize, inherited: i32, nice: i32, cpu: Option<usize>) -> Result<Self> {
-        if let Some(cpu) = cpu {
-            use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
-            let mut mask = CpuSet::new();
-            mask.set(cpu);
-            sched_setaffinity(None, &mask)?;
-            let effective = sched_getaffinity(None)?;
-            ensure!(
-                effective.count() == 1 && effective.is_set(cpu),
-                "unexpected worker affinity"
-            );
-        }
+        super::pin(cpu)?;
         // Linux nice is per thread. Only reduce priority here, never
         // in the thread that creates capture and publication workers.
         if nice != 0 {
@@ -244,13 +234,7 @@ pub(super) struct Pool {
 impl super::GradeConfig<'_> {
     fn inherited_priority(&self) -> Result<i32> {
         let inherited = rustix::process::getpriority_process(None)?;
-        if let Some(cpus) = &self.cpus {
-            let allowed = rustix::thread::sched_getaffinity(None)?;
-            ensure!(
-                cpus.iter().all(|&id| allowed.is_set(id)),
-                "grade CPU outside inherited affinity"
-            );
-        }
+        super::check_cpus(self.cpus.as_deref())?;
         ensure!(
             inherited + self.nice <= 19,
             "grade nice increment exceeds Linux limit"

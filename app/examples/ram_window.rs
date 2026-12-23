@@ -241,28 +241,25 @@ fn grade_deadline(args: &[String]) -> Result<(&[String], Option<usize>, u64)> {
     Ok((args, lead, reserve_us))
 }
 
-fn grade_cpus(list: &str, lanes: usize) -> Result<Vec<usize>> {
+fn worker_cpus(list: &str, lanes: usize) -> Result<Vec<usize>> {
     let mut cpus = Vec::with_capacity(lanes);
     for id in list.split(':') {
         let cpu = id.parse::<usize>()?;
         ensure!(
             cpu < rustix::thread::CpuSet::MAX_CPU && !cpus.contains(&cpu) && cpus.len() < lanes,
-            "expected one distinct logical CPU per grade worker"
+            "expected one distinct logical CPU per worker"
         );
         cpus.push(cpu);
     }
-    ensure!(
-        cpus.len() == lanes,
-        "expected one logical CPU per grade worker"
-    );
+    ensure!(cpus.len() == lanes, "expected one logical CPU per worker");
     Ok(cpus)
 }
 
 #[test]
 fn affinity_is_an_explicit_one_to_one_worker_mapping() {
-    assert_eq!(grade_cpus("5:0:2", 3).unwrap(), [5, 0, 2]);
+    assert_eq!(worker_cpus("5:0:2", 3).unwrap(), [5, 0, 2]);
     for invalid in ["2:2", "2", "0:1:2", "0:", "-1:0", "0:999999"] {
-        assert!(grade_cpus(invalid, 2).is_err());
+        assert!(worker_cpus(invalid, 2).is_err());
     }
 }
 
@@ -309,7 +306,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
-                    cpus: cpus.map(|list| grade_cpus(list, lanes)).transpose()?,
+                    cpus: cpus.map(|list| worker_cpus(list, lanes)).transpose()?,
                     loan,
                     lead: lead.unwrap_or(12),
                     lanes,
@@ -337,6 +334,23 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
     Ok((args, grading))
 }
 
+fn hq_phase(args: &[String]) -> Result<(&[String], mxl::Phase<'static>)> {
+    Ok(match args {
+        [rest @ .., flag, n] if flag == "--hq-phase-us" => {
+            let (publish, capture) = n.split_once(':').unwrap_or((n, n));
+            (
+                rest,
+                mxl::Phase {
+                    cpus: None,
+                    publish: publish.parse()?,
+                    capture: capture.parse()?,
+                },
+            )
+        }
+        rest => (rest, mxl::Phase::default()),
+    })
+}
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let (args, grading) = grade_options(&args)?;
@@ -347,19 +361,11 @@ fn main() -> Result<()> {
         }
         rest => (rest, None),
     };
-    let (args, phase) = match args {
-        [rest @ .., flag, n] if flag == "--hq-phase-us" => {
-            let (publish, capture) = n.split_once(':').unwrap_or((n, n));
-            (
-                rest,
-                mxl::Phase {
-                    publish: publish.parse()?,
-                    capture: capture.parse()?,
-                },
-            )
-        }
-        rest => (rest, mxl::Phase::default()),
+    let (args, hq_cpus) = match args {
+        [rest @ .., flag, list] if flag == "--hq-cpus" => (rest, Some(list)),
+        rest => (rest, None),
     };
+    let (args, mut phase) = hq_phase(args)?;
     let (args, mode) = match args {
         [rest @ .., flag] if flag == "--paired" => (rest, mxl::Mode::Independent),
         [rest @ .., flag] if flag == "--shared" => (rest, mxl::Mode::Shared),
@@ -374,7 +380,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
         )
     };
     let workers = workers.parse()?;
@@ -383,6 +389,10 @@ fn main() -> Result<()> {
         matches!(workers, 1 | 2 | 4 | 8) && (100..=MAX_TURNS).contains(&count),
         "expected 1/2/4/8 workers and 100–15000 turns"
     );
+    let cpus = hq_cpus
+        .map(|list| worker_cpus(list, 2 * workers))
+        .transpose()?;
+    phase.cpus = cpus.as_deref();
     if let Some((us, end)) = desk {
         ensure!(
             cfg!(feature = "bridge") && mode != mxl::Mode::Hq && us <= end && end < 20_000,

@@ -298,9 +298,36 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-pub(super) struct Phase {
+pub(super) struct Phase<'a> {
+    pub cpus: Option<&'a [usize]>,
     pub publish: u64,
     pub capture: u64,
+}
+
+fn check_cpus(cpus: Option<&[usize]>) -> Result<()> {
+    if let Some(ids) = cpus {
+        let allowed = rustix::thread::sched_getaffinity(None)?;
+        ensure!(
+            ids.iter().all(|&id| allowed.is_set(id)),
+            "CPU outside inherited affinity"
+        );
+    }
+    Ok(())
+}
+
+fn pin(cpu: Option<usize>) -> Result<()> {
+    if let Some(cpu) = cpu {
+        use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
+        let mut mask = CpuSet::new();
+        mask.set(cpu);
+        sched_setaffinity(None, &mask)?;
+        let effective = sched_getaffinity(None)?;
+        ensure!(
+            effective.count() == 1 && effective.is_set(cpu),
+            "unexpected worker affinity"
+        );
+    }
+    Ok(())
 }
 
 // Hold only the existing banks and rings. The last selected pictures
@@ -345,7 +372,7 @@ fn shard(
     width: usize,
     count: usize,
     lag: u64,
-    phase: Phase,
+    phase: Phase<'_>,
     mut publisher: Publisher,
 ) -> Result<(Shard, History)> {
     let mut outputs = Vec::new();
@@ -356,7 +383,9 @@ fn shard(
         let (ready, wait) = sync_channel(1);
         let (start, epoch) = sync_channel(1);
         let grade = publisher.grade.take();
+        let pair_start = 2 * (first / width);
         let consumer = scope.spawn(move || -> Result<_> {
+            pin(phase.cpus.map(|ids| ids[pair_start + 1]))?;
             let mut inputs = (first..first + width)
                 .map(|i| Input::open(domain, i))
                 .collect::<Result<Vec<_>>>()?;
@@ -383,6 +412,8 @@ fn shard(
                 .collect::<Vec<_>>();
             Ok((captured, gaps, histories))
         });
+        // Spawn first so that the consumer inherits the original mask.
+        pin(phase.cpus.map(|ids| ids[pair_start]))?;
         let mut published = vec![Transfer::default(); count];
         wait.recv()?;
         let base = publisher.go.recv()?;
@@ -464,7 +495,8 @@ fn combine(times: &mut [u64], desk: &mut Delivery, result: (Vec<u64>, Vec<proxie
     }
 }
 
-fn fixture() -> Result<tempfile::TempDir> {
+fn fixture(phase: Phase<'_>) -> Result<tempfile::TempDir> {
+    check_cpus(phase.cpus)?;
     let tmp = tempfile::tempdir_in("/dev/shm")?;
     let domain = tmp.path();
     // Eight paired four-Grain rings fit within the practice allowance
@@ -495,11 +527,11 @@ pub(super) fn trial(
     count: usize,
     lag: u64,
     mode: Mode,
-    phase: Phase,
+    phase: Phase<'_>,
     desk: Option<(u64, u64)>,
     grading: Option<GradeConfig<'_>>,
 ) -> Result<()> {
-    let tmp = fixture()?;
+    let tmp = fixture(phase)?;
     let domain = tmp.path();
     let width = CAMERAS / workers;
     let mut all = Shard::empty(count);
@@ -575,7 +607,7 @@ fn report(
     mode: Mode,
     workers: usize,
     lag: u64,
-    phase: Phase,
+    phase: Phase<'_>,
     combined: Shard,
     proxy_finish: Option<Vec<u64>>,
     desk: Option<((u64, u64), Delivery)>,
@@ -625,7 +657,7 @@ fn report(
     });
     println!(
         "{}",
-        serde_json::json!({"schema":"replay-window-1","verified_tail_slots":checked,"synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"shards":workers,"frames":count,"missing_masks":missing,
+        serde_json::json!({"schema":"replay-window-1","verified_tail_slots":checked,"synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,"shards":workers,"frames":count,"missing_masks":missing,
         "delayed_reads":reads,"publisher_finish_us":transfers(published,CAMERAS/workers),"capture_finish_us":transfers(captured,CAMERAS/workers),"proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean})
     );
     ensure!(clean, "MXL window missed media or timing");

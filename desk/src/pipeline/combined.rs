@@ -26,6 +26,7 @@ struct Report {
     clip_frames: usize,
     frames: usize,
     shards: usize,
+    hq_cpus: Option<Vec<usize>>,
     mxl_lag: u64,
     hq_phase_us: u64,
     capture_phase_us: Option<u64>,
@@ -247,6 +248,16 @@ impl Programme {
     }
 }
 
+fn valid_placement(cpus: Option<&[usize]>, workers: usize) -> bool {
+    cpus.is_none_or(|ids| {
+        ids.len() == workers
+            && ids
+                .iter()
+                .enumerate()
+                .all(|(i, id)| *id < 1024 && !ids[..i].contains(id))
+    })
+}
+
 fn ordered(indices: &[usize], n: usize) -> bool {
     indices.windows(2).all(|p| p[0] < p[1]) && indices.last().is_none_or(|&i| i < n)
 }
@@ -326,7 +337,7 @@ impl Report {
         if let Some(s) = transfer {
             return text(s, BLUE);
         }
-        if let Some(fault) = self.output_fault(slot) {
+        if let Some(fault) = self.output_fault(slot - self.delay(lane) + self.delay(5)) {
             return text(fault, AMBER);
         }
         if (lane == 2 && self.publisher_finish_us.slowest_shards.is_some())
@@ -392,6 +403,13 @@ impl Report {
     }
     fn programme_delay(&self) -> usize {
         self.mxl_lag as usize + READ + self.grade.input_slots + 1
+    }
+    /// Follow the same picture, not the adjacent work at the current turn.
+    fn counterpart(&self, slot: usize, lane: usize) -> Option<(usize, usize)> {
+        let source = slot.checked_sub(self.delay(lane))?;
+        let target = if lane == 5 { 4 } else { 5 };
+        let next = source + self.delay(target);
+        self.point(target, next).map(|_| (next, target))
     }
     fn delay(&self, lane: usize) -> usize {
         if !self.release {
@@ -492,6 +510,7 @@ impl Report {
                 && matches!(self.clip_frames, 0 | 8)
                 && (100..=MAX_FRAMES).contains(&n)
                 && matches!(self.shards, 1 | 2 | 4 | 8)
+                && valid_placement(self.hq_cpus.as_deref(), 2 * self.shards)
                 && (1..=3).contains(&self.mxl_lag)
                 && self.hq_phase_us <= 10000
                 && self.capture_phase_us.is_none_or(|us| us <= 10000),
@@ -555,13 +574,7 @@ impl Report {
             (12..=50).contains(&g.input_slots)
                 && g.budget_us == g.input_slots as u64 * PERIOD
                 && (1..=12).contains(&g.workers)
-                && g.worker_cpus
-                    .as_ref()
-                    .is_none_or(|cpus| cpus.len() == g.workers
-                        && cpus
-                            .iter()
-                            .enumerate()
-                            .all(|(i, id)| *id < 1024 && !cpus[..i].contains(id)))
+                && valid_placement(g.worker_cpus.as_deref(), g.workers)
                 && g.quiet_us <= 6000
                 && g.nice_increment <= 19
                 && g.reserve_us < g.budget_us
@@ -701,6 +714,7 @@ impl Axis {
                 return Some((i, report.anchor(i)));
             }
             "w" => return self.peaks[lane].map(|(i, _)| (i, lane)),
+            "o" => return report.counterpart(slot, lane),
             "n" => return self.incidents[lane].next(slot).map(|i| (i, lane)),
             "up" => {
                 return (0..lane)
@@ -1071,10 +1085,15 @@ impl Render for View {
             )
         };
         let capture = r.capture_phase_us.unwrap_or(r.hq_phase_us);
-        let phase = if capture == r.hq_phase_us {
-            format!("HQ +{} µs", r.hq_phase_us)
+        let hq = if r.hq_cpus.is_some() {
+            "Pinned HQ"
         } else {
-            format!("Publish +{} / Capture +{capture} µs", r.hq_phase_us)
+            "HQ"
+        };
+        let phase = if capture == r.hq_phase_us {
+            format!("{hq} +{} µs", r.hq_phase_us)
+        } else {
+            format!("{hq} pub +{} / cap +{capture} µs", r.hq_phase_us)
         };
         // Validation proves that every late or absent grade staged black.
         // Timely results can also miss the handoff. Staging does not
@@ -1095,6 +1114,7 @@ impl Render for View {
             NAMES[self.anchor]
         };
         let follow = i - r.delay(self.anchor);
+        let counterpart = r.counterpart(i, self.anchor);
         let axis = format!("T   {} ›", if r.release { "Source" } else { "Release" });
         let workers = if r.grade.worker_cpus.is_some() {
             "pinned"
@@ -1112,6 +1132,13 @@ impl Render for View {
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
             .child(row().flex_wrap().child(text(format!("{anchor} · Source {follow}"),BLUE))
                 .when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE))
+                .when_some(counterpart, |el,(next,lane)|el.child(text(if lane==5 {"O  Output ›"}else{"O  Grade ›"},BLUE)
+                    .id("same-picture").cursor_pointer().bg(rgb(PANEL)).px_2()
+                    .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(move|v,_,_,cx|{
+                        if v.report.counterpart(v.slot,v.anchor)==Some((next,lane)) {
+                            v.slot=next;v.anchor=lane;cx.notify();
+                        }
+                    }))))
                 .child(text(axis,BLUE).id("clock-axis").cursor_pointer().bg(rgb(PANEL)).px_2()
                 .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx)))));
         for lane in 0..6 {
@@ -1121,6 +1148,7 @@ impl Render for View {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
                 if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
+                if e.keystroke.key=="o" && e.is_held {return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
                 }
@@ -1202,6 +1230,7 @@ mod tests {
             clip_frames: 8,
             frames: 200,
             shards: 4,
+            hq_cpus: None,
             mxl_lag: 1,
             hq_phase_us: 4000,
             capture_phase_us: None,
@@ -1385,6 +1414,9 @@ mod tests {
         assert_eq!(axis.next(&r, 301), n);
         assert_eq!(axis.next(&r, n), n + 13);
         assert_eq!(axis.next(&r, n + 13), 301);
+        assert_eq!(r.counterpart(n, 4), Some((n + 13, 5)));
+        assert_eq!(r.counterpart(n + 13, 5), Some((n, 4)));
+        assert_eq!(r.counterpart(n - 1, 1), None);
     }
 
     #[test]
@@ -1494,6 +1526,10 @@ mod tests {
         let turns = Axis::new(&r);
         assert_eq!(turns.navigate(&r, 0, 4, "n"), Some((161, 4)));
         assert_eq!(turns.navigate(&r, 161, 5, "n"), Some((174, 5)));
+        assert_eq!(turns.navigate(&r, 161, 4, "o"), Some((174, 5)));
+        assert_eq!(turns.navigate(&r, 174, 5, "o"), Some((161, 4)));
+        assert_eq!(turns.navigate(&r, 149, 3, "o"), Some((174, 5)));
+        assert_eq!(turns.navigate(&r, 199, 0, "o"), None);
         assert_eq!(
             turns.incidents[5].badge().as_deref(),
             Some("4 faults · 174–177 ›")
@@ -1503,6 +1539,11 @@ mod tests {
     #[test]
     fn a_report_cannot_assign_multiple_workers_to_one_pinned_cpu() {
         let mut r = fixture();
+        r.hq_cpus = Some(vec![0, 8, 1, 9, 4, 12, 5, 13]);
+        r.validate().unwrap();
+        r.hq_cpus.as_mut().unwrap()[7] = 0;
+        assert!(r.validate().is_err());
+        r.hq_cpus = None;
         r.grade.worker_cpus = Some(vec![1, 2, 3, 5, 6, 7]);
         r.validate().unwrap();
         r.grade.worker_cpus.as_mut().unwrap()[5] = 1;

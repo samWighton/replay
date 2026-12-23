@@ -49,6 +49,37 @@ fn preview_budget_without_creating_or_locking_recording_files() -> Result<()> {
 }
 
 #[test]
+fn publication_offset_reduces_disk_reservation_not_output_delay() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let probe = |delay: &str| {
+        plan(root.path())
+            .env("REPLAY_WRITE_BUFFERS", "12")
+            .env("REPLAY_FEED_TICKS", "6")
+            .args([
+                "--dual", "--delay", delay, "--offset", "1450", "--lag", "1451",
+            ])
+            .output()
+    };
+    let output = probe("1500")?;
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["layout"]["delay"], 1500);
+    assert_eq!(report["layout"]["protection_per_camera"], 18);
+    assert_eq!(report["timing"]["feed_reservation_per_camera"], 50);
+    assert_eq!(
+        report["timing"]["delay_range"],
+        serde_json::json!([1456, 1518])
+    );
+    if report["shortfall_bytes"] == 0 && report["file_size_shortfall_bytes"] == 0 {
+        assert_eq!(report["frame_range"], serde_json::json!([124, 160]));
+    }
+    for delay in ["1455", "1519"] {
+        let result = probe(delay)?;
+        assert!(!result.status.success() && result.stdout.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn plans_external_history_and_inclusive_delay_bounds_without_a_producer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let timing = |args: &[&str]| -> Result<serde_json::Value> {

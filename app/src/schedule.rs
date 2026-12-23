@@ -242,6 +242,7 @@ impl Timeline {
 pub struct Schedule {
     next: u64,
     capture_lag: u64,
+    publication_offset: usize,
     pub storage: Residency,
     clips: [Timeline; 2],
     preview_edits: u64,
@@ -263,6 +264,7 @@ impl Schedule {
         Self {
             next: 0,
             capture_lag: 0,
+            publication_offset: 0,
             storage,
             clips: [Timeline([None; MAX_CLIPS], None); 2],
             preview_edits: 0,
@@ -320,9 +322,51 @@ impl Schedule {
         self.next
     }
 
+    /// Only pictures between scheduled HQ publication and presentation
+    /// can occupy the sliding disk reservation. Keep all sampling slack.
+    pub fn external(
+        frames: usize,
+        dual: bool,
+        delay: usize,
+        writes: usize,
+        feed_ticks: usize,
+        offset: usize,
+        lag: u64,
+    ) -> Result<Self, &'static str> {
+        if lag <= offset as u64
+            || lag > MAX_FRAMES as u64
+            || delay > MAX_FRAMES
+            || (delay != 0 && (delay as u64) < lag + 2)
+        {
+            return Err("invalid external timing");
+        }
+        let mut s = Self::configured(
+            frames,
+            dual,
+            delay.saturating_sub(offset),
+            writes,
+            feed_ticks,
+        )?;
+        s.delay = delay;
+        s.publication_offset = if delay == 0 { 0 } else { offset };
+        Ok(s.with_capture_lag(lag))
+    }
+
+    fn feed_span(&self) -> usize {
+        self.delay - self.publication_offset
+    }
+    fn protection_limit(&self) -> usize {
+        self.frames - self.storage.write_capacity() - self.feed_span()
+    }
+    fn feed_window(&self) -> std::ops::Range<u64> {
+        self.next.saturating_sub(self.delay as u64)
+            ..self.next.saturating_sub(self.publication_offset as u64)
+    }
+
     pub fn with_capture_lag(mut self, lag: u64) -> Self {
         assert_eq!(self.next, 0);
         assert!(lag <= MAX_FRAMES as u64);
+        assert!(self.publication_offset == 0 || lag > self.publication_offset as u64);
         assert!(self.delay == 0 || self.delay as u64 >= lag + 2);
         self.capture_lag = lag;
         self
@@ -390,10 +434,7 @@ impl Schedule {
             return Ok(());
         }
         self.storage.hold(h)?;
-        if self.delay != 0
-            && self.reservations(&self.clips, true)
-                > self.frames - self.storage.write_capacity() - self.delay
-        {
+        if self.delay != 0 && self.reservations(&self.clips, true) > self.protection_limit() {
             self.storage.release(h).expect("just inserted hold");
             return Err("insufficient delayed-playout capacity");
         }
@@ -616,7 +657,7 @@ impl Schedule {
         if self.delay == 0 {
             return Ok(());
         }
-        let limit = self.frames - self.storage.write_capacity() - self.delay;
+        let limit = self.protection_limit();
         let used = self.reservations(proposed, true);
         // A late feed read can age out of the sliding range. Let the
         // clock and reductions proceed, but never increase the overage.
@@ -636,7 +677,7 @@ impl Schedule {
     /// Longest suffix of a committed feed run that fits the disk budget.
     /// Output conflicts and delivery-window admission are separate checks.
     pub fn protectable_suffix(&self, run: std::ops::Range<u64>) -> u64 {
-        let limit = self.frames - self.storage.write_capacity() - self.delay;
+        let limit = self.protection_limit();
         let used = self.reservations(&self.clips, true);
         let mut high = run.end.saturating_sub(run.start).min(self.frames as u64);
         let mut low = high.min(limit.saturating_sub(used) as u64);
@@ -664,8 +705,12 @@ impl Schedule {
     }
 
     fn headroom(&self, omitted: Option<Hold>) -> usize {
-        (self.frames - self.storage.write_capacity() - self.delay)
-            .saturating_sub(self.count_reserved(&self.clips, true, omitted, None))
+        self.protection_limit().saturating_sub(self.count_reserved(
+            &self.clips,
+            true,
+            omitted,
+            None,
+        ))
     }
 
     fn reservations(&self, proposed: &[Timeline; 2], include_reads: bool) -> usize {
@@ -705,7 +750,7 @@ impl Schedule {
             end = end.max(b);
         }
         if include_reads {
-            let feed = self.next.saturating_sub(self.delay as u64)..self.next;
+            let feed = self.feed_window();
             for source in self.storage.pending_reads() {
                 if !feed.contains(&source)
                     && !ranges[..n].iter().any(|&(a, b)| (a..b).contains(&source))
@@ -1241,15 +1286,15 @@ impl Schedule {
         }
         if self.delay != 0 {
             self.check_delay_budget(proposed)?;
-            if self.plan.len() > MAX_FRAMES - self.delay {
+            if self.plan.len() > MAX_FRAMES - self.feed_span() {
                 return Err("too many requirements");
             }
             let delay = self.delay as u64;
-            let start = self.next.saturating_sub(delay);
+            let std::ops::Range { start, end } = self.feed_window();
             self.append(
                 Clip {
                     start,
-                    end: self.next,
+                    end,
                     at: start + delay,
                     speed: Speed::Normal,
                 },
@@ -1404,7 +1449,7 @@ impl Schedule {
             self.prepare(&clips)
                 .expect("delay budget reserved at admission");
             self.storage
-                .slide(&self.plan)
+                .slide_offset(&self.plan, self.publication_offset as u64)
                 .expect("advance reserved delay");
         }
     }

@@ -594,7 +594,7 @@ n=$("$bin" status "$session" | python3 -c 'import json,sys; print(json.load(sys.
 the exact `hold` arguments with `release`. Each camera allows 16 holds.
 Duplicates are idempotent. Overlapping holds expire independently; the
 same Grain uses just one disk slot across holds and scheduled inserts.
-Holds must leave the configured write slots and room for the full continuous delay.
+Holds must leave the configured write slots and room for the full continuous feed reservation.
 They expire with the session even if their expiry tick has not arrived.
 
 ### Scheduling a clip
@@ -706,8 +706,8 @@ For example, with `--offset 450 --lag 453 --delay 500` (place
 source time, sampled 60 ms later, and presented 940 ms after sampling.
 Only `sampling_slack = N - D` consumes MXL history. It must be positive
 and less than the shortest history. Ten slots allow N from 451 to 459.
-The offset does not reduce disk capacity requirements or change which
-source tick is recorded. Early bursts can overwrite a slot and late
+The offset changes the disk reservation, never the recorded source
+tick. Early bursts can overwrite a slot and late
 Grains can miss the sample. Use a paced writer, not this declaration
 alone, to absorb variable transport delay.
 
@@ -1210,9 +1210,28 @@ destination leaves both queues unchanged.
 
 Both angles are continuously retrieved, even while off air. Budget roughly
 553 MB/s each for reads and writes, plus replay reads. Delay must be at
-least two ticks. Each camera reserves the delay in frames plus its write
+least two ticks. Each camera reserves the delay minus any explicitly
+declared production publication offset, plus its write
 slots; remaining slots bound the total outstanding replay requirements on
 that camera, even if some currently overlap. No additional disk is allocated.
+With a fixed offset, `timing.feed_reservation_per_camera` includes all
+sampling slack. `--lag` alone never reduces this reservation.
+
+For example, when production arrives 29 seconds late and the output is
+due at 30 seconds, only the last second of feed needs disk protection:
+
+```sh
+REPLAY_FRAMES=160 REPLAY_WRITE_BUFFERS=12 REPLAY_FEED_TICKS=6 \
+  target/release/replay plan recordings --dual --delay 1500 --offset 1450 --lag 1451
+```
+
+Each 80-slot partition reserves 50 feed pictures and 12 writes, leaving
+18 extra pictures (0.36 seconds) for holds and edits. This small ring
+demonstrates scheduling; size real partitions for the longest planned
+replays and simultaneous holds. A 10-second hold alone requires another
+500 slots per angle beyond the feed and write reservations. The upstream
+production path still has to supply the original media on time.
+
 In delayed mode the default eight read buffers per camera cover two ticks of the
 continuous feed and three ticks per replay bus, including the current tick.
 This leaves room for a preview insert even if programme and the delayed

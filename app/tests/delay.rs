@@ -176,6 +176,33 @@ fn expired_delayed_reads_do_not_stop_clock_or_steal_more_headroom() {
 }
 
 #[test]
+fn late_offset_read_retires_without_blocking_the_next_publication() {
+    // No spare protection: the new publication is the only reservation
+    // allowed while the expired read still owns its disk slot.
+    let mut s = Schedule::external(8, true, 454, 4, 2, 450, 451).unwrap();
+    for tick in 0..454_u64 {
+        s.advance();
+        if let Some(source) = tick.checked_sub(451) {
+            let w = s.storage.capture(source).unwrap();
+            s.storage.complete(w.buffer, true);
+        }
+    }
+    let r = s.storage.prefetch().unwrap();
+    assert_eq!(r.source, 0);
+    s.advance();
+    assert_eq!(s.storage.occupancy().retired, 1);
+    assert_eq!(s.additional_frames(), 0);
+    let w = s.storage.capture(3).unwrap();
+    s.storage.complete(w.buffer, true);
+    s.storage.complete(r.buffer, true);
+    // Sources 1–3 are resident; 4 is reserved but not sampled until 455.
+    assert_eq!(s.storage.occupancy().protected, 3);
+    assert_eq!(s.additional_frames(), 0);
+    assert_eq!(s.storage.prefetch().unwrap().source, 1);
+    s.storage.assert_consistent();
+}
+
+#[test]
 fn trim_full_mark_tables_frees_only_footage_not_needed_by_existing_bookings() {
     use replay_engine::residency::{Hold, MAX_HOLDS};
     let mut pair = [Schedule::dual(12), Schedule::dual(12)];
@@ -694,6 +721,60 @@ fn full_cut_queue_accepts_revisions_without_disturbing_other_ticks() {
         }
     }
     assert_eq!(switch.cuts(Bus::Programme).count(), 0);
+}
+
+#[test]
+fn offset_reserves_only_the_published_feed_and_keeps_a_mark_across_wraps() {
+    use replay_engine::residency::Hold;
+    assert!(Schedule::external(61, true, 1500, 12, 6, 1450, 1451).is_err());
+    assert!(Schedule::external(64, true, 1500, 12, 6, 1450, 1450).is_err());
+    let mut pair = [(); 2].map(|_| Schedule::external(64, true, 1500, 12, 6, 1450, 1451).unwrap());
+    let mut switch = Switcher::new(1500);
+    for tick in 0..1800u64 {
+        for s in &mut pair {
+            while let Some(req) = s.storage.prefetch() {
+                assert!(req.source + 1451 < tick);
+                s.storage.complete(req.buffer, true);
+            }
+        }
+        for bus in [Bus::Programme, Bus::Preview] {
+            match switch.select(&pair, bus).1 {
+                Output::Black => assert!(tick < 1500),
+                Output::Frame { source, .. } => assert_eq!(source + 1500, tick),
+                Output::Miss { source } => panic!("missed {source} at {tick}"),
+            }
+        }
+        if tick == 1502 {
+            assert_eq!(Schedule::feed_end(&pair), Ok(2));
+            assert_eq!(pair[0].additional_frames(), 2);
+            Schedule::mark_feed(&mut pair, 2, 500).unwrap();
+        }
+        if tick == 1503 {
+            assert_eq!(pair[0].additional_frames(), 0);
+            assert!(
+                Schedule::mark_range(
+                    &mut pair,
+                    Hold {
+                        start: 2,
+                        end: 3,
+                        until: 2000
+                    }
+                )
+                .is_err()
+            );
+        }
+        for s in &mut pair {
+            s.advance();
+            if let Some(source) = tick.checked_sub(1451) {
+                let request = s.storage.capture(source).unwrap();
+                s.storage.complete(request.buffer, true);
+            }
+            if tick > 1502 {
+                assert!(s.storage.recorded(0..2));
+            }
+            s.storage.assert_consistent();
+        }
+    }
 }
 
 #[test]

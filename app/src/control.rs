@@ -3443,6 +3443,24 @@ mod tests {
         (pair, status)
     }
 
+    fn missed_outputs() -> [crate::metrics::OutputHealth; 2] {
+        let mut outputs = [crate::metrics::OutputHealth::default(); 2];
+        let cause = |_| {
+            (
+                crate::metrics::MissReason::NotRecorded,
+                Some(crate::metrics::Gap::WriteBuffer),
+            )
+        };
+        for (camera, output) in outputs.iter_mut().enumerate() {
+            for tick in 0..10 {
+                let missing = replay_app::schedule::Output::Miss { source: tick };
+                output.publish(tick, camera, missing, true, cause);
+                output.origin(tick < 9);
+            }
+        }
+        outputs
+    }
+
     #[test]
     fn dual_monitor_fits_with_two_active_replays_queued_shots_cuts_and_escaped_grades() {
         let (mut pair, mut status) = lagged_preview_with_gaps();
@@ -3460,20 +3478,7 @@ mod tests {
                 .unwrap();
             switcher.cut(bus, Cut { camera, at: 22 }, 10).unwrap();
         }
-        let mut outputs = [crate::metrics::OutputHealth::default(); 2];
-        let cause = |_| {
-            (
-                crate::metrics::MissReason::NotRecorded,
-                Some(crate::metrics::Gap::WriteBuffer),
-            )
-        };
-        for (camera, output) in outputs.iter_mut().enumerate() {
-            for tick in 0..10 {
-                let missing = replay_app::schedule::Output::Miss { source: tick };
-                output.publish(tick, camera, missing, true, cause);
-                output.origin(tick < 9);
-            }
-        }
+        let outputs = missed_outputs();
         status.misses = 20;
         status.late_outputs = 20;
         status.publication_offset = 2;

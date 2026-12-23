@@ -111,7 +111,7 @@ impl Checks {
         self.buffers(
             Buffers::configured(config.delay).and_then(|n| FixedBuffers::current(cameras, n)),
         );
-        match StoragePlan::configured(cameras, config.delay) {
+        match StoragePlan::configured(cameras, config.delay, config.offset) {
             Ok(layout) => {
                 self.add(
                     "layout",

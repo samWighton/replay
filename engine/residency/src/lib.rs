@@ -495,8 +495,14 @@ impl Residency {
     /// outlived their deadlines, its next source must stay on the clock.
     /// Only the just-elapsed capture tick may be added under such pressure.
     pub fn slide(&mut self, plan: &[Requirement]) -> Result<(), &'static str> {
-        let source = self.next.checked_sub(1).ok_or("no elapsed tick")?;
-        self.prepare(plan, Some(source))?;
+        self.slide_offset(plan, 0)
+    }
+
+    /// Slide a continuous feed whose source clock trails the local clock.
+    /// During startup no source qualifies for the late-read exception.
+    pub fn slide_offset(&mut self, plan: &[Requirement], offset: u64) -> Result<(), &'static str> {
+        let elapsed = self.next.checked_sub(1).ok_or("no elapsed tick")?;
+        self.prepare(plan, elapsed.checked_sub(offset))?;
         self.commit();
         Ok(())
     }

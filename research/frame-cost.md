@@ -222,6 +222,26 @@ offset, not 29 seconds of continuous verification or disk capture.
 The two ten-slot histories admitted recorder lags 1,451–1,459. At
 1,451 ticks a 30-second programme leaves 980 ms after capture sampling.
 
+### Fixed-offset recorder trial
+
+With those timings, the Linux recorder reserved only the 50 published
+feed pictures per angle, plus 12 write slots and 18 discretionary slots.
+The dual recording file was 884,736,000 bytes. This moves the 29-second
+wait upstream: the rehearsal producer decoded the original loop again
+on schedule. It does not eliminate the need to retain live originals
+or reduce the sustained raw bandwidth once capture starts.
+
+Over 1,642 ticks (142 after feed startup), both inputs recorded 191/191
+pictures, with 222 evictions total and no reported capture gaps, bus
+misses, late outputs or dropped events. Both buses' latest source ticks
+matched their output tick minus 1,500. A shared mark on pictures 15–24
+survived ring wrap, leaving eight extra slots on each camera. Of 100
+matching early indices, dedicated proxies delivered 100 complete pairs
+and the production Flows delivered none, as scheduled. Proxy bridge
+service took 1.826 ms median, 2.100 ms p95. This short local trial
+checked scheduling and capture counters, not sustained continuity,
+network jitter or byte-exact bus output.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

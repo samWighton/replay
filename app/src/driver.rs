@@ -344,6 +344,26 @@ impl Config {
         }
         Ok(inputs)
     }
+
+    fn schedule(&self, plan: &StoragePlan) -> Result<Schedule> {
+        let frames = plan.frames_per_camera;
+        let writes = plan.buffers.writes_per_camera;
+        let feed = plan.buffers.feed_ticks;
+        let schedule = if self.lag > 0 {
+            Schedule::external(
+                frames,
+                self.dual,
+                self.delay,
+                writes,
+                feed,
+                usize::try_from(self.offset)?,
+                self.lag,
+            )
+        } else {
+            Schedule::configured(frames, self.dual, self.delay, writes, feed)
+        };
+        schedule.map_err(anyhow::Error::msg)
+    }
 }
 
 fn open_input(domain: &Path, flow: FlowId, lag: u64, offset: u64) -> Result<Reader> {
@@ -514,6 +534,8 @@ struct StoragePlan {
     frames: usize,
     frames_per_camera: usize,
     delay: usize,
+    #[serde(skip)]
+    feed_span: usize,
     protection_per_camera: usize,
     recording_bytes: u64,
     file_size_soft_bytes: Option<u64>,
@@ -523,15 +545,21 @@ struct StoragePlan {
 }
 
 impl StoragePlan {
-    fn configured(count: usize, delay: usize) -> Result<Self> {
+    fn configured(count: usize, delay: usize, offset: u64) -> Result<Self> {
+        ensure!(
+            delay <= MAX_FRAMES && (delay == 0 || delay as u64 > offset),
+            "invalid delayed feed timing"
+        );
+        let span = delay.saturating_sub(usize::try_from(offset)?);
         let mut plan = Self::with_buffers(
             count,
-            delay,
+            span,
             usize::try_from(setting("REPLAY_FRAMES", 100)?)?,
             setting("REPLAY_CAP_BYTES", 1_000_000_000)?,
             setting("REPLAY_RESERVE_BYTES", 20_000_000_000)?,
-            Buffers::configured(delay)?,
+            Buffers::configured(span)?,
         )?;
+        plan.delay = delay;
         plan.file_size_soft_bytes =
             rustix::process::getrlimit(rustix::process::Resource::Fsize).current;
         Ok(plan)
@@ -587,6 +615,7 @@ impl StoragePlan {
             frames,
             frames_per_camera,
             delay,
+            feed_span: delay,
             buffers,
             protection_per_camera: frames_per_camera - writes - delay,
             recording_bytes,
@@ -620,7 +649,7 @@ impl StoragePlan {
         let per_camera = budget / BYTES as u64 / self.cameras as u64;
         let maximum = self.cameras
             * usize::try_from(per_camera.min(MAX_FRAMES as u64)).expect("bounded by MAX_FRAMES");
-        let minimum = self.cameras * (self.buffers.writes_per_camera + self.delay.max(1));
+        let minimum = self.cameras * (self.buffers.writes_per_camera + self.feed_span.max(1));
         assert!(minimum <= self.frames);
         assert_eq!(
             maximum >= self.frames,
@@ -630,8 +659,9 @@ impl StoragePlan {
     }
 
     fn timing(&self, lag: u64, offset: u64) -> serde_json::Value {
-        let maximum = (self.frames_per_camera - self.buffers.writes_per_camera) as u64;
-        let minimum = (lag + 2).max(self.buffers.feed_ticks as u64);
+        let maximum = ((self.frames_per_camera - self.buffers.writes_per_camera) as u64 + offset)
+            .min(MAX_FRAMES as u64);
+        let minimum = (lag + 2).max(offset + self.buffers.feed_ticks as u64);
         let delays = (self.cameras == 2 && minimum <= maximum).then_some([minimum, maximum]);
         let mut timing = serde_json::json!({
             "capture_lag":lag,
@@ -641,6 +671,7 @@ impl StoragePlan {
         if offset > 0 {
             timing["publication_offset"] = offset.into();
             timing["sampling_slack"] = (lag - offset).into();
+            timing["feed_reservation_per_camera"] = self.feed_span.into();
         }
         timing
     }
@@ -701,7 +732,7 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
     let (dual, delay, rest) = Config::layout(options)?;
     let (lag, offset, rest) = Config::lag(rest, delay, true)?;
     ensure!(rest.is_empty(), "{}", crate::USAGE);
-    let layout = StoragePlan::configured(1 + usize::from(dual), delay)?;
+    let layout = StoragePlan::configured(1 + usize::from(dual), delay, offset)?;
     let available_bytes = Store::available_bytes(root)
         .context("plan requires an existing directory on a writable filesystem")?;
     let disk = layout.disk(available_bytes);
@@ -735,7 +766,7 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     let (dual, delay) = (config.dual, config.delay);
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let count = if dual { 2 } else { 1 };
-    let plan = StoragePlan::configured(count, delay)?;
+    let plan = StoragePlan::configured(count, delay, config.offset)?;
     // fallocate past RLIMIT_FSIZE can terminate the process with SIGXFSZ.
     plan.check_file_limit()?;
     let frames = plan.frames_per_camera;
@@ -747,25 +778,18 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
         .map(|path| config.open_inputs(path))
         .transpose()?;
     let fault = setting("REPLAY_WITHHOLD", u64::MAX)?;
+    let schedules = (0..count)
+        .map(|_| config.schedule(&plan))
+        .collect::<Result<Vec<_>>>()?;
     let (owner, (store, ring)) = Session::create(session, || plan.open(root))?;
     let domain = owner.domain();
     let inputs = match external {
         Some(inputs) => inputs,
         None => config.open_inputs(&domain)?,
     };
-    let mut schedules = Vec::with_capacity(count);
     let mut outputs = Vec::with_capacity(count);
     for output in [PROGRAM, control::PREVIEW].into_iter().take(count) {
         outputs.push(Writer::new(&domain, output)?);
-        let schedule = Schedule::configured(
-            frames,
-            dual,
-            delay,
-            plan.buffers.writes_per_camera,
-            plan.buffers.feed_ticks,
-        )
-        .map_err(anyhow::Error::msg)?;
-        schedules.push(schedule.with_capture_lag(config.lag));
     }
     let mut black = vec![0; BYTES];
     fixture::black(&mut black);

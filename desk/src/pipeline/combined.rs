@@ -12,6 +12,7 @@ use std::{io::Read, path::Path};
 mod cut;
 mod look;
 mod payload;
+mod phasing;
 mod presentation;
 pub(super) use cut::WindowCut;
 
@@ -45,6 +46,9 @@ pub(super) struct Report {
     #[serde(default)]
     cut_checks: Vec<CutCheck>,
     hq_phase_us: u64,
+    #[serde(default)]
+    hq_spread_us: u64,
+    hq_distribution: Option<Vec<phasing::Distribution>>,
     capture_phase_us: Option<u64>,
     delayed_reads: usize,
     verified_tail_slots: Option<usize>,
@@ -93,7 +97,7 @@ impl CutCheck {
         let [a, b] = self.publish_us;
         let [c, d] = self.capture_us;
         self.camera == r.grade.camera(self.source)
-            && a >= r.hq_phase_us + r.cut_slip_us
+            && a >= r.hq_phase_us + r.cut_slip_us + r.shard_shift(self.camera)
             && a <= b
             && b <= r.publisher_finish_us.samples[self.source]
             && c <= d
@@ -1068,8 +1072,7 @@ impl Report {
                 && (self.hq_offset + 1..=self.hq_offset + 3).contains(&self.mxl_lag)
                 && self.mxl_history.is_none_or(|h| h == 5)
                 && self.mxl_lag + READ as u64 + 51 < n as u64
-                && self.hq_phase_us <= 10000
-                && self.capture_phase_us.is_none_or(|us| us <= 10000),
+                && self.valid_phasing(),
             "Expected a shared or paired-clip eight-input rehearsal"
         );
         for list in [&self.missing_masks, &self.desk.missing_masks] {
@@ -1140,6 +1143,7 @@ impl Report {
         );
         self.capture_finish_us
             .check_transfers(8 / self.shards, Some(&self.missing_masks))?;
+        ensure!(self.valid_distribution(), "Invalid per-shard HQ timing");
         self.validate_output(n - READ)?;
         ensure!(
             self.clean == self.next(0).is_none(),
@@ -1942,6 +1946,9 @@ impl View {
         });
         let badge = text(count, if total == 0 { MINT } else { AMBER })
             .id(("lane-fault", lane))
+            .when_some(r.shard_tip(lane), |el, tip| {
+                el.tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
+            })
             .map(|el| {
                 el.cursor_pointer()
                     .hover(|el| el.bg(rgb(PANEL)))
@@ -2051,6 +2058,9 @@ impl Render for View {
                 capture as f64 / 1000.
             )
         };
+        if r.hq_spread_us > 0 {
+            phase.push_str(&format!(" · Spread {} ms", r.hq_spread_us as f64 / 1000.));
+        }
         if !r.shared_source {
             phase = format!(
                 "Paired · {phase} · Delay {} s",
@@ -2303,6 +2313,8 @@ mod tests {
             cut_slip_us: 0,
             cut_checks: vec![],
             hq_phase_us: 4000,
+            hq_spread_us: 0,
+            hq_distribution: None,
             capture_phase_us: None,
             delayed_reads: 376,
             verified_tail_slots: None,

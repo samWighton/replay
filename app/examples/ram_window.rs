@@ -528,7 +528,12 @@ fn sampling_is_relative_to_publication_and_must_overlap_the_proxy_window() {
 }
 
 fn fixture_mode(args: &[String]) -> Result<(&[String], mxl::Mode<'_>, mxl::Phase<'static>)> {
+    let (args, span) = option(args, "--hq-spread-us");
     let (args, mut phase) = hq_phase(args)?;
+    if let Some(span) = span {
+        phase.spread = span.parse()?;
+        ensure!(phase.spread > 0, "expected positive HQ spread");
+    }
     let args = match args {
         [rest @ .., flag, value] if flag == "--cut-slip-us" => {
             phase.cut_slip_us = value.parse()?;
@@ -604,7 +609,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
         )
     };
     let workers = workers.parse()?;
@@ -639,10 +644,7 @@ fn main() -> Result<()> {
             matches!(mode, mxl::Mode::PairedClips(_)),
             count,
         )?;
-        ensure!(
-            phase.publish.max(phase.capture) <= 10_000,
-            "expected HQ phases of 0–10000 us"
-        );
+        phase.validate(workers)?;
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }
     ensure!(

@@ -7,6 +7,8 @@ use replay_mxl::{ProxyPair, Reader, now, publication_offset_us, until};
 mod grade;
 #[path = "link.rs"]
 mod link;
+#[path = "phasing.rs"]
+mod phasing;
 #[path = "proxies.rs"]
 mod proxies;
 #[path = "runqueue.rs"]
@@ -355,6 +357,7 @@ impl Transfer {
 }
 
 struct Shard {
+    distribution: Vec<phasing::Distribution>,
     cuts: Vec<CutCheck>,
     checked: usize,
     grade: Option<(bool, serde_json::Value)>,
@@ -367,6 +370,7 @@ struct Shard {
 impl Shard {
     fn empty(count: usize) -> Self {
         Self {
+            distribution: Vec::new(),
             cuts: Vec::new(),
             checked: 0,
             grade: None,
@@ -377,6 +381,8 @@ impl Shard {
         }
     }
     fn merge(&mut self, s: Self, width: usize, check_cuts: bool) {
+        self.distribution
+            .push(phasing::Distribution::new(&s.published, &s.captured));
         // Preserve the incoming angle before the slowest-shard
         // reduction can discard its observation. No timed-path work.
         if check_cuts {
@@ -429,6 +435,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub spread: u64,
     pub proxy_shards: Option<usize>,
     pub proxy_cpus: Option<&'a [usize]>,
     pub cut_slip_us: u64,
@@ -562,6 +569,7 @@ fn shard(
     phase: Phase<'_>,
     mut publisher: Publisher,
 ) -> Result<(Shard, History)> {
+    let phase = phase.for_shard(first, width);
     let mut outputs = Vec::new();
     for i in first..first + width {
         outputs.push(pair(i)?.delayed_writer(domain, phase.offset)?);
@@ -615,6 +623,7 @@ fn shard(
         let history = History::checked(first, publisher.sources, histories)?;
         Ok((
             Shard {
+                distribution: Vec::new(),
                 cuts: Vec::new(),
                 checked: 0,
                 grade: None,
@@ -878,6 +887,7 @@ fn report(
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
     let Shard {
+        distribution,
         mut cuts,
         checked,
         grade,
@@ -918,6 +928,7 @@ fn report(
             "proxy_cpus":phase.proxy_cpus,
             "proxy_shards":phase.proxy_shards,
             "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
+            "hq_spread_us":phase.spread,"hq_distribution":distribution,
             "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
             "publisher_finish_us":transfers(published,CAMERAS/workers),
             "capture_finish_us":transfers(captured,CAMERAS/workers),

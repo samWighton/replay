@@ -782,6 +782,34 @@ a 5 ms quiet interval. Starting bulk copies earlier coincided with
 longer proxy verification times (p95 11.144, 12.484, 9.380 versus
 4.033 ms). Do not assume staggering automatically reduces contention.
 
+To separate **matched HQ shards** instead, place `--hq-spread-us S`
+after the phase setting, before proxy options. Both sides of each
+shard move by `floor(S × shard / (shards − 1))` µs. With four shards,
+`--hq-phase-us 4000 --hq-spread-us 1500` starts the A–B, C–D, E–F
+and G–H groups at +4, +4.5, +5 and +5.5 ms respectively on their
+respective clocks. This changes neither the capture lag nor the
+scheduled read and render deadlines. Require multiple shards and
+both final phases at most 10 ms. Omit spread for aligned operation.
+
+`hq_distribution` retains the median, p95 and peak in that order for
+each shard's start, elapsed work and finish, in µs over the **whole**
+run, plus its late count. Compute elapsed time per observation before
+ranking. Elapsed includes scheduling stalls during work, but excludes
+the initial wait. The slowest shard can differ from turn to turn;
+neither summing late counts nor subtracting percentiles recovers the
+aggregate. Hover the HQ peak or fault count for per-shard phase, p95
+work, worst finish and late turns.
+
+With four HQ shards, eight proxy shards, four grade workers, 15 ticks
+of grade lead and 10 s delay, all six 1,500-turn trials passed (spread
+0, 1.5, 3, 3, 1.5, 0 ms). At 3 ms, per-shard publication work p95
+fell from 6.350–6.450 to 2.598–5.203 ms. But the last shard starts
+later. Over the 2,000 concurrent turns per setting, aggregate HQ
+publication p95 rose from 10.749 to 10.897 ms and peak capture finish
+from 12.420 to 14.158 ms. JPEG p95 was 4.707/4.761/4.668 ms and grade
+p95 70.825/73.786/70.986 ms for 0/1.5/3 ms. Keep the aligned 4 ms
+start: shorter individual transfers did not buy more collective margin.
+
 At the aligned 4 ms setting three more 60-second runs each verified
 24,000 HQ captures, 5,976 selected reads and 2,988 graded programme
 pictures. None passed all deadlines. With seven grade workers and
@@ -1095,6 +1123,29 @@ counts as a second decline or loan. `grade.declined_at_us` parallels
 `grade.declined` in source order and measures the actual worker check
 relative to each scheduled read. The inspector shows time left at that
 check versus the requested reserve. Declining means black, not success.
+
+At T=14 with cancellation, eight 350-turn trials compared 0, 40, 55,
+70, 70, 55, 40 and 0 ms of reserve on the same 50-picture change.
+Both zero-reserve runs returned 213–214 too late, then refused 228–229
+for lack of free inputs. Each nonzero reserve prevented those later
+refusals. Both 40 and 55 ms declined 213–214 in each run, with 215
+late once each. Both 70 ms runs declined 213–215. **All eight failed
+the cut.** A reserve can reduce subsequent damage but cannot replace
+giving an edit enough notice.
+
+A five-minute 10 s rehearsal (D470/N472, four workers, eight proxy
+shards, lead 15, T=8, cancellation enabled, no reserve) passed with
+14,500 concurrent turns plus lead-in and tail. It checked 120,000 HQ
+inputs, 29,976 reads, 128 tail cells, 15,000 JPEG sets and 14,988
+timely outputs including all 599 cuts. At source 2488 the old picture
+was ready at +62.720 ms. The decision at +160.063 ms reused eight
+inputs; six drafts had finished and two stopped at 864 and 368 rows.
+The first replacement was ready at +219.748 ms, 80.252 ms before
+handoff. All 10,000 replacement pictures passed; the return at 12488
+finished at +55.992 ms. Full-run maxima in ms were 10.511 proxy,
+12.010 JPEG, 14.443 HQ publication, 13.107 capture, 219.748 grade,
+3.787 programme and 12.132 through verification. Whole-Mbit/s FIFO
+minima for 20 ms were 63 alone, 75 burst and 74 paced.
 
 ### Test one camera change in the pipeline lab
 

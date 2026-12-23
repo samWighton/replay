@@ -33,6 +33,27 @@ fn images<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Picture
 }
 
 impl Programme {
+    fn proof_return(&self, i: usize) -> Option<(String, u32)> {
+        let m = self.monitor.as_ref()?;
+        let Some(us) = m.turn_us[i].2 else {
+            return Some(("Return missing".into(), AMBER));
+        };
+        let late = us >= PERIOD;
+        let content = if self.black_staged.binary_search(&i).is_ok() {
+            "Black returned"
+        } else {
+            "Return"
+        };
+        Some((
+            format!(
+                "{content}{} +{:.3} ms",
+                if late { " late" } else { "" },
+                us as f64 / 1000.
+            ),
+            if late { AMBER } else { BLUE },
+        ))
+    }
+
     pub(super) fn valid_proof(&self) -> bool {
         self.proof.as_ref().is_none_or(|p| {
             p.source > 0
@@ -46,6 +67,30 @@ impl Programme {
                     .all(|(j, image)| image.is_some() == self.offset_us[p.source - 1 + j].is_some())
         })
     }
+}
+
+#[test]
+fn proof_separates_black_delivery_from_a_missing_or_late_return() {
+    let mut p = super::tests::fixture().grade.programme;
+    assert!(p.proof_return(0).is_none());
+    p.black_staged = vec![0];
+    p.monitor = Some(
+        serde_json::from_value(serde_json::json!({
+            "turn_us":[[1,2,3000,400],[1,2,null,0],[1,2,20000,400],[1,2,19999,400]],
+            "received":3,"late":1,"black":[0],"phase_us":1,"clean":false
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        p.proof_return(0),
+        Some(("Black returned +3.000 ms".into(), BLUE))
+    );
+    assert_eq!(p.proof_return(1), Some(("Return missing".into(), AMBER)));
+    assert_eq!(
+        p.proof_return(2),
+        Some(("Return late +20.000 ms".into(), AMBER))
+    );
+    assert_eq!(p.proof_return(3), Some(("Return +19.999 ms".into(), BLUE)));
 }
 
 #[test]
@@ -70,6 +115,35 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
 }
 
 impl View {
+    fn proof_evidence(&self, i: usize, j: usize, cx: &Context<Self>) -> gpui::Div {
+        let r = &self.report;
+        let mut evidence = div().flex().flex_col().gap_2();
+        if let Some((label, colour)) = r.grade.programme.proof_return(i) {
+            evidence = evidence.child(text(label, colour));
+        }
+        if r.replayed(i).is_some() {
+            if let Some(gap) = r.mark_gap(i) {
+                evidence = evidence.child(
+                    text(format!("HQ gap {} {gap} ›", r.grade.angle(i)), AMBER)
+                        .id(("proof-gap", j))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(0x25435b)))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.slot = i + v.report.delay(5);
+                            v.anchor = 5;
+                            v.showing_proof = false;
+                            v.trace_hq(cx);
+                        })),
+                );
+            } else {
+                evidence = evidence.child(text("HQ mark complete", MUTED));
+            }
+        } else if r.replay_start.is_some() {
+            evidence = evidence.child(text("Running feed", MUTED));
+        }
+        evidence
+    }
+
     pub(super) fn open_proof(&mut self, cx: &mut Context<Self>) {
         if self.report.grade.programme.proof.is_some() {
             self.showing_proof = true;
@@ -78,8 +152,12 @@ impl View {
     }
     pub(super) fn proof_button(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         let proof = self.report.grade.programme.proof.as_ref()?;
+        let caption = self.report.replayed(proof.source).map_or_else(
+            || format!("P · Readback {}", proof.source),
+            |s| format!("P · Replay {} {s}", self.report.grade.angle(proof.source)),
+        );
         Some(
-            text(format!("P · Readback {}", proof.source), BLUE)
+            text(caption, BLUE)
                 .id("proof")
                 .cursor_pointer()
                 .px_2()
@@ -156,6 +234,7 @@ impl View {
                     .child(picture)
                     .child(text(status, colour))
                     .child(format!("Output tick {}", p.first + i as u64))
+                    .child(self.proof_evidence(i, j, cx))
                     .child(
                         text("Inspect timing ›", BLUE)
                             .id(("proof-time", j))

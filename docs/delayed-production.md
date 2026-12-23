@@ -842,6 +842,15 @@ camera and original source index. **B → F at 134** means B ends at
 F picture, and **H** to check that camera's original capture.
 J follows the actual angle changes, including entry and return when
 they switch cameras.
+
+**P** opens the three verified Programme pictures. When the report
+includes an independent return, each picture also shows its JPEG
+finish time or **Return missing**. **Black returned** means a black
+substitution made it to the monitor. On a rejected replay angle,
+click **HQ gap** to inspect its first missing capture; **H** returns
+to the chosen Programme picture. The gap can lie outside the part
+of the mark used by that angle. A sampled proxy at that position
+does not qualify the HQ mark.
 The lab cannot model a jump in camera time, so **R** is unavailable
 for any 200-picture window that crosses the replay.
 

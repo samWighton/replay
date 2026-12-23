@@ -10,6 +10,29 @@ pub(super) struct Trace {
 }
 
 impl Report {
+    pub(super) fn valid_omission(&self) -> bool {
+        self.omit_hq.is_none_or(|(id, source)| {
+            self.grade.replay_cut.is_some()
+                && id < 8
+                && self.mark().contains(&source)
+                && mask(&self.missing_masks, source) & (1 << id) != 0
+        })
+    }
+
+    fn gap_detail(&self, camera: usize, source: usize) -> String {
+        let kind = if self.omit_hq == Some((camera, source)) {
+            "HQ omitted"
+        } else {
+            "First HQ gap"
+        };
+        let proxy = if mask(&self.desk.missing_masks, source) & (1 << camera) == 0 {
+            "proxy sampled"
+        } else {
+            "proxy missed"
+        };
+        format!("{kind} at {source} · {proxy}")
+    }
+
     pub(super) fn valid_replay_cut(&self) -> bool {
         let Some((start, a, change, b)) = self.grade.replay_cut else {
             return self.schema != "replay-window-7";
@@ -40,16 +63,18 @@ impl Report {
             returned,
         })
     }
+    pub(super) fn mark_gap(&self, output: usize) -> Option<usize> {
+        let camera = self.grade.camera(output);
+        self.mark()
+            .find(|&i| mask(&self.missing_masks, i) & (1 << camera) != 0)
+    }
     fn trace(&self, slot: usize, lane: usize) -> Option<Trace> {
         if lane < 4 {
             return None;
         }
         let output = slot.checked_sub(self.delay(lane))?;
         let picture = self.replayed(output)?;
-        let camera = self.grade.camera(output);
-        let gap = self
-            .mark()
-            .find(|&i| mask(&self.missing_masks, i) & (1 << camera) != 0);
+        let gap = self.mark_gap(output);
         Some(Trace {
             output,
             lane,
@@ -198,10 +223,10 @@ impl View {
         let camera = self.report.grade.angle(trace.output);
         let picture = self.report.replayed(trace.output)?;
         let line = if trace.missing {
-            format!(
-                "{camera} replay {picture} unavailable · First missing HQ: {} · Entire mark rejected for {camera}",
-                trace.capture
-            )
+            let gap = self
+                .report
+                .gap_detail(self.report.grade.camera(trace.output), trace.capture);
+            format!("{camera} replay {picture} unavailable · {gap} · Entire {camera} mark rejected")
         } else {
             format!(
                 "{camera} replay {picture} · Original HQ captured and held · Programme tick {}",
@@ -244,6 +269,25 @@ impl View {
             }))
             .into_any_element(),
         )
+    }
+}
+
+#[test]
+fn omitted_hq_requires_an_observed_gap_and_has_independent_proxy_evidence() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(50);
+    r.replay_source = Some(8);
+    r.grade.replay_cut = Some((50, 1, 57, 5));
+    r.omit_hq = Some((1, 32));
+    assert!(!r.valid_omission());
+    r.missing_masks = vec![(32, 2), (33, 2)];
+    assert!(r.valid_omission());
+    assert_eq!(r.gap_detail(1, 32), "HQ omitted at 32 · proxy sampled");
+    r.desk.missing_masks = vec![(32, 2)];
+    assert_eq!(r.gap_detail(1, 32), "HQ omitted at 32 · proxy missed");
+    for invalid in [(0, 32), (8, 32), (1, 33)] {
+        r.omit_hq = Some(invalid);
+        assert!(!r.valid_omission());
     }
 }
 

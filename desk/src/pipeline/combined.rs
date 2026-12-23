@@ -63,6 +63,7 @@ pub(super) struct Report {
     held_camera_mask: Option<u8>,
     replay_start: Option<usize>,
     replay_source: Option<usize>,
+    omit_hq: Option<(usize, usize)>,
     verified_tail_slots: Option<usize>,
     #[serde(default)]
     retained_extra_ticks: usize,
@@ -1390,7 +1391,8 @@ impl Report {
             .map(|i| mask(&self.missing_masks, i).count_zeros() as usize)
             .sum::<usize>();
         ensure!(
-            self.delayed_reads == reads
+            self.valid_omission()
+                && self.delayed_reads == reads
                 && self
                     .held_camera_mask
                     .is_none_or(|held| held
@@ -2723,7 +2725,12 @@ impl Render for View {
                 || (self.joint && self.axis.incidents[6].total > 0);
             link.selected(self.traffic).0.warning(self.rate, local_late)
         });
-        let title = if p.phase_us != 0 {
+        let title = if let Some((id, source)) = r.omit_hq {
+            format!(
+                "8 cameras · Omitted HQ {} {source}",
+                char::from(b'A' + id as u8)
+            )
+        } else if p.phase_us != 0 {
             format!("8 cameras · Output phase +{} ms", p.phase_us as f64 / 1000.)
         } else if p.cut_slip_us == 0 {
             "Eight-camera rehearsal".to_owned()
@@ -2997,6 +3004,7 @@ mod tests {
             read_cycle: None,
             verified_read_bytes: None,
             held_camera_mask: None,
+            omit_hq: None,
             replay_start: None,
             replay_source: None,
             verified_tail_slots: None,

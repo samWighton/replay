@@ -1795,6 +1795,14 @@ samples failed**. G at 88 and B at 722 published at +13.496 and
 +12.175 ms after spending 7.861 and 4.305 ms runnable during render.
 Both missed the +12 ms sampler limit. Neither was in the replay.
 
+To test an incomplete mark, add `--omit-hq F:127` immediately
+after `--replay-cut B:7:F`. This skips publication of one production
+Grain within the recorded interval while the proxy path continues.
+Capture still attempts its normal exact-index read. The optional
+`omit_hq` pair is `[camera_index, original_source]`; the observed
+capture mask must confirm the omission. Any omitted HQ fails the
+combined verdict, including a camera that never goes to Programme.
+
 #### Mark selection
 
 `--replay-at TURN:SOURCE` selects 25 consecutive pictures starting
@@ -1860,6 +1868,18 @@ turn time across the first 127 dispatches fell from 12.173 to
 at 1027 also passed: 895 early returns in 1,027 loans. In the
 injected GH failure, 602 of 613 spares returned early; 81 black
 outputs corresponded to unavailable HQ, with no pool refusals.
+
+Repeating the five-minute test with the mark at 12127 avoided
+67,057,459,200 bytes of Programme input copies and returned 10,615
+spares early. With all 120,000 captures and 29,976 reads present,
+the pre-mark dispatch turns had a 12.369 ms p95 (previously 12.786).
+Peak full turn was 17.757 ms. All 14,988 Programme and return
+pictures arrived on time, with identical return lengths and matching
+three-picture proof. **Combined acceptance still failed**: camera
+set 700 missed A and H at +12 ms. They published at +12.259 and
++12.248 ms with 6.098 and 6.051 ms of runnable wait during render.
+There were 14,999 complete camera sets. A wider sampling window
+needs a separate test with the same +20 ms JPEG deadline.
 
 Shared runs at `627:127` and `1627:127` both passed. The receiver
 verified source 127–140 on H and 141–151 on A. All 25 return JPEG

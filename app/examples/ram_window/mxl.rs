@@ -164,6 +164,12 @@ impl Publisher {
             for (local, (frame, writer)) in source.iter().zip(&mut *outputs).enumerate() {
                 let start = queue.sample();
                 let cpu_start = thread_us();
+                // The paired proxy was offered in prepare(). Omit only
+                // this HQ Grain; let the real reader discover the hole.
+                if phase.omit_hq == Some((first + local, tick)) {
+                    finish.mark(local, release, cpu_start, &queue, start)?;
+                    continue;
+                }
                 if leased & (1 << (first + local)) == 0 {
                     writer.publish(index, frame)?;
                 } else {
@@ -578,6 +584,12 @@ impl Shard {
         self.verify_tail(histories, phase)
     }
     fn verify_tail(&mut self, histories: Vec<History>, phase: Phase<'_>) -> Result<()> {
+        if let Some((id, tick)) = phase.omit_hq {
+            ensure!(
+                self.gaps[tick] & (1 << id) != 0,
+                "unpublished HQ Grain accepted by reader"
+            );
+        }
         let slots = phase.slots() - phase.mark_len();
         let count = self.gaps.len();
         let expected = expected_reads(&self.gaps, phase.rotation, phase.replay);
@@ -699,6 +711,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub omit_hq: Option<(usize, usize)>,
     pub proxy_slip: Option<Slip>,
     pub replay: Option<replay_pipeline::Insert>,
     pub hold: bool,
@@ -802,6 +815,10 @@ impl Phase<'_> {
                 "--replay-cut requires rotating reads and no cut slips"
             );
             self.rotation = Rotation::Edited(super::angles::parse(cut, replay)?);
+            self.omit_hq = value
+                .omit
+                .map(|v| super::angles::omission(v, replay))
+                .transpose()?;
         }
         self.replay = Some(replay);
         Ok(())
@@ -1398,7 +1415,7 @@ fn report(
             "retained_extra_ticks":phase.extra,"slots_per_input":phase.slots(),"read_drain_us":drain,
             "read_cycle":phase.rotation.cycle(),
             "proxy_drops":drops,
-            "proxy_slip":phase.proxy_slip,
+            "proxy_slip":phase.proxy_slip,"omit_hq":phase.omit_hq,
             "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
             "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
             "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,

@@ -76,7 +76,7 @@ fn decode(s: Option<String>) -> Option<Arc<RenderImage>> {
     preview_image::decode(&bytes).ok()
 }
 
-fn pictures<'de, D: serde::Deserializer<'de>>(
+pub(super) fn pictures<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<[Option<Arc<RenderImage>>; 2], D::Error> {
     Ok(<[Option<String>; 2]>::deserialize(d)?.map(decode))

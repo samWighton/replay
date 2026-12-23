@@ -3424,6 +3424,20 @@ and returns. Only the first passed all checks. All eight displayed
 camera and return stills agreed with the JPEG evidence to within
 0.012 mean absolute RGB codes per channel averaged over the image.
 
+The desk can also show the first and last originals before the mark.
+One startup refused 602,716 KiB of anonymous swap before the epoch.
+In a separate four-run series, two full previews were ready to send
+at +0.670 and +0.720 ms from the request boundary. The clean Take
+and the H100 omission with Keep scheduled holds 23 and 28 ticks
+after the action. A one-tick A124 proxy stall removed only the
+last preview; letting the mark expire preserved the automatic hold.
+A B100 proxy stall removed only the first preview while A100 was
+absent from HQ. The operator could still request the hold and repair
+the edit with Take. The six available endpoint images matched the
+original edit reference within 0.013 mean absolute RGB codes, and
+all four runs returned all 788 Programme pictures. Only the clean
+Take passed the combined check. Timing excludes desk decode and paint.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

@@ -1031,6 +1031,18 @@ from the selected capture turn. Loan reservations remain conservative
 through the original fallback boundary. This is a local rehearsal
 protocol for one prepared interval, with no remote authentication.
 
+With `REPLAY_WINDOW_DECISION_PROXIES=1`, the mark offer also shows
+the first and last pictures of the original edit. The camera labels
+follow the edits at the first and last presentation, including a cut
+between repeats. These are sampled camera proxies. They show the
+action being requested before HQ eligibility is known. The later
+Take/Keep comparison still follows the first changed presentation.
+The optional `endpoints` object carries two zero-based `cameras` and
+two `jpeg_base64` entries, each null if unavailable. Each sampler
+copies at most one JPEG per endpoint into a reserved 44 KiB buffer.
+The command worker sends the available pair once within the 128 KiB
+datagram limit. It does not delay the offer to wait for a picture.
+
 After playout, the rehearsal also regenerates every sampled
 marked JPEG whose camera has a complete HQ hold. The input is the
 actual retained slot, including for angles that never went to

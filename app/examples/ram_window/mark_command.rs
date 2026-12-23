@@ -24,6 +24,7 @@ pub(super) fn join(worker: std::thread::ScopedJoinHandle<'_, Result<Receipt>>) -
 }
 
 pub(super) struct Signal {
+    pub pictures: Option<super::samples::Endpoints>,
     // Before commitment: greatest age reached by any participant.
     // Afterwards: FIXED plus the immutable selection age.
     state: AtomicUsize,
@@ -102,6 +103,9 @@ impl Command {
         socket.set_nonblocking(true)?;
         socket.connect(path)?;
         let signal = Arc::new(Signal {
+            pictures: (std::env::var_os("REPLAY_WINDOW_DECISION_PROXIES").as_deref()
+                == Some("1".as_ref()))
+            .then(|| super::samples::Endpoints::new(phase)),
             state: AtomicUsize::new(0),
             last: phase.mark().end - 1,
             lag: usize::try_from(lag)?,
@@ -130,15 +134,22 @@ impl Command {
         );
         let clock = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         let mono = clock.tv_sec.cast_unsigned() * 1_000_000 + clock.tv_nsec.cast_unsigned() / 1000;
-        let request = serde_json::json!({
+        let mut request = serde_json::json!({
             "last_grain":last_grain,
             "length":self.length,
             "deadline_grain":deadline,
             "deadline_mono_us":u128::from(mono)+until(deadline)?.as_micros(),
             "fallback_after":s.fallback,
             "lag":s.lag
-        })
-        .to_string();
+        });
+        if let Some(pictures) = &s.pictures {
+            request["endpoints"] = pictures.packet();
+        }
+        let request = request.to_string();
+        ensure!(
+            request.len() < 128 * 1024,
+            "mark request exceeds controller budget"
+        );
         let request_us = publication_offset_us(start)?;
         let response = if self.socket.send(request.as_bytes()).is_ok() {
             receive(&self.socket, last_grain, until(deadline)?)
@@ -198,6 +209,7 @@ fn receive(socket: &UnixDatagram, last: u64, wait: Duration) -> Result<(), &'sta
 fn all_shards_freeze_one_turn_before_or_after_a_racing_command() {
     for first in 1..=39 {
         let s = Signal {
+            pictures: None,
             state: AtomicUsize::new(0),
             last: 124,
             lag: 2,

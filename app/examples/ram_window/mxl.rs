@@ -1814,7 +1814,7 @@ fn sampler(
     signal: Option<Arc<mark_command::Signal>>,
 ) -> proxies::Sampler {
     let mut targets = samples::Samples::prepare(phase, proof, first, width);
-    targets.signal = signal;
+    targets.trigger(signal, first..first + width);
     #[cfg(not(any(feature = "bridge", test)))]
     let _ = pool;
     #[cfg(any(feature = "bridge", test))]

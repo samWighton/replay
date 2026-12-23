@@ -5,6 +5,7 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    endpoints: Option<Endpoints>,
     last_grain: u64,
     length: u64,
     lag: u64,
@@ -13,9 +14,50 @@ struct Request {
     deadline_mono_us: u64,
 }
 
+#[derive(Deserialize)]
+struct Endpoints {
+    cameras: [u8; 2],
+    #[serde(deserialize_with = "comparison::pictures")]
+    jpeg_base64: [Option<std::sync::Arc<gpui::RenderImage>>; 2],
+}
+
+impl Endpoints {
+    fn panel(&self) -> impl IntoElement {
+        let mut strip = div().flex().justify_between();
+        for (i, label) in ["First", "Last"].into_iter().enumerate() {
+            let camera = char::from(b'A' + self.cameras[i]);
+            let image = div().w(px(320.)).h(px(180.)).bg(rgb(0x0e1722));
+            let image = if let Some(sample) = &self.jpeg_base64[i] {
+                image.child(crate::preview_image::paint(sample.clone()))
+            } else {
+                image
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(AMBER))
+                    .child("Preview unavailable")
+            };
+            strip = strip.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_sm()
+                    .child(format!("{label} original   ·   {camera} proxy"))
+                    .child(image),
+            );
+        }
+        strip
+    }
+}
+
 impl Request {
     fn valid(&self, clock: u64) -> bool {
         (2..=50).contains(&self.length)
+            && self
+                .endpoints
+                .as_ref()
+                .is_none_or(|e| e.cameras.iter().all(|&id| id < 8))
             && self.last_grain >= self.length - 1
             && (1..=3).contains(&self.lag)
             && (3..=39).contains(&self.fallback_after)
@@ -165,15 +207,34 @@ impl View {
                     .child("M   Mark now")
                     .child(div().text_color(rgb(AMBER)).child(remaining)),
             );
+        } else if request.endpoints.is_some() {
+            panel = panel.child(
+                div()
+                    .h(px(64.))
+                    .flex()
+                    .items_center()
+                    .text_color(rgb(MUTED))
+                    .child("Original edit   ·   Camera previews"),
+            );
         }
-        panel.child(div().text_color(rgb(MUTED)).child(if open {
+        panel = panel.child(div().text_color(rgb(MUTED)).child(if open {
             format!(
                 "Otherwise the rehearsal requests a hold at +{} ms.",
                 request.fallback_after * 20
             )
         } else {
             "Check HQ availability when the proposed edit arrives.".into()
-        }))
+        }));
+        if let Some(endpoints) = &request.endpoints {
+            panel = panel.child(
+                div()
+                    .bg(rgb(0x172331))
+                    .rounded_md()
+                    .p_4()
+                    .child(endpoints.panel()),
+            );
+        }
+        panel
     }
 }
 
@@ -220,6 +281,7 @@ fn no_mark_confirmation_from_early_stale_or_out_of_range_receipts() {
     let mut m = Mark {
         peer: "/mark".into(),
         request: Request {
+            endpoints: None,
             last_grain: 100,
             length: 25,
             lag: 2,
@@ -244,4 +306,32 @@ fn no_mark_confirmation_from_early_stale_or_out_of_range_receipts() {
     m.action = Action::Open;
     m.confirm(b"timeout 100 39");
     assert!(m.action == Action::Fallback);
+}
+
+#[test]
+fn mark_previews_allow_missing_pixels_but_require_real_camera_ids() {
+    let mut offer = serde_json::json!({"last_grain":100,"length":25,"lag":2,"fallback_after":39,"deadline_grain":140,"deadline_mono_us":740001,"endpoints":{"cameras":[1,0],"jpeg_base64":[null,"!"]}});
+    let mut m = None;
+    assert!(receive(
+        &mut m,
+        offer.to_string().as_bytes(),
+        Path::new("/mark"),
+        2
+    ));
+    assert!(
+        m.unwrap()
+            .request
+            .endpoints
+            .unwrap()
+            .jpeg_base64
+            .iter()
+            .all(Option::is_none)
+    );
+    offer["endpoints"]["cameras"][1] = 8.into();
+    assert!(!receive(
+        &mut None,
+        offer.to_string().as_bytes(),
+        Path::new("/mark"),
+        2
+    ));
 }

@@ -12,6 +12,49 @@ use std::sync::OnceLock;
 // Each sampler publishes once, without waiting for another camera.
 pub(super) const PREVIEW_CAP: usize = 44 * 1024;
 
+// Only the two original edit endpoints can be offered before a hold.
+// Their samplers reserve private buffers before the epoch.
+pub(super) struct Endpoints {
+    keys: [(usize, usize); 2],
+    pictures: [OnceLock<Vec<u8>>; 2],
+}
+
+impl Endpoints {
+    pub fn new(phase: Phase<'_>) -> Self {
+        let replay = phase.replay.expect("rolling mark");
+        let outputs = replay.presentation();
+        let keys = [outputs.start, outputs.end - 1].map(|i| {
+            let source = usize::try_from(replay.timestamp(i).unwrap()).unwrap();
+            (
+                source,
+                phase.rotation.camera(usize::try_from(i).unwrap() + DELAY),
+            )
+        });
+        Self {
+            keys,
+            pictures: Default::default(),
+        }
+    }
+    pub fn packet(&self) -> serde_json::Value {
+        let images = self
+            .pictures
+            .each_ref()
+            .map(|cell| cell.get().map(|v| STANDARD.encode(v)));
+        serde_json::json!({"cameras":self.keys.map(|(_,id)|id),"jpeg_base64":images})
+    }
+    #[cfg(any(feature = "bridge", test))]
+    fn save(&self, buffers: &mut [Option<Vec<u8>>; 2], source: usize, camera: usize, jpeg: &[u8]) {
+        if let Some(i) = self.keys.iter().position(|&key| key == (source, camera))
+            && (1..=PREVIEW_CAP).contains(&jpeg.len())
+            && let Some(mut dst) = buffers[i].take()
+        {
+            dst.truncate(jpeg.len());
+            dst.copy_from_slice(jpeg);
+            let _ = self.pictures[i].set(dst);
+        }
+    }
+}
+
 pub(super) struct Comparison {
     replay: replay_pipeline::Insert,
     first_missing: [OnceLock<u64>; 8],
@@ -141,7 +184,9 @@ impl Rolling {
 
 #[derive(Default)]
 pub(super) struct Samples {
-    pub signal: Option<std::sync::Arc<super::mark_command::Signal>>,
+    signal: Option<std::sync::Arc<super::mark_command::Signal>>,
+    #[cfg(any(feature = "bridge", test))]
+    endpoints: [Option<Vec<u8>>; 2],
     #[cfg(any(feature = "bridge", test))]
     rolling: Option<Rolling>,
     snapshot: Option<(usize, usize)>,
@@ -185,6 +230,36 @@ fn comparison_never_infers_a_return_from_the_proposal() {
             serde_json::json!(sample.map(|_| "AQID"))
         );
     }
+}
+
+#[test]
+fn command_samples_the_original_edit_endpoints_even_with_repeated_outputs() {
+    use replay_pipeline::{AngleCut, Insert, ReplaySpeed};
+    let replay = Insert::at_speed(100..125, 547, ReplaySpeed::Quarter).unwrap();
+    let rotation = Rotation::Edited(AngleCut::new(replay, [1, 5], 99).unwrap());
+    let p = Endpoints::new(Phase {
+        replay: Some(replay),
+        rotation,
+        ..Default::default()
+    });
+    assert_eq!(p.keys, [(100, 1), (124, 5)]);
+    let mut buffers = [(); 2].map(|_| Some(vec![0xff; PREVIEW_CAP]));
+    p.save(&mut buffers, 100, 5, &[1]);
+    p.save(&mut buffers, 123, 5, &[1]);
+    p.save(&mut buffers, 124, 5, &vec![2; PREVIEW_CAP + 1]);
+    assert!(buffers.iter().all(Option::is_some));
+    p.save(&mut buffers, 124, 5, &[3]);
+    p.save(&mut buffers, 124, 5, &[4]);
+    assert_eq!(
+        p.packet(),
+        serde_json::json!({"cameras":[1,5],"jpeg_base64":[null,"Aw=="]})
+    );
+    p.save(&mut buffers, 100, 1, &[1, 2]);
+    assert_eq!(
+        p.packet()["jpeg_base64"],
+        serde_json::json!(["AQI=", "Aw=="])
+    );
+    assert!(buffers.iter().all(Option::is_none));
 }
 
 #[test]
@@ -623,6 +698,21 @@ impl CrossCheck<'_> {
 }
 
 impl Samples {
+    pub fn trigger(
+        &mut self,
+        signal: Option<std::sync::Arc<super::mark_command::Signal>>,
+        cameras: std::ops::Range<usize>,
+    ) {
+        #[cfg(any(feature = "bridge", test))]
+        if let Some(p) = signal.as_ref().and_then(|s| s.pictures.as_ref()) {
+            self.endpoints = p
+                .keys
+                .map(|(_, id)| cameras.contains(&id).then(|| vec![0xff; PREVIEW_CAP]));
+        }
+        #[cfg(not(any(feature = "bridge", test)))]
+        let _ = cameras;
+        self.signal = signal;
+    }
     pub fn selected_at(&self) -> Option<usize> {
         self.snapshot.map(|(tick, _)| tick)
     }
@@ -720,6 +810,9 @@ impl Samples {
     #[cfg(any(feature = "bridge", test))]
     pub fn retain(&mut self, source: usize, camera: usize, jpeg: &mut Vec<u8>) {
         if let Some(history) = &mut self.rolling {
+            if let Some(p) = self.signal.as_ref().and_then(|s| s.pictures.as_ref()) {
+                p.save(&mut self.endpoints, source, camera, jpeg);
+            }
             let cell = history.cell(source, camera);
             cell.source = source;
             cell.camera = camera;

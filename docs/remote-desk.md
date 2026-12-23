@@ -265,6 +265,12 @@ pictures themselves until the clock is confirmed again. A saved
 snapshot shows the timing as it was when captured.
 No view receives production switcher tally; replay programme may be off air.
 
+**Published black substitution · 41–42** below a return means Replay substituted black
+on that bus at output ticks 41 and 42. It stays visible for three seconds
+of output after the substitution, even if the desk missed both samples.
+Older recorders without run lengths show only the last affected tick.
+Scheduled black and missing desk previews do not trigger this warning.
+
 ## Mark, cue and roll
 
 Use **Replay** with `--preview` on a delayed two-camera session. Choose

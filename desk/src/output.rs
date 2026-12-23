@@ -62,6 +62,22 @@ impl Miss {
 }
 
 impl Report {
+    /// A substitution can start and finish between two desk samples.
+    /// Keep it distinct from the picture currently being displayed.
+    pub(super) fn recent_substitution(&self) -> Option<String> {
+        let last = self.last_miss.as_ref()?.tick;
+        let age = self.latest.as_ref()?.tick.checked_sub(last)?;
+        if !(1..=150).contains(&age) {
+            return None;
+        }
+        Some(match self.last_miss_range {
+            Some([first, _]) if first < last => {
+                format!("Published black substitution · {first}–{last}")
+            }
+            _ => format!("Published black substitution · {last}"),
+        })
+    }
+
     pub(super) fn latest_fault(&self) -> Option<String> {
         let p = self.latest.as_ref()?;
         match (&p.picture, p.late) {
@@ -417,6 +433,39 @@ mod tests {
         data["programme_output"]["last_return"]["late"] = true.into();
         data["programme_output"]["late"] = 0.into();
         assert!(crate::decode(data.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn skipped_substitution_uses_actual_output_ticks_and_expires_after_three_seconds() {
+        let mut data = serde_json::json!({
+            "misses": 2, "late": 0, "consecutive_misses": 0,
+            "last_miss": {"tick": 42, "source": 12, "camera": 0, "reason": "read_pending"},
+            "latest": {"tick": 43, "kind": "present", "camera": 1, "source": 13, "late": false}
+        });
+        let recent = |data: &serde_json::Value| {
+            let r: super::Report = serde_json::from_value(data.clone()).unwrap();
+            r.validate(r.latest.as_ref().unwrap().tick + 1, 2, 30)
+                .unwrap();
+            r.recent_substitution()
+        };
+        assert_eq!(
+            recent(&data).as_deref(),
+            Some("Published black substitution · 42")
+        );
+        data["miss_runs"] = 1.into();
+        data["longest_miss"] = 2.into();
+        data["last_miss_range"] = serde_json::json!([41, 43]);
+        data["longest_miss_range"] = data["last_miss_range"].clone();
+        data["latest"]["tick"] = 192.into();
+        assert_eq!(
+            recent(&data).as_deref(),
+            Some("Published black substitution · 41–42")
+        );
+        data["latest"]["tick"] = 193.into();
+        assert_eq!(recent(&data), None);
+        data["latest"] = serde_json::json!({"tick":42,"kind":"miss","late":false});
+        data["consecutive_misses"] = 2.into();
+        assert_eq!(recent(&data), None);
     }
 
     #[test]

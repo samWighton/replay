@@ -248,7 +248,8 @@ impl Snapshot {
                 self.bus_timing(index, picture.as_ref(), next.as_ref(), stale)
                     .view(true, layout.compact),
             );
-            cards = cards.child(card);
+            cards = cards
+                .child(card.children(report.as_ref().and_then(|r| recent_substitution(r, stale))));
         }
         div()
             .h_full()
@@ -533,7 +534,8 @@ impl Snapshot {
                     .child(
                         self.bus_timing(index, picture.as_ref(), queued.as_ref(), stale)
                             .view(false, layout.compact),
-                    ),
+                    )
+                    .children(report.as_ref().and_then(|r| recent_substitution(r, stale))),
             );
         }
         let buses = buses.child(headers).child(pictures).child(schedules);
@@ -586,6 +588,18 @@ impl Snapshot {
             .child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(format!("Epoch {}    ·    Tick {}    ·    Sampled server timing    ·    Switcher tally unavailable",i.epoch,i.tick)))
             .when(!totals.is_empty(),|row|row.child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(format!("Session totals   ·   {}   ·   3 Engineering",totals.join("   ·   ")))))
     }
+}
+
+fn recent_substitution(report: &crate::output::Report, stale: bool) -> Option<gpui::Div> {
+    if stale {
+        return None;
+    }
+    Some(
+        div()
+            .text_sm()
+            .text_color(rgb(AMBER))
+            .child(report.recent_substitution()?),
+    )
 }
 
 fn return_screen(report: &crate::output::Report, height: f32, stale: bool) -> gpui::Div {

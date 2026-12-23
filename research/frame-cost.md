@@ -958,6 +958,48 @@ also preserved all twelve references. The serial means moved in opposite
 directions (30.22 → 31.05 ms wide and 30.01 → 29.86 ms isolation)
 and neither four-band mean improved. Keep the division in the matrix.
 
+### Linear CLF curves before and after the cube
+
+The largest accepted LUT1D has 65,536 entries. Its maximum index
+fits in `u16` and is exact in `f32`. Reuse the converted index to
+calculate the fractional weight, preserving the original order of
+the two weighted terms. Tests compare float bits at each sample
+boundary, adjacent floats, intermediate points and clipping limits
+against the previous `fract` implementation.
+
+`frame_cost` with a shared nine-entry input curve, a 33³ cube and
+a five-entry RGB output curve, old/new/new/old, 40 pictures per run.
+Each cell gives the two measured means in milliseconds:
+
+| Fixture | Workers | Before | After |
+|---|---:|---:|---:|
+| Wide | 1 | 77.584 / 77.883 | 51.708 / 51.229 |
+| Wide | 4 | 20.577 / 20.888 | 13.603 / 13.487 |
+| Wide | 8 | 17.392 / 17.355 | 11.687 / 11.848 |
+| Isolation | 1 | 75.719 / 77.098 | 49.912 / 49.066 |
+| Isolation | 4 | 20.159 / 20.448 | 13.179 / 13.025 |
+| Isolation | 8 | 15.798 / 16.699 | 11.185 / 10.938 |
+
+Four-band runs exceeded 20 ms on 146 of 160 pictures before and
+zero after. This measures isolated processing. The ordinary eight-camera
+rehearsal uses cube-only transforms and skips both optional curve stages.
+
+Sixteen complete v210 outputs matched the prior executable byte for
+byte: two wide, two isolation, two seeded noise and two constant-byte
+pictures through both the curve transform and the 65³ cube-only control.
+
+For a separate test, use the curve transform as the revised look over
+all 70 mixed-speed replay presentations. Run eight 1080p50 cameras for
+800 ticks with four grade workers, early Programme copy and a 15-tick
+grade lead. Both earlier runs failed, staging seven and five black
+pictures. Both revised runs passed, sharing 45 of 70 grades and
+delivering 788 outputs and independent returns. Final insert render
+and transfer CPU totalled 2.873/2.741 s before and 1.812/2.133 s
+after. The three proof JPEGs matched throughout. The changed return
+images were exactly the black substitutions. The new build also
+included mixed demand lookup changes; this rehearsal uses only one
+immediate storage requirement at a time.
+
 ### Direct full-frame confidence JPEG input
 
 For a full v210 picture, keep the 6×6 code-space averages, then quantise

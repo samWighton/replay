@@ -255,8 +255,12 @@ impl Curve {
         std::array::from_fn(|i| {
             let pos = rgb[i].clamp(0., 1.) * scale;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let lo = pos as usize;
-            let mix = pos.fract();
+            let index = pos as u16;
+            let lo = usize::from(index);
+            // LUT1D is bounded to 65,536 entries. Every index is exact
+            // in f32, including the final endpoint where mix is zero.
+            // Keep fract's positive zero even when pos is negative zero.
+            let mix = (pos - f32::from(index)).abs();
             (1. - mix) * self.samples[lo][i] + mix * self.samples[(lo + 1).min(last)][i]
         })
     }
@@ -308,6 +312,39 @@ impl Curve {
             samples: samples.into_boxed_slice(),
             channels,
         })
+    }
+}
+
+#[test]
+fn curve_coordinates_match_fractional_interpolation_through_the_last_entry() {
+    for count in [2, 5, 9, 1024, 65536] {
+        let curve = Curve {
+            samples: (0..count)
+                .map(|i| [i as f32, -(i as f32), (i % 7) as f32])
+                .collect(),
+            channels: 3,
+        };
+        let last = count - 1;
+        for n in 0..=last {
+            let x = n as f32 / last as f32;
+            for input in [
+                [x.next_down(), x, x.next_up()],
+                [x, -0., x],
+                [-1., (n as f32 + 0.5) / last as f32, 2.],
+            ] {
+                let expected: [f32; 3] = std::array::from_fn(|i| {
+                    let pos = input[i].clamp(0., 1.) * last as f32;
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let lo = pos as usize;
+                    let mix = pos.fract();
+                    (1. - mix) * curve.samples[lo][i] + mix * curve.samples[(lo + 1).min(last)][i]
+                });
+                assert_eq!(
+                    curve.apply(input).map(f32::to_bits),
+                    expected.map(f32::to_bits)
+                );
+            }
+        }
     }
 }
 

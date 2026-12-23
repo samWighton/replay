@@ -793,10 +793,19 @@ outputs, F for 54 and H for the remainder. The last camera can
 also return to B. At quarter speed `B:97:F:99:B` shows F for
 two presentations of the same original picture between views
 from B. Each selection still requires the complete protected mark.
-These two-cut rehearsals use `replay-window-11` and do not accept
-`--recut`. The scheduled first and second changes appear in
+These two-cut rehearsals use `replay-window-11`. The scheduled
+first and second changes appear in
 `grade.replay_cut` and `grade.second_cut` as absolute output
 ordinals, independent of the incoming camera timestamps.
+
+Use `--replay-cut B:97:F:151:H --recut B:97:F:169:A:1` to
+change the last shot while the insert is playing.
+The notice of one tick is measured back from dispatch of output
+151, the first output on which the schedules differ. The change
+must be admitted before that dispatch, even though the incoming
+A shot starts later. The receipt preserves both requested and
+previous cuts. The rehearsal accepts one replacement with the same
+number of cuts. J follows the angles that actually took effect.
 
 When a camera proxy is missing, the comparison shows how many
 original samples are missing and how many outputs they affect on

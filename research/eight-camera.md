@@ -2316,6 +2316,25 @@ reads and 888 outputs and returns, with matching replay evidence.
 The baseline refusal at 103 did not recur in these comparisons,
 so these runs alone cannot establish a reduction in failure rate.
 
+**Changing the third shot during replay.** With the first two
+shots B:97:F unchanged, replacing the last A at 199 with H at
+151 took effect 2,680.068 ms after scheduled entry, 19.932 ms
+before the first changed dispatch. All 200 camera samples and
+independent returns matched the preselected B:97:F:151:H edit.
+Zero notice kept the old schedule. Omitting H100 also kept it:
+the complete H mark was unavailable, even though the new shot
+would have started on H137. Both preserved 888 Programme outputs
+and returns. Only the omission failed aggregate acceptance.
+
+With an H137–139 proxy stall the incoming angle lacked camera
+samples at positions 151–159, but all 200 replay returns matched.
+This run also had failures outside the insert: seven missing
+returns at output ordinals 748–754, E/F proxy gaps, missing F804
+and E/F805 HQ, nine late publisher turns and eight late capture
+turns. The +35.114 ms G/H capture at 799 included 21.212 ms of
+runnable wait and no recorded page faults. The later burst is
+separate in time from the injected three-tick stall.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

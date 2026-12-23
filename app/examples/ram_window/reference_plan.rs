@@ -1,7 +1,9 @@
 //! Preflight only. Each repeating fixture body needs one comparison
 //! picture per camera, bank position and look. The two changing edge
 //! rows are still verified against the actual timestamp on every use.
-use super::super::{CAMERAS, DELAY, Mode, Phase, Rotation, rows};
+#[cfg(test)]
+use super::super::Rotation;
+use super::super::{CAMERAS, DELAY, Mode, Phase, rows};
 use anyhow::{Context, Result};
 use replay_processing::{clf, v210::ROW_BYTES};
 
@@ -79,7 +81,7 @@ fn required(phase: Phase<'_>, range: std::ops::Range<usize>, banks: usize) -> [u
         // The proposal is pending during preflight. Either edit may
         // become authoritative (including a refusal on an incomplete hold).
         if let Some(p) = phase.proposal {
-            masks[Rotation::Edited(p.replacement).camera(i + DELAY)] |= bit;
+            masks[p.replacement.camera(i + DELAY)] |= bit;
         }
     }
     masks
@@ -102,7 +104,8 @@ fn missing_entry_never_uses_an_adjacent_picture_or_a_different_camera() {
 fn late_recut_needs_both_possible_endings_at_the_original_bank_phase() {
     let replay = replay_pipeline::Insert::new(127..177, 574).unwrap();
     let old = replay_pipeline::AngleCut::new(replay, [1, 5], 49).unwrap();
-    let proposal = super::super::recut::Proposal::parse("B:49:A:1", old, replay).unwrap();
+    let proposal =
+        super::super::recut::Proposal::parse("B:49:A:1", Rotation::Edited(old), replay).unwrap();
     let phase = Phase {
         rotation: Rotation::Edited(old),
         replay: Some(replay),

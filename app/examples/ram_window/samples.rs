@@ -48,14 +48,18 @@ fn retained_camera_proof_keeps_original_indices_across_replay_entry() {
 fn recut_keeps_both_candidate_jpegs_until_the_decision_is_known() {
     let replay = replay_pipeline::Insert::new(127..177, 574).unwrap();
     let previous = replay_pipeline::AngleCut::new(replay, [7, 0], 49).unwrap();
-    let proposal = super::recut::Proposal::parse("B:17:F:1", previous, replay).unwrap();
+    let proposal =
+        super::recut::Proposal::parse("B:17:F:1", Rotation::Edited(previous), replay).unwrap();
     let phase = Phase {
         replay: Some(replay),
         rotation: Rotation::Edited(previous),
         proposal: Some(proposal),
         ..Default::default()
     };
-    for (choice, expected) in [(previous, [7, 7, 7]), (proposal.replacement, [1, 5, 5])] {
+    for (choice, expected) in [
+        (proposal.previous, [7, 7, 7]),
+        (proposal.replacement, [1, 5, 5]),
+    ] {
         let mut samples = Samples::default();
         for first in (0..8).step_by(2) {
             let mut shard = Samples::prepare(phase, Some(591), first, 2);
@@ -69,16 +73,14 @@ fn recut_keeps_both_candidate_jpegs_until_the_decision_is_known() {
         assert_eq!(samples.slots.len(), 100);
         let mut grade = serde_json::json!({"programme":{"proof":{"source":591}}});
         let rows = vec![super::proxies::Desk::default(); 177];
-        samples
-            .attach(Rotation::Edited(choice), 1000, &rows, &mut grade)
-            .unwrap();
+        samples.attach(choice, 1000, &rows, &mut grade).unwrap();
         let inputs = &grade["programme"]["proof"]["inputs"];
         let sequence = grade["programme"]["proof"]["cameras"]["samples"]
             .as_array()
             .unwrap();
         assert_eq!(sequence.len(), 50);
         for (j, sample) in sequence.iter().enumerate() {
-            let angle = Rotation::Edited(choice).camera(574 + j + DELAY);
+            let angle = choice.camera(574 + j + DELAY);
             assert_eq!(sample[0], angle);
             assert_eq!(sample[1], 1127 + j);
             assert_eq!(
@@ -173,7 +175,7 @@ impl Samples {
             let original = phase.rotation.camera(ordinal + DELAY);
             let other = phase
                 .proposal
-                .map(|p| Rotation::Edited(p.replacement).camera(ordinal + DELAY));
+                .map(|p| p.replacement.camera(ordinal + DELAY));
             for camera in first..first + width {
                 if camera == original || Some(camera) == other {
                     keys.push((source, camera));

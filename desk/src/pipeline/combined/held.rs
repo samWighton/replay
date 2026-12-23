@@ -118,11 +118,7 @@ impl Report {
             && change > start
             && change < start + self.grade.replay_ticks()
             && self.grade.second_cut.is_none_or(|(next, c)| {
-                self.grade.recut.is_none()
-                    && next > change
-                    && next < start + self.grade.replay_ticks()
-                    && c < 8
-                    && c != b
+                next > change && next < start + self.grade.replay_ticks() && c < 8 && c != b
             })
     }
     fn replay_cell(&self, output: usize) -> Option<ReplayCell> {

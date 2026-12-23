@@ -12,8 +12,60 @@ enum Outcome {
 }
 
 #[test]
+fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(50);
+    r.replay_source = Some(0);
+    r.grade.replay_len = Some(25);
+    r.grade.replay_cut = Some((50, 1, 57, 5));
+    r.grade.second_cut = Some((70, 7));
+    r.held_camera_mask = Some(255);
+    let mut c = Receipt {
+        previous: (1, 57, 5),
+        requested: (1, 57, 5),
+        previous_second: Some((73, 0)),
+        requested_second: Some((70, 7)),
+        first_change: Some(70),
+        notice: 1,
+        held: 255,
+        start_us: 60,
+        finish_us: 61,
+        outcome: Outcome::Accepted,
+    };
+    assert!(c.valid(&r));
+    assert!(c.caption(|i| i.to_string()).contains("B→F→H"));
+    c.first_change = Some(57);
+    assert!(!c.valid(&r));
+    c.first_change = Some(70);
+    c.held = 127;
+    assert!(!c.valid(&r));
+    c.outcome = Outcome::Unheld;
+    assert!(!c.valid(&r));
+    r.grade.second_cut = c.previous_second;
+    assert!(c.valid(&r));
+    assert_eq!(c.caption(|i| i.to_string()), "Kept B→F→A · H not held");
+    for invalid in [
+        None,
+        Some((57, 7)),
+        Some((75, 7)),
+        Some((70, 5)),
+        Some((70, 8)),
+    ] {
+        c.requested_second = invalid;
+        assert!(!c.valid(&r));
+    }
+    c.requested_second = Some((70, 7));
+    c.requested = (1, 56, 5);
+    assert!(!c.valid(&r));
+    c.first_change = Some(56);
+    assert!(c.valid(&r));
+}
+
+#[test]
 fn moving_only_the_cut_names_both_positions_and_the_actual_deadline() {
     let mut c = Receipt {
+        previous_second: None,
+        requested_second: None,
         previous: (1, 623, 5),
         requested: (1, 604, 5),
         first_change: Some(604),
@@ -49,6 +101,8 @@ fn recut_receipt_binds_actual_holds_deadline_and_effective_edit() {
     r.replay_start = Some(50);
     r.grade.replay_cut = Some((50, 1, 57, 5));
     let mut c = Receipt {
+        previous_second: None,
+        requested_second: None,
         first_change: None,
         previous: (7, 64, 0),
         requested: (1, 57, 5),
@@ -94,6 +148,8 @@ fn recut_receipt_binds_actual_holds_deadline_and_effective_edit() {
 
 #[derive(Deserialize)]
 pub(super) struct Receipt {
+    previous_second: Option<(usize, usize)>,
+    requested_second: Option<(usize, usize)>,
     first_change: Option<usize>,
     previous: Cut,
     requested: Cut,
@@ -129,15 +185,20 @@ impl Receipt {
         };
         if !valid(self.previous)
             || !valid(self.requested)
-            || self.previous == self.requested
+            || self.previous == self.requested && self.previous_second == self.requested_second
             || self.notice > 25
             || self.start_us > self.finish_us
             || self.held & !r.held_camera_mask.unwrap_or_default() != 0
         {
             return false;
         }
-        let (x, _, y) = self.requested;
-        let first = if self.previous.0 == x {
+        let x = self.requested.0;
+        let first = if self.previous == self.requested {
+            let (Some(old), Some(new)) = (self.previous_second, self.requested_second) else {
+                return false;
+            };
+            old.0.min(new.0)
+        } else if self.previous.0 == x {
             self.previous.1.min(self.requested.1)
         } else {
             start
@@ -145,7 +206,10 @@ impl Receipt {
         if self.first_change.is_some_and(|i| i != first) {
             return false;
         }
-        let complete = [x, y].iter().all(|&id| self.held & (1 << id) != 0);
+        if !self.valid_second(r, start) {
+            return false;
+        }
+        let complete = self.requested_angles().all(|id| self.held & (1 << id) != 0);
         let budget = self.notice * PERIOD;
         let effective = if self.outcome == Outcome::Accepted {
             self.requested
@@ -160,6 +224,35 @@ impl Receipt {
             }
     }
 
+    fn requested_angles(&self) -> impl Iterator<Item = usize> {
+        [self.requested.0, self.requested.2].into_iter().chain(
+            self.requested_second
+                .map(|(_, id)| id)
+                .filter(|&id| id != self.requested.0),
+        )
+    }
+
+    fn valid_second(&self, r: &Report, start: usize) -> bool {
+        let Some(actual) = r.grade.second_cut else {
+            return self.previous_second.is_none() && self.requested_second.is_none();
+        };
+        let (Some(old), Some(new)) = (self.previous_second, self.requested_second) else {
+            return false;
+        };
+        let valid = |(_, at, b): Cut, (last, c): (usize, usize)| {
+            c < 8 && b != c && at < last && last < start + r.grade.replay_ticks()
+        };
+        self.first_change.is_some()
+            && valid(self.previous, old)
+            && valid(self.requested, new)
+            && actual
+                == if self.outcome == Outcome::Accepted {
+                    new
+                } else {
+                    old
+                }
+    }
+
     fn pair((x, _, y): Cut) -> String {
         format!(
             "{}→{}",
@@ -169,11 +262,33 @@ impl Receipt {
     }
 
     fn caption(&self, position: impl Fn(usize) -> String) -> String {
-        let take = Self::pair(self.requested);
-        let original = Self::pair(self.previous);
+        let label = |cut, second: Option<(usize, usize)>| {
+            let mut pair = Self::pair(cut);
+            if let Some((_, id)) = second {
+                pair.push('→');
+                pair.push(char::from(b'A' + id as u8));
+            }
+            pair
+        };
+        let take = label(self.requested, self.requested_second);
+        let original = label(self.previous, self.previous_second);
         if take == original && !self.late() {
-            let old = position(self.previous.1);
-            let new = position(self.requested.1);
+            if self.previous != self.requested && self.previous_second != self.requested_second {
+                return match self.outcome {
+                    Outcome::Accepted => format!("{take} · Both cuts moved"),
+                    Outcome::Late => format!("{take} · Both cuts kept · Too late"),
+                    Outcome::Unheld => format!("{take} · Both cuts kept · Missing HQ"),
+                };
+            }
+            let (from, to) = if self.previous == self.requested
+                && let (Some(a), Some(b)) = (self.previous_second, self.requested_second)
+            {
+                (a.0, b.0)
+            } else {
+                (self.previous.1, self.requested.1)
+            };
+            let old = position(from);
+            let new = position(to);
             return match self.outcome {
                 Outcome::Accepted => format!("{take} · Cut moved {old}→{new}"),
                 Outcome::Late => format!("{take} · Kept {old} · Too late"),
@@ -197,8 +312,8 @@ impl Receipt {
             ),
             Outcome::Late => format!("Kept {original} · {take} too late"),
             Outcome::Unheld => {
-                let absent: String = [self.requested.0, self.requested.2]
-                    .into_iter()
+                let absent: String = self
+                    .requested_angles()
                     .filter(|&id| self.held & (1 << id) == 0)
                     .map(|id| char::from(b'A' + id as u8))
                     .collect();
@@ -214,13 +329,28 @@ impl View {
         let (Some(c), Some((start, _, change, _))) = (&r.grade.recut, r.grade.replay_cut) else {
             return div().text_2xl().child(default).into_any_element();
         };
-        let describe = |cut: Cut| format!("{} at {}", Receipt::pair(cut), r.replay_position(cut.1));
+        let describe = |cut: Cut, second: Option<(usize, usize)>| {
+            let mut s = format!("{} at {}", Receipt::pair(cut), r.replay_position(cut.1));
+            if let Some((at, id)) = second {
+                s.push_str(&format!(
+                    " → {} at {}",
+                    char::from(b'A' + id as u8),
+                    r.replay_position(at)
+                ));
+            }
+            s
+        };
+        let change = if c.previous == c.requested {
+            r.grade.second_cut.map_or(change, |v| v.0)
+        } else {
+            change
+        };
         let affected = c.first_change.unwrap_or(start);
         let decision_ms = c.decision_us(start, r.grade.input_slots) as f64 / 1000.;
         let mut tip = format!(
             "Original {} · Requested {}\nDispatch deadline: picture {} · {} ms notice\nDecision {:+.3} ms from scheduled entry",
-            describe(c.previous),
-            describe(c.requested),
+            describe(c.previous, c.previous_second),
+            describe(c.requested, c.requested_second),
             r.replay_position(affected),
             c.notice * 20,
             decision_ms

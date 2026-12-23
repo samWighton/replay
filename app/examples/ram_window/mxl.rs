@@ -1024,20 +1024,15 @@ impl Phase<'_> {
                     && !matches!(grade.programme,Some(OutputTiming::CutSlip(us)) if us>0),
                 "--replay-cut requires rotating reads and no cut slips"
             );
-            if cut.split(':').count() > 3 {
-                ensure!(
-                    value.recut.is_none(),
-                    "two scheduled cuts do not support --recut"
-                );
-                self.rotation = super::angles::sequence(cut, replay)?;
+            self.rotation = if cut.split(':').count() > 3 {
+                super::angles::sequence(cut, replay)?
             } else {
-                let previous = super::angles::parse(cut, replay)?;
-                self.rotation = Rotation::Edited(previous);
-                self.proposal = value
-                    .recut
-                    .map(|v| recut::Proposal::parse(v, previous, replay))
-                    .transpose()?;
-            }
+                Rotation::Edited(super::angles::parse(cut, replay)?)
+            };
+            self.proposal = value
+                .recut
+                .map(|v| recut::Proposal::parse(v, self.rotation, replay))
+                .transpose()?;
             self.omit_hq = value
                 .omit
                 .map(|v| super::angles::omission(v, replay))

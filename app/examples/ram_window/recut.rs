@@ -2,7 +2,9 @@
 //! any unchanged pictures keep running while the proposal is pending.
 use super::Rotation;
 use anyhow::{Context, ensure};
-use replay_pipeline::{AngleCut, RecutRefusal};
+#[cfg(test)]
+use replay_pipeline::AngleCut;
+use replay_pipeline::RecutRefusal;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const PENDING: u8 = 0;
@@ -13,8 +15,8 @@ const REVISED: u8 = 2;
 fn example() -> Proposal {
     let insert = replay_pipeline::Insert::new(127..152, 574).unwrap();
     Proposal {
-        previous: AngleCut::new(insert, [7, 0], 14).unwrap(),
-        replacement: AngleCut::new(insert, [1, 5], 7).unwrap(),
+        previous: Rotation::Edited(AngleCut::new(insert, [7, 0], 14).unwrap()),
+        replacement: Rotation::Edited(AngleCut::new(insert, [1, 5], 7).unwrap()),
         notice: 1,
         first_change: 574,
         recorded_end: 152,
@@ -31,13 +33,14 @@ fn moving_a_cut_does_not_freeze_the_unchanged_prefix() {
         ("B:30:A:1", 604),
         ("H:30:F:1", 574),
     ] {
-        let p = Proposal::parse(request, old, insert).unwrap();
+        let p = Proposal::parse(request, Rotation::Edited(old), insert).unwrap();
         let g = Gate::new(p);
         assert_eq!(g.first_change(), first);
         for i in 574..first {
             assert_eq!(g.rotation().camera(i as usize + super::DELAY), 1);
         }
-        for id in p.replacement.angles() {
+        let (a, _, b) = p.replacement.edit().unwrap();
+        for id in [a, b] {
             g.confirm(id);
         }
         assert!(g.choose(19_999).1.is_ok());
@@ -46,6 +49,37 @@ fn moving_a_cut_does_not_freeze_the_unchanged_prefix() {
             Rotation::Edited(old).camera(first as usize + super::DELAY)
         );
     }
+}
+
+#[test]
+fn last_shot_decision_respects_both_prior_cuts_and_the_proposed_hold() {
+    let clip =
+        replay_pipeline::Insert::at_speed(100..150, 547, replay_pipeline::ReplaySpeed::Quarter)
+            .unwrap();
+    let old = super::super::angles::sequence("B:97:F:199:A", clip).unwrap();
+    let p = Proposal::parse("B:97:F:151:H:1", old, clip).unwrap();
+    assert_eq!(p.first_change, 698);
+    for (held, offset, expected) in [
+        (255u8, 19999, Ok(())),
+        (127, 10, Err(RecutRefusal::Incomplete(7))),
+        (255, 20000, Err(RecutRefusal::DispatchStarted)),
+    ] {
+        let g = Gate::new(p);
+        for i in 0..8 {
+            if held & (1 << i) != 0 {
+                g.confirm(i);
+            }
+        }
+        assert_eq!(g.choose(offset).1, expected);
+        let selected = g.freeze();
+        assert_eq!(selected.camera(697 + super::DELAY), 5);
+        assert_eq!(
+            selected.camera(698 + super::DELAY),
+            if expected.is_ok() { 7 } else { 5 }
+        );
+    }
+    assert!(Proposal::parse("B:97:F:1", old, clip).is_err());
+    assert!(Proposal::parse("B:97:F:199:A:1", old, clip).is_err());
 }
 
 #[test]
@@ -59,7 +93,7 @@ fn concurrent_shards_and_controller_agree_on_one_cut() {
             let controller = s.spawn(|| g.choose(10));
             let shards = std::array::from_fn::<_, 4, _>(|_| s.spawn(|| g.freeze()));
             let accepted = controller.join().unwrap().1.is_ok();
-            let expected = Rotation::Edited(if accepted { p.replacement } else { p.previous });
+            let expected = if accepted { p.replacement } else { p.previous };
             for shard in shards {
                 assert_eq!(shard.join().unwrap(), expected);
             }
@@ -75,19 +109,19 @@ fn confirming_a_late_hold_cannot_change_a_dispatch() {
     g.confirm(1);
     assert_eq!(g.choose(300).1, Err(RecutRefusal::Incomplete(5)));
     g.confirm(5);
-    assert_eq!(g.freeze(), Rotation::Edited(p.previous));
+    assert_eq!(g.freeze(), p.previous);
     let g = Gate::new(p);
     g.confirm(1);
     g.confirm(5);
-    assert_eq!(g.freeze(), Rotation::Edited(p.previous));
+    assert_eq!(g.freeze(), p.previous);
     assert_eq!(g.choose(19_999).1, Err(RecutRefusal::DispatchStarted));
-    assert_eq!(g.freeze(), Rotation::Edited(p.previous));
+    assert_eq!(g.freeze(), p.previous);
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Proposal {
-    pub previous: AngleCut<usize>,
-    pub replacement: AngleCut<usize>,
+    pub previous: Rotation,
+    pub replacement: Rotation,
     pub notice: u64,
     pub first_change: u64,
     pub recorded_end: u64,
@@ -96,13 +130,26 @@ pub(crate) struct Proposal {
 impl Proposal {
     pub fn parse(
         value: &str,
-        previous: AngleCut<usize>,
+        previous: Rotation,
         insert: replay_pipeline::Insert,
     ) -> anyhow::Result<Self> {
         let (cut, notice) = value
             .rsplit_once(':')
             .context("expected --recut FROM:AFTER:TO:NOTICE")?;
-        let replacement = super::super::angles::parse(cut, insert)?;
+        let (replacement, first_change) = match previous {
+            Rotation::Edited(old) => {
+                let new = super::super::angles::parse(cut, insert)?;
+                (Rotation::Edited(new), old.first_change(new))
+            }
+            Rotation::Sequence(old) => {
+                let replacement = super::super::angles::sequence(cut, insert)?;
+                let Rotation::Sequence(new) = replacement else {
+                    unreachable!()
+                };
+                (replacement, old.first_change(&new))
+            }
+            _ => anyhow::bail!("recut requires a scheduled edit"),
+        };
         let notice = notice.parse()?;
         ensure!(
             notice <= 25 && replacement != previous,
@@ -112,9 +159,7 @@ impl Proposal {
             previous,
             replacement,
             notice,
-            first_change: previous
-                .first_change(replacement)
-                .map_err(|_| anyhow::anyhow!("invalid recut"))?,
+            first_change: first_change.map_err(|_| anyhow::anyhow!("invalid recut"))?,
             recorded_end: insert.recorded().end,
         })
     }
@@ -122,6 +167,8 @@ impl Proposal {
 
 #[derive(serde::Serialize)]
 pub(super) struct Receipt {
+    previous_second: Option<(u64, usize)>,
+    requested_second: Option<(u64, usize)>,
     first_change: u64,
     previous: (usize, u64, usize),
     requested: (usize, u64, usize),
@@ -168,8 +215,10 @@ impl Gate {
         };
         Ok(Receipt {
             first_change: p.first_change,
-            previous: Rotation::Edited(p.previous).edit().unwrap(),
-            requested: Rotation::Edited(p.replacement).edit().unwrap(),
+            previous: p.previous.edit().unwrap(),
+            requested: p.replacement.edit().unwrap(),
+            previous_second: p.previous.second_cut(),
+            requested_second: p.replacement.second_cut(),
             notice: p.notice,
             held,
             start_us,
@@ -192,11 +241,11 @@ impl Gate {
     }
 
     pub fn rotation(&self) -> Rotation {
-        Rotation::Edited(if self.state.load(Ordering::Acquire) == REVISED {
+        if self.state.load(Ordering::Acquire) == REVISED {
             self.proposal.replacement
         } else {
             self.proposal.previous
-        })
+        }
     }
 
     // The first capture shard at dispatch closes any outstanding
@@ -212,18 +261,24 @@ impl Gate {
     fn choose(&self, offset_us: u64) -> (u8, Result<(), RecutRefusal<usize>>) {
         let held = self.held.load(Ordering::Acquire);
         let p = self.proposal;
-        let decision = p
-            .previous
-            .recut(p.replacement, offset_us, p.notice * 20_000, |id, _| {
-                held & (1 << id) != 0
-            });
+        let deadline = p.notice * 20_000;
+        let protected = |id: usize, _| held & (1 << id) != 0;
+        let decision = match (p.previous, p.replacement) {
+            (Rotation::Edited(a), Rotation::Edited(b)) => {
+                a.recut(b, offset_us, deadline, protected).map(|_| ())
+            }
+            (Rotation::Sequence(a), Rotation::Sequence(b)) => {
+                a.recut(b, offset_us, |_| deadline, protected).map(|_| ())
+            }
+            _ => unreachable!("matching recut shapes checked during setup"),
+        };
         let state = if decision.is_ok() { REVISED } else { ORIGINAL };
         let result = if self
             .state
             .compare_exchange(PENDING, state, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            decision.map(|_| ())
+            decision
         } else {
             Err(RecutRefusal::DispatchStarted)
         };

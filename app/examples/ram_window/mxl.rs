@@ -1,6 +1,6 @@
 //! Independent paced MXL publishers and capture shards. Each endpoint
 //! stays on its creating thread. A miss invalidates that slot immediately.
-use super::{BYTES, CAMERAS, CUT_INTERVAL, Camera, DELAY, SLOTS, programme_camera};
+use super::{BYTES, CAMERAS, CUT_INTERVAL, Camera, DELAY, Rotation, SLOTS};
 use anyhow::{Context, Result, ensure};
 use replay_mxl::{ProxyPair, Reader, now, publication_offset_us, until};
 #[path = "grade.rs"]
@@ -212,8 +212,10 @@ impl Input {
             replay_mxl::publication_offset(reader.definition())? == phase.offset,
             "wrong HQ publication offset"
         );
+        let mut camera = Camera::with_history(i, phase.extra);
+        camera.rotation = phase.rotation;
         Ok(Self {
-            camera: Camera::with_history(i, phase.extra),
+            camera,
             reference,
             reader,
             valid: vec![false; SLOTS + phase.extra],
@@ -252,7 +254,7 @@ impl Input {
             transfer.read_start[c.id % 2] = Some(publication_offset_us(release)?);
             c.select(
                 tick,
-                c.id == programme_camera(tick) && grade.is_some_and(|g| g.lends(tick - DELAY)),
+                c.id == c.rotation.camera(tick) && grade.is_some_and(|g| g.lends(tick - DELAY)),
                 (!self.reference.is_empty())
                     .then(|| self.reference[(tick - DELAY) % self.reference.len()].as_slice()),
             );
@@ -354,7 +356,7 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
             t.cpu[1] = 2000 + first as u64;
             t.wait[1] = Some(1000 + u32::try_from(first).unwrap());
         }
-        all.merge(s, 2, false);
+        all.merge(s, 2, Phase::default());
     }
     let report = transfers(all.captured, 2);
     assert_eq!(report["late"], serde_json::json!([38, 39]));
@@ -412,14 +414,14 @@ impl Shard {
             reads: 0,
         }
     }
-    fn merge(&mut self, s: Self, width: usize, check_cuts: bool) {
+    fn merge(&mut self, s: Self, width: usize, phase: Phase<'_>) {
         self.distribution
             .push(phasing::Distribution::new(&s.published, &s.captured));
         // Preserve the incoming angle before the slowest-shard
         // reduction can discard its observation. No timed-path work.
-        if check_cuts {
+        if phase.cut_slip_us != 0 {
             for source in (CUT_INTERVAL - DELAY..self.gaps.len() - DELAY).step_by(CUT_INTERVAL) {
-                let camera = programme_camera(source + DELAY);
+                let camera = phase.rotation.camera(source + DELAY);
                 let first = s.published[source].first;
                 if (first..first + width).contains(&camera) {
                     self.cuts.push(CutCheck {
@@ -446,9 +448,10 @@ impl Shard {
             self.gaps[i] |= s.gaps[i];
         }
     }
-    fn verify_tail(&mut self, histories: Vec<History>, slots: usize) -> Result<()> {
+    fn verify_tail(&mut self, histories: Vec<History>, phase: Phase<'_>) -> Result<()> {
+        let slots = SLOTS + phase.extra;
         let count = self.gaps.len();
-        let expected = expected_reads(&self.gaps);
+        let expected = expected_reads(&self.gaps, phase.rotation);
         for (camera, _) in histories.iter().flat_map(|h| &h.rings) {
             ensure!(
                 camera.reads == expected[camera.id],
@@ -471,10 +474,10 @@ impl Shard {
 
 // Count scheduled deliveries independently of the dispatch loop. The final
 // DELAY captures have no read; extra history changes only the release time.
-fn expected_reads(gaps: &[u8]) -> [usize; CAMERAS] {
+fn expected_reads(gaps: &[u8], rotation: Rotation) -> [usize; CAMERAS] {
     let mut counts = [0; CAMERAS];
     for (source, &mask) in gaps[..gaps.len() - DELAY].iter().enumerate() {
-        let first = programme_camera(source + DELAY) & !1;
+        let first = rotation.camera(source + DELAY) & !1;
         for camera in [first, first + 1] {
             counts[camera] += usize::from(mask & (1 << camera) == 0);
         }
@@ -489,7 +492,18 @@ fn both_pair_members_account_for_their_own_gaps_even_after_capture_ends() {
     gaps[13] = 1 | 8;
     gaps[187] = 128;
     gaps[188] = 255;
-    assert_eq!(expected_reads(&gaps), [37, 38, 50, 49, 50, 50, 50, 49]);
+    assert_eq!(
+        expected_reads(&gaps, Rotation::All),
+        [37, 38, 50, 49, 50, 50, 50, 49]
+    );
+    assert_eq!(
+        expected_reads(&gaps, Rotation::Ab),
+        [186, 188, 0, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        expected_reads(&gaps, Rotation::Gh),
+        [0, 0, 0, 0, 0, 0, 188, 187]
+    );
 }
 
 fn wake(tick: u64, phase: u64) -> Result<()> {
@@ -502,6 +516,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub rotation: Rotation,
     pub check_reads: bool,
     pub extra: usize,
     pub spread: u64,
@@ -519,7 +534,7 @@ impl Phase<'_> {
     // Source indices, nominal releases and receiver clocks never move.
     fn publish_at(self, first: usize, width: usize, tick: usize, count: usize) -> u64 {
         let read = tick + DELAY;
-        let incoming = programme_camera(read);
+        let incoming = self.rotation.camera(read);
         if read < count
             && read.is_multiple_of(CUT_INTERVAL)
             && (first..first + width).contains(&incoming)
@@ -961,7 +976,7 @@ pub(super) fn trial(
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, proxy_count);
     let mut pool = grading
-        .map(|config| grade::Pool::new(mode, count, config, phase.extra))
+        .map(|config| grade::Pool::new(mode, count, config, phase))
         .transpose()?;
     let (first_grain, setup_us) = thread::scope(|scope| -> Result<_> {
         let mut tasks = Vec::new();
@@ -1003,13 +1018,13 @@ pub(super) fn trial(
             let (s, history) = task
                 .join()
                 .map_err(|_| anyhow::anyhow!("publisher panicked"))??;
-            all.merge(s, width, phase.cut_slip_us != 0);
+            all.merge(s, width, phase);
             histories.push(history);
         }
         Ok((base, setup_us))
     })?;
     all.grade = pool.map(|p| p.finish(count)).transpose()?;
-    all.verify_tail(histories, SLOTS + phase.extra)?;
+    all.verify_tail(histories, phase)?;
     report(
         mode,
         workers,
@@ -1066,6 +1081,7 @@ fn report(
         serde_json::json!({
             "schema":if phase.extra==0 {"replay-window-2"}else{"replay-window-3"},"verified_tail_slots":checked,"synthetic":true,
             "retained_extra_ticks":phase.extra,"slots_per_input":SLOTS+phase.extra,"read_drain_us":drain,
+            "read_cycle":phase.rotation.cycle(),
             "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
             "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
             "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,

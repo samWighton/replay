@@ -26,11 +26,34 @@ const CUT_INTERVAL: usize = 25;
 const PROGRAMME_CYCLE: [usize; CAMERAS] = [0, 2, 4, 6, 1, 3, 5, 7];
 const PERIOD: Duration = Duration::from_millis(20);
 
-fn programme_camera(read: usize) -> usize {
-    PROGRAMME_CYCLE[(read / CUT_INTERVAL) % CAMERAS]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Rotation {
+    #[default]
+    All,
+    Ab,
+    Cd,
+    Ef,
+    Gh,
+}
+
+impl Rotation {
+    fn cycle(self) -> [usize; CAMERAS] {
+        let a = match self {
+            Self::All => return PROGRAMME_CYCLE,
+            Self::Ab => 0,
+            Self::Cd => 2,
+            Self::Ef => 4,
+            Self::Gh => 6,
+        };
+        [a, a + 1, a, a + 1, a, a + 1, a, a + 1]
+    }
+    fn camera(self, read: usize) -> usize {
+        self.cycle()[(read / CUT_INTERVAL) % CAMERAS]
+    }
 }
 
 struct Camera {
+    rotation: Rotation,
     id: usize,
     input: Vec<u8>,
     ring: Vec<Arc<Vec<u8>>>,
@@ -53,6 +76,7 @@ impl Camera {
         assert!(extra <= MAX_EXTRA);
         let slots = SLOTS + extra;
         Self {
+            rotation: Rotation::All,
             id,
             input: Self::pattern(id),
             ring: (0..slots).map(|_| Arc::new(vec![0xff; BYTES])).collect(),
@@ -97,7 +121,7 @@ impl Camera {
         self.replacements[slot] = Some(std::mem::replace(spare, self.ring[slot].clone()));
     }
     fn selected(&self, tick: usize) -> bool {
-        tick >= DELAY && self.id / 2 == programme_camera(tick) / 2
+        tick >= DELAY && self.id / 2 == self.rotation.camera(tick) / 2
     }
     fn select(&mut self, tick: usize, loan: bool, reference: Option<&[u8]>) {
         if self.selected(tick) {
@@ -658,6 +682,15 @@ fn retention_options<'a>(
     mode: mxl::Mode<'_>,
     phase: &mut mxl::Phase<'_>,
 ) -> Result<&'a [String]> {
+    let (args, pair) = option(args, "--read-pair");
+    phase.rotation = match pair {
+        None => Rotation::All,
+        Some("AB") => Rotation::Ab,
+        Some("CD") => Rotation::Cd,
+        Some("EF") => Rotation::Ef,
+        Some("GH") => Rotation::Gh,
+        _ => anyhow::bail!("expected --read-pair AB, CD, EF or GH"),
+    };
     let args = match args {
         [rest @ .., flag] if flag == "--check-reads" => {
             phase.check_reads = true;
@@ -679,6 +712,10 @@ fn retention_options<'a>(
         !phase.check_reads || phase.extra > 0,
         "--check-reads requires --retain-extra E before it"
     );
+    ensure!(
+        pair.is_none() || phase.extra > 0,
+        "--read-pair requires --retain-extra E"
+    );
     Ok(args)
 }
 
@@ -691,6 +728,8 @@ fn full_read_checks_require_captured_paired_clips_and_bounded_history() {
     assert!(phase.check_reads);
     assert_eq!(phase.extra, 48);
     for bad in [
+        "--read-pair AB --paired-clips bank",
+        "--retain-extra 1 --read-pair AC --paired-clips bank",
         "--check-reads --paired-clips bank",
         "--retain-extra 0 --check-reads --paired-clips bank",
         "--retain-extra 49 --paired-clips bank",
@@ -698,6 +737,24 @@ fn full_read_checks_require_captured_paired_clips_and_bounded_history() {
         "--retain-extra 1 --check-reads --offset 2 --paired-clips bank",
     ] {
         assert!(fixture_mode(&args(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn fixed_reads_keep_both_members_active_and_cut_on_the_same_ticks() {
+    for (i, pair) in ["AB", "CD", "EF", "GH"].into_iter().enumerate() {
+        let args =
+            format!("--retain-extra 48 --check-reads --read-pair {pair} --paired-clips bank");
+        let args = args
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let (rest, _, phase) = fixture_mode(&args).unwrap();
+        assert!(rest.is_empty() && phase.check_reads);
+        for source in 0..400 {
+            let read = source + DELAY;
+            assert_eq!(phase.rotation.camera(read), 2 * i + read / 25 % 2);
+        }
     }
 }
 
@@ -734,7 +791,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|--retain-extra TICKS [--check-reads]] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|--retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH]] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;

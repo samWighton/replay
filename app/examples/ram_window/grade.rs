@@ -221,7 +221,7 @@ impl SendGrade {
     }
 
     pub fn submit(&self, camera: &mut Camera, tick: usize, released: u64) -> Result<()> {
-        if camera.id != super::programme_camera(tick) {
+        if camera.id != camera.rotation.camera(tick) {
             return Ok(());
         }
         let source = tick - DELAY;
@@ -256,6 +256,7 @@ impl SendGrade {
 }
 
 struct Reference {
+    rotation: super::Rotation,
     transform: clf::Transform,
     outputs: Vec<Vec<Vec<u8>>>,
 }
@@ -268,16 +269,21 @@ struct Looks {
 }
 
 impl Looks {
-    fn new(mode: Mode<'_>, frames: usize, config: &super::GradeConfig<'_>) -> Result<Self> {
+    fn new(
+        mode: Mode<'_>,
+        frames: usize,
+        config: &super::GradeConfig<'_>,
+        rotation: super::Rotation,
+    ) -> Result<Self> {
         if let Some((range, _)) = &config.look {
             ensure!(
                 range.end < frames,
                 "look return must have a scheduled picture"
             );
         }
-        let base = Reference::new(mode, config.path)?;
+        let base = Reference::new(mode, config.path, rotation)?;
         let insert = if let Some((range, path)) = &config.look {
-            let other = Reference::new(mode, path)?;
+            let other = Reference::new(mode, path, rotation)?;
             ensure!(
                 base.transform.id != other.transform.id,
                 "expected distinct look ProcessList IDs"
@@ -378,7 +384,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
 }
 
 impl Reference {
-    fn new(mode: Mode<'_>, path: &Path) -> Result<Self> {
+    fn new(mode: Mode<'_>, path: &Path, rotation: super::Rotation) -> Result<Self> {
         let transform = clf::load(path)?;
         let mut outputs = Vec::new();
         for id in 0..CAMERAS {
@@ -390,12 +396,22 @@ impl Reference {
             }
             outputs.push(angle);
         }
-        Ok(Self { transform, outputs })
+        Ok(Self {
+            transform,
+            outputs,
+            rotation,
+        })
     }
 
     fn check(&self, j: &Job, output: &[u8]) -> Result<()> {
         let visit = (j.source + DELAY) / super::CUT_INTERVAL;
-        let expected_camera = (visit % 4) * 2 + (visit / 4) % 2;
+        let expected_camera = match self.rotation {
+            super::Rotation::All => (visit % 4) * 2 + (visit / 4) % 2,
+            super::Rotation::Ab => visit % 2,
+            super::Rotation::Cd => 2 + visit % 2,
+            super::Rotation::Ef => 4 + visit % 2,
+            super::Rotation::Gh => 6 + visit % 2,
+        };
         ensure!(j.angle == expected_camera, "wrong camera at cut");
         let angle = &self.outputs[expected_camera];
         let expected = &angle[j.source % angle.len()];
@@ -578,7 +594,7 @@ impl Pool {
         mode: Mode<'_>,
         count: usize,
         config: super::GradeConfig<'_>,
-        extra: usize,
+        phase: super::Phase<'_>,
     ) -> Result<Self> {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
@@ -593,7 +609,7 @@ impl Pool {
             .transpose()?;
         let revision = Revision::new(&config)?.map(Arc::new);
         let results = config.programme.map(|_| Arc::new(Results::new(lead)));
-        let reference = Arc::new(Looks::new(mode, count - DELAY, &config)?);
+        let reference = Arc::new(Looks::new(mode, count - DELAY, &config, phase.rotation)?);
         let (jobs, rx) = sync_channel::<Job>(lead);
         let rx = Arc::new(Mutex::new(rx));
         let free = (0..lead).map(|_| Arc::new(vec![0xff; BYTES])).collect();
@@ -635,7 +651,7 @@ impl Pool {
             submit: SendGrade {
                 revision,
                 loan: config.loan,
-                copy_from: count - DELAY - extra,
+                copy_from: count - DELAY - phase.extra,
                 jobs,
                 refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),
                 free: Arc::new(Mutex::new(free)),
@@ -727,7 +743,7 @@ impl Pool {
                 "revision":revision,
                 "worker_cpus":self.cpus,
                 "refused":refused,
-                "camera_cycle":super::super::PROGRAMME_CYCLE,
+                "camera_cycle":self.reference.base.rotation.cycle(),
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
                 "loan":self.submit.loan,"loaned":if self.submit.loan{loaned}else{0},

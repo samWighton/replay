@@ -805,6 +805,14 @@ Hover over the **Synthetic** line for setup duration when available.
 The rehearsal allocates HQ histories before choosing its first tick.
 Timing faults from that tick onwards count even during the lead-in.
 
+The RAM line distinguishes **Rotating** reads from a fixed pair.
+For example, **Fixed GH** means both G and H are read throughout and
+Programme cuts between them. All eight camera inputs still count
+towards the local verdict.
+The **R** cut lab preserves the recorded camera order and actual
+Programme delay when importing either type of run. Its independent
+simulation still uses the 10–30 second range.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use
@@ -847,6 +855,13 @@ the grade at the recorded return or the window edge, whichever comes
 first. Selecting the return itself tries the base grade from there on.
 If the angle also changed, the normal A → B cut test takes precedence.
 Reopen copied tests with just `--bank loops selected.clf`.
+
+For a clocked revision, check the violet look legend. If the first
+picture made Programme on time, it reports the time left after the
+final grade finished. A skipped, black or late first picture takes
+priority over that margin. Hover over the legend for the time that
+was available **at the decision** and the number of reused HQ inputs.
+An edit can have ample time left and still lack the incoming camera.
 
 At a clocked revision the opening scenario uses only the full 20 ms
 ticks remaining from the measured decision to presentation. For

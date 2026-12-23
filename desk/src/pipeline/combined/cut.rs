@@ -15,6 +15,10 @@ pub(in crate::pipeline) struct WindowCut {
     pub(in crate::pipeline) frame: usize,
     pub(in crate::pipeline) cameras: [char; 2],
     output_ticks: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retained_extra_ticks: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fixed_pair: Option<char>,
     timely: bool,
     skipped: bool,
     black: bool,
@@ -33,6 +37,8 @@ impl WindowCut {
         lag: u16,
         trace: &ArrivalTrace,
     ) -> Result<()> {
+        let extra = usize::from(self.retained_extra_ticks.unwrap_or(0));
+        let read = usize::from(lag) + READ + extra;
         ensure!(
             self.source < super::MAX_FRAMES - READ
                 && self.source > 0
@@ -41,19 +47,26 @@ impl WindowCut {
                 && self.frame <= self.source
                 && first > (self.source - self.frame) as u64
                 && lag <= 1503
+                && self
+                    .retained_extra_ticks
+                    .is_none_or(|e| (1..=48).contains(&e) && (1..=3).contains(&lag))
+                && self
+                    .fixed_pair
+                    .is_none_or(|c| extra > 0 && matches!(c, 'A' | 'C' | 'E' | 'G'))
                 && !(self.timely && (self.skipped || self.black))
                 && (!self.timely || trace[self.frame][usize::from(!self.same_angle)].is_some())
                 && (self.source + READ).is_multiple_of(25) != self.same_angle
                 && self.notice.is_none_or(|n| self.alternate
-                    && usize::from(n)
-                        <= self
-                            .output_ticks
-                            .saturating_sub(usize::from(lag) + READ + 1))
-                && (READ + 13..=READ + 51)
-                    .contains(&self.output_ticks.saturating_sub(usize::from(lag))),
+                    && usize::from(n) <= self.output_ticks.saturating_sub(read + 1))
+                && (13..=51).contains(&self.output_ticks.saturating_sub(read)),
             "Invalid eight-camera cut window"
         );
-        let cycle = ['A', 'C', 'E', 'G', 'B', 'D', 'F', 'H'];
+        let cycle = self
+            .fixed_pair
+            .map_or(['A', 'C', 'E', 'G', 'B', 'D', 'F', 'H'], |a| {
+                let b = char::from(a as u8 + 1);
+                [a, b, a, b, a, b, a, b]
+            });
         let visit = (self.source + READ) / 25;
         let current = cycle[visit % 8];
         let expected = if self.same_angle {
@@ -192,6 +205,9 @@ impl Report {
                 frame: at,
                 cameras: cameras.map(|id| char::from(b'A' + id as u8)),
                 output_ticks: ticks,
+                retained_extra_ticks: (self.retained_extra_ticks > 0)
+                    .then_some(self.retained_extra_ticks as u8),
+                fixed_pair: self.fixed().map(|a| char::from(b'A' + a as u8)),
                 skipped: p.offset_us[i].is_none(),
                 black: p.black_staged.binary_search(&i).is_ok(),
                 timely: p.offset_us[i].is_some_and(|t| t < PERIOD)

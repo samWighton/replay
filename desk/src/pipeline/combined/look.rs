@@ -63,13 +63,33 @@ impl Grade {
         Some((nominal.saturating_sub(rev.offset_us) / super::PERIOD) as u8)
     }
 
+    pub(super) fn first_look_fault(&self) -> Option<&'static str> {
+        let start = self.look.as_ref()?.start;
+        self.programme.fault_at(start)
+    }
+
+    pub(super) fn decision_tip(&self) -> Option<String> {
+        let look = self.look.as_ref()?;
+        let rev = self.revision.as_ref()?;
+        let remaining = (self.input_slots - rev.after) as f64 * 20. - rev.offset_us as f64 / 1000.;
+        Some(format!(
+            "Source {} · At decision: {remaining:+.3} ms to grade deadline · {} HQ reused",
+            look.start,
+            rev.reused.len()
+        ))
+    }
+
     pub(super) fn look_legend(&self) -> String {
         let ms = self.budget_us / 1000;
-        if let Some(rev) = &self.revision {
-            let remaining =
-                (self.input_slots - rev.after) as f64 * 20. - rev.offset_us as f64 / 1000.;
+        if let Some(fault) = self.first_look_fault() {
+            return format!("Violet look 2 · First picture: {fault}");
+        }
+        if let (Some(rev), Some(look)) = (&self.revision, &self.look) {
+            let finish =
+                self.finish_us.samples[look.start].expect("validated timely Programme grade");
+            let remaining = (self.budget_us - finish) as f64 / 1000.;
             return format!(
-                "Violet look 2 · Edit margin {remaining:+.3} ms · {} HQ reused",
+                "Violet look 2 · First grade {remaining:.3} ms spare · {} HQ reused",
                 rev.reused.len()
             );
         }
@@ -216,6 +236,20 @@ fn a_replacement_cannot_be_dispatched_before_the_decision_or_finish_before_dispa
         reused: vec![(13, 86_000, 140_080)],
     });
     assert!(g.valid_revision());
+    assert!(g.look_legend().contains("18.000 ms spare"));
+    assert!(g.decision_tip().unwrap().contains("+99.930 ms"));
+    g.programme.black_staged.push(13);
+    assert_eq!(g.first_look_fault(), Some("Black"));
+    assert!(!g.look_legend().contains("spare"));
+    let original = g.programme.offset_us[13];
+    g.programme.offset_us[13] = Some(super::PERIOD);
+    assert_eq!(g.first_look_fault(), Some("Late black"));
+    g.programme.offset_us[13] = None;
+    assert_eq!(g.first_look_fault(), Some("Skipped"));
+    g.programme.black_staged.clear();
+    g.programme.offset_us[13] = Some(super::PERIOD);
+    assert_eq!(g.first_look_fault(), Some("Late output"));
+    g.programme.offset_us[13] = original;
     assert!(g.revision_detail(13).unwrap().contains("Ready before edit"));
     g.revision.as_mut().unwrap().reused[0].2 = 140_069;
     assert!(!g.valid_revision());

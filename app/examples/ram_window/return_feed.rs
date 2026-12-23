@@ -197,8 +197,8 @@ impl Monitor {
     }
 
     fn verify(&self, looks: &Looks, source: usize, frame: &[u8]) -> Result<()> {
-        let camera = super::super::programme_camera(source + DELAY);
         let (reference, _) = looks.select(source);
+        let camera = reference.rotation.camera(source + DELAY);
         let pictures = &reference.outputs[camera];
         let picture = source % pictures.len();
         let middle = ROW_BYTES..BYTES - ROW_BYTES;

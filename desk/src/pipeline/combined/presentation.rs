@@ -1,4 +1,4 @@
-use super::{PERIOD, Programme, ordered, pair};
+use super::{PERIOD, Programme, is_cut, ordered};
 use serde::Deserialize;
 
 // Staging is relative to the preceding tick. The publication decision
@@ -28,9 +28,7 @@ impl Programme {
         for (i, (&Turn(stage, start, checked), &published)) in
             turns.iter().zip(&self.offset_us).enumerate()
         {
-            if start < self.phase_us
-                || (i > 0 && pair(i - 1) != pair(i) && start < self.cut_slip_us)
-            {
+            if start < self.phase_us || (is_cut(i) && start < self.cut_slip_us) {
                 return false;
             }
             // One clocked output thread: it must finish checking (or

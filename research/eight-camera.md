@@ -1649,6 +1649,57 @@ comparison (3,450,470,400 bytes); 504 of 512 tail cells survived.
 The 26 missing Programme inputs became 26 black frames. The receiver
 returned all 338 pictures, including black at sources 213 and 214.
 
+The next five-minute rotating run (`bf7330d`, E=48, full read checks,
+15,000 turns, revision at 213 after eight ticks, return at 313) passed.
+Setup took 5.623 s before preroll. First HQ publication and capture
+finished at +11.559 and +8.907 ms on their respective clocks. Across
+the run all 120,000 HQ captures, 15,000 camera JPEG sets, 29,976
+reads (165,755,289,600 bytes compared), 14,988 graded outputs and
+14,988 returns passed, including all 599 cuts. All 512 final ring
+cells matched. The first replacement had 82.205 ms to spare.
+
+| Lane | Overlap p99 (ms) | Full peak (ms) |
+| --- | ---: | ---: |
+| Proxy | 3.908 | 13.170 |
+| Camera JPEG | 5.746 | 14.439 |
+| HQ publish | 12.198 | 15.722 |
+| Capture including reads | 13.040 | 17.107 |
+| Grade (300 ms budget) | 77.017 | 217.795 |
+| Programme | 2.649 | 7.147 |
+| Return JPEG | 9.492 | 16.107 |
+
+The final 48 dispatches peaked at 6.190 ms. The tightest margin was
+2.893 ms at capture source 14,050. Setup time includes reference
+grading as well as allocating the rings. This run tested both the
+handshake and full read checking; the timing change cannot be
+attributed to one factor alone.
+
+### Keeping both reads on one pair
+
+Use `--retain-extra 48 --check-reads --read-pair GH --paired-clips DIR`
+to keep the G/H pair active. AB, CD and EF are also supported. With
+four HQ shards this keeps both reads on the same capture worker for
+the entire run. All eight cameras still publish, capture and deliver
+proxies. The Programme camera alternates at the existing cut times:
+G for sources 0–12, H at 13, G at 38 and so on. Omitting `--read-pair`
+retains the original rotating schedule.
+
+`read_cycle` lists the eight successive Programme choices; both
+members of each adjacent pair are read. Check that the reported
+per-camera grade counts agree with the cycle, and that only a gap
+on the selected angle affects Programme. This stresses a capture
+worker and its memory traffic. A drive still needs its own concurrent
+write and read qualification.
+
+All four 350-turn trials with full read checks and the same revision
+passed. Each delivered 676 reads, 338 Programme pictures (163 from
+the first camera, 175 from its partner) and 338 confidence returns.
+Capture peaks for AB, CD, EF and GH were 15.234, 14.314, 14.210 and
+13.340 ms. These are short checks of the routing and verification
+paths. With GH, lag one and 40 ms HQ cut slips, all 13 cuts failed
+as intended. The proof at source 213 showed G followed by two black
+frames; the inspector reported 26 black among 338 MXL readbacks.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),

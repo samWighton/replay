@@ -56,6 +56,7 @@ pub(super) struct Report {
     hq_distribution: Option<Vec<phasing::Distribution>>,
     capture_phase_us: Option<u64>,
     delayed_reads: usize,
+    read_cycle: Option<[usize; 8]>,
     verified_read_bytes: Option<u64>,
     verified_tail_slots: Option<usize>,
     #[serde(default)]
@@ -157,7 +158,12 @@ impl Transfer {
             )
     }
 
-    fn reads_match(&self, gaps: Option<&[(usize, u8)]>, extra: usize) -> bool {
+    fn reads_match(
+        &self,
+        gaps: Option<&[(usize, u8)]>,
+        extra: usize,
+        fixed: Option<usize>,
+    ) -> bool {
         let Some((source, gaps)) = self.source.checked_sub(READ + extra).zip(gaps) else {
             return self.read_start_us == [None, None];
         };
@@ -165,7 +171,7 @@ impl Transfer {
             .iter()
             .enumerate()
             .all(|(member, &start)| {
-                let camera = pair(source) + member;
+                let camera = fixed.unwrap_or_else(|| pair(source)) + member;
                 if camera < self.first_camera
                     || camera >= self.first_camera + self.through_us.len()
                     || mask(gaps, source) & (1 << camera) != 0
@@ -193,13 +199,14 @@ impl Timing {
 
     #[cfg(test)]
     fn check_transfers(&self, width: usize, gaps: Option<&[(usize, u8)]>) -> Result<()> {
-        self.check_history(width, gaps, 0)
+        self.check_history(width, gaps, 0, None)
     }
     fn check_history(
         &self,
         width: usize,
         gaps: Option<&[(usize, u8)]>,
         extra: usize,
+        fixed: Option<usize>,
     ) -> Result<()> {
         let Some(slow) = &self.slowest_shards else {
             return Ok(());
@@ -215,7 +222,7 @@ impl Timing {
                         && t.start_us <= t.through_us[0]
                         && t.through_us.last() == Some(&self.samples[i])
                         && t.valid_cpu()
-                        && t.reads_match(gaps, extra)
+                        && t.reads_match(gaps, extra, fixed)
                 }),
             "Invalid HQ transfer breakdown"
         );
@@ -223,9 +230,15 @@ impl Timing {
     }
     #[cfg(test)]
     fn detail(&self, source: usize, name: &str) -> Option<String> {
-        self.transfer_detail(source, name, 0)
+        self.transfer_detail(source, name, 0, None)
     }
-    fn transfer_detail(&self, source: usize, name: &str, extra: usize) -> Option<String> {
+    fn transfer_detail(
+        &self,
+        source: usize,
+        name: &str,
+        extra: usize,
+        fixed: Option<usize>,
+    ) -> Option<String> {
         let t = self
             .slowest_shards
             .as_ref()?
@@ -256,7 +269,7 @@ impl Timing {
             line.push_str(&format!(" ({:.3} ms CPU)", cpu[longest.0] as f64 / 1000.));
         }
         if t.source >= READ + extra
-            && pair(t.source - READ - extra) == id / 2 * 2
+            && fixed.unwrap_or_else(|| pair(t.source - READ - extra)) == id / 2 * 2
             && let Some(start) = t.read_start_us[id % 2]
         {
             line.push_str(&format!(
@@ -618,7 +631,9 @@ impl Grade {
     fn valid_rotation(&self) -> bool {
         match (self.camera_cycle, self.verified_by_camera) {
             (None, None) => true,
-            (Some([0, 2, 4, 6, 1, 3, 5, 7]), Some(counts)) => {
+            (Some(cycle), Some(counts))
+                if cycle == [0, 2, 4, 6, 1, 3, 5, 7] || fixed_pair(cycle).is_some() =>
+            {
                 let mut verified = [0; 8];
                 for (i, time) in self.finish_us.samples.iter().enumerate() {
                     if time.is_some() {
@@ -700,18 +715,27 @@ struct Continuity {
 }
 
 impl Programme {
+    fn fault_at(&self, source: usize) -> Option<&'static str> {
+        let black = self.black_staged.binary_search(&source).is_ok();
+        match self.offset_us[source] {
+            None => Some("Skipped"),
+            Some(t) if black && t >= PERIOD => Some("Late black"),
+            Some(_) if black => Some("Black"),
+            Some(t) if t >= PERIOD => Some("Late output"),
+            _ => None,
+        }
+    }
     // A late black Grain is a single failed picture. Skipped Grains never
     // reached readback even if black had already been prepared.
     fn continuity(&self) -> Continuity {
         let mut result = Continuity::default();
         let mut consecutive = 0;
-        for (i, offset) in self.offset_us.iter().enumerate() {
-            if offset.is_some_and(|us| us < PERIOD) && self.black_staged.binary_search(&i).is_err()
-            {
+        for i in 0..self.offset_us.len() {
+            if self.fault_at(i).is_none() {
                 result.timely += 1;
                 consecutive = 0;
             } else {
-                if i > 0 && pair(i) != pair(i - 1) {
+                if is_cut(i) {
                     result.missed_cuts.push(i);
                 }
                 consecutive += 1;
@@ -743,6 +767,17 @@ fn mask(items: &[(usize, u8)], i: usize) -> u8 {
         .binary_search_by_key(&i, |p| p.0)
         .map_or(0, |at| items[at].1)
 }
+fn fixed_pair(cycle: [usize; 8]) -> Option<usize> {
+    let a = cycle[0];
+    (matches!(a, 0 | 2 | 4 | 6) && cycle == [a, a + 1, a, a + 1, a, a + 1, a, a + 1]).then_some(a)
+}
+
+// Programme changes every 25 read ticks, even when both sides of
+// the cut stay on the same capture shard.
+fn is_cut(source: usize) -> bool {
+    (source + READ).is_multiple_of(25)
+}
+
 fn pair(i: usize) -> usize {
     ((i + READ) / 25 % 4) * 2
 }
@@ -881,10 +916,14 @@ impl Report {
         let transfer = match lane {
             2 => self
                 .publisher_finish_us
-                .transfer_detail(slot - self.delay(2), "Publish", 0),
+                .transfer_detail(slot - self.delay(2), "Publish", 0, None),
             3 => slot.checked_sub(self.delay(3)).and_then(|i| {
-                self.capture_finish_us
-                    .transfer_detail(i, "Capture", self.retained_extra_ticks)
+                self.capture_finish_us.transfer_detail(
+                    i,
+                    "Capture",
+                    self.retained_extra_ticks,
+                    self.fixed(),
+                )
             }),
             _ => None,
         };
@@ -932,17 +971,12 @@ impl Report {
         }
         let i = slot - self.delay(5);
         let camera = |s| self.grade.angle(s);
-        let target = if i > 0 && pair(i) != pair(i - 1) {
+        let target = if is_cut(i) {
             format!("Cut {} → {}", camera(i - 1), camera(i))
         } else {
             format!("Camera {}", camera(i))
         };
-        let outcome = match point.us {
-            None => "Skipped",
-            Some(us) if point.black && us >= PERIOD => "Late black",
-            Some(_) if point.black => "Black",
-            Some(_) => "Late output",
-        };
+        let outcome = self.grade.programme.fault_at(i)?;
         let mut label = format!("{target}   ·   {outcome} at source {i}");
         if point.black {
             let g = &self.grade;
@@ -972,6 +1006,9 @@ impl Report {
     fn has_delay(&self) -> bool {
         self.hq_offset > 0 || self.retained_extra_ticks > 0
     }
+    fn fixed(&self) -> Option<usize> {
+        self.read_cycle.and_then(fixed_pair)
+    }
     fn retention_label(&self) -> Option<(String, u32)> {
         let (i, &peak) = self
             .read_drain_us
@@ -979,9 +1016,19 @@ impl Report {
             .enumerate()
             .max_by_key(|&(_, us)| us)?;
         let source = self.frames - READ - self.retained_extra_ticks + i;
+        let reads = self.fixed().map_or_else(
+            || "Rotating".to_string(),
+            |a| {
+                format!(
+                    "Fixed {}{}",
+                    char::from(b'A' + a as u8),
+                    char::from(b'B' + a as u8)
+                )
+            },
+        );
         Some((
             format!(
-                "RAM · {} ms · {} slots/camera · {} · Last {} turns peak {:.3} ms at source {source}",
+                "RAM {} ms · {reads} · {} slots/camera · {} · Last {} turns peak {:.3} ms at source {source}",
                 (READ + self.retained_extra_ticks) * 20,
                 16 + self.retained_extra_ticks,
                 if self.verified_read_bytes.is_some() {
@@ -1217,7 +1264,10 @@ impl Report {
             );
         }
         let reads = (0..n - READ)
-            .map(|i| 2 - (mask(&self.missing_masks, i) & (3 << pair(i))).count_ones() as usize)
+            .map(|i| {
+                2 - (mask(&self.missing_masks, i) & (3 << (self.grade.camera(i) & !1))).count_ones()
+                    as usize
+            })
             .sum::<usize>();
         let surviving = (n - 16 - self.retained_extra_ticks..n)
             .map(|i| mask(&self.missing_masks, i).count_zeros() as usize)
@@ -1270,7 +1320,7 @@ impl Report {
             "Inconsistent injected cut evidence"
         );
         self.publisher_finish_us
-            .check_history(8 / self.shards, None, 0)?;
+            .check_history(8 / self.shards, None, 0, None)?;
         ensure!(
             self.desk.valid_misses(&self.proxy_finish_us)
                 && self.desk.valid_rechecks(n)
@@ -1283,6 +1333,7 @@ impl Report {
             8 / self.shards,
             Some(&self.missing_masks),
             self.retained_extra_ticks,
+            self.fixed(),
         )?;
         ensure!(self.valid_distribution(), "Invalid per-shard HQ timing");
         self.validate_output(n - READ)?;
@@ -1299,6 +1350,14 @@ impl Report {
 
     fn valid_retention(&self) -> bool {
         let extra = self.retained_extra_ticks;
+        if self.read_cycle.is_some() && self.read_cycle != self.grade.camera_cycle {
+            return false;
+        }
+        if self.grade.camera_cycle.and_then(fixed_pair).is_some()
+            && (extra == 0 || self.read_cycle.is_none())
+        {
+            return false;
+        }
         if self.schema != "replay-window-3" {
             return extra == 0
                 && self.read_drain_us.is_empty()
@@ -2382,7 +2441,7 @@ impl Render for View {
                 .children(self.proof_button(cx))
                 .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("{}: {}/{n}",if small {"Rechecks"}else{"Proxy rechecks passed"},r.desk.slice_recovered.unwrap()),BLUE)))
                 .child(text(if small && p.late+p.skipped==0 {
-                    format!("MXL: {} on time",p.read_back)
+                    if black>0 {format!("MXL: {} incl. {black} black",p.read_back)}else{format!("MXL: {} on time",p.read_back)}
                 }else{
                     format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late)
                 },if p.late+p.skipped>0{AMBER}else{MUTED})))
@@ -2413,6 +2472,18 @@ impl Render for View {
                 cx,
             ));
         }
+        let legend = text(
+            r.grade.look_legend(),
+            if r.grade.first_look_fault().is_some() {
+                AMBER
+            } else {
+                MUTED
+            },
+        )
+        .id("look-legend")
+        .when_some(r.grade.decision_tip(), |el, tip| {
+            el.tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
+        });
         div().id("combined").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
@@ -2434,7 +2505,7 @@ impl Render for View {
                     v.slot=slot;v.anchor=lane;cx.notify();
                 }
             }))
-            .child(body.child(row().flex_wrap().child(text(r.grade.look_legend(),MUTED)).children(self.same_turn_button(cx)).children(self.look_control(cx)).children(self.cut_action(follow,cx)))
+            .child(body.child(row().flex_wrap().child(legend).children(self.same_turn_button(cx)).children(self.look_control(cx)).children(self.cut_action(follow,cx)))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   ↑ ↓ lane   ·   W lane peak   ·   M least spare time   ·   PgUp / PgDn"} else {"← → inspect   ·   ↑ ↓ lane   ·   W peak   ·   N next lane fault run   ·   M next fault"},BLUE))
                     .child(format!("{}–{}",start,(start+PAGE).min(n)-1)))).into_any_element()
     }
@@ -2580,6 +2651,7 @@ mod tests {
             hq_distribution: None,
             capture_phase_us: None,
             delayed_reads: 376,
+            read_cycle: None,
             verified_read_bytes: None,
             verified_tail_slots: None,
             retained_extra_ticks: 0,
@@ -3320,8 +3392,7 @@ mod tests {
         assert!(r.validate().is_err());
     }
 
-    #[test]
-    fn retained_history_moves_grade_and_checks_dispatch_after_capture_ends() {
+    fn retained_fixture() -> Report {
         let mut r = fixture();
         r.shared_source = false;
         r.schema = "replay-window-3".into();
@@ -3335,10 +3406,74 @@ mod tests {
         r.read_drain_us = vec![5000; 48];
         r.grade.loan = true;
         r.grade.loaned = 140;
+        r.grade.programme.first += 48;
+        r
+    }
+
+    #[test]
+    fn fixed_pair_checks_the_actual_rotation_and_both_read_members() {
+        let mut r = retained_fixture();
+        let gh = [6, 7, 6, 7, 6, 7, 6, 7];
+        r.grade.camera_cycle = Some(gh);
+        r.grade.verified_by_camera = Some([0, 0, 0, 0, 0, 0, 88, 100]);
+        assert!(r.validate().is_err());
+        r.read_cycle = Some([0, 1, 0, 1, 0, 1, 0, 1]);
+        assert!(r.validate().is_err());
+        r.read_cycle = Some(gh);
+        r.validate().unwrap();
+        assert_eq!(r.grade.angle(13), 'H');
+        assert_eq!(r.grade.angle(38), 'G');
+        let setup = r.rehearsal(13).unwrap();
+        let saved = serde_json::to_value(setup.probe.unwrap()).unwrap();
+        assert_eq!(saved["rotation"]["retained_extra_ticks"], 48);
+        assert_eq!(saved["rotation"]["fixed_pair"], "G");
+        for (key, value) in [
+            ("retained_extra_ticks", 0.into()),
+            ("retained_extra_ticks", 49.into()),
+            ("fixed_pair", "A".into()),
+            ("fixed_pair", "H".into()),
+            ("output_ticks", 73.into()),
+        ] {
+            let mut altered = saved.clone();
+            altered["rotation"][key] = value;
+            let probe: crate::pipeline::preflight::ProbeWindow =
+                serde_json::from_value(altered).unwrap();
+            assert!(probe.validate(setup.trace.as_deref()).is_err());
+        }
+        let probe: crate::pipeline::preflight::ProbeWindow = serde_json::from_value(saved).unwrap();
+        probe.validate(setup.trace.as_deref()).unwrap();
+        assert_eq!(probe.rotation.unwrap().cameras, ['G', 'H']);
+        assert_eq!(
+            r.rehearsal(38)
+                .unwrap()
+                .probe
+                .unwrap()
+                .rotation
+                .unwrap()
+                .cameras,
+            ['H', 'G']
+        );
+        assert!(r.retention_label().unwrap().0.contains("Fixed GH"));
+        // Only G is absent at source 13. Programme uses H here.
+        r.missing_masks.push((13, 64));
+        r.clean = false;
+        assert!(r.validate().is_err());
+        r.delayed_reads -= 1;
+        r.validate().unwrap();
+        r.missing_masks[0].1 = 128;
+        assert!(r.validate().is_err());
+        assert_eq!(fixed_pair([usize::MAX; 8]), None);
+    }
+
+    #[test]
+    fn retained_history_moves_grade_and_checks_dispatch_after_capture_ends() {
+        let mut r = retained_fixture();
+        r.grade.programme.first -= 48;
         assert!(r.validate().is_err());
         r.grade.programme.first += 48;
         r.validate().unwrap();
         assert!(r.retention_label().unwrap().0.contains("Stamp checks"));
+        r.rehearsal(13).unwrap();
         let total = 376 * replay_processing::v210::FRAME_BYTES as u64;
         r.verified_read_bytes = Some(total - 1);
         assert!(r.validate().is_err());

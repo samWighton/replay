@@ -1813,8 +1813,13 @@ impl Report {
                 let held = self.held_camera_mask.unwrap_or_default();
                 let before_drain = n - self.retained_extra_ticks;
                 let eligible = |i| {
-                    !self.awaiting_hold(i)
-                        && (i < self.mark().start || held & (1 << g.camera(i)) == 0)
+                    if self.awaiting_hold(i) {
+                        self.retrospective_mark
+                            .as_ref()
+                            .is_some_and(|mark| mark.rolling_loans)
+                    } else {
+                        i < self.mark().start || held & (1 << g.camera(i)) == 0
+                    }
                 };
                 // A queue refusal may occur after a spare was reserved.
                 let scheduled = (0..before_drain)

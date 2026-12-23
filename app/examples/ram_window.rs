@@ -90,6 +90,7 @@ struct Camera {
     input: Vec<u8>,
     ring: Vec<Arc<Vec<u8>>>,
     replacements: Vec<Option<Replacement>>,
+    early_pending: usize,
     reclaimed: usize,
     output: Vec<u8>,
     reads: usize,
@@ -99,6 +100,7 @@ struct Camera {
 
 #[derive(Clone)]
 struct Replacement {
+    early: bool,
     spare: Arc<Vec<u8>>,
     pool_index: usize,
 }
@@ -124,6 +126,7 @@ impl Camera {
             input,
             ring: (0..slots).map(|_| Arc::new(vec![0xff; BYTES])).collect(),
             replacements: vec![None; slots],
+            early_pending: 0,
             reclaimed: 0,
             output: vec![0xff; BYTES],
             reads: 0,
@@ -155,15 +158,18 @@ impl Camera {
     }
     fn destination(&mut self, slot: usize) -> &mut [u8] {
         if let Some(spare) = self.replacements[slot].take() {
+            self.early_pending -= usize::from(spare.early);
             self.ring[slot] = spare.spare;
         }
         Arc::get_mut(&mut self.ring[slot]).expect("capture cell still leased")
     }
-    fn lend(&mut self, slot: usize, pool_index: usize, spare: &mut Arc<Vec<u8>>) {
+    fn lend(&mut self, slot: usize, pool_index: usize, spare: &mut Arc<Vec<u8>>, early: bool) {
         assert!(self.replacements[slot].is_none());
         // Reserve a replacement before lending the picture. It stays
         // readable for the full history window, even after an early return.
+        self.early_pending += usize::from(early);
         self.replacements[slot] = Some(Replacement {
+            early,
             pool_index,
             spare: std::mem::replace(spare, self.ring[slot].clone()),
         });
@@ -173,15 +179,19 @@ impl Camera {
     // own the original. Drafts, active workers and queued revisions
     // each keep another reference, so retain the spare in those cases.
     fn reclaim(&mut self, pool: &mut [Arc<Vec<u8>>]) {
+        if self.early_pending == 0 {
+            return;
+        }
         for (original, reserved) in self.ring.iter().zip(&mut self.replacements) {
             let Some(entry) = reserved.as_ref() else {
                 continue;
             };
-            if Arc::strong_count(original) == 2 {
+            if entry.early && Arc::strong_count(original) == 2 {
                 let pooled = &mut pool[entry.pool_index];
                 assert!(Arc::ptr_eq(original, pooled));
                 *pooled = reserved.take().unwrap().spare;
                 self.reclaimed += 1;
+                self.early_pending -= 1;
             }
         }
     }
@@ -245,8 +255,9 @@ fn reclaim_only_returns_the_unused_spare_after_the_last_worker_releases() {
     camera.copy(1);
     let mut pool = vec![Arc::new(vec![0; BYTES]), Arc::new(vec![1; BYTES])];
     let spares = [pool[0].as_ptr(), pool[1].as_ptr()];
-    camera.lend(0, 1, &mut pool[1]);
-    camera.lend(1, 0, &mut pool[0]);
+    camera.lend(0, 1, &mut pool[1], true);
+    camera.lend(1, 0, &mut pool[0], true);
+    assert_eq!(camera.early_pending, 2);
     let draft = pool[1].clone();
     let revision = draft.clone();
     drop(draft);
@@ -261,12 +272,13 @@ fn reclaim_only_returns_the_unused_spare_after_the_last_worker_releases() {
     assert_eq!(camera.reclaimed, 2);
     assert_eq!(pool[1].as_ptr(), spares[1]);
     assert_eq!(camera.destination(0)[..4], Camera::tag(0, 0));
-    camera.lend(0, 1, &mut pool[1]);
+    camera.lend(0, 1, &mut pool[1], true);
     let slow = pool[1].clone();
     camera.destination(0).fill(0);
     camera.reclaim(&mut pool);
     assert_eq!(slow[..4], Camera::tag(0, 0));
     assert_eq!(camera.reclaimed, 2);
+    assert_eq!(camera.early_pending, 0);
 }
 
 #[test]
@@ -927,7 +939,13 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] \
     [--proof SOURCE]]]]";
 
-fn experiment_flags(phase: &mut mxl::Phase<'_>, mode: mxl::Mode<'_>) -> Result<()> {
+fn experiment_flags(phase: &mut mxl::Phase<'_>, mode: mxl::Mode<'_>, loan: bool) -> Result<()> {
+    phase.rolling_loans =
+        std::env::var_os("REPLAY_WINDOW_ROLLING_LOANS").as_deref() == Some("1".as_ref());
+    ensure!(
+        !phase.rolling_loans || (phase.mark_after > 0 && loan),
+        "rolling loans require --mark-after and --loan"
+    );
     phase.keep_last_grade =
         std::env::var_os("REPLAY_WINDOW_KEEP_GRADE").as_deref() == Some("1".as_ref());
     ensure!(
@@ -1006,7 +1024,7 @@ fn main() -> Result<()> {
         if let Some(value) = replay {
             phase.schedule(value, lag, count, grading.as_ref())?;
         }
-        experiment_flags(&mut phase, mode)?;
+        experiment_flags(&mut phase, mode, grading.as_ref().is_some_and(|g| g.loan))?;
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }
     ensure!(

@@ -833,11 +833,21 @@ the 64-slot ring still contains original 100. One more successful
 capture could overwrite it. The maximum delay is 16 plus the extra
 ticks. A missing picture anywhere in 100–124 excludes that camera.
 This is a scheduled rehearsal of a retrospective decision. No slot
-is held before that decision. Until then, Programme copies its input
+is held before that decision. By default, Programme copies its input
 so that a pending loan cannot tie up a subsequently protected slot.
 
+With `--loan` and `--mark-after`, `REPLAY_WINDOW_ROLLING_LOANS=1`
+instead reserves a spare for each Programme input before the decision.
+This policy takes no account of which originals will later be held.
+When the same camera next feeds Programme, it returns unused spares
+whose workers and revisions have released the original, even if the
+original is now protected. Capture can use the spare on overwrite.
+An inactive camera can still tie up spares until it wraps or feeds
+Programme again. Inspect `grade.refused` for input pool exhaustion.
+
 `replay-window-13` records the delay, capture ordinal and eight
-completion offsets in `retrospective_mark`. The offsets are measured
+completion offsets in `retrospective_mark`. The optional `rolling_loans`
+flag defaults to false in earlier reports. The offsets are measured
 from the scheduled capture boundary and include the check for an
 incomplete angle. The held mask says which checks succeeded. Use
 **H** on a replay picture to see when its original was protected.

@@ -12,6 +12,8 @@ pub(super) struct Trace {
 
 #[derive(Deserialize)]
 pub(super) struct Retrospective {
+    #[serde(default)]
+    pub rolling_loans: bool,
     pub after: usize,
     capture: usize,
     finish_us: [u64; 8],
@@ -30,6 +32,7 @@ impl Report {
             return false;
         };
         self.schema == "replay-window-13"
+            && (!mark.rolling_loans || self.grade.loan && self.grade.early_loans.is_some())
             && (1..=16 + self.retained_extra_ticks).contains(&mark.after)
             && mark.capture == self.mark().end - 1 + mark.after
             && mark
@@ -570,6 +573,37 @@ fn omitted_hq_requires_an_observed_gap_and_has_independent_proxy_evidence() {
 }
 
 #[test]
+fn rolling_loans_cover_every_delivered_picture_before_the_hold() {
+    let mut r = super::tests::fixture();
+    r.grade.loan = true;
+    r.replay_start = Some(65);
+    r.replay_source = Some(10);
+    r.grade.replay_len = Some(25);
+    r.retained_extra_ticks = 23;
+    r.held_camera_mask = Some(255);
+    r.grade.immutable = Some(0);
+    r.grade.early_loans = Some(38);
+    r.grade.reclaimed = Some(36);
+    r.grade.finish_us.samples = vec![Some(100); 120];
+    r.retrospective_mark = Some(Retrospective {
+        rolling_loans: true,
+        after: 39,
+        capture: 73,
+        finish_us: [6000; 8],
+    });
+    assert!(r.valid_early_loans(120));
+    r.grade.finish_us.samples[7] = None;
+    assert!(!r.valid_early_loans(120));
+    r.grade.early_loans = Some(37);
+    assert!(r.valid_early_loans(120));
+    r.retrospective_mark.as_mut().unwrap().rolling_loans = false;
+    assert!(!r.valid_early_loans(120));
+    r.grade.early_loans = Some(0);
+    r.grade.reclaimed = Some(0);
+    assert!(r.valid_early_loans(120));
+}
+
+#[test]
 fn retrospective_receipt_checks_capture_order_and_the_last_possible_hold() {
     let mut r = super::tests::fixture();
     r.schema = "replay-window-13".into();
@@ -582,6 +616,7 @@ fn retrospective_receipt_checks_capture_order_and_the_last_possible_hold() {
     r.capture_phase_us = Some(4000);
     assert!(!r.valid_length());
     r.retrospective_mark = Some(Retrospective {
+        rolling_loans: false,
         after: 39,
         capture: 163,
         finish_us: [5000, 6000, 4500, 7200, 4200, 4800, 7000, 9000],

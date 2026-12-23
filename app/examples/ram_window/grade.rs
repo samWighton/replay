@@ -194,8 +194,15 @@ pub(super) struct SendGrade {
     loans: std::ops::Range<usize>,
     // First ordinary output whose dispatch follows the mark decision.
     hold_known: usize,
-    retrospective: bool,
+    before_hold: BeforeHold,
     replay: Option<replay_pipeline::Insert>,
+}
+
+#[derive(Clone, Copy)]
+enum BeforeHold {
+    Planned,
+    Copy,
+    Rolling,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -219,11 +226,11 @@ impl SendGrade {
     fn routes(&self, mask: u8, rotation: super::Rotation) -> impl Fn(usize) -> Delivery + use<> {
         let (loan, loans, replay, known) =
             (self.loan, self.loans.clone(), self.replay, self.hold_known);
-        let retrospective = self.retrospective;
+        let before_hold = self.before_hold;
         move |i| {
             Self::route(
                 loan,
-                retrospective,
+                before_hold,
                 &loans,
                 replay,
                 known,
@@ -251,7 +258,7 @@ impl SendGrade {
     pub fn delivery(&self, source: usize, marked: bool) -> Delivery {
         Self::route(
             self.loan,
-            self.retrospective,
+            self.before_hold,
             &self.loans,
             self.replay,
             self.hold_known,
@@ -262,17 +269,25 @@ impl SendGrade {
 
     fn route(
         loan: bool,
-        retrospective: bool,
+        before_hold: BeforeHold,
         loans: &std::ops::Range<usize>,
         replay: Option<replay_pipeline::Insert>,
         known: usize,
         source: usize,
         marked: bool,
     ) -> Delivery {
-        // Before a retrospective decision the capture path cannot know
-        // which slots will be pinned. Leave no spares tied to them.
-        if !loan || (retrospective && source < known) {
+        if !loan {
             return Delivery::Copy;
+        }
+        // Neither retrospective policy may use the future mark range.
+        // A rolling loan reserves its spare until wrap or reclamation,
+        // even if its slot is subsequently held.
+        if source < known {
+            match before_hold {
+                BeforeHold::Copy => return Delivery::Copy,
+                BeforeHold::Rolling => return Delivery::Early,
+                BeforeHold::Planned => {}
+            }
         }
         if source >= loans.end {
             // No further writes on this camera during the final drain.
@@ -332,17 +347,9 @@ impl SendGrade {
         let Ok(mut pool) = self.free.try_lock() else {
             return self.refuse(source, Refusal::PoolBusy);
         };
-        // A mark can switch this camera from loans to copies before
-        // its last loans finish. Keep returning their spares through
-        // the prefix; waiting for wrap can exhaust the pool.
-        if delivery == Delivery::Early
-            || (self.loan
-                && !self.retrospective
-                && delivery == Delivery::Copy
-                && source < self.hold_known)
-        {
-            camera.reclaim(&mut pool);
-        }
+        // A newly protected cell may never wrap. Continue checking for
+        // unused early spares when the camera changes delivery mode.
+        camera.reclaim(&mut pool);
         let Some((index, spare)) = pool
             .iter_mut()
             .enumerate()
@@ -352,7 +359,7 @@ impl SendGrade {
         };
         let pixels = match delivery {
             Delivery::Replace | Delivery::Early => {
-                camera.lend(slot, index, spare);
+                camera.lend(slot, index, spare, delivery == Delivery::Early);
                 spare.clone()
             }
             Delivery::Copy => {
@@ -467,7 +474,17 @@ impl Looks {
 #[test]
 fn protected_inputs_and_tail_do_not_require_wrap_to_release_a_permit() {
     let replay = replay_pipeline::Insert::new(127..152, 574);
-    let route = |i, marked| SendGrade::route(true, false, &(152..692), replay, 116, i, marked);
+    let route = |i, marked| {
+        SendGrade::route(
+            true,
+            BeforeHold::Planned,
+            &(152..692),
+            replay,
+            116,
+            i,
+            marked,
+        )
+    };
     for i in [127, 151, 574, 598] {
         assert_eq!(route(i, true), Delivery::Immutable);
         assert_eq!(
@@ -486,7 +503,15 @@ fn protected_inputs_and_tail_do_not_require_wrap_to_release_a_permit() {
     assert_eq!(route(126, true), Delivery::Early);
     assert_eq!(route(692, false), Delivery::Immutable);
     assert_eq!(
-        SendGrade::route(false, false, &(152..692), replay, 116, 692, true),
+        SendGrade::route(
+            false,
+            BeforeHold::Planned,
+            &(152..692),
+            replay,
+            116,
+            692,
+            true
+        ),
         Delivery::Copy
     );
 }
@@ -494,7 +519,8 @@ fn protected_inputs_and_tail_do_not_require_wrap_to_release_a_permit() {
 #[test]
 fn incomplete_prefix_cannot_reserve_a_spare_that_may_be_held() {
     let replay = replay_pipeline::Insert::new(127..177, 574);
-    let route = |i, held| SendGrade::route(true, false, &(177..692), replay, 141, i, held);
+    let route =
+        |i, held| SendGrade::route(true, BeforeHold::Planned, &(177..692), replay, 141, i, held);
     assert_eq!(route(126, false), Delivery::Early);
     for i in 127..141 {
         assert_eq!(route(i, false), Delivery::Copy);
@@ -507,11 +533,26 @@ fn incomplete_prefix_cannot_reserve_a_spare_that_may_be_held() {
 }
 
 #[test]
-fn retrospective_mark_never_reserves_a_slot_before_the_decision() {
+fn retrospective_delivery_is_independent_of_the_future_mark() {
     let replay = replay_pipeline::Insert::new(100..125, 547);
     for known in [90, 128] {
-        let route = |i, held| SendGrade::route(true, true, &(125..765), replay, known, i, held);
+        let route =
+            |i, held| SendGrade::route(true, BeforeHold::Copy, &(125..765), replay, known, i, held);
         for i in 0..known {
+            for held in [false, true] {
+                assert_eq!(
+                    SendGrade::route(
+                        true,
+                        BeforeHold::Rolling,
+                        &(125..765),
+                        replay,
+                        known,
+                        i,
+                        held
+                    ),
+                    Delivery::Early
+                );
+            }
             assert_eq!(route(i, false), Delivery::Copy);
             assert_eq!(route(i, true), Delivery::Copy);
         }
@@ -529,6 +570,48 @@ fn retrospective_mark_never_reserves_a_slot_before_the_decision() {
 }
 
 #[test]
+fn a_rolling_loan_on_a_held_picture_releases_its_spare_during_normal_delivery() {
+    let mut c = Camera::new(0);
+    let (jobs, rx) = sync_channel(2);
+    let tx = SendGrade {
+        gate: None,
+        revision: None,
+        jobs,
+        refusals: (0..4).map(|_| OnceLock::new()).collect(),
+        free: Arc::new(Mutex::new(
+            (0..2).map(|_| Arc::new(vec![0xff; BYTES])).collect(),
+        )),
+        loan: true,
+        loans: 2..765,
+        hold_known: 2,
+        before_hold: BeforeHold::Rolling,
+        replay: replay_pipeline::Insert::new(0..2, 547),
+    };
+    let submit = |c: &mut Camera, i: usize| {
+        c.copy(i);
+        let delivery = tx.delivery(i, i >= 2);
+        c.select(i + DELAY, true, None);
+        tx.submit_at(c, i + DELAY, 100 + i as u64, i, delivery)
+            .unwrap();
+        rx.try_recv().unwrap()
+    };
+    let worker = submit(&mut c, 0);
+    let original = worker.pixels.as_ptr();
+    drop(submit(&mut c, 1));
+    assert_eq!(c.early_pending, 2);
+    drop(submit(&mut c, 2));
+    assert_eq!(c.early_pending, 1);
+    assert_eq!(worker.pixels[..4], Camera::tag(0, 0));
+    drop(worker);
+    drop(submit(&mut c, 3));
+    assert_eq!((c.reclaimed, c.early_pending), (2, 0));
+    assert_eq!(original, c.ring[0].as_ptr());
+    assert_eq!(c.ring[0][..4], Camera::tag(0, 0));
+    assert!(c.replacements[..2].iter().all(Option::is_none));
+    assert!(c.replacements[2..4].iter().all(Option::is_some));
+}
+
+#[test]
 fn drain_borrows_without_pinning_spares_when_capture_stops_wrapping() {
     let mut c = Camera::with_history(0, 4);
     let (jobs, rx) = sync_channel(1);
@@ -541,7 +624,7 @@ fn drain_borrows_without_pinning_spares_when_capture_stops_wrapping() {
         loan: true,
         loans: 0..0,
         hold_known: 0,
-        retrospective: false,
+        before_hold: BeforeHold::Planned,
         replay: None,
     };
     for i in 0..4 {
@@ -572,7 +655,7 @@ fn marked_prefix_reclaims_completed_loans_but_preserves_active_ones() {
         loan: true,
         loans: 51..865,
         hold_known: 15,
-        retrospective: false,
+        before_hold: BeforeHold::Planned,
         replay: Some(replay),
     };
     let mut c = Camera::new(0);
@@ -614,7 +697,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
         loan: true,
         loans: 0..usize::MAX,
         hold_known: 0,
-        retrospective: false,
+        before_hold: BeforeHold::Planned,
         replay: None,
     };
     let original = c.ring[0].as_ptr();
@@ -994,7 +1077,13 @@ impl Pool {
                 loans: phase.mark().end..count - DELAY - phase.extra,
                 hold_known: (phase.mark().end + phase.mark_after)
                     .saturating_sub(1 + DELAY + phase.extra),
-                retrospective: phase.mark_after > 0,
+                before_hold: if phase.rolling_loans {
+                    BeforeHold::Rolling
+                } else if phase.mark_after > 0 {
+                    BeforeHold::Copy
+                } else {
+                    BeforeHold::Planned
+                },
                 replay: phase.replay,
                 jobs,
                 refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),

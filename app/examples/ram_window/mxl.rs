@@ -820,6 +820,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
     pub mark_after: usize,
+    pub rolling_loans: bool,
     pub share_grades: bool,
     pub prefault_hq: bool,
     pub latest_proxy: bool,
@@ -1025,7 +1026,7 @@ impl Phase<'_> {
             );
             report["retrospective_mark"] = serde_json::json!({
                 "after":self.mark_after,"capture":self.mark().end-1+self.mark_after,
-                "finish_us":mark_us
+                "finish_us":mark_us,"rolling_loans":self.rolling_loans
             });
         }
         Ok(())

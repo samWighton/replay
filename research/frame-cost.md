@@ -275,6 +275,31 @@ There were no probe overruns. Unlike `verify-pairs`, the input check
 does not regenerate proxy references before sampling B. Different
 sampling phases can change the observed count at a contested boundary.
 
+### Live colour processing with bounded catch-up
+
+This path uses actual MXL input, full-frame relay and graded publication.
+The Linux rehearsal producer runs both angles and their proxies; only B
+is graded. B releases four HQ pictures together at nominal offset 50.
+The CLF function samples at +54 and the separate `inputs --sample`
+receiver at +58. The remaining 80 ms must cover any late start,
+processing and publication. No recording or disk reads are involved.
+
+| LUT33 execution | Published pairs / observed ticks | Skipped | Receiver check |
+|---|---:|---:|---|
+| Serial | 45/164 | 119 | failed |
+| Eight bands, latest only | 160/163 | 3 | missed one pair of 150 |
+| Eight bands, recover up to three ticks | 162/162 | 0 | 150/150 |
+| Same, longer window | 1,510/1,510 | 0 | 1,500/1,500 |
+
+The longer run started 224 turns at least a period behind, at most two
+periods. Latest completed pair was 57.301 ms after its nominal input
+sample. The receiver's slowest pass finished 10.713 ms into its 20 ms
+period. The downstream check copied exact indices, not pixel references.
+Separate tests compare nonuniform seven-band output with every byte of
+the serial transform and inject a row failure between two good pictures.
+See [processing](../docs/processing.md) for arguments. These are local
+rehearsal measurements of one transform, not a continuous service bound.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

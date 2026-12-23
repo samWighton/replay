@@ -3,6 +3,7 @@
 
 use anyhow::{Result, ensure};
 
+pub mod bands;
 pub mod clf;
 pub mod proxy;
 pub mod rgb;

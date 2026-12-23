@@ -409,8 +409,26 @@ over 164 source periods. It reported zero missing inputs on attempted
 reads. The downstream probe completed every pass inside 20 ms but
 found gaps on both Flows. Sampling later cannot restore skipped work.
 
+Use `--bands 8 --catch-up 3` after the input lag to test faster
+processing with bounded recovery. `--bands` (1–16, default 1) splits
+one picture into independent groups of complete scanlines. Persistent
+workers share the input and immutable transform. A fault on any row
+withholds the entire grade; all workers must return the input before
+the next read. This does not parallelise across different pictures.
+
+`--catch-up` (0–8, default 0) allows starting an unattempted Grain
+that many periods behind its scheduled sample. The sum of sampling
+slack and catch-up must stay below input history. A slow turn can be
+followed by back-to-back turns without queuing copies, retrying a
+missing input or changing the original timestamps. Leave time to
+render before the downstream sampler. For example, four ticks between
+samplers allow 80 ms total, including any catch-up. `grade_stop`
+reports `behind_at_start` (count of such starts), `peak_behind_ticks`
+and `peak_pair_finish_us` from scheduled input sample to successful
+publication of both pictures, including lateness.
+
 This is a sparse reference producer, not a continuous programme. It samples
-at most one current candidate per turn, skips intervening ticks if behind,
+at most one candidate per turn, skips ticks beyond its catch-up allowance,
 and publishes neither picture for an unavailable input. It publishes the
 unchanged relay first. If processing fails, the original remains available
 and the graded Flow has a gap at that exact index. The two commits are

@@ -5,6 +5,7 @@ use replay_app::continuity::{GapRuns, Runs};
 use replay_app::shm::{Budget, external_domain};
 use replay_mxl::{BYTES, FlowId, MAX_CLOCK_INDEX, Reader, Writer, now, until};
 use replay_processing::{
+    bands::Bands,
     clf::{self, Transform},
     v210::{FRAME_BYTES, difference},
 };
@@ -12,7 +13,10 @@ use std::{
     fs::File,
     io::{Read, Write},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const _: () = assert!(BYTES == FRAME_BYTES);
@@ -28,8 +32,9 @@ struct Grade {
     input: Reader,
     original: Writer,
     corrected: Writer,
-    transform: Transform,
-    raw: Vec<u8>,
+    transform: Arc<Transform>,
+    bands: Option<Bands>,
+    raw: Arc<Vec<u8>>,
     output: Vec<u8>,
 }
 
@@ -47,18 +52,26 @@ impl Grade {
             input,
             original,
             corrected,
-            transform,
-            raw: vec![0; BYTES],
+            transform: Arc::new(transform),
+            bands: None,
+            raw: Arc::new(vec![0; BYTES]),
             output: vec![0; BYTES],
         })
     }
 
     fn step(&mut self, index: u64) -> Result<Publication> {
-        if !self.input.try_read(index, &mut self.raw)? {
+        if !self.input.try_read(
+            index,
+            Arc::get_mut(&mut self.raw).context("grade input still busy")?,
+        )? {
             return Ok(Publication::Missing);
         }
         self.original.publish(index, &self.raw)?;
-        if let Err(error) = self.transform.frame(&self.raw, &mut self.output) {
+        let result = match &mut self.bands {
+            Some(pool) => pool.frame(&self.raw, &mut self.output),
+            None => self.transform.frame(&self.raw, &mut self.output),
+        };
+        if let Err(error) = result {
             return Ok(Publication::RelayOnly(error));
         }
         self.corrected.publish(index, &self.output)?;
@@ -66,15 +79,16 @@ impl Grade {
     }
 }
 
-// Select at most one source picture per turn. Never fill a backlog with
-// repeated reads or publish a later picture under an earlier timestamp.
-fn select(clock: u64, lag: u64, next: u64) -> Result<(u64, u64)> {
+// Keep no private backlog. The producer's history may still contain the
+// next unattempted index after a slow turn. Never retry a failed read.
+fn select(clock: u64, lag: u64, next: u64, catch_up: u64) -> Result<(u64, u64)> {
     ensure!(
         (lag..=MAX_CLOCK_INDEX).contains(&clock),
         "invalid MXL clock"
     );
-    let index = clock - lag;
-    ensure!(index >= next, "MXL clock moved backwards");
+    let due = clock - lag;
+    ensure!(due >= next, "MXL clock moved backwards");
+    let index = due.saturating_sub(catch_up).max(next);
     Ok((index, index - next))
 }
 
@@ -219,15 +233,31 @@ fn main() -> Result<()> {
             std::io::stdout().lock(),
         );
     }
-    let [domain, parent, file, lag] = args.as_slice() else {
+    let (args, catch_up) = match args.as_slice() {
+        [rest @ .., flag, n] if flag == "--catch-up" => (rest, n.parse::<u64>()?),
+        rest => (rest, 0),
+    };
+    let (args, bands) = match args {
+        [rest @ .., flag, n] if flag == "--bands" => (rest, n.parse::<usize>()?),
+        rest => (rest, 1),
+    };
+    let [domain, parent, file, lag] = args else {
         anyhow::bail!(
-            "usage: grade INPUT_DOMAIN INPUT_FLOW FILE.clf INPUT_LAG | grade --still FILE.clf | grade --pair FIRST.clf SECOND.clf < input.v210 > output.v210"
+            "usage: grade INPUT_DOMAIN INPUT_FLOW FILE.clf INPUT_LAG [--bands 1..16] [--catch-up TICKS] | grade --still FILE.clf | grade --pair FIRST.clf SECOND.clf < input.v210 > output.v210"
         );
     };
-    live(domain, parent, file, lag)
+    live(domain, parent, file, lag, bands, catch_up)
 }
 
-fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
+fn live(
+    domain: &str,
+    parent: &str,
+    file: &str,
+    lag: &str,
+    bands: usize,
+    catch_up: u64,
+) -> Result<()> {
+    ensure!((1..=16).contains(&bands), "expected 1–16 bands");
     let transform = clf::load(Path::new(file))?;
     let parent = FlowId::parse(parent)?;
     let input = Reader::new(&external_domain(Path::new(domain))?, parent.text())?;
@@ -238,16 +268,23 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
         "lag must exceed publication offset by less than input history"
     );
     let flow = fresh_id()?;
+    ensure!(
+        catch_up <= 8 && lag - offset + catch_up < input.history(),
+        "catch-up must fit input history and be at most eight ticks"
+    );
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let out = tempfile::Builder::new()
         .prefix("replay-grade-")
         .tempdir_in("/dev/shm")?;
     Budget::practice(&File::open(out.path())?)?.check()?;
-    let grade = Grade::new(input, out.path(), flow, transform)?;
+    let mut grade = Grade::new(input, out.path(), flow, transform)?;
+    if bands > 1 {
+        grade.bands = Some(Bands::new(&grade.transform, bands)?);
+    }
     println!(
         "{}",
         serde_json::json!({
-            "kind":"grade_open","domain":out.path(),"original":parent,"graded":flow,
+            "kind":"grade_open","domain":out.path(),"original":parent,"graded":flow,"bands":bands,"catch_up":catch_up,
             "input_source":grade.input.source_id()?,"publication_offset":offset,"sampling_slack":lag-offset,
             "inverse_of":grade.transform.inverse_of,
             "curves":grade.transform.curves(),
@@ -258,7 +295,7 @@ fn live(domain: &str, parent: &str, file: &str, lag: &str) -> Result<()> {
             "short_decimals":grade.transform.short_decimals(),"warning":grade.transform.warning()
         })
     );
-    run(grade, flow, lag)
+    run(grade, flow, lag, catch_up)
 }
 
 #[derive(Default, serde::Serialize)]
@@ -271,6 +308,9 @@ struct Continuity {
     missing_input: u64,
     skipped: u64,
     relay_only: u64,
+    behind_at_start: u64,
+    peak_behind_ticks: u64,
+    peak_pair_finish_us: u64,
 }
 
 impl Continuity {
@@ -300,17 +340,24 @@ struct Stop {
     stats: Continuity,
 }
 
-fn run(mut grade: Grade, flow: FlowId, lag: u64) -> Result<()> {
-    let (start, _) = select(now(), lag, 0)?;
+fn run(mut grade: Grade, flow: FlowId, lag: u64, catch_up: u64) -> Result<()> {
+    let (start, _) = select(now(), lag, 0, 0)?;
     let mut next = start;
     let mut stats = Continuity::default();
     let mut first_fault = None;
     while !STOP.load(Ordering::Relaxed) {
-        let (index, jump) = select(now(), lag, next)?;
+        let clock = now();
+        let (index, jump) = select(clock, lag, next, catch_up)?;
+        let behind = clock - lag - index;
+        stats.behind_at_start += u64::from(behind > 0);
+        stats.peak_behind_ticks = stats.peak_behind_ticks.max(behind);
         let publication = grade.step(index)?;
         stats.observe(index, jump, &publication);
         match publication {
             Publication::Pair => {
+                stats.peak_pair_finish_us = stats
+                    .peak_pair_finish_us
+                    .max(replay_mxl::publication_offset_us(index + lag)?);
                 if let Some(first) = first_fault.take() {
                     println!(
                         "{}",
@@ -427,11 +474,14 @@ mod tests {
 
     #[test]
     fn late_turn_skips_only_unattempted_source_indices() {
-        assert_eq!(select(103, 3, 100).unwrap(), (100, 0));
-        assert_eq!(select(107, 3, 101).unwrap(), (104, 3));
-        assert!(select(107, 3, 105).is_err());
-        assert!(select(0, 3, 0).is_err());
-        assert!(select(u64::MAX, 3, 0).is_err());
+        assert_eq!(select(103, 3, 100, 0).unwrap(), (100, 0));
+        assert_eq!(select(107, 3, 101, 0).unwrap(), (104, 3));
+        assert_eq!(select(107, 3, 101, 2).unwrap(), (102, 1));
+        assert_eq!(select(107, 3, 103, 2).unwrap(), (103, 0));
+        assert_eq!(select(107, 3, 104, 2).unwrap(), (104, 0));
+        assert!(select(107, 3, 105, 2).is_err());
+        assert!(select(0, 3, 0, 0).is_err());
+        assert!(select(u64::MAX, 3, 0, 0).is_err());
     }
 
     #[test]
@@ -479,6 +529,34 @@ mod tests {
     }
 
     #[test]
+    fn uneven_bands_match_serial_grade_across_reused_input_and_output() -> Result<()> {
+        let mut samples = Vec::new();
+        for r in 0..=32u8 {
+            for g in 0..=32u8 {
+                for b in 0..=32u8 {
+                    samples.push([g, b, r].map(|v| 1. - f32::from(v) / 32.));
+                }
+            }
+        }
+        let transform = Arc::new(Transform::from_cube(
+            "negative rotation".into(),
+            Clipping::SdiClip,
+            Cube::new(samples.into())?,
+        ));
+        let mut pool = Bands::new(&transform, 7)?;
+        let mut input = Arc::new(vec![0; BYTES]);
+        let mut serial = vec![0; BYTES];
+        let mut actual = vec![0; BYTES];
+        for tick in [13, 624] {
+            replay_app::fixture::generate(Arc::get_mut(&mut input).unwrap(), tick);
+            transform.frame(&input, &mut serial)?;
+            pool.frame(&input, &mut actual)?;
+            ensure!(actual == serial, "band mismatch on {tick}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn transform_fault_preserves_original_and_leaves_exact_hole_on_grade() -> Result<()> {
         let (input, output) = (fixture_domain()?, fixture_domain()?);
         let (a, b) = (fresh_id()?, fresh_id()?);
@@ -496,6 +574,7 @@ mod tests {
             b,
             transform,
         )?;
+        grade.bands = Some(Bands::new(&grade.transform, 7)?);
         let mut original = Reader::new(output.path(), a.text())?;
         let mut corrected = Reader::new(output.path(), b.text())?;
         let mut raw = vec![0; BYTES];

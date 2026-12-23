@@ -1051,6 +1051,14 @@ Press **H** to see the recheck turn and duration for the selected
 original. The evidence covers the rehearsal's retained bytes and stamps;
 it cannot authenticate the original scene.
 
+**Longer inspections.** The eight-camera RAM rehearsal accepts
+up to 30,000 turns (ten minutes at 50 Hz). The ring capacity stays
+fixed. After five minutes each overview segment covers six seconds
+so individual faults remain visible. Clicking a segment goes to the
+first fault or the picture with the least time to spare. The detail
+view and Page Up / Page Down still cover three seconds. The desk's
+4 MiB report limit applies regardless of duration.
+
 **Inspect the final RAM contents.** On the source clock, select HQ
 capture and press **End**. Reports with `verified_resident_slots`
 show the total pictures checked after drain against physical capacity.

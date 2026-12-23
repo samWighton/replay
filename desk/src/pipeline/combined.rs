@@ -30,7 +30,7 @@ pub(super) use cut::WindowCut;
 const READ: usize = 12;
 const PAGE: usize = 150;
 const MINUTE: usize = 3000;
-const MAX_FRAMES: usize = 5 * MINUTE;
+const MAX_FRAMES: usize = 10 * MINUTE;
 const REPORT_LIMIT: usize = 4 * 1024 * 1024;
 const PERIOD: u64 = 20_000;
 
@@ -2179,9 +2179,10 @@ impl Axis {
         if self.pages.is_empty() {
             return report.next(slot + 1).unwrap_or(self.closest);
         }
-        let page = slot / PAGE;
+        let span = report.overview_span();
+        let page = slot / span;
         if self.pages[page].affected != 0
-            && let Some(i) = (slot + 1..((page + 1) * PAGE).min(report.width()))
+            && let Some(i) = (slot + 1..((page + 1) * span).min(report.width()))
                 .find(|&i| (0..LANES).any(|l| report.point(l, i).is_some_and(|p| p.fault())))
         {
             return i;
@@ -2203,7 +2204,7 @@ impl Axis {
     }
 }
 
-/// One segment per three-second detail page. Count affected positions,
+/// One overview segment. Count affected positions,
 /// not individual faults: a black output and its late grade may coincide.
 struct Page {
     affected: usize,
@@ -2229,17 +2230,28 @@ impl Page {
 }
 
 impl Report {
+    // Keep roughly a hundred clickable segments for longer rehearsals.
+    // The detailed view and Page Up/Down always cover three seconds.
+    fn overview_span(&self) -> usize {
+        if self.frames > 5 * MINUTE {
+            2 * PAGE
+        } else {
+            PAGE
+        }
+    }
+
     fn pages(&self) -> Vec<Page> {
         if self.frames <= MINUTE && !self.has_delay() {
             return Vec::new();
         }
+        let span = self.overview_span();
         (0..self.width())
-            .step_by(PAGE)
+            .step_by(span)
             .map(|first| {
                 let mut jump = first;
                 let mut best = u64::MAX;
                 let mut affected = 0;
-                for i in first..(first + PAGE).min(self.width()) {
+                for i in first..(first + span).min(self.width()) {
                     let mut fault = false;
                     for lane in 0..LANES {
                         let Some(p) = self.point(lane, i) else {
@@ -2430,18 +2442,19 @@ impl View {
     }
 
     fn overview(&self, cx: &Context<Self>) -> impl IntoElement {
-        let current = self.slot / PAGE;
+        let span = self.report.overview_span();
+        let current = self.slot / span;
         let mut strip = div().flex().flex_1().h(px(20.)).gap(px(1.));
         let release = self.report.release;
         for (index, page) in self.axis.pages.iter().enumerate() {
             let jump = page.jump;
-            let last = ((index + 1) * PAGE).min(self.report.width()) - 1;
-            let tip = page.tip(&self.report, index * PAGE, last);
-            let fraction = page.affected as f32 / (last + 1 - index * PAGE) as f32;
+            let last = ((index + 1) * span).min(self.report.width()) - 1;
+            let tip = page.tip(&self.report, index * span, last);
+            let fraction = page.affected as f32 / (last + 1 - index * span) as f32;
             let overlap = self.report.overlap();
             let outside = release
                 && self.report.has_delay()
-                && (last < overlap.start || index * PAGE >= overlap.end);
+                && (last < overlap.start || index * span >= overlap.end);
             strip = strip.child(
                 div()
                     .id(("jump-page", index))
@@ -2478,7 +2491,12 @@ impl View {
             );
         }
         let affected = self.axis.pages.iter().map(|p| p.affected).sum::<usize>();
-        let unit = if release { "turns" } else { "frames" };
+        let unit = match (release, affected) {
+            (true, 1) => "turn",
+            (true, _) => "turns",
+            (false, 1) => "frame",
+            (false, _) => "frames",
+        };
         row()
             .child(text(
                 format!(
@@ -2490,7 +2508,14 @@ impl View {
             ))
             .child(strip)
             .when(!self.report.has_delay(), |el| {
-                el.child(text("Jump by 3 s", BLUE))
+                el.child(text(
+                    if span == PAGE {
+                        "Jump by 3 s"
+                    } else {
+                        "6 s blocks"
+                    },
+                    BLUE,
+                ))
             })
             .when(self.report.has_delay(), |el| {
                 let span = self.report.overlap();
@@ -2977,7 +3002,11 @@ impl Render for View {
             .count();
         let usable = height - alerts as f32 * 28.;
         let compact = usable < 850.;
-        let lanes = if p.monitor.is_some() { LANES } else { LANES - 1 };
+        let lanes = if p.monitor.is_some() {
+            LANES
+        } else {
+            LANES - 1
+        };
         let plot_height = ((usable - 570.) / lanes as f32).floor().clamp(14., 28.);
         let anchor = if narrow {
             [
@@ -3860,9 +3889,14 @@ mod tests {
     }
 
     #[test]
-    fn five_minute_index_keeps_grade_and_output_tail_distinct_in_release_time() {
+    fn long_index_keeps_grade_and_output_tail_distinct_in_release_time() {
+        for n in [5 * MINUTE, MAX_FRAMES] {
+            check_long_index(n);
+        }
+    }
+
+    fn check_long_index(n: usize) {
         let mut r = fixture();
-        let n = MAX_FRAMES;
         r.frames = n;
         r.delayed_reads = 2 * (n - READ);
         r.desk.complete_sets = n - 1;
@@ -3890,7 +3924,7 @@ mod tests {
         let pages = r.pages();
         assert_eq!(pages.len(), 100);
         assert_eq!(pages[0].jump, 41);
-        assert_eq!(pages[2].jump, 301);
+        assert_eq!(pages[301 / r.overview_span()].jump, 301);
         assert_eq!(pages[99].jump, last);
         assert_eq!(pages.iter().map(|p| p.affected).sum::<usize>(), 2);
         r.release = true;

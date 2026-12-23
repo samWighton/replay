@@ -3336,6 +3336,49 @@ to 1,570: one ordinary read and five partner reads for B. All three
 injections failed aggregate acceptance. Selected, alternate and
 return images matched the preceding trials.
 
+One five-minute run with these checks and 16-bit proxy totals
+**failed**. The G/H publisher finished turn 7,088 at +21.591 ms.
+Its two steps recorded 9.010 and 2.419 ms runnable wait, with
+no measured page faults. Capture still finished every turn before
+20 ms (peak +18.838 ms). All 120,000 HQ inputs, 29,976 delayed
+reads, 15,000 camera JPEG sets and 14,988 Programme outputs and
+returns arrived. The accepted recut had 2,817.326 ms spare.
+The final inventory matched 200 camera JPEGs against held HQ
+and checked 512 resident HQ slots. The longest live recheck took
+3.251 ms. All 70 replay comparisons and five alternative originals
+matched the short references outside the stamp blocks.
+
+### Ten minutes of rolling capture with one protected replay
+
+One 30,000-turn run **passed** with the same 64 physical HQ slots
+per camera, 66 camera JPEG slots, +4 ms publisher and capture phase,
++2 to +16.5 ms camera sampling, early Programme copies and a 0 to
++12 ms independent reader. The native controller accepted B → F → H
+with 2,403.410 ms left. The insert started at turn 13,600, 30 seconds
+after the first protected original. Recording continued through
+turn 29,999. The camera inputs still repeat every second.
+
+| Completion from its own release | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: |
+| HQ publication | 12.333 ms | 12.758 ms | 18.717 ms |
+| Last capture attempt | 13.036 ms | 13.584 ms | 17.191 ms |
+| Capture including reads | 13.805 ms | 14.422 ms | 18.320 ms |
+| Camera JPEG set | 5.414 ms | 6.323 ms | 17.017 ms |
+| Programme publication | 0.107 ms | 0.125 ms | 2.359 ms |
+| Independent return JPEG | 6.621 ms | 7.566 ms | 15.225 ms |
+
+All 240,000 HQ captures, 59,976 full reads (331,643,289,600 bytes),
+30,000 JPEG sets, 29,988 outputs and independent returns passed,
+including 1,200 cuts. At the closest deadline, E/F publication on
+turn 9,733 recorded 10.150 ms of runnable wait on E and had 1.283 ms
+left. Capture p95 was 13.815 and 13.789 ms in the two halves.
+The live audit rechecked 200 originals (peak 3.533 ms). After drain,
+all 512 resident HQ pictures passed and all 200 held JPEGs matched
+regeneration. The 4,117,375-byte report retained the three-picture
+proof, both 70-picture sequences and five alternative originals.
+Camera and return pictures matched the short run outside the stamps.
+This single pass leaves the preceding deadline failure unresolved.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

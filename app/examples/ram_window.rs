@@ -19,9 +19,9 @@ const CAMERAS: usize = 8;
 const SLOTS: usize = 16;
 const MAX_EXTRA: usize = 48;
 const DELAY: usize = 12;
-// Five minutes at 50 Hz. The high field of the 10-bit stamp remains
-// <=570, and the sixteen history slots do not scale with trial length.
-const MAX_TURNS: usize = 15_000;
+// Ten minutes at 50 Hz. The high field of the 10-bit stamp remains
+// <=629, and the ring size is independent of trial length.
+const MAX_TURNS: usize = 30_000;
 const MAX_OFFSET: u64 = 1500;
 const MAX_GRADE_LEAD: usize = 50;
 const CUT_INTERVAL: usize = 25;
@@ -1021,7 +1021,7 @@ fn main() -> Result<()> {
     let count = count.parse()?;
     ensure!(
         matches!(workers, 1 | 2 | 4 | 8) && (100..=MAX_TURNS).contains(&count),
-        "expected 1/2/4/8 workers and 100–15000 turns"
+        "expected 1/2/4/8 workers and 100–{MAX_TURNS} turns"
     );
     let cpus = hq_cpus
         .map(|list| worker_cpus(list, 2 * workers))

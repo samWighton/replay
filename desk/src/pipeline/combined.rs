@@ -2874,7 +2874,7 @@ impl Render for View {
             self.schedule_scan(cx);
             return self.return_panel(cx).into_any_element();
         }
-        let compact = window.viewport_size().height < px(670.);
+        let height = f32::from(window.viewport_size().height);
         let narrow = window.viewport_size().width < px(980.);
         let small = window.viewport_size().width < px(880.);
         let r = &self.report;
@@ -2968,6 +2968,17 @@ impl Render for View {
         // Timely results can also miss the handoff. Staging does not
         // establish publication when transport skipped a tick.
         let black = p.black_staged.len();
+        // Reserve space for incident rows so the independent return and
+        // navigation remain visible on a short desk display. Keep the
+        // scale stable while the operator moves between pictures.
+        let alerts = [history_warning, r.cut_slip_us > 0, black > 0]
+            .into_iter()
+            .filter(|&shown| shown)
+            .count();
+        let usable = height - alerts as f32 * 28.;
+        let compact = usable < 850.;
+        let lanes = if p.monitor.is_some() { LANES } else { LANES - 1 };
+        let plot_height = ((usable - 570.) / lanes as f32).floor().clamp(14., 28.);
         let anchor = if narrow {
             [
                 "Proxy",
@@ -3096,19 +3107,8 @@ impl Render for View {
                     }))))
                 .child(text(axis,BLUE).id("clock-axis").cursor_pointer().bg(rgb(PANEL)).px_2()
                 .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx)))));
-        let monitor = p.monitor.is_some();
-        for lane in 0..if monitor { LANES } else { LANES - 1 } {
-            body = body.child(self.strip(
-                lane,
-                if compact && monitor {
-                    14.
-                } else if compact {
-                    19.
-                } else {
-                    28.
-                },
-                cx,
-            ));
+        for lane in 0..lanes {
+            body = body.child(self.strip(lane, plot_height, cx));
         }
         let legend = text(
             r.grade.look_legend(),

@@ -1072,12 +1072,27 @@ Pause with **L** to see the alternative. A preview can exist for a
 camera with a rejected HQ mark. Check the mark warning before
 judging availability.
 
+**Compare all eight angles.** In **P**, press **A** or choose
+**Compare all angles** to keep the selected camera on the left and
+inspect another on the right. The right side opens on the other edit
+if the two differ. Otherwise it prefers another held angle with a
+picture. Use **1–8**, the arrows or a thumbnail to change the right
+side. **Esc** returns to readback; **P** returns to timing. These
+are camera proxies before grading, bound to the centre picture's
+original Grain. Selecting one here does not change the edit.
+
+`proof.angles` contains eight `[camera, original_grain, jpeg_base64]`
+rows in A–H order. A missing proxy leaves a null. The HQ status
+applies to the whole mark, so an available proxy can sit beside
+an HQ rejection from a different original.
+
 `proof.other_edit` holds one `[camera, original_grain, jpeg_base64]`
 row per distinct alternative, sorted by original Grain then camera.
 Null means the sampler missed that camera. Repeated presentations
 share the same picture. If the 4 MiB limit would be exceeded after
-compacting the proof, the report drops this optional comparison
-before dropping selected camera or independent return pictures.
+compacting the proof, the report drops the eight-angle comparison
+first, then the alternative edit, before dropping selected camera
+or independent return pictures.
 
 **Recheck every held angle.** Set `REPLAY_WINDOW_AUDIT_MARK=1` with
 `--replay-at` to compare every protected original against its source

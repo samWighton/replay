@@ -29,7 +29,7 @@ pub(super) enum Reason {
 #[derive(Clone)]
 pub(super) struct Frame {
     bytes: usize,
-    image: Option<Arc<gpui::RenderImage>>,
+    pub(super) image: Option<Arc<gpui::RenderImage>>,
 }
 
 impl Frame {
@@ -95,6 +95,11 @@ fn candidates<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Alternatives {
+    pub(super) fn agrees_at(&self, id: usize, grain: u64, frame: &Frame) -> bool {
+        self.0.iter().all(|Candidate(camera, time, sample)| {
+            (*camera, *time) != (id, grain) || sample.agrees(&frame.image)
+        })
+    }
     pub(super) fn valid(&self, r: &Report, cameras: Option<&Cameras>) -> bool {
         let (Some(receipt), Some(entry), Some(base), Some(Cameras::Samples(selected))) =
             (&r.grade.recut, r.replay_start, r.first_grain, cameras)
@@ -224,7 +229,7 @@ fn decode<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Fra
     Ok(frames)
 }
 
-fn frame<E: serde::de::Error>(entry: Option<&str>) -> std::result::Result<Frame, E> {
+pub(super) fn frame<E: serde::de::Error>(entry: Option<&str>) -> std::result::Result<Frame, E> {
     let Some(encoded) = entry else {
         return Ok(Frame {
             bytes: 0,

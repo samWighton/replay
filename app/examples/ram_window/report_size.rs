@@ -46,12 +46,14 @@ pub(super) fn encode(mut report: Value) -> String {
             return bytes;
         }
     }
-    if let Some(Value::Object(proof)) = report.pointer_mut("/grade/programme/proof")
-        && proof.remove("other_edit").is_some()
-    {
-        bytes = report.to_string();
-        if bytes.len() < LIMIT {
-            return bytes;
+    for field in ["angles", "other_edit"] {
+        if let Some(Value::Object(proof)) = report.pointer_mut("/grade/programme/proof")
+            && proof.remove(field).is_some()
+        {
+            bytes = report.to_string();
+            if bytes.len() < LIMIT {
+                return bytes;
+            }
         }
     }
     if let Some(images) = report.pointer_mut("/grade/programme/proof/cameras") {
@@ -85,6 +87,19 @@ fn compact_proof_before_sacrificing_a_sequence() {
     assert_eq!(proof["jpeg"], json!(["//4B", null, "Ag=="]));
     assert_eq!(proof["inputs"]["jpeg"], json!([null, "AQID", "BAUG"]));
     assert_eq!(proof["cameras"]["samples"], "kept");
+}
+
+#[test]
+fn discard_extra_angles_before_either_edit() {
+    let report = json!({"grade":{"programme":{"proof":{
+        "angles":[[0,100,"A".repeat(LIMIT)]],"other_edit":[[1,100,"keep"]],
+        "cameras":{"samples":"selected"}
+    }}}});
+    let saved: Value = serde_json::from_str(&encode(report)).unwrap();
+    let proof = &saved["grade"]["programme"]["proof"];
+    assert!(proof.get("angles").is_none());
+    assert_eq!(proof["other_edit"][0][2], "keep");
+    assert_eq!(proof["cameras"]["samples"], "selected");
 }
 
 #[test]

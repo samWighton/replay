@@ -1,7 +1,7 @@
 //! Capture desk JPEGs for the readback triplet and retained insert.
 //! A late angle decision can change the selection long after sampling.
 use super::{DELAY, Phase, Rotation};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use replay_processing::proxy::MAX_JPEG;
 #[cfg(any(feature = "bridge", test))]
@@ -1066,6 +1066,30 @@ impl Samples {
         Ok(())
     }
 
+    // Bind the eight stills to one original, even when the decision
+    // divides two presentations of the same slow-motion picture.
+    fn angles(&self, centre: usize, epoch: u64, proof: &mut serde_json::Value) -> Result<()> {
+        if self.matched.is_none() {
+            return Ok(());
+        }
+        let source = self
+            .replay
+            .and_then(|r| r.timestamp(centre as u64))
+            .ok_or_else(|| anyhow::anyhow!("angle comparison outside replay"))?;
+        let mut angles = Vec::with_capacity(8);
+        for s in self.slots.iter().filter(|s| s.source as u64 == source) {
+            ensure!(s.camera == angles.len(), "unordered angle comparison");
+            angles.push((
+                s.camera,
+                epoch + source,
+                (!s.jpeg.is_empty()).then(|| STANDARD.encode(&s.jpeg)),
+            ));
+        }
+        ensure!(angles.len() == 8, "incomplete angle comparison");
+        proof["angles"] = serde_json::to_value(angles)?;
+        Ok(())
+    }
+
     pub fn attach(
         mut self,
         rotation: Rotation,
@@ -1082,11 +1106,11 @@ impl Samples {
         let proof = &mut grade["programme"]["proof"];
         self.inventory(rows, proof)?;
         self.other_edit(rotation, epoch, proof)?;
-        let centre = usize::try_from(
-            proof["source"]
-                .as_u64()
-                .ok_or_else(|| anyhow::anyhow!("missing proxy proof target"))?,
-        )?;
+        let target = proof["source"]
+            .as_u64()
+            .context("missing proxy proof target")?;
+        let centre = usize::try_from(target)?;
+        self.angles(centre, epoch, proof)?;
         let sample = |ordinal: usize| -> Result<&Sample> {
             let source = self
                 .replay

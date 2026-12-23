@@ -3463,6 +3463,23 @@ angle from the entire mark while leaving its rolling pictures intact.
 The native 860×660 proof view showed both counts and highlighted
 incomplete checks even when the edited Programme was intact.
 
+### Inspect one original across all eight cameras
+
+The comparison at output 612 used original 120 from all eight
+rolling histories. The complete set took 126,948 JPEG bytes before
+Base64. A stall on H120–122 left seven pictures (113,261 bytes) at
+that instant. The inspector showed a proxy gap on H while its HQ
+mark remained complete. With H100 missing from HQ, H120 was still
+visible but the angle was ineligible. With A100 missing, the recut
+avoided A while A120 remained available for review.
+
+The available stills matched the clean run byte for byte across
+all four trials, including overlaps with the selected and alternate
+edit evidence. All returned 788 Programme pictures and matched their
+respective earlier sequences. Only the clean Take passed all checks.
+The eight-angle pictures are review evidence from a single original;
+they do not establish continuous eight-angle video at the desk.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

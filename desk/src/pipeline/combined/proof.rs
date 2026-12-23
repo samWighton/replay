@@ -8,6 +8,7 @@ type Pictures = [Option<Arc<gpui::RenderImage>>; 3];
 
 #[derive(Deserialize)]
 pub(super) struct Proof {
+    angles: Option<Angles>,
     pub(super) other_edit: Option<returns::Alternatives>,
     proxy_mark: Option<ProxyMark>,
     pub(super) cameras: Option<returns::Cameras>,
@@ -17,6 +18,59 @@ pub(super) struct Proof {
     grain: u64,
     #[serde(deserialize_with = "images")]
     jpeg: Pictures,
+}
+
+#[derive(Deserialize)]
+struct Angles([Still; 8]);
+
+#[derive(Deserialize)]
+struct Still(
+    usize,
+    u64,
+    #[serde(deserialize_with = "still")] returns::Frame,
+);
+
+fn still<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<returns::Frame, D::Error> {
+    returns::frame(Option::<String>::deserialize(d)?.as_deref())
+}
+
+impl Angles {
+    fn alternative(&self, chosen: usize, held: u8) -> usize {
+        // Without a competing edit, prefer a different held angle with pixels.
+        (1..8)
+            .map(|step| (chosen + step) % 8)
+            .filter(|&id| self.0[id].2.image.is_some())
+            .min_by_key(|&id| held & (1 << id) == 0)
+            .unwrap_or((chosen + 1) % 8)
+    }
+
+    fn valid(&self, r: &Report, p: &Proof) -> bool {
+        let (Some(inputs), Some(returns::Cameras::Samples(selected)), Some(source), Some(base)) =
+            (&p.inputs, &p.cameras, r.replayed(p.source), r.first_grain)
+        else {
+            return false;
+        };
+        let gaps = mask(&r.desk.missing_masks, source);
+        p.proxy_mark
+            .as_ref()
+            .is_some_and(|mark| mark.hq_matches.is_some())
+            && self
+                .0
+                .iter()
+                .enumerate()
+                .all(|(idx, Still(id, grain, frame))| {
+                    idx == *id
+                        && base.checked_add(source as u64) == Some(*grain)
+                        && frame.image.is_none() == (gaps & (1 << idx) != 0)
+                        && (inputs.labels[1].0 != idx || frame.agrees(&inputs.jpeg[1]))
+                        && selected.iter().all(|(camera, time, sample)| {
+                            (id, grain) != (camera, time) || frame.agrees(&sample.image)
+                        })
+                        && p.other_edit
+                            .as_ref()
+                            .is_none_or(|other| other.agrees_at(idx, *grain, frame))
+                })
+    }
 }
 
 #[derive(Deserialize)]
@@ -135,6 +189,12 @@ impl Report {
         }
         if let Some(mark) = &p.proxy_mark
             && (p.inputs.is_none() || p.cameras.is_none() || !mark.valid(self, p.source))
+        {
+            return false;
+        }
+        if p.angles
+            .as_ref()
+            .is_some_and(|angles| !angles.valid(self, p))
         {
             return false;
         }
@@ -343,6 +403,72 @@ fn matching_grain_numbers_cannot_hide_a_different_picture() {
 }
 
 #[test]
+fn angle_comparison_binds_every_camera_to_the_same_repeated_original() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+    use serde_json::json;
+    let mut r = super::tests::fixture();
+    r.first_grain = Some(1000);
+    r.replay_start = Some(50);
+    r.replay_source = Some(10);
+    r.grade.replay_len = Some(2);
+    r.grade.replay_repeats = Some(4);
+    r.desk.missing_masks = vec![(10, 0b11111001)];
+    let jpeg = |value| {
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .encode(
+                &vec![value; 320 * 180 * 3],
+                320,
+                180,
+                ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        STANDARD.encode(bytes)
+    };
+    let a = jpeg(7);
+    let b = jpeg(222);
+    let p:Proof=serde_json::from_value(json!({
+        "source":53,"grain":1053,"flow":"test","jpeg":[null,null,null],
+        "inputs":{"labels":[[1,1010,["a","b","c"]],[1,1010,["a","b","c"]],[2,1011,["a","b","c"]]],"jpeg":[a,a,b]},
+        "cameras":{"samples":[[1,1010,a],[2,1011,b]]},
+        "other_edit":[[2,1010,b]],
+        "proxy_mark":{"depth":5,"tick":15,"pictures":[0,2,2,0,0,0,0,0],"hq_matches":[0,2,2,0,0,0,0,0]}
+    })).unwrap();
+    let rows = (0..8)
+        .map(|id| {
+            json!([
+                id,
+                1010,
+                match id {
+                    1 => Some(&a),
+                    2 => Some(&b),
+                    _ => None,
+                }
+            ])
+        })
+        .collect::<Vec<_>>();
+    assert!(serde_json::from_value::<Angles>(json!(rows[..7])).is_err());
+    let mut angles: Angles = serde_json::from_value(json!(rows)).unwrap();
+    assert!(angles.valid(&r, &p));
+    assert_eq!(angles.alternative(7, 255), 1);
+    assert_eq!(angles.alternative(7, 4), 2);
+    assert_eq!(angles.alternative(2, 4), 1);
+    angles.0.swap(0, 7);
+    assert!(!angles.valid(&r, &p));
+    angles.0.swap(0, 7);
+    angles.0[7].1 += 1;
+    assert!(!angles.valid(&r, &p));
+    angles.0[7].1 -= 1;
+    let saved = angles.0[2].2.clone();
+    angles.0[2].2 = angles.0[1].2.clone();
+    assert!(!angles.valid(&r, &p));
+    angles.0[2].2 = saved;
+    r.desk.missing_masks.clear();
+    assert!(!angles.valid(&r, &p));
+}
+
+#[test]
 fn proxy_inventory_follows_sampler_gaps_and_clock_independently_of_hq() {
     let mut r = super::tests::fixture();
     r.frames = 800;
@@ -429,6 +555,7 @@ fn camera_proof_checks_original_grains_edit_and_proxy_gaps_separately() {
         )
     });
     r.grade.programme.proof = Some(Proof {
+        angles: None,
         other_edit: None,
         proxy_mark: None,
         cameras: None,
@@ -496,6 +623,7 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
     let flow = "3223289a-7d9b-42cd-bb86-060dd191e260".to_owned();
     p.flow = Some(flow.clone());
     p.proof = Some(Proof {
+        angles: None,
         other_edit: None,
         proxy_mark: None,
         cameras: None,
@@ -599,6 +727,7 @@ impl View {
 
     pub(super) fn open_proof(&mut self, cx: &mut Context<Self>) {
         if self.report.grade.programme.proof.is_some() {
+            self.compare_angle = None;
             self.showing_proof = true;
             cx.notify();
         }
@@ -621,10 +750,130 @@ impl View {
         )
     }
 
-    pub(super) fn proof_panel(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn angle_panel(
+        &self,
+        proof: &Proof,
+        angles: &Angles,
+        focus: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let r = &self.report;
+        let output = proof.source;
+        let chosen = r.grade.camera(output);
+        let other = r
+            .grade
+            .recut
+            .as_ref()
+            .and_then(|receipt| receipt.other_camera(output));
+        let original = r.replayed(output).unwrap();
+        let name = |id: usize| char::from(b'A' + id as u8);
+        let gap = |id: usize| {
+            r.mark()
+                .find(|&s| mask(&r.missing_masks, s) & (1 << id) != 0)
+        };
+        let large = |id: usize, label: &str| {
+            let image = &angles.0[id].2.image;
+            let (status, color) = match (gap(id), image.is_some()) {
+                (Some(s), _) => (format!("HQ mark rejected · Gap at {s}"), AMBER),
+                (None, false) => ("HQ held · Proxy missing".to_string(), AMBER),
+                (None, true) => ("Proxy matched to held HQ".to_string(), MINT),
+            };
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(format!("{label} · Camera {}", name(id)))
+                .child(picture(image, 234., "No proxy at this Grain"))
+                .child(text(status, color))
+        };
+        let mut strip = row().gap_1();
+        for (id, Still(_, _, frame)) in angles.0.iter().enumerate() {
+            let role = if id == chosen {
+                "Edit"
+            } else if Some(id) == other {
+                "Other"
+            } else {
+                ""
+            };
+            let (status, color) = if gap(id).is_some() {
+                ("HQ gap", AMBER)
+            } else if frame.image.is_none() {
+                ("No proxy", AMBER)
+            } else {
+                ("Held", MUTED)
+            };
+            strip = strip.child(
+                div()
+                    .id(("angle", id))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_1()
+                    .border_2()
+                    .border_color(rgb(if focus == id { BLUE } else { PANEL }))
+                    .bg(rgb(PANEL))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.compare_angle = Some(id);
+                        cx.notify();
+                    }))
+                    .child(text(
+                        format!("{}  {}  {role}", id + 1, name(id)),
+                        if id == focus { BLUE } else { MUTED },
+                    ))
+                    .child(picture(&frame.image, 65., "Missing"))
+                    .child(text(status, color)),
+            );
+        }
+        div().id("angle-review").track_focus(&self.focus).size_full().overflow_y_scroll()
+            .bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa)).p_4()
+            .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
+                if e.keystroke.modifiers!=Default::default(){return;}
+                match e.keystroke.key.as_str(){
+                    "escape"|"a" if !e.is_held=>v.compare_angle=None,
+                    "p" if !e.is_held=>{v.compare_angle=None;v.showing_proof=false;}
+                    "left"=>v.compare_angle=Some((focus+7)%8),
+                    "right"=>v.compare_angle=Some((focus+1)%8),
+                    key=>match key.parse::<usize>(){Ok(n @ 1..=8)=>v.compare_angle=Some(n-1),_=>return},
+                }
+                cx.notify();
+            }))
+            .child(div().flex().flex_col().gap_3()
+                .child(row().justify_between().child("Compare angles · Rehearsal")
+                    .child(text("Esc · Back to readback",BLUE).id("back-readback").cursor_pointer()
+                        .on_click(cx.listener(|v,_,_,cx|{v.compare_angle=None;cx.notify();}))))
+                .child(text(format!("Original {original} · Grain {} · Output {output} · Camera proxies before grading",angles.0[0].1),MUTED))
+                .child(row().gap_3().child(large(chosen,"Selected edit")).child(large(focus,if Some(focus)==other{"Other edit"}else{"Compare"})))
+                .child(strip)
+                .child(text("1–8 or ← → to compare · Review only · P to timing",BLUE)))
+    }
+
+    pub(super) fn proof_panel(&self, cx: &Context<Self>) -> gpui::AnyElement {
         let grade = &self.report.grade;
         let p = &grade.programme;
         let proof = p.proof.as_ref().unwrap();
+        if let (Some(angles), Some(id)) = (&proof.angles, self.compare_angle) {
+            return self.angle_panel(proof, angles, id, cx).into_any_element();
+        }
+        let initial = grade
+            .recut
+            .as_ref()
+            .and_then(|receipt| receipt.other_camera(proof.source))
+            .or_else(|| {
+                proof.angles.as_ref().map(|a| {
+                    a.alternative(
+                        grade.camera(proof.source),
+                        self.report.held_camera_mask.unwrap_or_default(),
+                    )
+                })
+            })
+            .unwrap_or_default();
+        let available = proof.angles.is_some();
         let mut pictures = div().flex().gap_2();
         for (j, image) in proof.jpeg.iter().enumerate() {
             let i = proof.source - 1 + j;
@@ -692,17 +941,25 @@ impl View {
             );
         }
         div().id("readback").track_focus(&self.focus).size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa)).p_4()
-            .on_key_down(cx.listener(|v,e:&gpui::KeyDownEvent,_,cx|{
-                if !e.is_held && matches!(e.keystroke.key.as_str(),"escape"|"p") && e.keystroke.modifiers==Default::default(){v.showing_proof=false;cx.notify();}
+            .on_key_down(cx.listener(move |v,e:&gpui::KeyDownEvent,_,cx|{
+                if e.is_held||e.keystroke.modifiers!=Default::default(){return;}
+                match e.keystroke.key.as_str(){
+                    "escape"|"p"=>v.showing_proof=false,
+                    "a" if available=>v.compare_angle=Some(initial),
+                    _=>return,
+                }
+                cx.notify();
             }))
             .child(div().flex().flex_col().gap_2()
                 .child(row().justify_between().child("Synthetic MXL rehearsal · Programme readback")
                     .child(text("Esc · Back to timing",BLUE).id("back").cursor_pointer().on_click(cx.listener(|v,_,_,cx|{v.showing_proof=false;cx.notify();}))))
-                .child(format!("Output Flow {}",proof.flow))
+                .child(row().justify_between().child(format!("Output Flow {}",proof.flow))
+                    .when(available,|row|row.child(text("A · Compare all angles ›",BLUE).id("angles").cursor_pointer()
+                        .on_click(cx.listener(move |v,_,_,cx|{v.compare_angle=Some(initial);cx.notify();})))))
                 .when_some(proof.proxy_mark.as_ref(),|el,m| {
                     let (line,color)=m.summary(&self.report);
                     el.child(text(line,color))
                 }).child(pictures)
-                .child(text("Programme from verified receiver bytes · Camera labels follow the edit plan · Times relative to presentation",MUTED)))
+                .child(text("Programme from verified receiver bytes · Camera labels follow the edit plan · Times relative to presentation",MUTED))).into_any_element()
     }
 }

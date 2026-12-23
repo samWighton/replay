@@ -2353,6 +2353,26 @@ and 888 Programme outputs and returns. All 200 replay camera and
 return samples matched the scheduled three-shot trial even though
 the final shot was chosen during playback.
 
+**Five minutes with three shots.** The scheduled B:97:F:151:H
+quarter-speed insert entered 30 seconds after original 12,100.
+The 89-slot RAM history per camera protected 50 originals and
+continued rotating 39 slots. All 120,000 HQ captures, 29,976
+full-picture comparisons (165,755,289,600 bytes), 15,000 camera
+JPEG sets and 14,988 Programme outputs and returns passed. Half
+the comparisons used synchronous partner views. The 200 insert
+positions matched the 10-second trial outside the two stamp blocks
+in both camera and return images. There were 144 shared renders
+and seven saved-grade hits; final render and copy CPU was 3.078 s.
+
+Ingest peaked at +18.368 ms; complete capture p99 was +14.834 ms
+and maximum +18.833 ms. The slowest C/D capture included 6.396 ms
+of runnable wait. No faults appeared in the 32 ranked capture or
+32 ranked publication transfers. Programme peaked at +5.580 ms and
+the independent return at +14.862 ms. This used the preselected
+mark and the immutable row fixtures, with no disk traffic for the
+recording. Only the selected second survived the 30-second wait
+on all angles.
+
 **Speed changes within a retained mark.** A 25-picture replay
 used five normal-speed originals, 15 at quarter speed and five
 at normal speed. The middle 60 outputs were F. A one-tick recut

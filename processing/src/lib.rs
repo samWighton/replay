@@ -38,13 +38,40 @@ impl Cube {
     /// fractional coordinates. At 1.0 use the last cell, fraction 1.
     #[inline(always)]
     pub fn apply(&self, rgb: Rgb) -> Rgb {
+        let mut fraction = rgb;
+        let low = std::array::from_fn(|i| self.coordinate(&mut fraction[i]));
+        self.interpolate(low, fraction)
+    }
+
+    #[inline(always)]
+    fn coordinate(&self, x: &mut f32) -> u8 {
+        let p = x.clamp(0., 1.) * f32::from(self.edge - 1);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let low = (p as u8).min(self.edge - 2);
+        *x = p - f32::from(low);
+        low
+    }
+
+    fn apply_batch<const N: usize>(&self, pixels: &mut [Rgb; N]) {
+        // Contiguous coordinates can be calculated independently of the
+        // irregular vertex loads. Reuse the pixel buffer for fractions.
+        let mut lows = [[0; 3]; N];
+        for (x, low) in pixels
+            .as_flattened_mut()
+            .iter_mut()
+            .zip(lows.as_flattened_mut())
+        {
+            *low = self.coordinate(x);
+        }
+        for (pixel, low) in pixels.iter_mut().zip(&lows) {
+            *pixel = self.interpolate(*low, *pixel);
+        }
+    }
+
+    #[inline(always)]
+    fn interpolate(&self, low: [u8; 3], [rf, gf, bf]: Rgb) -> Rgb {
         let edge = usize::from(self.edge);
-        let [(ri, rf), (gi, gf), (bi, bf)] = rgb.map(|x| {
-            let p = x.clamp(0., 1.) * f32::from(self.edge - 1);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let low = (p as u8).min(self.edge - 2);
-            (usize::from(low), p - f32::from(low))
-        });
+        let [ri, gi, bi] = low.map(usize::from);
         let base = (ri * edge + gi) * edge + bi;
         // The endpoints are opposite corners. The two interior
         // vertices are one step from each end, along the largest
@@ -85,6 +112,8 @@ mod tests {
                 .map(|_| std::array::from_fn(|_| sample()))
                 .collect();
             let cube = Cube::new(points.clone().into()).unwrap();
+            let mut batch = [[0.; 3]; 64];
+            let mut expected = [[0; 3]; 64];
             for n in 0..4096 {
                 let mut rgb = [sample(), sample(), sample()];
                 match n % 8 {
@@ -114,6 +143,13 @@ mod tests {
                     }
                 }
                 assert_eq!(cube.apply(rgb).map(f32::to_bits), result.map(f32::to_bits));
+                let slot = n % batch.len();
+                batch[slot] = rgb;
+                expected[slot] = result.map(f32::to_bits);
+                if slot + 1 == batch.len() {
+                    cube.apply_batch(&mut batch);
+                    assert_eq!(batch.map(|rgb| rgb.map(f32::to_bits)), expected);
+                }
             }
         }
     }

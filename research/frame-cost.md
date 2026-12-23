@@ -873,6 +873,23 @@ sequence, serial means averaged 47.06 → 47.75 ms on wide 33³ and
 45.13 → 45.65 ms on isolation 65³. Four-worker means were 13.94 →
 14.01 ms and 13.06 → 13.47 ms. Retain the runtime edge here too.
 
+Separating coordinate generation from the irregular vertex loads was
+more effective. Clamp and scale the 192 contiguous channels of each
+64-pixel batch, keeping the fractions in place and only 192 bytes of
+extra cell coordinates. Then interpolate in the same order. The scalar
+and batch paths both match the independent sorted walk bit for bit and
+all twelve full v210 references matched, including two ordered grades.
+
+| 1080p mean, ms · before → after | One worker | Four bands | Eight bands |
+|---|---:|---:|---:|
+| Wide 33³ | 45.39 → 30.47 | 13.30 → 8.57 | 8.06 → 6.90 |
+| Isolation 65³ | 43.57 → 29.88 | 12.72 → 8.21 | 8.36 → 6.49 |
+
+Same baseline / change / change / baseline order, 40 frames each.
+The serial 31–33% saving is still insufficient for one 20 ms slot.
+Eight-band tails varied; for example wide p95 reached 10.47 ms in one
+new run versus 9.68 ms in the slower of the two baseline runs.
+
 `frame_cost` means in ms for 40 pictures per case, repeated in reverse
 order. The release reference used the original sorted axes and the
 same proxy optimisations. All twelve complete MXL `grade` outputs

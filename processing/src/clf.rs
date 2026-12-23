@@ -188,15 +188,13 @@ impl Transform {
 
     /// Resolve optional CLF stages once per small batch. Keep the
     /// ProcessList order and intermediate precision of `apply`.
-    pub(crate) fn apply_batch(&self, pixels: &mut [Rgb]) {
+    pub(crate) fn apply_batch<const N: usize>(&self, pixels: &mut [Rgb; N]) {
         if let Some(before) = &self.before {
             for pixel in &mut *pixels {
                 *pixel = before.apply(*pixel);
             }
         }
-        for pixel in &mut *pixels {
-            *pixel = self.cube.apply(*pixel);
-        }
+        self.cube.apply_batch(pixels);
         if let Some(after) = &self.after {
             for pixel in pixels {
                 *pixel = after.apply(*pixel);

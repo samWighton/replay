@@ -709,6 +709,15 @@ instead of at capture lag. Allow an extra `lag - 1` periods for HQ.
 Each list uses the same `first_grain` origin. This checks availability,
 not pixel correspondence or delivery to the desk.
 
+Redirect the paired check's stdout to `inputs.json` and open it on the
+desk with `replay-desk --pipeline --inputs inputs.json`. A failed check
+still produces an inspectable report if all four Flows attached. The four
+strips align by source picture, not wall time. Click or step with ←/→,
+press **M** for the next incomplete set, and use Page Up/Down to move
+200 frames. Blue means unavailable at the requested time but seen on
+the next tick. A probe overrun is reported separately: one late pass
+can affect different proxy and HQ source indices.
+
 The command prints JSON and fails on any unavailable first sample or
 20 ms overrun, including diagnostic passes. Add `overruns` entries to
 `first_probe_tick` to locate the affected clock ticks. Check

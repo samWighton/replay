@@ -22,6 +22,11 @@ fn load_trace(path: &OsString) -> Result<Box<ArrivalTrace>> {
 
 pub fn run(args: &[OsString]) -> Result<()> {
     if let [flag, file] = args
+        && flag == "--inputs"
+    {
+        return super::preflight::open(file.as_ref());
+    }
+    if let [flag, file] = args
         && flag == "--paced"
     {
         return super::paced::open(file.as_ref());

@@ -851,6 +851,15 @@ click **HQ gap** to inspect its first missing capture; **H** returns
 to the chosen Programme picture. The gap can lie outside the part
 of the mark used by that angle. A sampled proxy at that position
 does not qualify the HQ mark.
+
+For timed recuts, the heading names the angles that actually
+played or the original plan that was kept. Hover to compare the
+requested and original change positions and see the decision time.
+Click it to inspect the effective cut. **I**, then **J** reaches
+the same picture from outside replay. A deliberately late edit
+can be refused with uninterrupted Programme and all media checks
+passing. A missing camera still fails capture even if the new cut
+avoids that camera.
 The lab cannot model a jump in camera time, so **R** is unavailable
 for any 200-picture window that crosses the replay.
 

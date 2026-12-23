@@ -183,6 +183,7 @@ struct Job {
 
 #[derive(Clone)]
 pub(super) struct SendGrade {
+    pub gate: Option<Arc<super::recut::Gate>>,
     revision: Option<Arc<Revision>>,
     jobs: SyncSender<Job>,
     free: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
@@ -346,6 +347,7 @@ impl SendGrade {
 }
 
 struct Reference {
+    gate: Option<Arc<super::recut::Gate>>,
     replay: Option<replay_pipeline::Insert>,
     rotation: super::Rotation,
     transform: clf::Transform,
@@ -372,9 +374,14 @@ impl Looks {
                 "look return must have a scheduled picture"
             );
         }
-        let base = Reference::new(mode, config.path, phase)?;
+        let base = Reference::new(
+            mode,
+            config.path,
+            phase,
+            phase.proposal.map(super::recut::Gate::new).map(Arc::new),
+        )?;
         let insert = if let Some((range, path)) = &config.look {
-            let other = Reference::new(mode, path, phase)?;
+            let other = Reference::new(mode, path, phase, base.gate.clone())?;
             ensure!(
                 base.transform.id != other.transform.id,
                 "expected distinct look ProcessList IDs"
@@ -446,6 +453,7 @@ fn drain_borrows_without_pinning_spares_when_capture_stops_wrapping() {
     let mut c = Camera::with_history(0, 4);
     let (jobs, rx) = sync_channel(1);
     let tx = SendGrade {
+        gate: None,
         revision: None,
         jobs,
         refusals: Arc::new(std::array::from_fn::<_, 4, _>(|_| OnceLock::new())),
@@ -476,6 +484,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
     c.copy(1);
     let (jobs, rx) = sync_channel(1);
     let tx = SendGrade {
+        gate: None,
         revision: None,
         jobs,
         refusals: Arc::new(std::array::from_fn::<_, 3, _>(|_| OnceLock::new())),
@@ -508,7 +517,15 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
 }
 
 impl Reference {
-    fn new(mode: Mode<'_>, path: &Path, phase: super::Phase<'_>) -> Result<Self> {
+    fn rotation(&self) -> super::Rotation {
+        self.gate.as_ref().map_or(self.rotation, |g| g.rotation())
+    }
+    fn new(
+        mode: Mode<'_>,
+        path: &Path,
+        phase: super::Phase<'_>,
+        gate: Option<Arc<super::recut::Gate>>,
+    ) -> Result<Self> {
         let transform = clf::load(path)?;
         let mut outputs = Vec::new();
         for id in 0..CAMERAS {
@@ -524,13 +541,14 @@ impl Reference {
             transform,
             outputs,
             rotation: phase.rotation,
+            gate,
             replay: phase.replay,
         })
     }
 
     fn check(&self, j: &Job, output: &[u8]) -> Result<()> {
         let visit = (j.source + DELAY) / super::CUT_INTERVAL;
-        let expected_camera = match self.rotation {
+        let expected_camera = match self.rotation() {
             super::Rotation::Edited(cut)
                 if self
                     .replay
@@ -700,6 +718,7 @@ impl Worker<'_> {
     }
 }
 pub(super) struct Pool {
+    recut: Option<super::recut::Receipt>,
     monitor: Option<return_feed::Monitor>,
     proof: Option<proof::Proof>,
     decision: Option<Decision>,
@@ -783,10 +802,12 @@ impl Pool {
             monitor,
             proof,
             decision: None,
+            recut: None,
             cpus: config.cpus,
             lead,
             nice,
             submit: SendGrade {
+                gate: reference.base.gate.clone(),
                 revision,
                 loan: config.loan,
                 loans: phase.mark().end..count - DELAY - phase.extra,
@@ -808,6 +829,10 @@ impl Pool {
         if let Some((r, timing)) = &self.results {
             let tx = &self.submit;
             thread::scope(|s| -> Result<()> {
+                let choice = tx
+                    .gate
+                    .as_ref()
+                    .map(|g| s.spawn(move || g.decide(base + lag + DELAY as u64)));
                 let edit = tx.revision.as_ref().map(|revision| {
                     s.spawn(move || revision.decide(tx, base + lag + DELAY as u64))
                 });
@@ -818,6 +843,13 @@ impl Pool {
                     self.decision = Some(
                         edit.join()
                             .map_err(|_| anyhow::anyhow!("revision panicked"))??,
+                    );
+                }
+                if let Some(choice) = choice {
+                    self.recut = Some(
+                        choice
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("recut panicked"))??,
                     );
                 }
                 Ok(())
@@ -833,7 +865,8 @@ impl Pool {
         reclaimed: usize,
     ) -> Result<(bool, serde_json::Value)> {
         let budget = self.lead as u64 * 20_000;
-        let routes = self.submit.routes(loan_mask, self.reference.base.rotation);
+        let rotation = self.reference.base.rotation();
+        let routes = self.submit.routes(loan_mask, rotation);
         drop(self.submit.jobs);
         let mut results = vec![None; count - DELAY];
         let lanes = self.workers.len();
@@ -875,11 +908,11 @@ impl Pool {
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
         let (missing, late) = failed_jobs(&results, budget);
-        let mut times: Vec<_> = results.iter().flatten().copied().collect();
-        times.sort_unstable();
-        let n = times.len();
+        let n = results.len() - missing.len();
+        let timely = self.recut.as_ref().is_none_or(|c| c.timely());
         Ok((
             missing.is_empty()
+                && timely
                 && late.is_empty()
                 && self.programme.as_ref().is_none_or(return_feed::clean),
             serde_json::json!({
@@ -888,8 +921,8 @@ impl Pool {
                 "revision":revision,
                 "worker_cpus":self.cpus,
                 "refused":refused,
-                "camera_cycle":self.reference.base.rotation.cycle(),
-                "replay_cut":self.reference.base.replay.zip(self.reference.base.rotation.edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
+                "camera_cycle":rotation.cycle(),"recut":self.recut,
+                "replay_cut":self.reference.base.replay.zip(rotation.edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
                 "loan":self.submit.loan,"loaned":count(Delivery::Replace),"immutable":count(Delivery::Immutable),
@@ -898,10 +931,17 @@ impl Pool {
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
                 "declined_at_us":declined_at_us,
                 "verified":n,"budget_us":budget,"missing":missing,"late":late,"programme":self.programme,
-                "finish_us":{"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last(),"samples":results}
+                "finish_us":finish_times(&results)
             }),
         ))
     }
+}
+
+fn finish_times(results: &[Option<u64>]) -> serde_json::Value {
+    let mut times: Vec<_> = results.iter().flatten().copied().collect();
+    times.sort_unstable();
+    let n = times.len();
+    serde_json::json!({"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last(),"samples":results})
 }
 
 fn submitted(

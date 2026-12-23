@@ -19,6 +19,7 @@ mod payload;
 mod phasing;
 mod presentation;
 mod proof;
+mod recut;
 mod same_turn;
 pub(super) use cut::WindowCut;
 
@@ -493,6 +494,7 @@ struct Grade {
     process_list: Option<String>,
     camera_cycle: Option<[usize; 8]>,
     replay_cut: Option<(usize, usize, usize, usize)>,
+    recut: Option<recut::Receipt>,
     verified_by_camera: Option<[usize; 8]>,
     slowest_jobs: Option<Vec<GradeJob>>,
     worker_cpus: Option<Vec<usize>>,
@@ -828,6 +830,7 @@ const NAMES: [&str; LANES] = [
     "Return JPEG",
 ];
 struct Point {
+    late_edit: bool,
     drain: Option<u64>,
     monitor: bool,
     declined: bool,
@@ -838,7 +841,7 @@ struct Point {
 }
 impl Point {
     fn spare(&self) -> u64 {
-        if self.missing != 0 || self.black {
+        if self.missing != 0 || self.black || self.late_edit {
             return 0;
         }
         let spare = self.budget.saturating_sub(self.us.unwrap_or(self.budget));
@@ -881,6 +884,9 @@ impl Point {
         }
         if self.black {
             s.push_str(" · Black staged");
+        }
+        if self.late_edit {
+            s.push_str(" · Recut deadline missed");
         }
         if let Some(us) = self.drain {
             s.push_str(&format!(
@@ -1310,6 +1316,9 @@ impl Report {
             _ => 0,
         };
         Some(Point {
+            late_edit: lane == 4
+                && self.replay_start == Some(i)
+                && g.recut.as_ref().is_some_and(recut::Receipt::late),
             drain: if lane == 4 {
                 i.checked_sub(self.frames - READ - self.retained_extra_ticks)
                     .and_then(|j| self.read_drain_us.get(j))
@@ -1391,7 +1400,8 @@ impl Report {
             .map(|i| mask(&self.missing_masks, i).count_zeros() as usize)
             .sum::<usize>();
         ensure!(
-            self.valid_omission()
+            self.grade.recut.as_ref().is_none_or(|c| c.valid(self))
+                && self.valid_omission()
                 && self.delayed_reads == reads
                 && self
                     .held_camera_mask
@@ -2591,7 +2601,11 @@ impl Render for View {
         let i = self.slot;
         let start = i / PAGE * PAGE;
         let n = r.width();
-        let verdict = if r.clean {
+        let verdict = if self.output.longest == 0
+            && r.grade.recut.as_ref().is_some_and(recut::Receipt::late)
+        {
+            text("Programme intact · Recut late", AMBER)
+        } else if r.clean {
             text("All local checks passed", MINT)
         } else if self.output.longest == 0 && p.monitor.as_ref().is_some_and(|m| !m.clean) {
             if self.axis.incidents[..5].iter().any(|lane| lane.total > 0) {
@@ -2741,7 +2755,7 @@ impl Render for View {
             )
         };
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
-            .child(row().flex_wrap().child(div().text_2xl().child(title)).child(verdict.text_xl()))
+            .child(row().flex_wrap().child(self.recut_title(title,cx)).child(verdict.text_xl()))
             .child(self.continuity(cx))
             .when_some(r.retention_label(),|el,(line,color)|el.child(self.retention_row(line,color,cx)))
             .when(history_warning,|el| el.child(text("Legacy 4-slot ring · 3 ticks can reach the writer’s reserved slot · Retest with 5 slots", AMBER)))
@@ -3037,6 +3051,7 @@ mod tests {
                 process_list: None,
                 camera_cycle: None,
                 replay_cut: None,
+                recut: None,
                 verified_by_camera: None,
                 slowest_jobs: None,
                 loan: false,

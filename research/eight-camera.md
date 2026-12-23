@@ -1803,6 +1803,59 @@ Capture still attempts its normal exact-index read. The optional
 capture mask must confirm the omission. Any omitted HQ fails the
 combined verdict, including a camera that never goes to Programme.
 
+With B:7:F and the mark at 127, five isolated omissions all failed
+combined acceptance as intended. Each had 727 complete camera JPEG
+sets, 715 Programme returns and zero refused grades. The first F127
+attempt also suffered unrelated startup faults (including six
+incomplete camera sets and 16 late capture turns); the row below is
+its isolated repeat.
+
+| HQ omitted | Checked reads | Verified replay returns | Black pictures |
+|---|---:|---:|---:|
+| F127 | 1,412 | 7 | 18 |
+| B151 | 1,423 | 18 | 7 |
+| E151 | 1,411 | 25 | 0 |
+| H130 | 1,430 | 25 | 0 |
+| F140 | 1,411 | 7 | 19 |
+
+F127 precedes F's edited portion but invalidates its entire mark.
+E151 removes the partner for 18 F pictures and one ordinary read;
+Programme uses F so all replay pictures remain. F140 also loses
+one ordinary F picture. H130 affects neither selected pair. Only
+black substitutions changed return JPEG lengths against the clean
+run, and unaffected proof JPEGs matched byte for byte.
+
+#### Replacing an angle decision before dispatch
+
+`--replay-cut H:14:A --recut B:7:F:1` requests a new cut one tick
+before the first read of the insert. Notice is 0–25 ticks; zero
+tests rejection at the deadline. The rehearsal scripts the request,
+then an independent thread actually makes the decision on the MXL
+clock. A camera becomes eligible only after its capture owner has
+confirmed a complete storage hold. Both requested cameras must be
+eligible. A late or ineligible request preserves the old plan.
+The first shard to dispatch closes any undecided request; the
+remaining shards, grade checks and receiver use that same decision.
+The look revision remains independent and can occur after dispatch.
+
+`grade.recut` reports previous and requested camera/change/camera
+triples, notice, the held mask observed at decision, start and
+finish offsets from the request tick in microseconds, and outcome.
+`grade.replay_cut` is the effective schedule. A nonzero-notice
+decision finishing at or after dispatch fails the timing check even
+if every output picture succeeds. An intentional zero-notice refusal
+is expected. No network edit latency is included.
+
+The measured replacement of H:14:A with B:7:F left 19.943 ms
+before dispatch at one tick's notice and 499.934 ms at 25 ticks'
+notice. At zero notice the request was refused, keeping H:14:A.
+An omitted F127 also kept H:14:A. With H130 absent instead, the
+replacement was admitted with 19.932 ms spare. All five runs
+delivered every Programme picture and return. The effective
+schedules matched the corresponding pre-scripted proof JPEGs and
+all return lengths. The two omissions still failed combined capture
+acceptance. These are individual observations on the local host.
+
 #### Mark selection
 
 `--replay-at TURN:SOURCE` selects 25 consecutive pictures starting

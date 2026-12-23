@@ -216,7 +216,7 @@ impl Monitor {
 
     fn verify(&self, looks: &Looks, source: usize, frame: &[u8]) -> Result<(usize, usize)> {
         let (reference, _) = looks.select(source);
-        let camera = reference.rotation.camera(source + DELAY);
+        let camera = reference.rotation().camera(source + DELAY);
         let pictures = &reference.outputs[camera];
         let media = reference
             .replay

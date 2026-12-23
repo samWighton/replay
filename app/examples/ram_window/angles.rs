@@ -7,21 +7,31 @@ pub(super) struct Schedule<'a> {
     pub timing: &'a str,
     pub cut: Option<&'a str>,
     pub omit: Option<&'a str>,
+    pub recut: Option<&'a str>,
 }
 
 pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>>)> {
     let (args, omit) = super::option(args, "--omit-hq");
+    let (args, recut) = super::option(args, "--recut");
     let (args, cut) = super::option(args, "--replay-cut");
     ensure!(
-        omit.is_none() || cut.is_some(),
-        "--omit-hq requires --replay-cut"
+        (omit.is_none() && recut.is_none()) || cut.is_some(),
+        "--omit-hq and --recut require --replay-cut"
     );
     let (args, timing) = super::option(args, "--replay-at");
     ensure!(
         timing.is_some() || cut.is_none(),
         "--replay-cut requires --replay-at"
     );
-    Ok((args, timing.map(|timing| Schedule { timing, cut, omit })))
+    Ok((
+        args,
+        timing.map(|timing| Schedule {
+            timing,
+            cut,
+            omit,
+            recut,
+        }),
+    ))
 }
 
 fn camera(part: Option<&str>) -> Result<usize> {

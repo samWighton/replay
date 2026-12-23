@@ -20,6 +20,8 @@ mod link;
 mod phasing;
 #[path = "proxies.rs"]
 mod proxies;
+#[path = "recut.rs"]
+mod recut;
 #[path = "runqueue.rs"]
 mod runqueue;
 use runqueue::RunQueue;
@@ -487,6 +489,14 @@ impl Shard {
                 if !input.receive(tick, index)? {
                     *gap |= 1 << input.camera.id;
                 }
+                if let Some(gate) = grade.and_then(|tx| tx.gate.as_ref()) {
+                    if tick as u64 + 1 == gate.recorded_end() && input.index.marked() {
+                        gate.confirm(input.camera.id);
+                    }
+                    if tick as u64 == gate.start() + (phase.extra + DELAY) as u64 {
+                        input.camera.rotation = gate.freeze();
+                    }
+                }
                 if local + 1 == width {
                     self.ingest[tick] = publication_offset_us(release)?;
                 }
@@ -575,8 +585,11 @@ impl Shard {
         &mut self,
         pool: Option<grade::Pool>,
         histories: Vec<History>,
-        phase: Phase<'_>,
+        mut phase: Phase<'_>,
     ) -> Result<()> {
+        if let Some(gate) = pool.as_ref().and_then(|p| p.submit.gate.as_ref()) {
+            phase.rotation = gate.rotation();
+        }
         let eligible = phase.loan_mask(&self.gaps);
         self.grade = pool
             .map(|p| p.finish(self.gaps.len(), eligible, History::reclaimed(&histories)))
@@ -711,6 +724,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub proposal: Option<recut::Proposal>,
     pub omit_hq: Option<(usize, usize)>,
     pub proxy_slip: Option<Slip>,
     pub replay: Option<replay_pipeline::Insert>,
@@ -814,7 +828,12 @@ impl Phase<'_> {
                     && !matches!(grade.programme,Some(OutputTiming::CutSlip(us)) if us>0),
                 "--replay-cut requires rotating reads and no cut slips"
             );
-            self.rotation = Rotation::Edited(super::angles::parse(cut, replay)?);
+            let previous = super::angles::parse(cut, replay)?;
+            self.rotation = Rotation::Edited(previous);
+            self.proposal = value
+                .recut
+                .map(|v| recut::Proposal::parse(v, previous, replay))
+                .transpose()?;
             self.omit_hq = value
                 .omit
                 .map(|v| super::angles::omission(v, replay))

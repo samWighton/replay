@@ -11,9 +11,12 @@ use std::sync::atomic::{AtomicU8, Ordering};
 mod decision;
 use decision::{Controller, Reply};
 
+// Ordered so freeze can close both undecided states with fetch_max
+// while preserving either terminal choice.
 const PENDING: u8 = 0;
-const ORIGINAL: u8 = 1;
-const REVISED: u8 = 2;
+const CHECKING: u8 = 1;
+const ORIGINAL: u8 = 2;
+const REVISED: u8 = 3;
 
 #[cfg(test)]
 fn example() -> Proposal {
@@ -52,6 +55,47 @@ fn only_a_timely_take_can_apply_a_prepared_local_recut() {
                 p.previous
             }
         );
+    }
+}
+
+#[test]
+fn admission_rechecks_the_clock_without_exposing_a_tentative_recut() {
+    let p = example();
+    for (now, dispatch, accepted) in [
+        (19_999, false, true),
+        (20_000, false, false),
+        (19_999, true, false),
+    ] {
+        let g = Gate::new(p);
+        g.confirm(1);
+        g.confirm(5);
+        let (_, outcome) = g
+            .resolve_at(Some(Reply::Take), 100, || {
+                assert_eq!(g.rotation(), p.previous);
+                if dispatch {
+                    assert_eq!(g.freeze(), p.previous);
+                }
+                Ok(now)
+            })
+            .unwrap();
+        assert_eq!(outcome, if accepted { "accepted" } else { "late" });
+        let chosen = if accepted { p.replacement } else { p.previous };
+        assert_eq!(g.freeze(), chosen);
+        assert_eq!(g.rotation(), chosen);
+    }
+}
+
+#[test]
+fn clock_failure_closes_the_gate_on_the_original_edit() {
+    for reading in [Ok(99), Err(anyhow::anyhow!("clock unavailable"))] {
+        let p = example();
+        let g = Gate::new(p);
+        g.confirm(1);
+        g.confirm(5);
+        assert!(g.resolve_at(Some(Reply::Take), 100, || reading).is_err());
+        assert_eq!(g.state.load(Ordering::Acquire), ORIGINAL);
+        assert_eq!(g.choose(101).1, Err(RecutRefusal::DispatchStarted));
+        assert_eq!(g.rotation(), p.previous);
     }
 }
 
@@ -275,7 +319,8 @@ impl Gate {
             )
         });
         let start_us = super::publication_offset_us(tick)?;
-        let (held, outcome) = self.resolve(controller, start_us)?;
+        let (held, outcome) =
+            self.resolve_at(controller, start_us, || super::publication_offset_us(tick))?;
         let finish_us = super::publication_offset_us(tick)?;
         ensure!(finish_us >= start_us, "TAI moved backwards during recut");
         if let Some(peer) = &self.controller {
@@ -304,16 +349,26 @@ impl Gate {
             outcome,
         })
     }
+    #[cfg(test)]
     fn resolve(
         &self,
         controller: Option<Reply>,
         start_us: u64,
     ) -> anyhow::Result<(u8, &'static str)> {
+        self.resolve_at(controller, start_us, || Ok(start_us))
+    }
+
+    fn resolve_at(
+        &self,
+        controller: Option<Reply>,
+        start_us: u64,
+        clock: impl FnOnce() -> anyhow::Result<u64>,
+    ) -> anyhow::Result<(u8, &'static str)> {
         if !matches!(controller, None | Some(Reply::Take)) {
             self.freeze();
             return Ok((self.held.load(Ordering::Acquire), "kept"));
         }
-        let (held, result) = self.choose(start_us);
+        let (held, result) = self.choose_at(start_us, clock)?;
         let outcome = match result {
             Ok(()) => "accepted",
             Err(RecutRefusal::Incomplete(_)) => "unheld",
@@ -350,13 +405,20 @@ impl Gate {
     // proposal. Neither a late controller nor a slower shard can split
     // the two read requests across different versions of the edit.
     pub fn freeze(&self) -> Rotation {
-        let _ = self
-            .state
-            .compare_exchange(PENDING, ORIGINAL, Ordering::AcqRel, Ordering::Acquire);
+        self.state.fetch_max(ORIGINAL, Ordering::AcqRel);
         self.rotation()
     }
 
+    #[cfg(test)]
     fn choose(&self, offset_us: u64) -> (u8, Result<(), RecutRefusal<usize>>) {
+        self.choose_at(offset_us, || Ok(offset_us)).unwrap()
+    }
+
+    fn choose_at(
+        &self,
+        offset_us: u64,
+        clock: impl FnOnce() -> anyhow::Result<u64>,
+    ) -> anyhow::Result<(u8, Result<(), RecutRefusal<usize>>)> {
         let held = self.held.load(Ordering::Acquire);
         let p = self.proposal;
         let deadline = p.notice * 20_000;
@@ -370,16 +432,38 @@ impl Gate {
             }
             _ => unreachable!("matching recut shapes checked during setup"),
         };
+        if self
+            .state
+            .compare_exchange(PENDING, CHECKING, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok((held, Err(RecutRefusal::DispatchStarted)));
+        }
+        // A controller descheduled during validation may wake after
+        // the boundary while every capture shard is also late.
+        let checked = match clock() {
+            Ok(t) if t >= offset_us => t,
+            result => {
+                self.freeze();
+                result?;
+                anyhow::bail!("TAI moved backwards during admission");
+            }
+        };
+        let decision = if checked >= deadline {
+            Err(RecutRefusal::DispatchStarted)
+        } else {
+            decision
+        };
         let state = if decision.is_ok() { REVISED } else { ORIGINAL };
         let result = if self
             .state
-            .compare_exchange(PENDING, state, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(CHECKING, state, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
             decision
         } else {
             Err(RecutRefusal::DispatchStarted)
         };
-        (held, result)
+        Ok((held, result))
     }
 }

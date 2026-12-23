@@ -889,6 +889,15 @@ acknowledgement gives `accepted`, `kept`, `unheld` or `late`,
 a space and the dispatch index. A missing receipt leaves the choice
 unconfirmed on the desk. Never retry based on that absence.
 
+After validating the marks and edit, the controller claims the gate
+and samples TAI again. The claim is invisible to the edit readers.
+If this sample reaches dispatch, the original edit stays in force.
+A capture shard may close the gate on the original edit while the
+controller is checking the clock. The controller cannot override
+that choice. `finish_us` includes the final state transition; if
+the thread is interrupted after the check, a late finish still
+fails timing even when the edit was accepted.
+
 To slow just the action, use `--replay-at 600:100:25
 --replay-speed quarter:5:20 --replay-cut B:5:F:65:H`. The speed
 offsets count **original pictures** from the start of the mark,

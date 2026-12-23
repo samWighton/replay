@@ -30,8 +30,27 @@ pub enum RecutRefusal<T> {
 }
 
 impl<T: Copy + Eq> AngleCut<T> {
-    /// `now` and `first_dispatch` share a clock and unit. Each proposed
-    /// Source must have a complete, protected copy of this same mark.
+    /// The first presentation tick that would require a different Source.
+    /// A shared prefix can already be on air. The caller must close
+    /// admission by dispatch of this tick, before either read is issued.
+    pub fn first_change(self, proposal: Self) -> Result<u64, RecutRefusal<T>> {
+        if self.insert != proposal.insert {
+            return Err(RecutRefusal::DifferentInsert);
+        }
+        if self == proposal {
+            return Err(RecutRefusal::Unchanged);
+        }
+        Ok(if self.angles[0] == proposal.angles[0] {
+            // Both cuts require distinct outgoing and incoming Sources.
+            self.change.min(proposal.change)
+        } else {
+            self.insert.start
+        })
+    }
+
+    /// `now` and `first_dispatch` share a clock and unit. Use the dispatch
+    /// deadline for `first_change`, or an earlier conservative deadline.
+    /// Each proposed Source must have a complete, protected copy of this mark.
     /// No partial segments or proxy-only Sources are eligible.
     pub fn recut(
         self,
@@ -40,12 +59,7 @@ impl<T: Copy + Eq> AngleCut<T> {
         first_dispatch: u64,
         held: impl Fn(T, std::ops::Range<u64>) -> bool,
     ) -> Result<Self, RecutRefusal<T>> {
-        if self.insert != proposal.insert {
-            return Err(RecutRefusal::DifferentInsert);
-        }
-        if self == proposal {
-            return Err(RecutRefusal::Unchanged);
-        }
+        self.first_change(proposal)?;
         if now >= first_dispatch {
             return Err(RecutRefusal::DispatchStarted);
         }
@@ -118,6 +132,27 @@ impl Insert {
 }
 
 #[test]
+fn first_affected_dispatch_matches_every_source_in_both_edits() {
+    let insert = Insert::new(127..177, 1627).unwrap();
+    for a in 1..50 {
+        let old = AngleCut::new(insert, ['B', 'F'], a).unwrap();
+        for b in 1..50 {
+            for pair in [['B', 'F'], ['B', 'G'], ['F', 'B'], ['G', 'F']] {
+                let new = AngleCut::new(insert, pair, b).unwrap();
+                let expected = insert
+                    .presentation()
+                    .find(|&i| old.select(i) != new.select(i));
+                assert_eq!(
+                    old.first_change(new),
+                    expected.ok_or(RecutRefusal::Unchanged)
+                );
+                assert_eq!(old.first_change(new), new.first_change(old));
+            }
+        }
+    }
+}
+
+#[test]
 fn recut_checks_both_complete_holds_before_the_first_dispatch() {
     let insert = Insert::new(127..152, 627).unwrap();
     let old = AngleCut::new(insert, ['H', 'A'], 14).unwrap();
@@ -146,6 +181,20 @@ fn recut_checks_both_complete_holds_before_the_first_dispatch() {
     }
     assert_eq!(old.select(634), Some(('H', 134)));
     assert_eq!(proposed.select(634), Some(('F', 134)));
+}
+
+#[test]
+fn extending_an_on_air_angle_closes_at_the_old_cut() {
+    let insert = Insert::new(127..177, 1627).unwrap();
+    let old = AngleCut::new(insert, ['B', 'F'], 30).unwrap();
+    let new = AngleCut::new(insert, ['B', 'A'], 49).unwrap();
+    let deadline = old.first_change(new).unwrap() - 16;
+    assert_eq!(deadline, 1641);
+    assert_eq!(old.recut(new, 1640, deadline, |_, _| true), Ok(new));
+    assert_eq!(
+        old.recut(new, 1641, deadline, |_, _| true),
+        Err(RecutRefusal::DispatchStarted)
+    );
 }
 
 #[test]

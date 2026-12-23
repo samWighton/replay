@@ -59,6 +59,15 @@ JPEG and SSH. The new path is used by the picture bridge. A separate
 full-picture test checks every BGRA byte against the old unpack-and-average
 method with nonzero padding and varying luma and chroma codes.
 
+Using the same exact half-code rounding as the HQ packer reduced
+thumbnail BGRA mean time from **1.630 to 1.442 ms** on the scaled wide
+fixture and **1.636 to 1.467 ms** on isolation (reverse order, 40 samples
+per case). `--proxy` now also measures direct RGB for the JPEG bridge:
+1.530 and 1.533 ms respectively after the change, excluding encoding.
+Two other accumulation layouts were slower here: summing three complete
+word planes before unpacking took about 2.9 ms and combining Cb/Cr into
+halfwords took about 1.6 ms for BGRA. Keep the compact per-column sums.
+
 ## Picture bridge: pair latency
 
 ```sh
@@ -455,3 +464,15 @@ proxy sets exceeded 20 ms. Four lanes missed starts 80 and 81, overran
 verification at 1009 and had eleven slow proxy sets. Readback confirmed
 black at exactly the missed starts in each run. Neither passed. The
 clean no-interruption case does not establish recovery capacity.
+
+With eight lanes and two stages a further 20-lead run again missed
+start 81. Increasing lead to 24 verified all 1,500 HQ frames, but four
+proxy sets exceeded 20 ms. Extra private results can protect HQ during
+an interruption without protecting the live camera path.
+
+Compared proxy rounding on that same 24-lead trial in old/new/new/old
+order. All 6,000 HQ handoffs verified and read back. Last-of-eight
+proxy p95 was 12.025, 11.227, 11.211 and 12.032 ms respectively.
+Each trial encoded 189,529,310 JPEG bytes. Both implementations had
+one clean trial and one with two slow sets: the ~7% p95 improvement
+did not eliminate the tail.

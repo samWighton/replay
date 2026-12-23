@@ -119,6 +119,10 @@ fn main() -> Result<()> {
         v210::thumbnail(black_box(&src), black_box(&mut proxy))
     })?;
     if path == "--proxy" {
+        let mut rgb = vec![0; v210::PROXY_RGB_BYTES];
+        measure("thumbnail_rgb", || {
+            v210::thumbnail_rgb(black_box(&src), black_box(&mut rgb))
+        })?;
         return Ok(());
     }
     let transform = clf::load(Path::new(&path))?;

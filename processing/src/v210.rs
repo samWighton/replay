@@ -365,9 +365,10 @@ fn downsample<const N: usize>(
         }
         for ([y, cb, cr], pixel) in sums.into_iter().zip(output) {
             let [r, g, b] = to_rgb(y as f32 / 36., cb as f32 / 18., cr as f32 / 18.).map(|v| {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let code = ((v * 1023. - 64.) * (255. / 876.)).round().clamp(0., 255.) as u8;
-                code
+                let code = (v * 1023. - 64.) * (255. / 876.);
+                #[allow(clippy::cast_possible_truncation)]
+                let byte = rounded_code(code, 0., 255.) as u8;
+                byte
             });
             *pixel = format([r, g, b]);
         }
@@ -405,6 +406,14 @@ fn from_rgb([r, g, b]: Rgb) -> [f32; 3] {
     ]
 }
 
+// Integer clip limits commute with rounding. Doubling is exact in
+// [0,1023]; keep the half-code bit then round up in integers. Adding
+// 0.5 in f32 would misround the float just below 0.5.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn rounded_code(v: f32, min: f32, max: f32) -> u32 {
+    ((v.clamp(min, max) * 2.) as u32).div_ceil(2)
+}
+
 fn pack(row: &[f32], dst: &mut [u8], clipping: &Clipping) {
     let [luma, chroma] = clipping
         .limits()
@@ -421,11 +430,7 @@ fn pack(row: &[f32], dst: &mut [u8], clipping: &Clipping) {
         let mut bits = 0;
         for (i, v) in triple.iter().enumerate() {
             let (min, max) = limits[(n + i) % 2];
-            // Integer clip limits commute with rounding. Doubling is exact
-            // in [0,1023]; keep the half-code bit then round up in integers.
-            // Adding 0.5 in f32 would misround the float just below 0.5.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let code = ((v.clamp(min, max) * 2.) as u32).div_ceil(2);
+            let code = rounded_code(*v, min, max);
             bits |= code << (10 * i);
         }
         word.copy_from_slice(&bits.to_le_bytes());

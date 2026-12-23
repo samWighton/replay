@@ -1442,11 +1442,6 @@ impl Schedule {
     }
 
     fn extend_feed(&mut self) -> bool {
-        // Rebuild when either bus has clips or one just expired: a
-        // merged window can still carry the old insert's deadline.
-        if self.clips.iter().any(|t| t.0[0].is_some() || t.1.is_some()) {
-            return false;
-        }
         let range = self.feed_window();
         let Some(source) = range.end.checked_sub(1) else {
             return false;
@@ -1457,9 +1452,19 @@ impl Schedule {
             deadline: Some(due),
             expiry: due + 1,
         };
-        self.storage
-            .extend_elapsed(self.publication_offset as u64, range.start, window)
-            .is_ok()
+        let offset = self.publication_offset as u64;
+        // Independent insert windows expire on their existing schedule.
+        // When they overlap, rebuild to remove stale opening times and
+        // deadlines, including on the first tick after the final clip.
+        if self.clips.iter().any(|t| t.0[0].is_some() || t.1.is_some()) {
+            self.storage
+                .extend_separate(offset, range.start, window)
+                .is_ok()
+        } else {
+            self.storage
+                .extend_elapsed(offset, range.start, window)
+                .is_ok()
+        }
     }
 
     /// Only advance after the programme writer has finished using the buffer.

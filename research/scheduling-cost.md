@@ -9,8 +9,8 @@ code with successful in-memory completions. It does not run a media session.
 Once the elapsed source is known, the schedule can append one delivery
 window. Storage checks the surviving source range, opening order and
 capacity before appending. Expired entries are compacted when the
-preallocated vector fills. Active edits and the turn on which the last
-clip expires still rebuild the full plan, since a merged window can
+preallocated vector fills. Initially, active edits and the turn on which
+the last clip expired rebuilt the full plan, since a merged window can
 carry an earlier deadline. A 5,400-turn differential test checked
 dispatch, eviction, occupancy and backlog with an offset, a hold and
 failed writes and reads.
@@ -101,6 +101,29 @@ With 1,500 ticks of delay, mixed medians across both orders were
 13.33–14.61 → 12.40–12.62 µs and bursts 48.58–55.63 → 45.26–45.75
 µs. Burst p99 was 60.64–103.74 → 50.21–50.91 µs. Allocation tests
 also passed with the preallocated plan.
+
+## Advancing through independent insert windows
+
+When a subscription preserves every delivery window separately,
+normal expiry also removes the correct deadline. Storage records
+that fact only on commit, so a failed paired edit cannot change it.
+The schedule can append the elapsed Grain if the surviving sources
+still cover the exact feed interval. Repeated windows count once
+against disk space and separately against the delivery plan limit.
+Coalescing, holes or an inconclusive coverage check force a rebuild.
+
+At 1,500 ticks of delay the mixed median between bursts fell from
+12.77/12.48 to 2.09/2.09 µs and burst medians from 46.50/45.50
+to 34.52/34.55 µs. With an occupancy query on both cameras each
+turn, across both comparison orders the medians fell from
+12.97–13.22 to 2.46–2.55 µs and 45.66–46.51 to 34.51–34.89 µs.
+The monitored p99 between bursts remained 11.37–11.57 µs.
+
+A further 3,600-turn differential test compared replacement and
+append through holds, independent repeat deliveries, failed reads,
+expiry and wrap. A separate test completes a retired insert read
+after the same original's later feed window opens. Only a fresh
+read can serve the feed in that case.
 
 ## Committed coverage at the feed boundary
 

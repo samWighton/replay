@@ -357,6 +357,10 @@ pub struct Residency {
     // opening times. Commit the hint only after all Flows pass admission.
     active_by_open: usize,
     scratch_by_open: usize,
+    // Once coalesced, a window can retain a deadline from an expired
+    // constituent. Only a full replacement can recover that boundary.
+    separate: bool,
+    scratch_separate: bool,
     // An empty dispatch scan remains valid until time, demand or I/O changes.
     idle: bool,
     next: u64,
@@ -413,6 +417,8 @@ impl Residency {
             scratch: Vec::with_capacity(MAX_FRAMES),
             active_by_open: 0,
             scratch_by_open: 0,
+            separate: true,
+            scratch_separate: true,
             idle: true,
             next: 0,
             last_capture: None,
@@ -897,6 +903,31 @@ impl Residency {
         start: u64,
         window: Window,
     ) -> Result<(), &'static str> {
+        self.append_elapsed(offset, start, window, false)
+    }
+
+    /// Append one elapsed source while preserving independent extra
+    /// deliveries inside the same dense source interval. Reject plans
+    /// that combined windows, even after one of them would have expired.
+    pub fn extend_separate(
+        &mut self,
+        offset: u64,
+        start: u64,
+        window: Window,
+    ) -> Result<(), &'static str> {
+        if !self.separate {
+            return Err("coalesced delivery windows");
+        }
+        self.append_elapsed(offset, start, window, true)
+    }
+
+    fn append_elapsed(
+        &mut self,
+        offset: u64,
+        start: u64,
+        window: Window,
+        mixed: bool,
+    ) -> Result<(), &'static str> {
         let source = self
             .next
             .checked_sub(1)
@@ -904,6 +935,8 @@ impl Residency {
             .ok_or("no elapsed source")?;
         let matches_prefix = if self.active.is_empty() {
             start == source
+        } else if mixed {
+            self.demand_span() == Some(start..source)
         } else {
             self.continuous_demand() == Some(start..source)
         };
@@ -922,10 +955,14 @@ impl Residency {
         }
         // As in slide_offset, retiring reads may consume the reserve
         // only because this single new source is the elapsed tick.
-        let reserved = self.reserved(&self.active, self.active.len())
-            + usize::from(!held(&self.holds, source));
+        let grains = usize::try_from(source - start).unwrap();
+        let reserved =
+            self.reserved(&self.active, grains) + usize::from(!held(&self.holds, source));
         if reserved > self.disk.len() - self.writes {
             return Err("no room for ingest");
+        }
+        if self.active.len() == MAX_FRAMES {
+            return Err("too many requirements");
         }
         if self.active.entries.len() == MAX_FRAMES {
             let len = self.active.len();
@@ -933,8 +970,10 @@ impl Residency {
             self.active.entries.truncate(len);
             self.active.skipped = 0;
         }
+        if self.active_by_open == self.active.len() {
+            self.active_by_open += 1;
+        }
         self.active.entries.push(Requirement { source, window });
-        self.active_by_open = self.active.len();
         self.idle = false;
         Ok(())
     }
@@ -1017,6 +1056,7 @@ impl Residency {
             self.merge_windows(unique)
         };
         let proposal = self.scratch.as_slice();
+        self.scratch_separate = proposal.len() == plan.len();
         let reserved = self.reserved(proposal, grains);
         let limit = self.disk.len() - self.writes;
         if reserved > limit {
@@ -1099,6 +1139,7 @@ impl Residency {
         std::mem::swap(&mut self.active.entries, &mut self.scratch);
         self.active.skipped = 0;
         self.active_by_open = self.scratch_by_open;
+        self.separate = self.scratch_separate;
         self.idle = false;
         for b in &mut self.buffers[self.writes..] {
             let (Buffer::Busy(r) | Buffer::Ready(r) | Buffer::Failed(r)) = b else {

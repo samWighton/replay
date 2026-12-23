@@ -195,8 +195,27 @@ impl Residency {
     pub fn stored(&self) -> usize {
         self.by_source.len()
     }
-    fn evictable(&self, source: u64) -> bool {
-        lookup(&self.active, source).is_none() && !held(&self.holds, source)
+    fn oldest_evictable_index(&self) -> Option<usize> {
+        let mut i = 0;
+        while let Some(&slot) = self.by_source.get(i) {
+            let cell = self.disk[usize::from(slot)];
+            let source = cell.committed();
+            if let Some(h) = self
+                .holds
+                .iter()
+                .find(|h| h.start <= source && source < h.end)
+            {
+                // Complete holds are contiguous in the ordered index even
+                // when physical slots wrap or a read is still in flight.
+                // Recheck at the boundary for adjacent or overlapping holds.
+                i += usize::try_from(h.end - source).unwrap();
+            } else if matches!(cell, Cell::Recorded(_)) && lookup(&self.active, source).is_none() {
+                return Some(i);
+            } else {
+                i += 1;
+            }
+        }
+        None
     }
     pub fn occupancy(&self) -> Occupancy {
         let writing = self.writing();
@@ -362,18 +381,39 @@ impl Residency {
     }
 
     fn reserved(&self, plan: &[Requirement], grains: usize) -> usize {
-        // Held Grains are always recorded; delivery plans may also include
-        // missing Grains. Count each source tick only once.
-        let extra = if self.holds.is_empty() {
-            0
-        } else {
-            self.by_source
-                .iter()
-                .map(|&i| self.tick(i))
-                .filter(|&n| held(&self.holds, n) && lookup(plan, n).is_none())
-                .count()
-        };
-        grains + extra
+        if self.holds.is_empty() {
+            return grains;
+        }
+        // A hold is admitted only for complete, committed media. Count
+        // the union of those ranges without walking the recording index.
+        // Keep the public hold table in its original admission order.
+        let mut ranges = [(0, 0); MAX_HOLDS];
+        let ranges = &mut ranges[..self.holds.len()];
+        for (range, h) in ranges.iter_mut().zip(&self.holds) {
+            *range = (h.start, h.end);
+        }
+        ranges.sort_unstable();
+        let mut total = grains;
+        let mut covered_until = 0;
+        for &(start, end) in ranges.iter() {
+            let start = start.max(covered_until);
+            if start >= end {
+                continue;
+            }
+            covered_until = end;
+            let first = plan.partition_point(|r| r.source < start);
+            let after = plan.partition_point(|r| r.source < end);
+            // One tick can have several disjoint delivery windows.
+            let overlap = if grains == plan.len() {
+                after - first
+            } else {
+                plan[first..after]
+                    .chunk_by(|a, b| a.source == b.source)
+                    .count()
+            };
+            total += usize::try_from(end - start).unwrap() - overlap;
+        }
+        total
     }
 
     // Busy reads removed by the proposal will retire on commit. Both they
@@ -678,9 +718,7 @@ impl Residency {
                 .position(|c| matches!(c, Cell::Empty))
                 .expect("missing empty cell")
         } else {
-            let index = self.by_source.iter().position(|&slot| {
-                matches!(self.disk[usize::from(slot)], Cell::Recorded(n) if self.evictable(n))
-            })?;
+            let index = self.oldest_evictable_index()?;
             usize::from(self.by_source.remove(index))
         };
         let evicted = if let Cell::Recorded(previous) = self.disk[disk] {
@@ -936,7 +974,15 @@ impl Residency {
             assert!(self.recorded(h.start..h.end));
         }
         let grains = self.active.chunk_by(|a, b| a.source == b.source).count();
-        assert!(self.reserved(&self.active, grains) <= self.disk.len() - self.writes);
+        let reserved = self.reserved(&self.active, grains);
+        assert!(reserved <= self.disk.len() - self.writes);
+        let extra = self
+            .by_source
+            .iter()
+            .map(|&i| self.tick(i))
+            .filter(|&n| held(&self.holds, n) && lookup(&self.active, n).is_none())
+            .count();
+        assert_eq!(reserved, grains + extra);
         let mut ticks = [0; MAX_FRAMES];
         let mut n = 0;
         let mut kernel = 0;

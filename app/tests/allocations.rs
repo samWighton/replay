@@ -179,6 +179,57 @@ fn check_preview(pair: &[Schedule; 2], at: u64, phase: u64) {
 }
 
 #[test]
+fn eight_full_hold_tables_wrap_and_replace_demands_without_heap_activity() {
+    use replay_engine::residency::{MAX_FRAMES, MAX_HOLDS, Requirement, Residency, Window};
+    let mut stores: [_; 8] = std::array::from_fn(|_| Residency::new(MAX_FRAMES));
+    let baseline = ACTIVITY.get();
+    for store in &mut stores {
+        for n in 0..MAX_FRAMES as u64 {
+            let write = store.capture(n).unwrap();
+            store.complete(write.buffer, true);
+        }
+        for i in (0..MAX_HOLDS as u64).rev() {
+            store
+                .hold(Hold {
+                    start: i * 25,
+                    end: i * 25 + 50,
+                    until: 1000,
+                })
+                .unwrap();
+        }
+    }
+    let held_end = (MAX_HOLDS as u64 + 1) * 25;
+    for tick in 0..128 {
+        let plan = [tick, tick, held_end + 200].map(|source| Requirement {
+            source,
+            window: Window {
+                earliest: tick,
+                deadline: Some(tick),
+                expiry: tick + 1,
+            },
+        });
+        let mut entries = stores.each_mut().map(|s| (s, plan.as_slice()));
+        Residency::replace_group(&mut entries).unwrap();
+        for store in &mut stores {
+            let (write, old) = store
+                .capture_with_eviction(MAX_FRAMES as u64 + tick)
+                .unwrap();
+            assert_eq!(old, Some(held_end + tick));
+            store.complete(write.buffer, true);
+            while let Some(read) = store.prefetch() {
+                store.complete(read.buffer, true);
+            }
+            assert!(store.ready(tick).is_some());
+            store.advance_to(tick + 1);
+        }
+    }
+    for store in &stores {
+        store.assert_consistent();
+    }
+    assert_eq!(ACTIVITY.get(), baseline);
+}
+
+#[test]
 fn steady_state_capture_and_editing_use_no_heap() {
     let mut pair = [
         Schedule::delayed(64, 8).unwrap(),

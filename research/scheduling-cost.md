@@ -26,6 +26,47 @@ the independent coverage iterator. In `window_cost` with monitoring
 and 1,800 slots, median turn time at delay 50 fell from 10.65–11.16
 to 9.43–9.46 µs. At delay 1,500 the ranges overlapped. No device I/O.
 
+## Held ranges and eviction
+
+Every hold protects a complete interval of already committed Grains.
+When checking whether a new delivery plan fits, sort at most 16
+range pairs on the stack and count the union once. Binary searches
+find the plan entries in each newly covered interval. Subtract the
+number of distinct demanded ticks there, including the case where
+one tick has several future delivery windows. Demands outside the
+recording still consume budget. Retired reads retain their own slots
+until completion. The shutdown audit independently counts committed
+slots to cross-check this calculation.
+
+At eviction, encountering a hold allows the ordered slot index to
+skip directly to its end. This works across physical ring wrap and
+out-of-order completions because holds require every timestamp in
+the interval. The next candidate is still checked for other holds,
+delivery demands and outstanding I/O. The reported eviction remains
+the oldest eligible timestamp.
+
+On the Ryzen 3700X, release `window_cost` before/after/after/before
+produced identical digests for all six cases. Median ns per turn:
+
+| Slots / delay | Monitoring | Before | After |
+|---|---|---:|---:|
+| 80 / 50 | off | 1090 / 1100 | 820 / 850 |
+| 1800 / 50 | off | 3580 / 3600 | 880 / 890 |
+| 1800 / 50 | on | 8451 / 8590 | 5770 / 5950 |
+| 1800 / 1500 | off | 18910 / 19300 | 15750 / 16211 |
+| 1800 / 1500 | on | 25751 / 26381 | 23250 / 23221 |
+
+The last case had noisy tails: p95 went from 26.101 / 26.571 µs to
+38.701 / 26.060 µs. The median savings do not establish better
+worst-case behaviour. An isolated 1,800-slot replacement of 50
+demands with 16 overlapping 50-tick holds spaced 25 ticks apart
+took 21.611 / 21.424 µs before and 0.500 / 0.497 µs after. In a
+separate capture/completion loop with one 1,500-tick hold at the
+oldest edge, skipping the hold reduced the median from 2,558 ns to
+65 / 66 ns. With no holds both measured 83 ns. The eight-Flow
+allocator test fills all 16 hold entries per Flow, replaces grouped
+demands and wraps 128 times without heap activity after construction.
+
 ## Repeat locally
 
 Use a quiet host and an already populated offline release build cache. The

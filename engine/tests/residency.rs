@@ -471,6 +471,126 @@ fn full_hold_table_keeps_duplicate_admission_and_recycles_on_exact_expiry() {
 }
 
 #[test]
+fn eviction_skips_only_complete_holds_and_respects_reads_at_their_edges() {
+    let mut s = Residency::new(32);
+    for n in 0..40 {
+        record(&mut s, n);
+    }
+    // The first surviving tick is 8. Keep 8..24 across the wrap,
+    // including a retired read inside and one at the exclusive end.
+    s.replace(&[need(12, 0, Some(2), 5), need(24, 0, Some(3), 5)])
+        .unwrap();
+    let inside = s.prefetch().unwrap();
+    let edge = s.prefetch().unwrap();
+    assert_eq!((inside.source, edge.source), (12, 24));
+    s.replace(&[need(25, 10, None, 30)]).unwrap();
+    let holds = [(15, 21), (8, 17), (21, 24), (10, 13)].map(|(start, end)| Hold {
+        start,
+        end,
+        until: 100,
+    });
+    for h in holds {
+        s.hold(h).unwrap();
+    }
+    for (source, expected) in [(40, 26), (41, 27), (42, 24), (43, 8), (44, 9), (45, 13)] {
+        if source == 42 {
+            s.complete(edge.buffer, false);
+        }
+        if source == 43 {
+            s.release(holds[1]).unwrap();
+        }
+        let oldest = s.occupancy().oldest_evictable;
+        let (w, evicted) = s.capture_with_eviction(source).unwrap();
+        assert_eq!(evicted, Some(expected));
+        assert_eq!(evicted, oldest);
+        s.complete(w.buffer, true);
+        s.assert_consistent();
+    }
+    s.complete(inside.buffer, true);
+    s.advance_to(100);
+    assert_eq!(s.occupancy().oldest_evictable, Some(10));
+    s.assert_consistent();
+}
+
+#[test]
+fn held_union_counts_each_source_once_across_separate_windows_and_missing_demand() {
+    let mut s = Residency::new(16);
+    for source in 0..16 {
+        record(&mut s, source);
+    }
+    // Twelve available cells after the write reserve. The unsorted holds
+    // cover ten distinct sources: [0,8) and [10,12).
+    let holds = [(6, 8), (10, 12), (1, 3), (0, 4), (2, 6)].map(|(start, end)| Hold {
+        start,
+        end,
+        until: if start == 10 { 10 } else { 100 },
+    });
+    for h in holds {
+        s.hold(h).unwrap();
+    }
+    let mut plan = vec![
+        need(7, 12, None, 15),
+        need(7, 20, None, 35),
+        need(11, 12, None, 35),
+        need(12, 12, None, 35),
+        need(500, 12, None, 35),
+    ];
+    s.replace(&plan).unwrap();
+    s.assert_consistent();
+    assert_eq!(s.holds(), holds);
+    plan.push(need(501, 12, None, 35));
+    assert_eq!(s.replace(&plan), Err("no room for ingest"));
+    s.assert_consistent();
+    // At expiry source 11 remains demanded while 10 becomes available.
+    s.advance_to(10);
+    s.replace(&plan).unwrap();
+    s.assert_consistent();
+    plan.push(need(10, 12, None, 35));
+    assert!(s.replace(&plan).is_err());
+    s.release(holds[2]).unwrap();
+    assert!(s.replace(&plan).is_err());
+    s.trim_hold(None, holds[3], 1..4).unwrap();
+    s.replace(&plan).unwrap();
+    s.assert_consistent();
+}
+
+#[test]
+fn held_union_matches_independent_tick_sets_for_all_demand_subsets() {
+    use std::collections::BTreeSet;
+    let mut s = Residency::new(14);
+    for i in 0..14 {
+        record(&mut s, i);
+    }
+    let mut held = BTreeSet::new();
+    for (start, end) in [(8, 10), (1, 4), (3, 6), (0, 1), (2, 5)] {
+        s.hold(Hold {
+            start,
+            end,
+            until: 100,
+        })
+        .unwrap();
+        held.extend(start..end);
+        for bits in 0u32..1024 {
+            let mut expected = held.clone();
+            let mut plan = Vec::new();
+            for (j, source) in [0, 1, 3, 4, 5, 6, 8, 9, 10, 999].into_iter().enumerate() {
+                if bits & (1 << j) != 0 {
+                    expected.insert(source);
+                    plan.push(need(source, 10, None, 20));
+                    if j % 2 == 1 {
+                        plan.push(need(source, 30, None, 35));
+                    }
+                }
+            }
+            plan.reverse();
+            assert_eq!(s.replace(&plan).is_ok(), expected.len() <= 14 - WRITES);
+            s.assert_consistent();
+        }
+        s.replace(&[]).unwrap();
+    }
+}
+
+#[test]
 fn overlapping_holds_protect_without_reads_and_release_independently() {
     let mut s = Residency::new(8);
     for i in 0..8 {

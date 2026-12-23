@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::pipeline) struct WindowCut {
-    source: usize,
+    pub(in crate::pipeline) source: usize,
     pub(in crate::pipeline) frame: usize,
-    cameras: [char; 2],
+    pub(in crate::pipeline) cameras: [char; 2],
     output_ticks: usize,
     timely: bool,
     skipped: bool,
@@ -54,7 +54,7 @@ impl WindowCut {
     pub(in crate::pipeline) fn label(self, grain: u64, lag: u16, misses: usize) -> String {
         let [from, to] = self.cameras;
         format!(
-            "Lab A={from} B={to} · Grain {grain} · HQ +{lag} ticks + 1 write · Proxy gaps {misses}"
+            "Lab A: camera {from} · B: camera {to} · Grain {grain} · HQ +{lag} ticks + 1 write · Proxy gaps {misses}"
         )
     }
 
@@ -81,6 +81,24 @@ impl WindowCut {
 }
 
 impl Report {
+    pub(in crate::pipeline) fn check_bank(
+        &self,
+        bank: &crate::pipeline::sample::Bank,
+    ) -> Result<()> {
+        ensure!(
+            self.grade.camera_cycle.is_some()
+                && self.clip_frames == 8
+                && self.frames >= FRAMES
+                && self.first_grain.is_some(),
+            "Local bank requires an eight-angle clip run of at least 200 frames"
+        );
+        ensure!(
+            self.grade.process_list.as_deref() == Some(bank.id()),
+            "CLF ProcessList ID does not match the graded run"
+        );
+        Ok(())
+    }
+
     fn cut_start(&self, i: usize) -> Result<usize> {
         ensure!(
             self.grade.camera_cycle.is_some()
@@ -151,8 +169,13 @@ impl Report {
 impl View {
     pub(super) fn rehearse(&mut self, cx: &mut Context<Self>) {
         let source = self.slot - self.report.delay(self.anchor);
-        if let Ok(setup) = self.report.rehearsal(source) {
-            self.failed_open = crate::pipeline::window(cx, setup, None).is_err();
+        if let Ok(mut setup) = self.report.rehearsal(source) {
+            let fixture = self.bank.as_ref().map(|b| b.attach(&mut setup)).transpose();
+            self.failed_open = fixture
+                .and_then(|f| {
+                    crate::pipeline::window(cx, setup, f.map(crate::pipeline::sample::Monitor::new))
+                })
+                .is_err();
             cx.notify();
         }
     }
@@ -174,8 +197,9 @@ impl View {
         let label = if self.failed_open {
             "R · Retry opening test".to_string()
         } else {
+            let action = if self.bank.is_some() { "View" } else { "Test" };
             format!(
-                "R  Test {} → {} cut ›",
+                "R  {action} {} → {} cut ›",
                 r.grade.angle(source - 1),
                 r.grade.angle(source)
             )

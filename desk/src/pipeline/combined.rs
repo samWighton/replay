@@ -226,9 +226,6 @@ impl Timing {
         if let Some(cpu) = &t.step_cpu_us {
             line.push_str(&format!(" ({:.3} ms CPU)", cpu[longest.0] as f64 / 1000.));
         }
-        if let Some(q) = t.step_runqueue_us.as_ref().and_then(|v| v[longest.0]) {
-            line.push_str(&format!(" · Run queue {:.3} ms", f64::from(q) / 1000.));
-        }
         if t.source >= READ
             && pair(t.source - READ) == id / 2 * 2
             && let Some(start) = t.read_start_us[id % 2]
@@ -237,6 +234,9 @@ impl Timing {
                 " incl. read {:.3} ms",
                 (t.through_us[longest.0] - start) as f64 / 1000.
             ));
+        }
+        if let Some(q) = t.step_runqueue_us.as_ref().and_then(|v| v[longest.0]) {
+            line.push_str(&format!(" · Run queue {:.3} ms", f64::from(q) / 1000.));
         }
         Some(line)
     }
@@ -333,7 +333,9 @@ impl Desk {
         }
         let ms = |n: u64| n as f64 / 1000.;
         let queue = |q: Option<u32>| {
-            q.map_or_else(String::new, |us| format!(", {:.3} queued", ms(us.into())))
+            q.map_or_else(String::new, |us| {
+                format!(", {:.3} run queue", ms(us.into()))
+            })
         };
         Some(format!(
             "JPEG {cameras} · Start +{:.3} ms · Read {:.3} ms{} · Encode {:.3} ms ({:.3} CPU{})",
@@ -401,6 +403,7 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    process_list: Option<String>,
     camera_cycle: Option<[usize; 8]>,
     verified_by_camera: Option<[usize; 8]>,
     slowest_jobs: Option<Vec<GradeJob>>,
@@ -1191,6 +1194,7 @@ impl Report {
 }
 
 struct View {
+    bank: Option<super::sample::Bank>,
     failed_open: bool,
     miss_index: usize,
     rate: usize,
@@ -2107,8 +2111,11 @@ pub(super) fn load(path: &Path) -> Result<Report> {
     Ok(report)
 }
 
-pub(super) fn open(path: &Path) -> Result<()> {
+pub(super) fn open(path: &Path, bank: Option<super::sample::Bank>) -> Result<()> {
     let mut report = load(path)?;
+    if let Some(bank) = &bank {
+        report.check_bank(bank)?;
+    }
     let output = report.grade.programme.continuity();
     let axis = Axis::new(&report);
     let (slot, anchor) = if output.longest > 0 {
@@ -2140,6 +2147,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    bank,
                     failed_open: false,
                     miss_index: 0,
                     rate: 2,
@@ -2180,7 +2188,7 @@ mod tests {
         let probe = setup.probe.unwrap();
         assert_eq!(probe.first_grain, 1000);
         assert_eq!(probe.proxy_misses, 1);
-        assert!(probe.label(88).contains("A=G B=B"));
+        assert!(probe.label(88).contains("A: camera G · B: camera B"));
         let trace = setup.trace.as_deref().unwrap();
         assert_eq!(
             &trace[87..90],
@@ -2245,6 +2253,7 @@ mod tests {
                 complete_sets: 200,
             },
             grade: Grade {
+                process_list: None,
                 camera_cycle: None,
                 verified_by_camera: None,
                 slowest_jobs: None,
@@ -2509,7 +2518,7 @@ mod tests {
         assert!(r.desk.valid_batches(2));
         let line = r.desk.batch_detail(90, 2).unwrap();
         assert!(line.contains("E–F") && line.contains("16.800 ms"));
-        assert!(line.contains("0.020 queued") && line.contains("0.300 queued"));
+        assert!(line.contains("0.020 run queue") && line.contains("0.300 run queue"));
         r.desk.slowest_batches.as_mut().unwrap()[0]
             .1
             .encode_runqueue_us = Some(16_800);

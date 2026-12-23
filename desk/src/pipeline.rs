@@ -63,6 +63,7 @@ struct Setup {
 }
 
 struct Lab {
+    reset: Scenario,
     probe: Option<preflight::ProbeWindow>,
     undo: std::collections::VecDeque<Scenario>,
     redo: Vec<Scenario>,
@@ -326,7 +327,7 @@ impl Lab {
             "up" => self.field = self.field.saturating_sub(1),
             "down" => self.field = (self.field + 1).min(FIELDS.len() - 1),
             "left" | "right" => adjust(&mut draft, self.field, event.keystroke.key == "right"),
-            "r" => draft = Scenario::default(),
+            "r" => draft = self.reset,
             "[" | "{" => draft.at = draft.at.saturating_sub(step),
             "]" | "}" => draft.at = (draft.at + step).min(draft.end - 1),
             "i" => {
@@ -786,6 +787,8 @@ impl Render for Lab {
                             cx.notify();
                         }))))))
                 .when(self.trace.is_some() && self.probe.is_none(), |el| el.child(text("A/B arrival trace added to HQ arrival   ·   Copy recipe excludes trace", BLUE)))
+                .when_some(self.probe.and_then(|p|p.rotation).filter(|_|self.sample.is_some()),|el,cut|
+                    el.child(row().flex_wrap().child(cut.verdict()).child(text("Below: local simulation",MUTED))))
                 .child(if let Some(sample) = &mut self.sample {
                     sample.panel(s, self.model.as_ref(), self.inspect, width, cx)
                 } else {
@@ -805,8 +808,8 @@ impl Render for Lab {
                 })
                 .child(row().flex_wrap().child(text("↑ ↓  Select      ← →  Adjust", MUTED))
                     .children(self.lead_control(cx))
-                    .child(text("R   Reset", BLUE).id("reset").cursor_pointer()
-                        .on_click(cx.listener(|lab, _, _, cx| { lab.replace(Scenario::default()); cx.notify(); })))))
+                    .child(text(if self.probe.is_some() {"R   Reset test"} else {"R   Reset"}, BLUE).id("reset").cursor_pointer()
+                        .on_click(cx.listener(|lab, _, _, cx| { lab.replace(lab.reset); cx.notify(); })))))
     }
 }
 
@@ -831,7 +834,11 @@ fn window(cx: &mut App, setup: Setup, sample: Option<sample::Monitor>) -> anyhow
         inspect,
         probe,
     } = setup;
-    let height = if sample.is_some() { 808. } else { 704. };
+    let height = match (sample.is_some(), probe.is_some()) {
+        (true, true) => 872.,
+        (true, false) => 808.,
+        (false, _) => 704.,
+    };
     let bounds = Bounds::centered(None, size(px(940.), px(height)), cx);
     cx.open_window(
         WindowOptions {
@@ -842,6 +849,13 @@ fn window(cx: &mut App, setup: Setup, sample: Option<sample::Monitor>) -> anyhow
             let focus = cx.focus_handle();
             window.focus(&focus);
             cx.new(|_| Lab {
+                // The generic recipe would silently add 50 HQ ticks
+                // and move the edit away from the selected transition.
+                reset: if probe.is_some() {
+                    draft
+                } else {
+                    Scenario::default()
+                },
                 probe,
                 undo: Default::default(),
                 redo: Vec::new(),

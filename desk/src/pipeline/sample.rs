@@ -7,12 +7,15 @@ use replay_pipeline::rehearsal::{Change, Picture};
 use replay_processing::{clf, v210};
 use serde_json::{Value, json};
 use std::{fs::File, io::Write, os::unix::fs::FileExt, path::Path, sync::Arc};
+mod bank;
+pub(super) use bank::{Bank, Loop};
 
 pub(super) struct Fixture {
-    a: File,
-    b: File,
+    a: Arc<File>,
+    b: Arc<File>,
     clips: bool,
-    transform: clf::Transform,
+    bank: Option<Loop>,
+    transform: Arc<clf::Transform>,
     second: Option<clf::Transform>,
     names: [String; 2],
     initial: Order,
@@ -62,10 +65,11 @@ impl Fixture {
                 .collect::<String>()
         };
         Ok(Self {
-            a,
-            b,
+            a: Arc::new(a),
+            b: Arc::new(b),
             clips,
-            transform,
+            bank: None,
+            transform: Arc::new(transform),
             initial: if second.is_some() {
                 Order::Both
             } else {
@@ -78,7 +82,9 @@ impl Fixture {
 
     fn read(&self, file: &File, at: usize) -> Result<Vec<u8>> {
         let mut frame = vec![0; v210::FRAME_BYTES];
-        let offset = if self.clips {
+        let offset = if let Some(bank) = self.bank {
+            bank.index(at) * v210::FRAME_BYTES
+        } else if self.clips {
             at * v210::FRAME_BYTES
         } else {
             0
@@ -101,6 +107,7 @@ impl Fixture {
     fn selection(&self, order: Order) -> Selection {
         Selection {
             clips: self.clips,
+            bank: self.bank,
             process_lists: self
                 .stages(order)
                 .into_iter()
@@ -158,7 +165,7 @@ impl Fixture {
             .map(|t| json!({"id":t.id,"edge":t.edge(),"clipping":t.clipping.token()}))
             .collect::<Vec<_>>();
         Ok(json!({
-            "mode": if self.clips { "paired_clips" } else { "repeated_stills" },
+            "mode": if self.bank.is_some() {"local_unstamped_loop"} else if self.clips { "paired_clips" } else { "repeated_stills" },
             "frame": s.at,
             "candidate": name,
             "process_list": (stages.len() == 1).then(||&stages[0]["id"]),
@@ -204,6 +211,7 @@ impl Fixture {
             raw: [Arc::new(a), Arc::new(b)],
             grades: [None, None],
             clips: self.clips,
+            bank: self.bank,
         })
     }
 }
@@ -225,6 +233,8 @@ fn expected(s: Scenario, at: usize) -> Picture {
 #[derive(PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) bank: Option<Loop>,
     clips: bool,
     process_lists: Vec<String>,
 }
@@ -332,7 +342,8 @@ impl Monitor {
         let at = inspect.unwrap_or(s.at);
         let index = if self.source.clips { at } else { 0 };
         let compact = width < px(840.);
-        let monitor_width = ((width - px(68.)) / 3.).clamp(px(88.), px(192.));
+        let reserved = if compact { 68. } else { 236. };
+        let monitor_width = ((width - px(reserved)) / 3.).clamp(px(88.), px(320.));
         let height = monitor_width * (9. / 16.) + px(if compact { 68. } else { 40. });
         let placeholder = |label, color| {
             text(label, color)
@@ -418,6 +429,7 @@ impl Monitor {
 }
 
 struct Pictures {
+    bank: Option<Loop>,
     a: Arc<RenderImage>,
     b: Arc<RenderImage>,
     raw: [Arc<Vec<u8>>; 2],
@@ -493,7 +505,9 @@ impl Pictures {
                 ),
             },
         };
-        let kind = if self.clips {
+        let kind = if self.bank.is_some() {
+            "LOCAL LOOP"
+        } else if self.clips {
             "PAIRED CLIPS"
         } else {
             "REPEATED STILLS"
@@ -504,9 +518,20 @@ impl Pictures {
             .child(text(kind, MUTED))
             .child(stage)
             .child(format!("Frame {at} → +{} s", s.delay_seconds));
-        let monitors = row()
-            .child(monitor("A · proxy", Some(&self.a), BLUE))
-            .child(monitor("B · proxy", Some(&self.b), BLUE));
+        let [a, b] = self.bank.map_or_else(
+            || ["A · proxy".to_string(), "B · proxy".to_string()],
+            |bank| {
+                let [a, b] = bank.cameras;
+                [
+                    format!("A · Camera {a} proxy"),
+                    format!("B · Camera {b} proxy"),
+                ]
+            },
+        );
+        let monitors =
+            row()
+                .child(monitor(&a, Some(&self.a), BLUE))
+                .child(monitor(&b, Some(&self.b), BLUE));
         let output = monitor(label, image, color);
         let panel = if compact {
             div()

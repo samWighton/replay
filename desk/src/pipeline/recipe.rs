@@ -49,16 +49,22 @@ impl Test {
             fixture,
         }
     }
-    fn load(file: &OsString, fixture: Option<&mut sample::Fixture>) -> Result<Setup> {
+    fn read(file: &OsString) -> Result<(Setup, Option<sample::Selection>)> {
         let mut bytes = Vec::new();
         std::fs::File::open(file)?
             .take(32769)
             .read_to_end(&mut bytes)?;
-        let (setup, selection) = Self::decode(&bytes)?;
+        Self::decode(&bytes)
+    }
+
+    fn load(file: &OsString, fixture: Option<&mut sample::Fixture>) -> Result<Setup> {
+        let (setup, selection) = Self::read(file)?;
         match (fixture, selection) {
             (Some(f), Some(order)) => f.restore(&order)?,
             (None, None) => (),
-            _ => bail!("Supply the same --sample or --clips fixture type as the copied test"),
+            _ => {
+                bail!("Supply the same --sample, --clips or --bank fixture type as the copied test")
+            }
         }
         Ok(setup)
     }
@@ -80,11 +86,14 @@ impl Test {
             })
             .transpose()?;
         if let Some(p) = t.probe {
-            anyhow::ensure!(
-                t.fixture.is_none(),
-                "Probe rehearsals have no media fixture"
-            );
             p.validate(trace.as_deref())?;
+        }
+        if let Some(f) = &t.fixture {
+            match (t.probe, f.bank) {
+                (None, None) => (),
+                (Some(p), Some(bank)) if p.rotation.map(sample::Loop::new) == Some(bank) => (),
+                _ => bail!("Fixture does not match the probe cameras and source window"),
+            }
         }
         Ok((
             Setup {
@@ -114,7 +123,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if let [flag, file] = args
         && flag == "--window"
     {
-        return super::combined::open(file.as_ref());
+        return super::combined::open(file.as_ref(), None);
     }
     if let [flag, file] = args
         && flag == "--inputs"
@@ -139,6 +148,38 @@ pub fn run(args: &[OsString]) -> Result<()> {
         }
         _ => (args, None, None),
     };
+    if let [rest @ .., flag, dir, clf] = args
+        && flag == "--bank"
+    {
+        let bank = sample::Bank::load(dir.as_ref(), clf.as_ref())?;
+        let (setup, fixture) = match rest {
+            [flag, file] if flag == "--window" && mode.is_none() => {
+                return super::combined::open(file.as_ref(), Some(bank));
+            }
+            [flag, file, action, slot] if flag == "--window" && action == "--rehearse" => {
+                let report = super::combined::load(file.as_ref())?;
+                report.check_bank(&bank)?;
+                let mut setup =
+                    report.rehearsal(slot.to_str().context("Expected cut frame")?.parse()?)?;
+                let fixture = bank.attach(&mut setup)?;
+                (setup, fixture)
+            }
+            [flag, file] if flag == "--test" => {
+                let (setup, selection) = Test::read(file)?;
+                let cut = setup
+                    .probe
+                    .and_then(|p| p.rotation)
+                    .context("Expected eight-camera cut")?;
+                let mut fixture = bank.pair(cut);
+                fixture.restore(&selection.context("Test did not include a bank")?)?;
+                (setup, fixture)
+            }
+            _ => bail!(
+                "Use --window FILE [--rehearse SOURCE] or --test FILE before --bank DIR FILE.clf"
+            ),
+        };
+        return run_setup(setup, Some(fixture), mode, frame);
+    }
     let (args, then) = match args {
         [rest @ .., flag, clf] if flag == "--then" => (rest, Some(std::path::Path::new(clf))),
         _ => (args, None),
@@ -156,6 +197,15 @@ pub fn run(args: &[OsString]) -> Result<()> {
         })
         .transpose()?;
     let setup = settings(args, fixture.as_mut())?;
+    run_setup(setup, fixture, mode, frame)
+}
+
+fn run_setup(
+    setup: Setup,
+    fixture: Option<sample::Fixture>,
+    mode: Option<&str>,
+    frame: Option<usize>,
+) -> Result<()> {
     let Setup {
         draft,
         ref trace,
@@ -175,7 +225,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
             Ok(())
         }
         Some("--hq") => fixture
-            .context("--hq requires --sample or --clips")?
+            .context("--hq requires --sample, --clips or --bank")?
             .export(
                 draft,
                 trace.as_deref(),

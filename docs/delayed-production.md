@@ -731,6 +731,36 @@ The lab models a single cut with the measured capture gaps. It does
 not reproduce the original load or output stalls. A simulated success
 does not overturn the measured verdict. Timing changes keep the same
 inspected Grain; **Esc** closes the frame detail for sweep results.
+For probe tests **R** inside the lab resets timing and edit settings to
+the opened test. Undo still applies. It does not move the inspection.
+
+#### Inspect a cut with local pictures
+
+Use the eight original rehearsal loops (`A.v210` through `H.v210`,
+eight tightly packed 1080p pictures each) and the rehearsal's CLF:
+
+```sh
+replay-desk --pipeline --window trial.json --bank loops look.clf
+replay-desk --pipeline --window trial.json --rehearse 88 --bank loops look.clf --test-json > test.json
+replay-desk --pipeline --test test.json --bank loops look.clf --hq 88 > candidate.v210
+```
+
+Choose a cut with **J** or **C**, then **R**. The upper line keeps
+the measured verdict. Below it the lab shows local pictures with a
+simulated handoff. Lab A is outgoing, B incoming. Step with comma and
+period. The starting edit grades B with the run's ProcessList; before
+the edit and after a return, A is ungraded. If HQ missed the simulated
+handoff, both the result monitor and `--hq` withhold that frame even
+when the two input thumbnails are visible.
+
+The example cut at source 88 maps to lab frame 88. For later cuts,
+`--hq` takes a **lab frame**; omit it to export the inspected frame.
+Loop position follows the original source index modulo eight, including
+windows clamped near the end. The bank is unstamped local media, not
+recovered programme. The CLF ID and file sizes are checked, but media
+contents cannot be authenticated from a timing report. **Copy test**
+saves the camera letters, source offset and ProcessList ID without
+embedding paths or media. Load it with the same bank and CLF.
 
 To compete with eight proxy inputs on the same CPU, build the example
 with the bridge encoder. `--proxy-lanes` accepts 2, 4 or 8 independent

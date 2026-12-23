@@ -253,6 +253,14 @@ impl View {
             .hover(|el| el.bg(rgb(0x25435b)))
             .tooltip(move |_, cx| cx.new(|_| super::super::TimelineTip(tip.clone())).into())
             .on_click(cx.listener(move |v, _, _, cx| {
+                v.trace = v.report.proxy_trace(i);
+                v.miss_index = v
+                    .report
+                    .desk
+                    .misses(source)
+                    .iter()
+                    .position(|m| m.camera == v.report.grade.camera(i))
+                    .unwrap_or_default();
                 v.slot = source + v.report.delay(1);
                 v.anchor = 1;
                 v.showing_proof = false;

@@ -747,8 +747,12 @@ on the current clock. **Esc** returns to the original selection.
 
 With `--desk-us` the top picture is the camera JPEG sampled at the
 original source time. Click it to inspect the Desk JPEG lane, or
-hover for the Grain, Source and both Flow IDs. Compare it with
-Programme below. **Proxy not sampled** can coexist with a good
+hover for the Grain, Source and both Flow IDs. From a replay
+proxy, **H** returns to that replay position on Programme. While
+tracing an input, the desk hides **O** because the ordinary output
+for the same source time can show a different camera.
+
+Compare the proxy with Programme below. **Proxy not sampled** can coexist with a good
 Programme picture. Conversely, a clear proxy can sit above black
 when a camera's HQ mark is incomplete. **HQ captured** refers to
 that picture alone. Use **HQ gap** for the first missing picture

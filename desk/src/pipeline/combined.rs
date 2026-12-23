@@ -427,8 +427,25 @@ impl Desk {
         let queue = |q: Option<u32>| {
             q.map_or_else(String::new, |us| format!(", {:.3} queued", ms(us.into())))
         };
+        let gaps = mask(&self.missing_masks, source);
+        let encoded = (b.first..b.first + width)
+            .filter(|&id| gaps & (1 << id) == 0)
+            .count();
+        if encoded == 0 {
+            return Some(format!(
+                "JPEG {cameras} · ms: +{:.3} · Read {:.3}{} · No image to encode",
+                ms(b.check_us),
+                ms(b.encode_us - b.check_us),
+                queue(b.sample_runqueue_us)
+            ));
+        }
+        let stage = if encoded == width {
+            "Encode".to_owned()
+        } else {
+            format!("Encode {encoded}/{width}:")
+        };
         Some(format!(
-            "JPEG {cameras} · ms: +{:.3} · Read {:.3}{} · Encode {:.3} ({:.3} CPU{})",
+            "JPEG {cameras} · ms: +{:.3} · Read {:.3}{} · {stage} {:.3} ({:.3} CPU{})",
             ms(b.check_us),
             ms(b.encode_us - b.check_us),
             queue(b.sample_runqueue_us),
@@ -2675,7 +2692,14 @@ impl Render for View {
         };
         let source = p.first - r.programme_delay() as u64
             + if r.release { i } else { replay.unwrap_or(i) } as u64;
-        let cut = if r.release {
+        let origin = self.input_origin();
+        let cut = if let Some(ref label) = origin {
+            if r.release {
+                format!("Turn {i} · {label}")
+            } else {
+                label.clone()
+            }
+        } else if r.release {
             format!("Turn {i}   ·   TAI tick {source}")
         } else if self.anchor < 4 && r.replayed(i).is_some() {
             "Replaced by replay".into()
@@ -2740,7 +2764,7 @@ impl Render for View {
             || format!("{anchor} · Source {follow}"),
             |s| format!("{anchor} · Replay {s}"),
         );
-        let counterpart = r.counterpart(i, self.anchor);
+        let counterpart = r.counterpart(i, self.anchor).filter(|_| origin.is_none());
         let axis = format!("T   {} ›", if r.release { "Source" } else { "Release" });
         let workers = if r.grade.worker_cpus.is_some() {
             "pinned"
@@ -2890,6 +2914,7 @@ impl Render for View {
                 if e.keystroke.key=="v" && !e.is_held && e.keystroke.modifiers==Default::default() {v.next_look(cx);return;}
                 if e.keystroke.key=="p" && !e.is_held && e.keystroke.modifiers==Default::default() {v.open_proof(cx);return;}
                 if matches!(e.keystroke.key.as_str(),"o"|"j") && e.is_held {return;}
+                if e.keystroke.key=="o" && v.input_origin().is_some(){return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
                 }
@@ -3420,6 +3445,12 @@ mod tests {
         let line = r.desk.batch_detail(90, 2).unwrap();
         assert!(line.contains("E–F") && line.contains("Encode 16.800"));
         assert!(line.contains("0.020 queued") && line.contains("0.300 queued"));
+        r.desk.missing_masks = vec![(90, 16)];
+        assert!(r.desk.batch_detail(90, 2).unwrap().contains("Encode 1/2:"));
+        r.desk.missing_masks = vec![(90, 48)];
+        let empty = r.desk.batch_detail(90, 2).unwrap();
+        assert!(empty.contains("No image to encode") && !empty.contains("16.800"));
+        r.desk.missing_masks.clear();
         r.desk.slowest_batches.as_mut().unwrap()[0]
             .1
             .encode_runqueue_us = Some(16_800);

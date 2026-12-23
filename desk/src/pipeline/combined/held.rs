@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Trace {
     output: usize,
     lane: usize,
+    input_lane: usize,
     capture: usize,
     missing: bool,
 }
@@ -90,8 +91,21 @@ impl Report {
         Some(Trace {
             output,
             lane,
+            input_lane: 3,
             capture: gap.unwrap_or(picture),
             missing: gap.is_some(),
+        })
+    }
+
+    pub(super) fn proxy_trace(&self, output: usize) -> Option<Trace> {
+        let capture = self.replayed(output)?;
+        Some(Trace {
+            output,
+            lane: 5,
+            input_lane: 1,
+            capture,
+            missing: mask(&self.desk.missing_masks, capture) & (1 << self.grade.camera(output))
+                != 0,
         })
     }
 }
@@ -127,7 +141,7 @@ impl Trace {
         if back {
             (self.output + r.delay(self.lane), self.lane)
         } else {
-            (self.capture + r.delay(3), 3)
+            (self.capture + r.delay(self.input_lane), self.input_lane)
         }
     }
 }
@@ -233,6 +247,11 @@ impl View {
         let (trace, true) = self.capture_trace()? else {
             return None;
         };
+        // A JPEG miss already has its own sampling diagnosis and Tab
+        // navigation. Keep those visible during a camera proof trace.
+        if trace.input_lane == 1 {
+            return None;
+        }
         let camera = self.report.grade.angle(trace.output);
         let picture = self.report.replayed(trace.output)?;
         let line = if trace.missing {
@@ -247,6 +266,15 @@ impl View {
             )
         };
         Some((line, trace.missing))
+    }
+    pub(super) fn input_origin(&self) -> Option<String> {
+        let (t, true) = self.capture_trace()? else {
+            return None;
+        };
+        let camera = self.report.grade.angle(t.output);
+        let source = self.report.replayed(t.output)?;
+        let kind = if t.input_lane == 1 { "JPEG" } else { "HQ" };
+        Some(format!("{kind} {camera} {} · Replay {source}", t.capture))
     }
     pub(super) fn trace_hq(&mut self, cx: &mut Context<Self>) {
         if let Some((trace, back)) = self.capture_trace() {
@@ -411,6 +439,25 @@ fn replay_strip_keeps_output_and_confidence_independent() {
     assert_eq!(missed.returned, None);
     assert!(r.replay_cell(63).unwrap().cut);
     assert!(r.replay_cell(75).is_none());
+}
+
+#[test]
+fn proof_trace_returns_to_the_insert_even_when_the_same_source_also_played_live() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(574);
+    r.replay_source = Some(127);
+    r.grade.replay_cut = Some((574, 1, 591, 5));
+    r.desk.missing_masks = vec![(144, 32)];
+    r.missing_masks = vec![(127, 32)];
+    assert!(r.proxy_trace(573).is_none());
+    let t = r.proxy_trace(591).unwrap();
+    assert!(t.missing);
+    assert_eq!(t.target(&r, false), (144, 1));
+    assert_eq!(t.target(&r, true), (591, 5));
+    assert_eq!(r.trace(591, 5).unwrap().target(&r, false), (127, 3));
+    r.release = true;
+    assert_eq!(t.target(&r, false), (144, 1));
+    assert_eq!(t.target(&r, true), (591 + r.programme_delay(), 5));
 }
 
 #[test]

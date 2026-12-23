@@ -547,6 +547,10 @@ target/release/examples/paced cast.clf A.v210 B.v210 6 20 12 \
   --loop 8 --refill --proxy-lanes 8 --iso-dir cameras --mxl-loopback
 ```
 
+Use `--features native-jpeg` instead of `--features bridge` to test the
+[system JPEG encoder](remote-desk.md#start-here). `proxies.encoder`
+identifies the implementation (`image` or `libjpeg`).
+
 `proxies.per_camera` gives each camera's JPEG byte count, release-to-encode
 p95 and maximum microseconds, skips and completions over 20 ms. Each
 lane processes a contiguous group in letter order. A later camera's

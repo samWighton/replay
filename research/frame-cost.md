@@ -476,3 +476,46 @@ proxy p95 was 12.025, 11.227, 11.211 and 12.032 ms respectively.
 Each trial encoded 189,529,310 JPEG bytes. Both implementations had
 one clean trial and one with two slow sets: the ~7% p95 improvement
 did not eliminate the tail.
+
+### Native JPEG as an optional bridge feature
+
+Compared `--features bridge` (`image` 0.25.10) with `--features native-jpeg`
+(system libjpeg-turbo 3.1.3). Same averaged RGB thumbnail, 320×180,
+full chroma and nominal quality 78. On two identical wide frames at
+506, the persistent pair encoder took **3.24 → 1.81 ms median**,
+**3.27 → 1.82 ms p95** over 100 pairs. Bytes per image rose from
+17,472 to 17,604. This excludes MXL acquisition, transport and decode.
+
+Decoded both versions of all 64 rehearsal thumbnails and compared
+against their pre-JPEG RGB bytes. Pooled RGB PSNR was 36.75 dB
+(`image`) and 36.77 dB (libjpeg); worst images 35.20 and 35.22 dB.
+Totals were 987,770 and 994,694 bytes respectively. This checks the
+proxy encoder, not fidelity to an original camera or visual equivalence.
+
+Mixed 30-second runs in table order, eight moving ISO fixtures, two
+CLFs, eight workers, 24 extra ticks, 10 render ticks, 25 notice ticks,
+two 12-tick interruptions, refill, real MXL loopback. All 6,000 HQ
+handoffs verified and read back, no skipped proxies.
+
+| Encoder | Lanes | Last proxy p95 | Peak | Sets over 20 ms | MXL publication p95 |
+|---|---:|---:|---:|---:|---:|
+| libjpeg | 8 | 8.31 ms | 19.94 ms | 0 | +1.27 ms |
+| libjpeg | 4 | 12.21 ms | 26.30 ms | 2 | +0.90 ms |
+| image | 4 | 13.50 ms | 20.10 ms | 1 | +0.94 ms |
+| image | 8 | 11.26 ms | 29.38 ms | 2 | +3.25 ms |
+
+Only the first trial passed combined acceptance, with just 59 µs to
+spare at the worst proxy release. The improvement in typical service
+time does not justify reducing proxy capacity. Encoded payload was
+49.73 Mbit/s for libjpeg and 49.39 Mbit/s for `image`.
+
+One isolated 80-slot recording with generated inputs, 12 ticks delay,
+12 writes and six feed ticks ran four consecutive 50-pair samples at
+20 ms request cadence (local exec in place of SSH, development desk).
+`image` / libjpeg / libjpeg / `image` request-to-decode medians were
+12.06 / 9.94 / 9.85 / 12.10 ms and p95s 14.24 / 10.74 / 11.05 /
+12.88 ms. All 200 pairs advanced and decoded; all 470 camera captures
+recorded without gaps, late outputs, misses or event drops. Estimated
+age immediately before the next reply had p95s of **43.52 / 45.96 /
+46.43 / 48.09 ms**. Faster encoding did not consistently lower held
+picture age: request phase relative to publication matters too.

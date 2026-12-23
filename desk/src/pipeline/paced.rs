@@ -62,6 +62,7 @@ struct Arrivals {
 
 #[derive(Deserialize)]
 struct Proxies {
+    encoder: Option<Encoder>,
     late_skipped_masks: Option<Vec<[u8; 2]>>,
     input_files: Option<usize>,
     per_camera: Option<[CameraCost; 8]>,
@@ -74,6 +75,13 @@ struct Proxies {
     over_period: usize,
     last_proxy_us: Vec<Option<u64>>,
     clean: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Encoder {
+    Image,
+    Libjpeg,
 }
 
 #[derive(Deserialize)]
@@ -198,8 +206,13 @@ impl Proxies {
             || "No images encoded".into(),
             |(us, name)| format!("Highest p95: {name} · {:.3} ms", us as f64 / 1000.),
         );
+        let codec = match self.encoder {
+            Some(Encoder::Image) => "JPEG (image)",
+            Some(Encoder::Libjpeg) => "libjpeg",
+            None => "JPEG",
+        };
         Some(format!(
-            "{} input files   ·   JPEG payload {mbps:.2} Mbit/s   ·   {timing}   ·   {} skipped",
+            "{} input files   ·   {codec} payload {mbps:.2} Mbit/s   ·   {timing}   ·   {} skipped",
             self.input_files?, self.skipped_pictures?
         ))
     }
@@ -772,6 +785,7 @@ mod tests {
     #[test]
     fn per_camera_summary_counts_payload_over_all_releases() {
         let mut p = Proxies {
+            encoder: Some(Encoder::Libjpeg),
             late_skipped_masks: Some(vec![[0, 0]; 100]),
             cameras: 8,
             lanes: 8,

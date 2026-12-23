@@ -24,6 +24,7 @@ replay-processing = { path = "../processing", optional = true }
 
 [features]
 bridge = ["dep:image", "dep:replay-processing"]
+native-jpeg = ["bridge"]
 
 [dev-dependencies]
 replay-pipeline = { path = "../pipeline" }

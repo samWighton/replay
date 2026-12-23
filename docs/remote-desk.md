@@ -26,6 +26,28 @@ cd ~/projects/replay_mxl
 cargo build --release --locked -p replay-app --features bridge --bin replay
 ```
 
+To use a system JPEG encoder on Linux, replace `--features bridge` with
+`--features native-jpeg`. This enables the bridge and requires a C11
+compiler, `ar`, 8-bit libjpeg development headers and the matching runtime
+library (tested with libjpeg-turbo). The bridge still averages each
+6×6 v210 block into one RGB pixel and encodes 320×180 at quality 78
+with full chroma sampling. The compressed bytes can differ. The desk
+uses the same protocol and decoder. This option has no effect on
+recording formats or pre-encoded archive images.
+
+To compare the two encoders offline on one to eight tightly packed
+1080p v210 frames, use:
+
+```sh
+REPLAY_PROXY_FRAME=A.v210 cargo test --release --locked -p replay-app \
+  --features native-jpeg --lib compare_proxy_quality -- --ignored --nocapture
+```
+
+Each pair uses exactly the same RGB thumbnail as its reference. Compare
+JPEG sizes and decoded RGB errors here, then use `--measure-remote` for
+delivery timing. This quality check excludes the initial downsample and
+does not measure the fidelity of the production picture.
+
 On **the laptop**, use a matching checkout, including `processing/`, `pipeline/`
 and the portable `engine/residency/` state machine. The desk has its own
 lockfile and does not link the Linux I/O engine or MXL SDK.

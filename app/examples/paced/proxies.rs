@@ -145,6 +145,7 @@ pub(super) fn run(
         let n = complete.len();
         let over = complete.iter().filter(|&&v| v > PERIOD.as_micros()).count();
         report["proxies"] = json!({
+            "encoder":if cfg!(feature="native-jpeg") {"libjpeg"} else {"image"},
             "per_camera":cameras,
             "late_skipped_masks":faults,
             "lanes": lanes, "cameras": CAMERAS, "sets": sets, "preroll":preroll, "complete": n,

@@ -2361,8 +2361,8 @@ full-picture comparisons (165,755,289,600 bytes), 15,000 camera
 JPEG sets and 14,988 Programme outputs and returns passed. Half
 the comparisons used synchronous partner views. The 200 insert
 positions matched the 10-second trial outside the two stamp blocks
-in both camera and return images. There were 144 shared renders
-and seven saved-grade hits; final render and copy CPU was 3.078 s.
+in both camera and return images. Of 144 shared renders, seven
+used a saved grade. Final render and copy CPU was 3.078 s.
 
 Ingest peaked at +18.368 ms; complete capture p99 was +14.834 ms
 and maximum +18.833 ms. The slowest C/D capture included 6.396 ms

@@ -1317,6 +1317,8 @@ struct MonitorCamera {
     holds_full_until: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     feed_break: Option<FeedBreak>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upcoming_gap: Option<[u64; 2]>,
     pressure: Pressure,
     capture: Option<crate::metrics::CaptureSummary>,
 }
@@ -1411,6 +1413,9 @@ fn monitor<'a>(
                 flow: status.input_flows[i].expect("configured input"),
                 grade: status.input_grades[i],
                 feed_range: (!run.is_empty()).then_some([run.start, run.end]),
+                upcoming_gap: status.input_health[i]
+                    .as_ref()
+                    .and_then(|h| h.upcoming_gap(status.next, switcher.delay())),
                 feed_break: run.start.checked_sub(1).map(|source_tick| FeedBreak {
                     source_tick,
                     state: delivery_view(s, status, i, source_tick),

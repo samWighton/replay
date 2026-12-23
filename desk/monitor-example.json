@@ -79,6 +79,7 @@
       "source": "ed180445-195c-4205-a442-f69c93ab277e",
       "flow": "2ffe612f-e339-41a8-92cd-734eac0bca45",
       "feed_range": [0, 4],
+      "upcoming_gap": [4, 5],
       "protectable_feed_frames": 4,
       "pressure": {
         "empty": 26,
@@ -127,6 +128,7 @@
       "source": "508e5b21-824c-4eda-9601-84be40958302",
       "flow": "3cb163ce-1bf7-4de4-9f72-43ab915da620",
       "feed_range": [0, 4],
+      "upcoming_gap": [4, 5],
       "protectable_feed_frames": 4,
       "grade": {
         "clipping":"sdiClip",

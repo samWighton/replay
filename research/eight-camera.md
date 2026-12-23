@@ -35,8 +35,8 @@ Multi-AZ orchestration does not change that. Replay currently uses a
   **not** a match archive. At 30 seconds, only 296 slots per camera remain
   after four capture slots, before other reservations. The dual recorder
   [now admits](../docs/running.md) 3,600 total slots with an explicit byte
-  cap, up from 1,800 total at `0dd94ff`. This verifies the two-camera
-  capacity calculation only. An hour of eight-camera ingest writes 7.963 TB
+  cap, up from 1,800 total at `0dd94ff`. See the [two-camera trial](#thirty-second-delay-trial)
+  below. An hour of eight-camera ingest writes 7.963 TB
   even when overwriting; price drive endurance separately from capacity.
 * Eight × 12 registered buffers = 530,841,600 B, above the 256 MiB
   per-ring limit. Four independent two-camera pools fit individually;
@@ -60,6 +60,29 @@ Multi-AZ orchestration does not change that. Replay currently uses a
   before commitment in protected mode. Restarting a pod cannot recover lost
   local history. A shared camera, switch, clock error or bad edit can defeat
   both paths. This is a proposal.
+
+## Thirty-second delay trial
+
+**Capture failed the continuity requirement.** On 23 December 2026 a
+Linux release recorder with two generated MXL inputs and two delayed
+outputs reached tick 2,069 at 50 Hz. The local WDS500G3X0C NVMe used
+Btrfs NOCOW, direct I/O, 3,600 slots, a 20 GB cap and a 20 GB reserve.
+Minimum free headroom above reserve was 290.24 GB. The ring filled and
+evicted 515 pictures. Of 4,138 capture attempts, 23 lacked a free write
+buffer (10 A, 13 B). No input or disk-slot gaps were reported.
+
+The last observed outputs at tick 2,068 both contained source tick 568.
+The first three-frame hole on both cameras began at 609 and would reach
+the delayed feeds at 2,109. Hence zero reported misses or late outputs
+at the snapshot **does not establish clean playout**. Both buses decoded
+100/100 sampled proxies during ring turnover (local exec bridge, median
+12.75 ms, p95 16.50 ms request to decode). Those pictures predated the hole.
+
+Four write buffers per camera cover only four 20 ms capture periods.
+This run identifies exhaustion, not whether device latency, filesystem
+work or delayed completion servicing caused it. Record completion tails
+and check output after the holes reach playout before sizing a production
+pool. More recording seconds alone cannot replace a dropped capture.
 
 ## Sydney cost screen (USD per running hour)
 

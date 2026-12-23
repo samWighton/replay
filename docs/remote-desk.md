@@ -289,6 +289,14 @@ That can differ from the scheduled **OUT** destination: ending early
 leaves future feed cuts in place. End expires at the next cut, so check
 the refreshed destination if the command expires. A feed gap warns of
 a missing or failed picture at the sampled tick.
+Replay and Director show the earliest known capture gap still to reach
+each delayed camera feed. The countdown uses the sampled server tick.
+**Now** counts only the known remaining missing frames; an ongoing gap
+can grow. This warns about the underlying camera even under an insert or
+when routed elsewhere. It does not predict a Programme miss. The warning
+clears on stale monitoring. Older servers omit `inputs[].upcoming_gap`
+(a half-open source interval), so silence alone cannot prove continuity.
+
 Replay and Director both show the next feed cut. **Under insert** means
 the underlying route changes while the current replay or still covers
 it. **At OUT** means the cut coincides with the scheduled return. After

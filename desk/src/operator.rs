@@ -110,6 +110,39 @@ impl Timing {
 }
 
 impl Snapshot {
+    // This is a hole in the underlying camera, independent of routing or
+    // inserts. Never predict a programme miss from it.
+    fn feed_warning(&self, stale: bool) -> Option<String> {
+        if stale {
+            return None;
+        }
+        let mut warnings = self.inputs.iter().flatten().filter_map(|input| {
+            let [start, end] = input.upcoming_gap?;
+            let left = (start + self.delay).saturating_sub(self.inspection.tick);
+            let when = if left == 0 {
+                "now".into()
+            } else {
+                format!("in {}", seconds(left))
+            };
+            Some(format!(
+                "{} feed gap {when} · {} fr",
+                self.camera(&input.source),
+                end - start
+            ))
+        });
+        let mut label = warnings.next()?;
+        for warning in warnings {
+            label.push_str("     /     ");
+            label.push_str(&warning);
+        }
+        Some(label)
+    }
+
+    fn feed_alert(&self, stale: bool) -> Option<gpui::Div> {
+        self.feed_warning(stale)
+            .map(|label| div().flex_none().text_color(rgb(AMBER)).child(label))
+    }
+
     /// Show actual returns prominently. The switcher's choice of source
     /// cannot be determined from the replay server's schedule.
     pub fn director(&self, stale: bool, layout: Layout) -> gpui::Div {
@@ -170,13 +203,20 @@ impl Snapshot {
             );
             cards = cards.child(card);
         }
-        div().h_full().flex().flex_col().gap_2().child(cards).child(
-            div()
-                .flex_none()
-                .text_sm()
-                .text_color(rgb(MUTED))
-                .child("Replay returns only   ·   Switcher tally unavailable"),
-        )
+        div()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(self.feed_alert(stale))
+            .child(cards)
+            .child(
+                div()
+                    .flex_none()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child("Replay returns only   ·   Switcher tally unavailable"),
+            )
     }
 
     fn return_picture(&self, ret: &Return) -> (&'static str, u32) {
@@ -482,7 +522,7 @@ impl Snapshot {
                 ));
             }
         }
-        div().h_full().flex().flex_col().gap_1().child(buses)
+        div().h_full().flex().flex_col().gap_1().children(self.feed_alert(stale)).child(buses)
             .when(!stale,|row|row.child(coverage))
             .child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(format!("Epoch {}    ·    Tick {}    ·    Sampled server timing    ·    Switcher tally unavailable",i.epoch,i.tick)))
             .when(warn,|row|row.child(div().flex_none().text_sm().text_color(rgb(AMBER)).child(format!("Session: {} misses   ·   {} capture gaps   ·   {} late outputs   ·   {} telemetry drops",self.misses,self.capture_gaps,self.late_outputs,self.dropped))))
@@ -526,6 +566,22 @@ mod tests {
             ready_grains: Some(1),
         };
         (s, p, q)
+    }
+
+    #[test]
+    fn camera_gap_countdown_does_not_claim_a_programme_miss_or_survive_staleness() {
+        let mut s = example();
+        s.inspection.tick = 2069;
+        s.delay = 1500;
+        s.inputs[0].as_mut().unwrap().upcoming_gap = Some([609, 612]);
+        s.inputs[1].as_mut().unwrap().upcoming_gap = None;
+        assert_eq!(
+            s.feed_warning(false).unwrap(),
+            "A feed gap in 0.80 s · 3 fr"
+        );
+        assert!(s.feed_warning(true).is_none());
+        s.inspection.tick = 2109;
+        assert_eq!(s.feed_warning(false).unwrap(), "A feed gap now · 3 fr");
     }
 
     #[test]

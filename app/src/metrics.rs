@@ -139,6 +139,21 @@ impl InputHealth {
     pub fn gaps(&self) -> u64 {
         self.input_gaps + self.write_buffer_gaps + self.disk_gaps
     }
+
+    /// First known hole still ahead on the delayed camera feed. The delay
+    /// fits in CaptureHistory, even when the short cause list overflows.
+    pub fn upcoming_gap(&self, next: u64, delay: usize) -> Option<[u64; 2]> {
+        let first = next.saturating_sub(delay as u64);
+        if delay == 0 || self.last_gap? < first {
+            return None;
+        }
+        let mut pending = first..self.attempted;
+        let start = pending.find(|&t| self.history.get(t).is_some())?;
+        let end = pending
+            .find(|&t| self.history.get(t).is_none())
+            .unwrap_or(self.attempted);
+        Some([start, end])
+    }
     pub fn check(&self, expected: u64, writing: usize) {
         assert_eq!(self.attempted, expected);
         assert_eq!(self.queued + self.gaps(), expected);
@@ -779,6 +794,30 @@ mod tests {
             sparse.queue(n);
         }
         assert_eq!(sparse.gap_at(0), Some(Gap::Disk));
+    }
+
+    #[test]
+    fn feed_warning_uses_oldest_pending_gap_even_after_history_wrap() {
+        let mut h = InputHealth::default();
+        for tick in 0..2000 {
+            match tick {
+                609 | 610 => {
+                    h.gap(tick, Gap::WriteBuffer);
+                }
+                611 => {
+                    h.gap(tick, Gap::Input);
+                }
+                800..=900 if tick % 2 == 0 => {
+                    h.gap(tick, Gap::Disk);
+                }
+                _ => h.queue(tick),
+            }
+        }
+        assert_eq!(h.upcoming_gap(2000, 1500), Some([609, 612]));
+        assert_eq!(h.upcoming_gap(2000, 1390), Some([610, 612]));
+        assert_eq!(h.upcoming_gap(2000, 1388), Some([800, 801]));
+        assert_eq!(h.upcoming_gap(2000, 1000), None);
+        assert_eq!(h.upcoming_gap(2000, 0), None);
     }
 
     #[test]

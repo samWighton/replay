@@ -181,6 +181,7 @@ struct Input {
     protectable_feed_frames: Option<u64>,
     holds_full_until: Option<u64>,
     feed_break: Option<FeedBreak>,
+    upcoming_gap: Option<[u64; 2]>,
     grade: Option<Grade>,
     pressure: Pressure,
     capture: Option<Capture>,
@@ -592,6 +593,14 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
             ensure!(
                 p.free_read_buffers == Some(0) && p.next_prefetch.is_none(),
                 "inconsistent blocked read"
+            );
+        }
+        if let Some([start, end]) = input.upcoming_gap {
+            ensure!(
+                start < end
+                    && end <= i.tick
+                    && start.checked_add(s.delay).is_some_and(|at| at >= i.tick),
+                "invalid upcoming camera gap"
             );
         }
         if let Some(gap) = &input.feed_break {

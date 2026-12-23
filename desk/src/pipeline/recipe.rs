@@ -148,10 +148,14 @@ pub fn run(args: &[OsString]) -> Result<()> {
         }
         _ => (args, None, None),
     };
-    if let [rest @ .., flag, dir, clf] = args
+    let (bank_args, alternate) = match args {
+        [rest @ .., flag, path] if flag == "--look" => (rest, Some(std::path::Path::new(path))),
+        rest => (rest, None),
+    };
+    if let [rest @ .., flag, dir, clf] = bank_args
         && flag == "--bank"
     {
-        let bank = sample::Bank::load(dir.as_ref(), clf.as_ref())?;
+        let bank = sample::Bank::load(dir.as_ref(), clf.as_ref(), alternate)?;
         let (setup, fixture) = match rest {
             [flag, file] if flag == "--window" && mode.is_none() => {
                 return super::combined::open(file.as_ref(), Some(bank));

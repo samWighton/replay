@@ -950,6 +950,59 @@ The overlap JPEG p99 was 10.315 ms and peak 16.003 ms; the latter
 does not imply all cameras were delivered. The incomplete set
 itself finished in 13.165 ms with two fewer pictures to encode.
 
+### Schedule a different look on a source interval
+
+In `ram_window`, put `--look START:END OTHER.clf` immediately after
+`--grade WORKERS BASE.clf`. For example, to change the grade at a
+camera cut and change it back ten cuts later:
+
+```sh
+target/release/examples/ram_window 4 1500 --mxl 472 \
+  --offset 470 --paired-clips loops --hq-phase-us 4000 \
+  --proxy-shards 8 --desk-us 2000:12000 \
+  --grade 4 base.clf --look 213:463 other.clf \
+  --quiet-us 5000 --grade-lead 15 --loan --programme > timed.json
+```
+
+Source 212 uses the base look, 213–462 the replacement, and 463 the
+base again. Boundaries need not be cuts. Require a picture on both
+sides (`0 < START < END < TURNS − 12`) and distinct CLF ProcessList
+IDs. This is a predeclared replacement, not two transforms in series
+or a live change to an in-flight render. Neither capture nor the proxy
+path applies the look. Workers choose by original source index even if
+jobs finish out of order. Verify each completed picture against its
+camera, loop position and scheduled look **before** offering it to
+programme. The second set of precomputed reference pictures for eight
+eight-frame loops costs 353,894,400 bytes for this rehearsal.
+
+`grade.look` records start, exclusive end, replacement ID and number
+of verified renders (including late renders). `grade.process_list`
+identifies the base. A verified picture can still miss presentation.
+In the native inspector, **V** alternates between the two boundaries.
+It stays on programme if selected, otherwise moves to grade. Violet
+identifies the replacement interval, amber overrides it for faults.
+On the release clock, read the label on **each** lane: a grade and
+output happening now can correspond to different looks. **O** follows
+one source to its matching output or grade.
+
+For local pictures, use `replay-desk --pipeline --window timed.json
+--bank loops base.clf --look other.clf`. Both IDs must match. At
+a camera switch **R** opens a single-cut simulation with the CLF
+scheduled for that incoming source. It does not import the entire
+look timeline. Reopen a copied test with `--bank loops SELECTED.clf`.
+
+Three 500-turn checks used +70/+72 (2 s to presentation), base 33³
+and replacement 65³. With `[213,463)` all 250 replacement and 238
+base pictures passed, including both cuts. Injecting +40 ms on the
+incoming HQ shard removed all 19 first pictures, ten inside that
+interval. All ten missing replacements stayed black. A separate
+one-picture `[13,14)` insert and return delivered all 488 pictures but
+**failed combined acceptance** at release turns 360–361 with two
+incomplete JPEG sets, one late proxy, a late HQ publish and two late
+captures. On turn 360 D publishing source 290 waited runnable for
+28.007 ms and H capturing source 288 for 30.763 ms. This incident
+was far from either look boundary.
+
 ### Test one camera change in the pipeline lab
 
 In an eight-angle `replay-window-2` report, **J** selects a cut and
@@ -1312,6 +1365,13 @@ grades later. Among the 32 slowest grades per run, maximum queue wait
 was 3.287 ms with four workers and 0.426 ms with six. These are ranked
 subsets, not maxima over every submission. Six did not buy more
 throughput at the fixed 50 fps; this does not measure burst capacity.
+
+With scheduler observations enabled, a 4/3/3/4 repeat also passed.
+Three workers reduced concurrent grade p95 from 70.917 to 59.160 ms,
+but the peak remained about 90 ms and the worst queue wait among
+ranked jobs grew from 3.703 to 28.247 ms. JPEG p95 was within 10 µs
+and programme publication peaked at +5.002 ms versus +4.012 ms.
+Keep four as the comparison point for further scheduled look changes.
 
 Four 60-second loan runs in inherited/pinned/pinned/inherited order
 used the same 320 ms grade budget and 5 ms quiet interval. Pinning to

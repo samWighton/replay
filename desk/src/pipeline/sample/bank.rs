@@ -32,10 +32,15 @@ impl Loop {
 pub(in crate::pipeline) struct Bank {
     files: Vec<Arc<File>>,
     transform: Arc<clf::Transform>,
+    alternate: Option<Arc<clf::Transform>>,
 }
 
 impl Bank {
-    pub(in crate::pipeline) fn load(dir: &Path, path: &Path) -> Result<Self> {
+    pub(in crate::pipeline) fn load(
+        dir: &Path,
+        path: &Path,
+        alternate: Option<&Path>,
+    ) -> Result<Self> {
         let transform = Arc::new(clf::load(path)?);
         let mut files = Vec::with_capacity(8);
         for camera in 'A'..='H' {
@@ -49,11 +54,19 @@ impl Bank {
             );
             files.push(Arc::new(file));
         }
-        Ok(Self { files, transform })
+        Ok(Self {
+            files,
+            transform,
+            alternate: alternate.map(clf::load).transpose()?.map(Arc::new),
+        })
     }
 
     pub(in crate::pipeline) fn id(&self) -> &str {
         &self.transform.id
+    }
+
+    pub(in crate::pipeline) fn alternate_id(&self) -> Option<&str> {
+        self.alternate.as_ref().map(|t| t.id.as_str())
     }
 
     pub(in crate::pipeline) fn attach(&self, setup: &mut Setup) -> Result<Fixture> {
@@ -75,7 +88,13 @@ impl Bank {
             b,
             clips: true,
             bank: Some(Loop::new(cut)),
-            transform: self.transform.clone(),
+            // Copied tests can also be reopened with the selected CLF alone.
+            transform: if cut.alternate {
+                self.alternate.as_ref().unwrap_or(&self.transform)
+            } else {
+                &self.transform
+            }
+            .clone(),
             second: None,
             names: Default::default(),
             initial: Order::First,

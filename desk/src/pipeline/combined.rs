@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::{io::Read, path::Path};
 
 mod cut;
+mod look;
 mod payload;
 mod presentation;
 pub(super) use cut::WindowCut;
@@ -403,6 +404,7 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    look: Option<look::Look>,
     process_list: Option<String>,
     camera_cycle: Option<[usize; 8]>,
     verified_by_camera: Option<[usize; 8]>,
@@ -438,6 +440,7 @@ enum Refusal {
 }
 #[derive(Deserialize)]
 struct GradeJob {
+    alternate: Option<bool>,
     source: usize,
     camera: Option<usize>,
     worker: usize,
@@ -1132,6 +1135,7 @@ impl Report {
                     .all(|&i| g.missing.binary_search(&i).is_ok()
                         && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)
                 && samples.len() == n
+                && g.valid_look()
                 && g.valid_jobs()
                 && p.offset_us.len() == n
                 && ordered(&p.black_staged, n)
@@ -1786,11 +1790,17 @@ impl View {
             let point = r.point(lane, i);
             let source = point.as_ref().map(|_| i - r.delay(lane));
             let angle = source.filter(|_| lane >= 4).map(|s| r.grade.angle(s));
+            let alternate = lane >= 4
+                && source
+                    .is_some_and(|s| r.grade.look.as_ref().is_some_and(|look| look.contains(s)));
             let base = r.grade.programme.first - r.programme_delay() as u64;
             let (color, h) = match &point {
                 None => (0x364557, 0.1),
                 Some(p) if p.fault() => (AMBER, 1.),
-                Some(p) => (0x409b91, (p.us.unwrap() as f32 / p.budget as f32).max(0.12)),
+                Some(p) => (
+                    if alternate { 0xa58adf } else { 0x409b91 },
+                    (p.us.unwrap() as f32 / p.budget as f32).max(0.12),
+                ),
             };
             plot = plot.child(
                 div()
@@ -1810,7 +1820,15 @@ impl View {
                                 }
                                 (None, _) => "Not scheduled".into(),
                             };
-                            let lane = NAMES[lane];
+                            let lane = if alternate {
+                                if lane == 4 {
+                                    "Alternate grade"
+                                } else {
+                                    "Alternate programme"
+                                }
+                            } else {
+                                NAMES[lane]
+                            };
                             super::TimelineTip(if let Some(p) = &point {
                                 format!("{lane} · {location} · {}", p.label())
                             } else {
@@ -1866,6 +1884,22 @@ impl View {
                 }
             },
         );
+        let label = if lane >= 4
+            && let Some(look) = &r.grade.look
+            && let Some(source) = self
+                .slot
+                .checked_sub(r.delay(lane))
+                .filter(|&s| s < r.frames - READ)
+        {
+            let active = if look.contains(source) {
+                "Look 2"
+            } else {
+                "Base"
+            };
+            format!("{active} · {label}")
+        } else {
+            label
+        };
         let incidents = &self.axis.incidents[lane];
         let total = incidents.total;
         let count = incidents.badge().unwrap_or_else(|| {
@@ -2086,6 +2120,7 @@ impl Render for View {
                 if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
                 if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
                 if e.keystroke.key=="r" && !e.is_held && e.keystroke.modifiers==Default::default() {v.rehearse(cx);return;}
+                if e.keystroke.key=="v" && !e.is_held && e.keystroke.modifiers==Default::default() {v.next_look(cx);return;}
                 if matches!(e.keystroke.key.as_str(),"o"|"j") && e.is_held {return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
@@ -2094,7 +2129,7 @@ impl Render for View {
                     v.slot=slot;v.anchor=lane;cx.notify();
                 }
             }))
-            .child(body.child(row().flex_wrap().child(text(format!("Height: % of deadline · Grade {} ms, others 20 ms · Amber fault · Grey idle",r.grade.budget_us/1000),MUTED)).children(self.cut_action(follow,cx)))
+            .child(body.child(row().flex_wrap().child(text(if r.grade.look.is_some(){format!("Grade {} ms · Others 20 ms · Violet look 2 · Amber fault",r.grade.budget_us/1000)}else{format!("Height: % of deadline · Grade {} ms, others 20 ms · Amber fault · Grey idle",r.grade.budget_us/1000)},MUTED)).children(self.look_control(cx)).children(self.cut_action(follow,cx)))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   ↑ ↓ lane   ·   W lane peak   ·   M least spare time   ·   PgUp / PgDn"} else {"← → inspect   ·   ↑ ↓ lane   ·   W peak   ·   N next lane fault run   ·   M next fault"},BLUE))
                     .child(format!("{}–{}",start,(start+PAGE).min(n)-1))))
     }
@@ -2209,7 +2244,7 @@ mod tests {
         assert!(r.rehearsal(88).is_err());
     }
 
-    fn fixture() -> Report {
+    pub(super) fn fixture() -> Report {
         let timing = || Timing {
             slowest_shards: None,
             samples: vec![2000; 200],
@@ -2253,6 +2288,7 @@ mod tests {
                 complete_sets: 200,
             },
             grade: Grade {
+                look: None,
                 process_list: None,
                 camera_cycle: None,
                 verified_by_camera: None,
@@ -2665,6 +2701,7 @@ mod tests {
         r.grade.slowest_jobs = Some(
             (0..32)
                 .map(|source| GradeJob {
+                    alternate: None,
                     camera: None,
                     source,
                     worker: 3,
@@ -2760,6 +2797,7 @@ mod tests {
         assert_eq!(r.next_cut(&c.missed_cuts, 13, 0), Some(64));
         assert_eq!(r.output_fault(64), Some(label));
         r.grade.slowest_jobs = Some(vec![GradeJob {
+            alternate: None,
             camera: None,
             source: 38,
             worker: 0,

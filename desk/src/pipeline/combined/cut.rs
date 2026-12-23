@@ -18,6 +18,8 @@ pub(in crate::pipeline) struct WindowCut {
     timely: bool,
     skipped: bool,
     black: bool,
+    #[serde(default)]
+    pub(in crate::pipeline) alternate: bool,
 }
 
 impl WindowCut {
@@ -69,9 +71,10 @@ impl WindowCut {
         } else {
             "late"
         };
+        let look = if self.alternate { " · Look 2" } else { "" };
         text(
             format!(
-                "Measured · Synthetic {from} → {to} at source {} · +{:.2} s · Programme {outcome}",
+                "Measured · Synthetic {from} → {to} at source {} · +{:.2} s{look} · Programme {outcome}",
                 self.source,
                 self.output_ticks as f64 / 50.
             ),
@@ -93,8 +96,9 @@ impl Report {
             "Local bank requires an eight-angle clip run of at least 200 frames"
         );
         ensure!(
-            self.grade.process_list.as_deref() == Some(bank.id()),
-            "CLF ProcessList ID does not match the graded run"
+            self.grade.process_list.as_deref() == Some(bank.id())
+                && self.grade.look.as_ref().map(|l| l.process_list.as_str()) == bank.alternate_id(),
+            "Supply the run's matching base and scheduled --look ProcessList IDs"
         );
         Ok(())
     }
@@ -136,6 +140,7 @@ impl Report {
                 .filter(|&j| mask(&self.desk.missing_masks, j) & selected != 0)
                 .count(),
             rotation: Some(WindowCut {
+                alternate: self.grade.look.as_ref().is_some_and(|l| l.contains(i)),
                 source: i,
                 frame: at,
                 cameras: [self.grade.angle(i - 1), self.grade.angle(i)],

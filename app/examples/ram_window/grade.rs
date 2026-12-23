@@ -186,6 +186,63 @@ struct Reference {
     outputs: Vec<Vec<Vec<u8>>>,
 }
 
+// A look is selected by the immutable source timestamp. Completion
+// order and the worker's current wall clock are deliberately irrelevant.
+struct Looks {
+    base: Reference,
+    insert: Option<(std::ops::Range<usize>, Reference)>,
+}
+
+impl Looks {
+    fn new(mode: Mode<'_>, frames: usize, config: &super::GradeConfig<'_>) -> Result<Self> {
+        if let Some((range, _)) = &config.look {
+            ensure!(
+                range.end < frames,
+                "look return must have a scheduled picture"
+            );
+        }
+        let base = Reference::new(mode, config.path)?;
+        let insert = if let Some((range, path)) = &config.look {
+            let other = Reference::new(mode, path)?;
+            ensure!(
+                base.transform.id != other.transform.id,
+                "expected distinct look ProcessList IDs"
+            );
+            Some((range.clone(), other))
+        } else {
+            None
+        };
+        Ok(Self { base, insert })
+    }
+
+    fn select(&self, source: usize) -> (&Reference, bool) {
+        match &self.insert {
+            Some((range, look)) if range.contains(&source) => (look, true),
+            _ => (&self.base, false),
+        }
+    }
+
+    // Check the requested ProcessList before making a result available
+    // for staging, independently of the renderer's chosen reference.
+    fn verify(&self, job: &Job, output: &[u8], alternate: bool) -> Result<()> {
+        let expected = self.insert.as_ref().and_then(|(range, look)| {
+            (job.source >= range.start && job.source < range.end).then_some(look)
+        });
+        ensure!(
+            alternate == expected.is_some(),
+            "wrong look at source {}",
+            job.source
+        );
+        expected.unwrap_or(&self.base).check(job, output)
+    }
+
+    fn report(&self, verified: usize) -> Option<serde_json::Value> {
+        let (range, look) = self.insert.as_ref()?;
+        Some(serde_json::json!({"start":range.start,"end":range.end,
+            "process_list":look.transform.id,"verified":verified}))
+    }
+}
+
 #[test]
 fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
     let mut c = Camera::new(0);
@@ -263,6 +320,7 @@ impl Reference {
 /// observation includes queueing, render and verification/handoff.
 #[derive(serde::Serialize)]
 struct Completion {
+    alternate: bool,
     source: usize,
     camera: usize,
     worker: usize,
@@ -294,8 +352,9 @@ impl Completions {
         }
         let before = quiet.elapsed;
         let cpu = super::thread_us();
+        let (reference, alternate) = worker.reference.select(job.source);
         quiet.render(
-            &worker.reference.transform,
+            &reference.transform,
             &job.pixels,
             output,
             worker.quiet_us,
@@ -303,7 +362,7 @@ impl Completions {
         )?;
         let render_cpu_us = super::thread_us().saturating_sub(cpu);
         let rendered_us = publication_offset_us(job.released)?;
-        worker.reference.check(job, output)?;
+        worker.reference.verify(job, output, alternate)?;
         let finish_us = match worker.results {
             Some(slots) => slots.offer(job, output)?,
             None => publication_offset_us(job.released)?,
@@ -313,6 +372,7 @@ impl Completions {
             "TAI moved backwards during grade"
         );
         self.graded.push(Completion {
+            alternate,
             source: job.source,
             camera: job.angle,
             worker: worker.lane,
@@ -347,7 +407,7 @@ struct Worker<'a> {
     budget_us: u64,
     reserve_us: u64,
     quiet_us: u64,
-    reference: &'a Reference,
+    reference: &'a Looks,
     results: Option<&'a Results>,
 }
 pub(super) struct Pool {
@@ -358,7 +418,7 @@ pub(super) struct Pool {
     workers: Vec<JoinHandle<Result<(Completions, quiet::Quiet)>>>,
     quiet_us: u64,
     reserve_us: u64,
-    reference: Arc<Reference>,
+    reference: Arc<Looks>,
     results: Option<(Arc<Results>, super::OutputTiming)>,
     programme: Option<serde_json::Value>,
 }
@@ -381,7 +441,7 @@ impl Pool {
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = config.inherited_priority()?;
         let results = config.programme.map(|_| Arc::new(Results::new(lead)));
-        let reference = Arc::new(Reference::new(mode, config.path)?);
+        let reference = Arc::new(Looks::new(mode, count - DELAY, &config)?);
         let (jobs, rx) = sync_channel::<Job>(lead);
         let rx = Arc::new(Mutex::new(rx));
         let free = (0..lead).map(|_| Arc::new(vec![0xff; BYTES])).collect();
@@ -449,6 +509,7 @@ impl Pool {
         let mut declined = Vec::new();
         let mut slowest = Vec::with_capacity(results.len());
         let mut verified_by_camera = [0usize; CAMERAS];
+        let mut alternate = 0;
         for worker in self.workers {
             let (completed, quiet) = worker
                 .join()
@@ -457,6 +518,7 @@ impl Pool {
             paused_us += quiet.elapsed.as_micros();
             declined.extend(completed.declined);
             for row in completed.graded {
+                alternate += usize::from(row.alternate);
                 verified_by_camera[row.camera] += 1;
                 ensure!(
                     results[row.source].replace(row.finish_us).is_none(),
@@ -493,7 +555,8 @@ impl Pool {
                 && late.is_empty()
                 && self.programme.as_ref().is_none_or(|r| r["clean"] == true),
             serde_json::json!({
-                "process_list":self.reference.transform.id,"workers":lanes,"input_slots":self.lead,
+                "process_list":self.reference.base.transform.id,"workers":lanes,"input_slots":self.lead,
+                "look":self.reference.report(alternate),
                 "worker_cpus":self.cpus,
                 "refused":refused,
                 "camera_cycle":super::super::PROGRAMME_CYCLE,

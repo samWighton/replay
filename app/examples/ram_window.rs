@@ -332,6 +332,52 @@ fn programme_options(args: &[String]) -> Result<(&[String], Option<mxl::OutputTi
     }
 }
 
+#[test]
+fn timed_look_requires_a_nonempty_source_interval_and_a_grade() {
+    let args = [
+        "--grade",
+        "4",
+        "base.clf",
+        "--look",
+        "13:38",
+        "alternate.clf",
+        "--loan",
+        "--programme",
+    ]
+    .map(String::from);
+    let (rest, grade) = grade_options(&args).unwrap();
+    assert!(rest.is_empty());
+    let (range, path) = grade.unwrap().look.unwrap();
+    assert!(range.contains(&13) && range.contains(&37) && !range.contains(&38));
+    assert_eq!(path, std::path::Path::new("alternate.clf"));
+    assert!(grade_options(&args[3..6]).is_err());
+    for interval in ["0:5", "14:14", "30:29", "12", "23:-1"] {
+        let mut invalid = args.clone();
+        invalid[4] = interval.into();
+        assert!(grade_options(&invalid).is_err());
+    }
+}
+
+type Look<'a> = (std::ops::Range<usize>, &'a std::path::Path);
+
+fn look_options(args: &[String]) -> Result<(&[String], Option<Look<'_>>)> {
+    let [rest @ .., flag, interval, path] = args else {
+        return Ok((args, None));
+    };
+    if flag != "--look" {
+        return Ok((args, None));
+    }
+    let (start, end) = interval
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("expected --look START:END FILE.clf"))?;
+    let range = start.parse::<usize>()?..end.parse::<usize>()?;
+    ensure!(
+        range.start > 0 && !range.is_empty(),
+        "expected 0 < look start < return"
+    );
+    Ok((rest, Some((range, std::path::Path::new(path)))))
+}
+
 fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
     let (args, programme) = programme_options(args)?;
     let (args, loan) = match args {
@@ -365,6 +411,8 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         [rest @ .., flag, list] if flag == "--grade-cpus" => (rest, Some(list)),
         rest => (rest, None),
     };
+    let (args, look) = look_options(args)?;
+    let has_look = look.is_some();
     let (args, grading) = match args {
         [rest @ .., flag, n, path] if flag == "--grade" => {
             let lanes = n.parse::<usize>()?;
@@ -372,6 +420,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
+                    look,
                     cpus: cpus.map(|list| worker_cpus(list, lanes)).transpose()?,
                     loan,
                     lead: lead.unwrap_or(12),
@@ -388,6 +437,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
     };
     ensure!(
         (programme.is_none()
+            && !has_look
             && !loan
             && cpus.is_none()
             && lead.is_none()
@@ -525,7 +575,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
         )
     };
     let workers = workers.parse()?;

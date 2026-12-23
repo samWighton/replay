@@ -2586,6 +2586,19 @@ outside the stamp blocks. The desk displayed F and H at original
 12,120. Shared processing reused 45 grades, including three saved
 results, with 1.181358 s final render and transfer CPU.
 
+A later five-minute repeat with direct publication, in-place immediate
+verification and independent feedback to the native desk passed all
+120,000 captures, 29,976 full comparisons (165,755,289,600 bytes),
+15,000 complete camera JPEG sets and 14,988 Programme pictures and
+returns. The observer still started at +2 ms. The Take had 2,345.918 ms
+spare. GPUI showed the selected H12120 proxy beside the verified return
+at +4.887 ms and confirmed all 70 insert presentations. All 70 camera
+and return samples matched the short run outside the stamp blocks.
+Complete capture reached +14.441 ms p99 and +16.883 ms maximum;
+Programme publication +2.896 and +4.068 ms; independent JPEG return
++8.895 and +14.691 ms. This one pass cannot establish the earlier
+scheduling failure has been resolved.
+
 Seven subsequent 800-turn rehearsals delivered a separate receipt for
 the first changed output (612) to the native desk. Take and Keep
 passed, with independent JPEGs ready at +5.059 and +6.141 ms.

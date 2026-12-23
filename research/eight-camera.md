@@ -1199,6 +1199,37 @@ modelled finish fell from 15.979 to 14.010 ms. This includes the
 change to smaller JPEG batches, excludes transport overhead, and
 does not establish sustained reliability.
 
+### Five-minute paired rehearsal with 30-second presentation delay
+
+With the same eight proxy shards and four HQ shards, move publication
+to source +1,470 and sampling to +1,472. A 15,000-turn run passed
+all local checks, including lead-in and tail. Six lanes overlapped
+for 13,500 turns (270 s). All 120,000 HQ captures, 29,976 delayed
+reads and 128 tail cells verified. All 15,000 JPEG sets completed,
+including one successful partial-header recheck within the original
+wait budget. All 14,988 programme pictures were graded and on time,
+including the first pictures of all 599 cuts. A supplied 1,863
+pictures and B–H supplied 1,875 each.
+
+| Lane | Concurrent p95 (ms) | Whole-run peak (ms) |
+|---|---:|---:|
+| Proxy readback check | 3.464 | 13.339 |
+| JPEG complete | 5.176 | 12.321 |
+| HQ publication | 11.024 | 15.718 |
+| HQ capture | 11.117 | 13.978 |
+| Private grade | 92.509 | 139.220 |
+| Programme publication | 2.333 | 3.887 |
+
+The 1,870,794,581 JPEG bytes averaged 49.888 Mbit/s. The FIFO
+model needed 64 Mbit/s for every set within 20 ms, or 50 Mbit/s
+within 40 ms. At 50 Mbit/s **all 15,000** missed 20 ms despite the
+mean fitting. At 100 Mbit/s source 5,387 was worst: 8.676 ms ready,
+4.47596 ms queued and 1.10848 ms for the final batch, rounded up to
+14.261 ms. The local JPEG peak was a different source, 4,510.
+This used the pre-row-quantisation binary at `a6f2dd5`. It is one
+successful volatile trial, with synthetic clocked releases and
+looped fixtures, not a disk recording or a measured network path.
+
 `--proxy-cpus 0:8:4:12` after the HQ phase and before `--hq-cpus`
 assigns one distinct Linux logical CPU to each proxy shard, in camera
 order. The JPEG sampler shares its shard's CPU. The launcher removes

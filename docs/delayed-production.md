@@ -849,6 +849,12 @@ inspect the first camera sample after the gap. The search stops at
 the cut or replay end. A healthy Programme return can still appear
 beside a missing camera sample.
 
+For black, skipped or late Programme output, the comparison shows
+the duration of the continuous fault within the replay. Press **R**
+or click the next on-time Programme link to inspect that output,
+including across a cut. The search stops at replay end. A missing
+confidence JPEG does not extend a Programme fault.
+
 When the three-picture proof overlaps the longer comparison, the
 desk checks the decoded pictures against one another. A missing
 independent return stays missing even if the immediate readback

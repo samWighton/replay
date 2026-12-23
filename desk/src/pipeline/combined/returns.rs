@@ -184,6 +184,23 @@ impl Report {
             .find(|&at| self.new_issue(at).is_some())
     }
 
+    // Programme continuity crosses cuts and speed changes. A separate
+    // JPEG miss does not lengthen a gap in the clocked output.
+    fn programme_gap(&self, i: usize) -> Option<(usize, Option<usize>)> {
+        let first = self.replay_start?;
+        let end = first + self.grade.replay_ticks();
+        let failed = |at| self.grade.programme.fault_at(at).is_some();
+        if !(first..end).contains(&i) || !failed(i) {
+            return None;
+        }
+        let start = (first..i)
+            .rev()
+            .find(|&at| !failed(at))
+            .map_or(first, |at| at + 1);
+        let next = (i + 1..end).find(|&at| !failed(at));
+        Some((next.unwrap_or(end) - start, next))
+    }
+
     fn new_issue(&self, at: usize) -> Option<&'static str> {
         let (programme, proxy, monitor) = self.replay_faults(at);
         // An input gap on the outgoing camera cannot explain a gap
@@ -247,6 +264,7 @@ impl Report {
                     .min_by_key(|&t| (t < i, t))
             }
             "c" => self.proxy_gap(i)?.resume,
+            "r" => self.programme_gap(i)?.1,
             "j" => (i + 1..=last)
                 .chain(first + 1..=i)
                 .find(|&at| self.angle_change(at)),
@@ -256,6 +274,33 @@ impl Report {
 }
 
 impl View {
+    fn programme_gap_row(&self, i: usize, cx: &Context<Self>) -> Option<gpui::Div> {
+        let (length, next) = self.report.programme_gap(i)?;
+        let label = format!("Programme gap in replay · {} ms", length * 20);
+        let row = row().justify_between().child(text(label, AMBER));
+        let Some(next) = next else {
+            return Some(row.child(text("Through replay end", AMBER)));
+        };
+        let angle = self.report.grade.angle(next);
+        let link = format!(
+            "R  Next on-time Programme · {angle} in {} ms ›",
+            (next - i) * 20
+        );
+        Some(
+            row.child(
+                text(link, BLUE)
+                    .id("next-programme")
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.stop_scan();
+                        v.slot = next + v.report.delay(v.anchor);
+                        cx.notify();
+                    })),
+            ),
+        )
+    }
+
     pub(super) fn stop_scan(&mut self) {
         self.scan = Scan::default();
     }
@@ -357,7 +402,10 @@ impl View {
                 let (_, grain, input) = &samples[j];
                 let angle = r.grade.angle(i);
                 let gap = r.mark_gap(i);
-                let hq = gap.map_or_else(|| "HQ held".to_owned(), |gap| format!("HQ gap at {gap}"));
+                let hq = gap.map_or_else(
+                    || "HQ held".to_owned(),
+                    |gap| format!("Mark rejected · HQ missing at {gap}"),
+                );
                 let side = |id: &'static str| {
                     div()
                         .flex_1()
@@ -450,6 +498,7 @@ impl View {
                 .when(frames.len()>50,|el|el.child(self.replay_overview(i,cx)))
                 .child(self.retention_row(String::new(),MUTED,cx))
                 .child(p.monitor_detail(i))
+                .children(self.programme_gap_row(i,cx))
                 .child(row().justify_between()
                     .child(text(if matches!(cameras,Some(Cameras::Samples(_))){
                         format!("Output Flow {}",p.flow.as_deref().unwrap())
@@ -530,6 +579,26 @@ fn scan_stops_for_a_second_camera_gap_between_repeats() {
     assert_eq!(r.next_replay_issue(54), Some(55));
     assert_eq!(r.next_replay_issue(55), Some(54));
     assert_eq!(r.scan_step(55), Some((56, false)));
+}
+
+#[test]
+fn programme_recovery_follows_output_across_cuts_and_stops_at_replay_end() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(50);
+    r.replay_source = Some(8);
+    r.grade.replay_cut = Some((50, 1, 57, 5));
+    r.grade.programme.black_staged = (49..57).chain(73..77).collect();
+    r.grade.programme.offset_us[57] = None;
+    r.grade.programme.offset_us[58] = Some(PERIOD);
+    r.desk.missing_masks = vec![(17, 32)];
+    assert_eq!(r.programme_gap(49), None);
+    assert_eq!(r.programme_gap(50), Some((9, Some(59))));
+    assert_eq!(r.programme_gap(58), Some((9, Some(59))));
+    assert_eq!(r.return_step(56, "r"), Some(59));
+    assert!(r.replay_faults(59).1);
+    assert_eq!(r.return_step(59, "r"), None);
+    assert_eq!(r.programme_gap(73), Some((2, None)));
+    assert_eq!(r.return_step(74, "r"), None);
 }
 
 #[test]

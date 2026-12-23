@@ -195,22 +195,36 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
     Ok(())
 }
 
-fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
-    let (args, programme) = match args {
-        [rest @ .., flag] if flag == "--programme" => (rest, true),
-        rest => (rest, false),
+fn grade_deadline(args: &[String]) -> Result<(&[String], Option<usize>, u64)> {
+    let (args, lead) = match args {
+        [rest @ .., flag, n] if flag == "--grade-lead" => {
+            let ticks = n.parse::<usize>()?;
+            ensure!((12..=50).contains(&ticks), "expected 12–50 grade ticks");
+            (rest, Some(ticks))
+        }
+        rest => (rest, None),
     };
+    let budget = lead.unwrap_or(12) as u64 * 20_000;
     let (args, reserve_us) = match args {
         [rest @ .., flag, n] if flag == "--reserve-us" => {
             let us = n.parse::<u64>()?;
             ensure!(
-                (1..240000).contains(&us),
-                "expected 1–239999 us for grade service"
+                (1..budget).contains(&us),
+                "expected positive grade service below {budget} us"
             );
             (rest, us)
         }
         rest => (rest, 0),
     };
+    Ok((args, lead, reserve_us))
+}
+
+fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
+    let (args, programme) = match args {
+        [rest @ .., flag] if flag == "--programme" => (rest, true),
+        rest => (rest, false),
+    };
+    let (args, lead, reserve_us) = grade_deadline(args)?;
     let (args, nice) = match args {
         [rest @ .., flag, n] if flag == "--grade-nice" => {
             let inc = n.parse::<i32>()?;
@@ -240,6 +254,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
+                    lead: lead.unwrap_or(12),
                     lanes,
                     path: std::path::Path::new(path),
                     programme,
@@ -252,7 +267,8 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         rest => (rest, None),
     };
     ensure!(
-        (!programme && quiet_us == 0 && reserve_us == 0 && nice == 0) || grading.is_some(),
+        (!programme && lead.is_none() && quiet_us == 0 && reserve_us == 0 && nice == 0)
+            || grading.is_some(),
         "grade timing and --programme require --grade WORKERS FILE.clf"
     );
     Ok((args, grading))
@@ -295,7 +311,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--programme]]]"
         )
     };
     let workers = workers.parse()?;

@@ -59,6 +59,7 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    input_slots: usize,
     #[serde(default)]
     nice_increment: u8,
     verified: usize,
@@ -183,6 +184,9 @@ impl Point {
 }
 
 impl Report {
+    fn programme_delay(&self) -> usize {
+        self.mxl_lag as usize + READ + self.grade.input_slots + 1
+    }
     fn delay(&self, lane: usize) -> usize {
         if !self.release {
             return 0;
@@ -191,7 +195,7 @@ impl Report {
         match lane {
             3 => lag,
             4 => lag + READ,
-            5 => lag + 25,
+            5 => self.programme_delay(),
             _ => 0,
         }
     }
@@ -345,7 +349,8 @@ impl Report {
         let p = &g.programme;
         let samples = &g.finish_us.samples;
         ensure!(
-            g.budget_us == 240000
+            (12..=50).contains(&g.input_slots)
+                && g.budget_us == g.input_slots as u64 * PERIOD
                 && (1..=12).contains(&g.workers)
                 && g.quiet_us <= 6000
                 && g.nice_increment <= 19
@@ -359,7 +364,7 @@ impl Report {
                 && samples.len() == n
                 && p.offset_us.len() == n
                 && ordered(&p.black_staged, n)
-                && p.first > 25 + self.mxl_lag
+                && p.first > self.programme_delay() as u64
                 && p.first.checked_add(self.frames as u64).is_some(),
             "Invalid output window"
         );
@@ -667,7 +672,7 @@ impl Render for View {
         } else {
             text("Local checks failed", AMBER)
         };
-        let source = p.first - 25 - r.mxl_lag + i as u64;
+        let source = p.first - r.programme_delay() as u64 + i as u64;
         let cut = if r.release {
             format!("Turn {i}   ·   TAI tick {source}")
         } else if i < n - READ {
@@ -723,7 +728,7 @@ impl Render for View {
                     "home"=>0,"end"=>n-1,"m"=>v.report.next(v.slot+1).unwrap_or(v.axis.closest),_=>return
                 };v.anchor=v.report.anchor(v.slot);cx.notify();
             }))
-            .child(body.child(text("Height: share of each deadline   ·   Grade 240 ms, others 20 ms   ·   Amber: fault   ·   Grey: no output",MUTED))
+            .child(body.child(text(format!("Height: share of each deadline   ·   Grade {} ms, others 20 ms   ·   Amber: fault   ·   Grey: no output",r.grade.budget_us/1000),MUTED))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   M least spare time   ·   Click peak   ·   Page Up / Down"} else {"← → inspect   ·   M next fault   ·   Click peak or fault count   ·   Page Up / Down"},BLUE))
                     .child(format!("{}–{}",start,(start+PAGE).min(n)-1))))
     }
@@ -812,6 +817,7 @@ mod tests {
                 complete_sets: 200,
             },
             grade: Grade {
+                input_slots: 12,
                 verified: 188,
                 workers: 6,
                 nice_increment: 0,
@@ -836,6 +842,25 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn longer_private_lead_moves_only_programme_and_retains_last_grain() {
+        let mut r = fixture();
+        r.grade.input_slots = 50;
+        assert!(r.validate().is_err());
+        r.grade.budget_us = 1_000_000;
+        r.grade.programme.first = 1064;
+        r.grade.finish_us.samples[187] = Some(999_999);
+        r.validate().unwrap();
+        assert_eq!(r.change_axis(187, 5), (251, 5));
+        assert_eq!(r.width(), 252);
+        assert_eq!(r.delay(4), 13);
+        assert_eq!(r.point(4, 200).unwrap().budget, 1_000_000);
+        assert_eq!(r.change_axis(251, 5), (187, 5));
+        r.grade.input_slots = 51;
+        r.grade.budget_us = 1_020_000;
+        assert!(r.validate().is_err());
     }
 
     #[test]

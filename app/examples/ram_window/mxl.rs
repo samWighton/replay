@@ -326,7 +326,7 @@ fn timing(values: Vec<u64>) -> serde_json::Value {
 
 fn start_clock() -> Result<u64> {
     // Leave room for startup, every source and the programme tail.
-    const REQUIRED: u64 = 75 + super::MAX_TURNS as u64 + 3 + 25 + 1;
+    const REQUIRED: u64 = 75 + super::MAX_TURNS as u64 + 3 + DELAY as u64 + 50 + 2;
     let clock = now();
     ensure!(
         (1..=replay_mxl::MAX_CLOCK_INDEX - REQUIRED).contains(&clock),
@@ -372,6 +372,7 @@ fn fixture() -> Result<tempfile::TempDir> {
 }
 
 pub(super) struct GradeConfig<'a> {
+    pub lead: usize,
     pub nice: i32,
     pub lanes: usize,
     pub path: &'a Path,

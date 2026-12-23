@@ -479,7 +479,7 @@ The first 12 turns fill local history. Thus 1,500 turns require
 the capture pass up to handoff, worker queue, transform and verification,
 measured from the scheduled read tick before the HQ phase. That tick
 is 13 periods after the original picture at `--mxl 1`. The grade must
-finish strictly before another 12 periods (240 ms) have elapsed.
+finish strictly before another 12 periods (240 ms) have elapsed by default.
 Capture, publication and JPEG deadlines remain 20 ms. For moving clips
 the verifier precomputes 32 reference grades before starting the clock,
 compares every interior byte, and recomputes the stamped edge rows
@@ -503,7 +503,7 @@ pool dropped 52 and 78 more finished late. Keeping proxies responsive
 cannot be used to infer HQ readiness.
 
 Append `--programme` to take the next step: move verified results into
-13 private slots in source order by index, even when workers finish out
+13 private slots by default, indexed by source even when workers finish out
 of order. A clocked consumer checks the exact slot at the handoff, then
 publishes the picture on a separate temporary MXL Flow one tick later.
 With lag 1 that is source +26 ticks (520 ms), a deliberately short
@@ -514,6 +514,17 @@ staged bytes, including substitutions. `grade.programme` reports these
 separately and any black, skip or publication at least 20 ms late fails
 combined acceptance. This uses the same isolated four-Grain loopback
 as the paced two-input rehearsal. It adds no public recorder output.
+
+To test how much variance a relaxed deadline absorbs, place
+`--grade-lead L` after any `--reserve-us` and before `--programme`.
+For `L` from 12 to 50 the experiment allocates L independent processor
+inputs and L+1 private results with programme enabled. Each extra 20 ms
+costs 11,059,200 bytes across those two pools. The sixteen-slot capture
+ring is unchanged. Presentation is at source + lag + 12 + L + 1 ticks.
+For example, L=16 at lag 1 schedules output at +30 (600 ms) with a
+320 ms grade budget. This changes both buffering and actual presentation
+time, rather than rescoring a finished trial. It cannot sustain a worker
+pool slower than 50 pictures/s indefinitely.
 
 An initial 250-turn, five-worker loopback passed all 238 programme
 Grains, including 3.169 ms worst publication offset. With just two

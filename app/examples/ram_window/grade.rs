@@ -13,13 +13,10 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-const INPUTS: usize = 12;
 #[path = "../common/loopback.rs"]
 mod loopback;
 #[path = "quiet.rs"]
 mod quiet;
-const LEAD: usize = 12;
-const BUDGET_US: u64 = LEAD as u64 * 20_000;
 
 struct Slot {
     source: Option<usize>,
@@ -29,9 +26,9 @@ struct Slot {
 struct Results(Vec<Mutex<Slot>>);
 
 impl Results {
-    fn new() -> Self {
+    fn new(lead: usize) -> Self {
         Self(
-            (0..=LEAD)
+            (0..=lead)
                 .map(|_| {
                     Mutex::new(Slot {
                         source: None,
@@ -45,7 +42,8 @@ impl Results {
     fn offer(&self, job: &Job, output: &mut Vec<u8>) -> Result<u64> {
         let mut slot = self.0[job.source % self.0.len()].lock().unwrap();
         let us = publication_offset_us(job.released)?;
-        if us < BUDGET_US && slot.source.is_none_or(|old| old < job.source) {
+        if us < (self.0.len() - 1) as u64 * 20_000 && slot.source.is_none_or(|old| old < job.source)
+        {
             std::mem::swap(&mut slot.pixels, output);
             slot.source = Some(job.source);
         }
@@ -54,7 +52,7 @@ impl Results {
 
     fn play(&self, base: u64, lag: u64, count: usize) -> Result<serde_json::Value> {
         let frames = count - DELAY;
-        let preroll = lag + (DELAY + LEAD) as u64;
+        let preroll = lag + (DELAY + self.0.len() - 1) as u64;
         let mut output = loopback::Loopback::new(preroll, frames, Some(base))?;
         thread::sleep(
             output
@@ -184,6 +182,7 @@ impl Completions {
     }
 }
 pub(super) struct Pool {
+    lead: usize,
     nice: i32,
     pub submit: SendGrade,
     workers: Vec<JoinHandle<Result<(Completions, quiet::Quiet)>>>,
@@ -196,24 +195,20 @@ pub(super) struct Pool {
 
 impl Pool {
     pub fn new(mode: Mode<'_>, count: usize, config: super::GradeConfig<'_>) -> Result<Self> {
-        let super::GradeConfig {
-            quiet_us,
-            reserve_us,
-            nice,
-            ..
-        } = config;
+        let (lead, quiet_us, reserve_us, nice) =
+            (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = rustix::process::getpriority_process(None)?;
         ensure!(
             inherited + nice <= 19,
             "grade nice increment exceeds Linux limit"
         );
-        let results = config.programme.then(|| Arc::new(Results::new()));
+        let results = config.programme.then(|| Arc::new(Results::new(lead)));
         let reference = Arc::new(Reference::new(mode, config.path)?);
-        let (jobs, rx) = sync_channel::<Job>(INPUTS);
+        let (jobs, rx) = sync_channel::<Job>(lead);
         let rx = Arc::new(Mutex::new(rx));
-        let (recycle, free) = sync_channel(INPUTS);
-        for _ in 0..INPUTS {
-            recycle.send(vec![0; BYTES])?;
+        let (recycle, free) = sync_channel(lead);
+        for _ in 0..lead {
+            recycle.send(vec![0xff; BYTES])?;
         }
         let mut workers = Vec::new();
         for _ in 0..config.lanes {
@@ -231,7 +226,7 @@ impl Pool {
                     // Shed only an unstarted private job. Its output still
                     // has the original deadline and counts as missing.
                     if reserve_us != 0
-                        && publication_offset_us(job.released)? >= BUDGET_US - reserve_us
+                        && publication_offset_us(job.released)? >= lead as u64 * 20_000 - reserve_us
                     {
                         completed.declined.push(job.source);
                         recycle.send(job.pixels)?;
@@ -256,6 +251,7 @@ impl Pool {
             }));
         }
         Ok(Self {
+            lead,
             nice,
             submit: SendGrade {
                 jobs,
@@ -280,6 +276,7 @@ impl Pool {
     }
 
     pub fn finish(self, count: usize) -> Result<(bool, serde_json::Value)> {
+        let budget = self.lead as u64 * 20_000;
         drop(self.submit.jobs);
         let mut results = vec![None; count - DELAY];
         let lanes = self.workers.len();
@@ -306,7 +303,7 @@ impl Pool {
         let late: Vec<_> = results
             .iter()
             .enumerate()
-            .filter_map(|(i, t)| t.is_some_and(|v| v >= BUDGET_US).then_some(i))
+            .filter_map(|(i, t)| t.is_some_and(|v| v >= budget).then_some(i))
             .collect();
         let mut times: Vec<_> = results.iter().flatten().copied().collect();
         times.sort_unstable();
@@ -316,10 +313,10 @@ impl Pool {
                 && late.is_empty()
                 && self.programme.as_ref().is_none_or(|r| r["clean"] == true),
             serde_json::json!({
-                "process_list":self.reference.transform.id,"workers":lanes,"input_slots":INPUTS,
+                "process_list":self.reference.transform.id,"workers":lanes,"input_slots":self.lead,
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
-                "verified":n,"budget_us":BUDGET_US,"missing":missing,"late":late,"programme":self.programme,
+                "verified":n,"budget_us":budget,"missing":missing,"late":late,"programme":self.programme,
                 "finish_us":{"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last(),"samples":results}
             }),
         ))

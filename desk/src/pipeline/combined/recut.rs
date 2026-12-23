@@ -92,6 +92,16 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
     assert_eq!(c.next_difference(50, 75, 74), Some(70));
     assert_eq!(c.difference_label(70), "Recut accepted · F → H");
     assert_eq!(c.difference_label(73), "Recut accepted · A → H");
+    c.held = 254;
+    r.missing_masks = vec![(0, 1), (1, 1), (2, 128)];
+    assert_eq!(
+        c.alternate_issue(&r, 73).as_deref(),
+        Some("A mark missing HQ at 0")
+    );
+    assert_eq!(c.alternate_issue(&r, 70), None);
+    assert_eq!(c.alternate_issue(&r, 57), None);
+    c.held = 255;
+    r.missing_masks.clear();
     c.first_change = Some(57);
     assert!(!c.valid(&r));
     c.first_change = Some(70);
@@ -103,6 +113,16 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
     assert!(c.valid(&r));
     assert_eq!(c.caption(|i| i.to_string()), "Kept B→F→A · H not held");
     assert_eq!(c.difference_label(73), "Kept A · Proposed H");
+    assert_eq!(
+        c.alternate_issue(&r, 73).as_deref(),
+        Some("H hold unconfirmed at decision")
+    );
+    r.missing_masks = vec![(0, 1), (24, 128)];
+    assert_eq!(
+        c.alternate_issue(&r, 70).as_deref(),
+        Some("H mark missing HQ at 24")
+    );
+    r.missing_masks.clear();
     for invalid in [
         None,
         Some((57, 7)),
@@ -264,6 +284,29 @@ impl Receipt {
             }
             Some((old, new)) => format!("Kept {old} · Proposed {new}"),
         }
+    }
+    // H follows the selected angle. Explain the other edit here, including
+    // a gap outside the part of its mark which that edit would have used.
+    pub(super) fn alternate_issue(&self, r: &Report, i: usize) -> Option<String> {
+        let (old, new) = self.difference(i)?;
+        let camera = if self.outcome == Outcome::Accepted {
+            old
+        } else {
+            new
+        };
+        let bit = 1 << (camera as u8 - b'A');
+        if self.held & bit != 0 {
+            return None;
+        }
+        Some(
+            match r
+                .mark()
+                .find(|&source| mask(&r.missing_masks, source) & bit != 0)
+            {
+                Some(source) => format!("{camera} mark missing HQ at {source}"),
+                None => format!("{camera} hold unconfirmed at decision"),
+            },
+        )
     }
     fn decision_us(&self, start: usize, lead: usize) -> i128 {
         let elapsed = self.first_change.unwrap_or(start) - start;

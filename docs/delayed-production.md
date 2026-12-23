@@ -1030,8 +1030,10 @@ Use **← / →**, **Home / End**, **J** for the angle change, or click
 the strip. With a recut receipt, **D** cycles through the differences
 between the original and proposed edits. It includes a cut removed
 by the recut, even when the selected camera continues through it.
-The label describes the decision. The pictures show only the selected
-camera proxy and actual Programme return when available.
+If the other camera lacked a confirmed hold at decision time, the
+row identifies its first missing HQ picture anywhere in the mark.
+Without a recorded gap it says the hold was unconfirmed. The pictures
+show only the selected camera proxy and actual Programme return when available.
 **Esc** or **Space** returns to timing on the same lane
 at the selected picture. In this view the three strip bands show
 camera proxy, Programme and return from top to bottom. **N** jumps

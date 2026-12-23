@@ -180,6 +180,9 @@ impl View {
             row()
                 .justify_between()
                 .child(text(receipt.difference_label(i), MUTED))
+                .when_some(receipt.alternate_issue(r, i), |line, issue| {
+                    line.child(text(issue, AMBER))
+                })
                 .when_some(r.return_step(i, "d"), |line, target| {
                     let at = (target - entry) as f64 / 50.;
                     line.child(

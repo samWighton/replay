@@ -477,6 +477,25 @@ impl Transform {
     }
 
     pub fn frame(&self, src: &[u8], dst: &mut [u8]) -> Result<()> {
+        Self::rows(src, dst, |input, output| self.row(input, output))
+    }
+
+    /// Two distinct function boundaries, with the exact same 10-bit packing,
+    /// clipping and 4:2:2 filtering as a full intermediate v210 frame.
+    /// Both transforms are scanline-local; one row of scratch suffices.
+    pub fn frame_then(&self, next: &Self, src: &[u8], dst: &mut [u8]) -> Result<()> {
+        let mut intermediate = [0; ROW_BYTES];
+        Self::rows(src, dst, |input, output| {
+            self.row(input, &mut intermediate)?;
+            next.row(&intermediate, output)
+        })
+    }
+
+    fn rows(
+        src: &[u8],
+        dst: &mut [u8],
+        mut render: impl FnMut(&[u8], &mut [u8]) -> Result<()>,
+    ) -> Result<()> {
         ensure!(
             src.len() == FRAME_BYTES && dst.len() == FRAME_BYTES,
             "expected 1080p v210 frame"
@@ -487,7 +506,7 @@ impl Transform {
             .iter()
             .zip(dst.as_chunks_mut::<ROW_BYTES>().0)
         {
-            self.row(input, output)?;
+            render(input, output)?;
         }
         Ok(())
     }

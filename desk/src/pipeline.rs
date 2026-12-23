@@ -210,6 +210,12 @@ impl Lab {
         let mut draft = self.draft;
         let step = if key.modifiers.shift { 10 } else { 1 };
         match event.keystroke.key.as_str() {
+            "g" if !event.is_held => {
+                if let Some(m) = &mut self.sample {
+                    m.cycle(cx);
+                }
+                return;
+            }
             "l" if !event.is_held => {
                 self.lead_action(cx);
                 return;
@@ -627,6 +633,7 @@ impl Render for Lab {
             .on_key_down(cx.listener(Self::key)).bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
             .child(div().p_4().flex().flex_col().gap_3()
                 .child(self.header(cx))
+                .children(self.sample.as_ref().and_then(|m| m.controls(cx)))
                 .when(self.trace.is_some(), |el| el.child(text("A/B arrival trace added to HQ arrival   ·   Copy recipe excludes trace", BLUE)))
                 .child(if let Some(sample) = &mut self.sample {
                     sample.panel(s, self.model.as_ref(), self.inspect, width, cx)

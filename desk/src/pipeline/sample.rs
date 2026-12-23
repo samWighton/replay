@@ -13,10 +13,20 @@ pub(super) struct Fixture {
     b: File,
     clips: bool,
     transform: clf::Transform,
+    second: Option<clf::Transform>,
+    names: [String; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    First,
+    Second,
+    Both,
+    Reverse,
 }
 
 impl Fixture {
-    pub fn load(a: &Path, b: &Path, file: &Path, clips: bool) -> Result<Self> {
+    pub fn load(a: &Path, b: &Path, file: &Path, then: Option<&Path>, clips: bool) -> Result<Self> {
         let input = |path: &Path| -> Result<File> {
             let file = File::open(path)?;
             let meta = file.metadata()?;
@@ -36,11 +46,27 @@ impl Fixture {
         let a = input(a).context("Source A")?;
         let b = input(b).context("Source B")?;
         let transform = clf::load(file)?;
+        let second = then.map(clf::load).transpose()?;
+        ensure!(
+            second.as_ref().is_none_or(|t| t.id != transform.id),
+            "choose distinct ProcessList IDs for the two stages"
+        );
+        let name = |p: &Path| {
+            p.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(30)
+                .collect::<String>()
+        };
         Ok(Self {
             a,
             b,
             clips,
             transform,
+            second,
+            names: [name(file), then.map_or_else(String::new, name)],
         })
     }
 
@@ -56,9 +82,24 @@ impl Fixture {
         Ok(frame)
     }
 
-    fn grade(&self, src: &[u8]) -> Result<Vec<u8>> {
+    fn order(&self) -> Order {
+        if self.second.is_some() {
+            Order::Both
+        } else {
+            Order::First
+        }
+    }
+
+    fn grade(&self, src: &[u8], order: Order) -> Result<Vec<u8>> {
         let mut dst = vec![0; v210::FRAME_BYTES];
-        self.transform.frame(src, &mut dst)?;
+        let first = &self.transform;
+        match (order, &self.second) {
+            (Order::First, _) => first.frame(src, &mut dst)?,
+            (Order::Second, Some(next)) => next.frame(src, &mut dst)?,
+            (Order::Both, Some(next)) => first.frame_then(next, src, &mut dst)?,
+            (Order::Reverse, Some(next)) => next.frame_then(first, src, &mut dst)?,
+            _ => anyhow::bail!("no second grade loaded"),
+        }
         Ok(dst)
     }
 
@@ -71,14 +112,20 @@ impl Fixture {
         let a = self.read(&self.a, s.at)?;
         let candidate = match s.change {
             Change::Angle => self.read(&self.b, s.at)?,
-            Change::Grade => self.grade(&a)?,
-            Change::GradedCut => self.grade(&self.read(&self.b, s.at)?)?,
+            Change::Grade => self.grade(&a, self.order())?,
+            Change::GradedCut => self.grade(&self.read(&self.b, s.at)?, self.order())?,
         };
+        let stages = std::iter::once(&self.transform)
+            .chain(&self.second)
+            .filter(|_| s.change != Change::Angle)
+            .map(|t| json!({"id":t.id,"edge":t.edge(),"clipping":t.clipping.token()}))
+            .collect::<Vec<_>>();
         Ok(json!({
             "mode": if self.clips { "paired_clips" } else { "repeated_stills" },
             "frame": s.at,
             "candidate": name,
-            "process_list": (s.change != Change::Angle).then_some(&self.transform.id),
+            "process_list": (stages.len() == 1).then_some(&self.transform.id),
+            "stages": stages,
             "candidate_vs_a": v210::difference(&a, &candidate)?,
         }))
     }
@@ -100,8 +147,12 @@ impl Fixture {
         let pixels = match picture {
             Picture::Original => self.read(&self.a, at)?,
             Picture::Revised(Change::Angle) => self.read(&self.b, at)?,
-            Picture::Revised(Change::Grade) => self.grade(&self.read(&self.a, at)?)?,
-            Picture::Revised(Change::GradedCut) => self.grade(&self.read(&self.b, at)?)?,
+            Picture::Revised(Change::Grade) => {
+                self.grade(&self.read(&self.a, at)?, self.order())?
+            }
+            Picture::Revised(Change::GradedCut) => {
+                self.grade(&self.read(&self.b, at)?, self.order())?
+            }
         };
         std::io::stdout().lock().write_all(&pixels)?;
         Ok(())
@@ -115,7 +166,6 @@ impl Fixture {
             b: proxy(&b)?,
             raw: [Arc::new(a), Arc::new(b)],
             grades: [None, None],
-            edge: self.transform.edge(),
             clips: self.clips,
         })
     }
@@ -136,6 +186,7 @@ fn expected(s: Scenario, at: usize) -> Picture {
 }
 
 pub(super) struct Monitor {
+    order: Order,
     source: Arc<Fixture>,
     shown: Option<(usize, Result<Pictures>)>,
     pending: bool,
@@ -145,11 +196,70 @@ pub(super) struct Monitor {
 impl Monitor {
     pub fn new(source: Fixture) -> Self {
         Self {
+            order: source.order(),
             source: Arc::new(source),
             shown: None,
             pending: false,
             grading: false,
         }
+    }
+
+    pub fn cycle(&mut self, cx: &mut gpui::Context<Lab>) {
+        if self.source.second.is_none() {
+            return;
+        }
+        self.order = match self.order {
+            Order::Both => Order::First,
+            Order::First => Order::Second,
+            Order::Second => Order::Reverse,
+            Order::Reverse => Order::Both,
+        };
+        if let Some((_, Ok(pair))) = &mut self.shown {
+            for grade in &mut pair.grades {
+                if let Some(Ok(image)) = grade.take() {
+                    cx.drop_image(image, None);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn chain(&self) -> String {
+        let edge = self.source.transform.edge();
+        let Some(second) = &self.source.second else {
+            return format!("{edge}³ CLF");
+        };
+        let other = second.edge();
+        match self.order {
+            Order::First => format!("1 · {edge}³"),
+            Order::Second => format!("2 · {other}³"),
+            Order::Both => format!("1 → 2 · {edge}³ + {other}³"),
+            Order::Reverse => format!("2 → 1 · {other}³ + {edge}³"),
+        }
+    }
+
+    pub fn controls(&self, cx: &gpui::Context<Lab>) -> Option<gpui::Div> {
+        self.source.second.as_ref()?;
+        let [a, b] = &self.source.names;
+        let order = self.order;
+        Some(
+            row()
+                .flex_wrap()
+                .child(text(format!("1  {a}    /    2  {b}"), MUTED))
+                .child(
+                    text(format!("G · Grade order: {}", self.chain()), BLUE)
+                        .id("grade-order")
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(0x25435b)))
+                        .on_click(cx.listener(move |lab, _, _, cx| {
+                            if let Some(m) = &mut lab.sample
+                                && m.order == order
+                            {
+                                m.cycle(cx);
+                            }
+                        })),
+                ),
+        )
     }
 
     pub fn panel(
@@ -187,17 +297,19 @@ impl Monitor {
                         let raw = pictures.raw[camera].clone();
                         let input = raw.clone();
                         let source = self.source.clone();
+                        let order = self.order;
                         cx.spawn(async move |this, cx| {
                             let result = cx
                                 .background_executor()
-                                .spawn(async move { proxy(&source.grade(&input)?) })
+                                .spawn(async move { proxy(&source.grade(&input, order)?) })
                                 .await;
                             let _ = this.update(cx, |lab, cx| {
                                 let Some(monitor) = &mut lab.sample else {
                                     return;
                                 };
                                 monitor.grading = false;
-                                if let Some((_, Ok(pair))) = &mut monitor.shown
+                                if monitor.order == order
+                                    && let Some((_, Ok(pair))) = &mut monitor.shown
                                     && Arc::ptr_eq(&pair.raw[camera], &raw)
                                 {
                                     pair.grades[camera] = Some(result);
@@ -207,7 +319,7 @@ impl Monitor {
                         })
                         .detach();
                     }
-                    pictures.panel(s, model, inspect, compact, monitor_width)
+                    pictures.panel(s, model, inspect, compact, monitor_width, &self.chain())
                 }
                 Err(error) => placeholder(format!("Frame {at} unavailable: {error:#}"), AMBER),
             };
@@ -251,7 +363,6 @@ struct Pictures {
     b: Arc<RenderImage>,
     raw: [Arc<Vec<u8>>; 2],
     grades: [Option<Result<Arc<RenderImage>>>; 2],
-    edge: u8,
     clips: bool,
 }
 
@@ -271,6 +382,7 @@ impl Pictures {
         inspect: Option<usize>,
         compact: bool,
         width: Pixels,
+        chain: &str,
     ) -> gpui::Div {
         let monitor = |label: &str, picture: Option<&Arc<RenderImage>>, color| {
             div()
@@ -292,8 +404,8 @@ impl Pictures {
             Picture::Original if at >= s.end => "Return to A".to_owned(),
             Picture::Original => "Original A".to_owned(),
             Picture::Revised(Change::Angle) => "Cut to B".to_owned(),
-            Picture::Revised(Change::Grade) => format!("Grade A · {}³ CLF", self.edge),
-            Picture::Revised(Change::GradedCut) => format!("Cut → Grade B · {}³ CLF", self.edge),
+            Picture::Revised(Change::Grade) => format!("Grade A · {chain}"),
+            Picture::Revised(Change::GradedCut) => format!("Grade B · {chain}"),
         };
         let result_label = if compact {
             "HQ · scaled"

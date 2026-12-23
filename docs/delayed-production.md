@@ -308,6 +308,29 @@ replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --json
 replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --hq > result.v210
 ```
 
+**Compare two ordered colour functions.** Append `--then SECOND.clf`
+after the first CLF. With Grade A or Grade B selected, press **G** or
+click the grade order to cycle through both in order, first only,
+second only and both reversed. The input proxies stay ungraded. A cut
+without a grade and the return to A both bypass the chain.
+
+```sh
+replay-desk --pipeline DMFP3:10:50:1:20:100:0:grade:100:12:5:103 \
+  --sample A.v210 B.v210 cast.clf --then correct.clf
+```
+
+The functions must have distinct ProcessList IDs. The second consumes
+the packed v210 output of the first, including its clipping and chroma
+filtering. Processing uses a single 5,120-byte intermediate scanline.
+This preserves the boundary between two functions without allocating a
+second 5,529,600-byte picture. Neither function is inferred from `inverseOf`.
+The paths and interactive order are local fixture settings; a copied
+recipe carries only the timing and edit. Set **Render time** and
+**Capacity** for the complete chain. They are not inferred from the
+offline preview. For `--hq`, put the files in the intended order on
+the command line. `--json` reports ordered `sample.stages` with the
+ProcessList IDs, grid sizes and clipping modes.
+
 For moving pictures replace `--sample` with `--clips`. Each regular file
 must contain exactly 200 consecutive packed pictures (1,105,920,000 bytes,
 four seconds at 50 fps). Align the two files to the same first Source tick

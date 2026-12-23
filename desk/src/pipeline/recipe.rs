@@ -37,10 +37,15 @@ pub fn run(args: &[OsString]) -> Result<()> {
         }
         _ => (args, None, None),
     };
+    let (args, then) = match args {
+        [rest @ .., flag, clf] if flag == "--then" => (rest, Some(std::path::Path::new(clf))),
+        _ => (args, None),
+    };
     let (args, paths) = match args {
         [rest @ .., flag, a, b, clf] if flag == "--sample" || flag == "--clips" => {
             (rest, Some((a, b, clf, flag == "--clips")))
         }
+        _ if then.is_some() => bail!("--then requires --sample or --clips with the first CLF"),
         _ => (args, None),
     };
     let (args, trace) = match args {
@@ -55,12 +60,12 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .parse::<Scenario>()
             .map_err(anyhow::Error::msg)?,
         _ => bail!(
-            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample|--clips A.v210 B.v210 FILE.clf] [--json|--hq [FRAME]|--sweep]"
+            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample|--clips A.v210 B.v210 FILE.clf [--then SECOND.clf]] [--json|--hq [FRAME]|--sweep]"
         ),
     };
     let fixture = paths
         .map(|(a, b, clf, clips)| {
-            sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref(), clips)
+            sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref(), then, clips)
         })
         .transpose()?;
     match mode {

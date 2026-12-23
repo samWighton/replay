@@ -1067,6 +1067,28 @@ only the next four inputs were reused. A one-frame same-camera change
 at 220, T=7, reused only source 220 and delivered the unmodified
 return at 221, despite the decision arriving after both reads.
 
+With `--cancel-drafts` immediately after `--revise-after T`, workers
+also check the actual decision flag before each eight-row group of
+an obsolete draft, including after any quiet sleep. A stopped draft
+never reaches verification or a result slot. The next job must still
+render the entire frame and pass the normal byte check. The option
+does not cancel a final render or reclaim its deadline. For both modes
+`grade.revision.draft_work` lists `[source, rows_rendered, render_cpu_us]`.
+Below 1,080 rows, the old time in `reused` is the stop observation,
+**not** a finished result. The desk reports the stopped row and CPU
+time rather than treating a partial picture as ready.
+
+Eight 350-turn runs, cancellation off/on/on/off at both T=1 and
+T=11, all passed (2,704 timely outputs). At T=1, draft CPU dropped
+from 43.482/34.645 to 13.535/11.870 ms; the two cancelled drafts
+stopped after 456 and 304 rows. First replacement completion was
+74.894/77.263 ms without cancellation versus 76.134/91.508 ms with
+it. At T=11, stopping the last two drafts saved 888 and 736 rows;
+total draft CPU was 361.498/390.184 vs 358.413/350.139 ms. The
+first replacement finished at 291.748/274.209 vs 273.939/278.401 ms.
+Use cancellation to bound wasted work, not as a guaranteed reduction
+in the notice required.
+
 ### Test one camera change in the pipeline lab
 
 In an eight-angle `replay-window-2` report, **J** selects a cut and

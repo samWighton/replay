@@ -423,7 +423,17 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         [rest @ .., flag, list] if flag == "--grade-cpus" => (rest, Some(list)),
         rest => (rest, None),
     };
+    let cancel_drafts = args.last().is_some_and(|arg| arg == "--cancel-drafts");
+    let args = if cancel_drafts {
+        &args[..args.len() - 1]
+    } else {
+        args
+    };
     let (args, revise_after) = option(args, "--revise-after");
+    ensure!(
+        !cancel_drafts || revise_after.is_some(),
+        "--cancel-drafts requires --revise-after"
+    );
     let (args, look) = look_options(args)?;
     ensure!(
         revise_after.is_none() || look.is_some(),
@@ -437,6 +447,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
+                    cancel_drafts,
                     revise_after: revise_after.map(|n| n.parse()).transpose()?,
                     look,
                     cpus: cpus.map(|list| worker_cpus(list, lanes)).transpose()?,
@@ -593,7 +604,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
         )
     };
     let workers = workers.parse()?;

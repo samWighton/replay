@@ -375,7 +375,7 @@ struct Completion {
 }
 
 struct Completions {
-    drafts: Vec<(usize, u64)>,
+    drafts: Vec<revision::Draft>,
     graded: Vec<Completion>,
     declined: Vec<usize>,
 }
@@ -400,26 +400,40 @@ impl Completions {
         } else {
             worker.reference.select(job.source)
         };
-        quiet.render(
+        let rows = quiet.render(
             &reference.transform,
             &job.pixels,
             output,
             worker.quiet_us,
             job.released,
+            if job.draft { worker.cancel } else { None },
         )?;
         let render_cpu_us = super::thread_us().saturating_sub(cpu);
         let rendered_us = publication_offset_us(job.released)?;
-        if job.draft {
-            worker.reference.base.check(job, output)?;
+        let finish_us = if rows < BYTES / ROW_BYTES {
+            ensure!(
+                job.draft && worker.cancel.is_some(),
+                "incomplete final render"
+            );
+            rendered_us
         } else {
-            worker.reference.verify(job, output, alternate)?;
-        }
-        let finish_us = match worker.results {
-            Some(slots) => slots.offer(job, output)?,
-            None => publication_offset_us(job.released)?,
+            if job.draft {
+                worker.reference.base.check(job, output)?;
+            } else {
+                worker.reference.verify(job, output, alternate)?;
+            }
+            match worker.results {
+                Some(slots) => slots.offer(job, output)?,
+                None => publication_offset_us(job.released)?,
+            }
         };
         if job.draft {
-            self.drafts.push((job.source, finish_us));
+            self.drafts.push(revision::Draft {
+                source: job.source,
+                finish_us,
+                rows,
+                cpu_us: render_cpu_us,
+            });
             return Ok(());
         }
         ensure!(
@@ -459,6 +473,7 @@ impl Completions {
     }
 }
 struct Worker<'a> {
+    cancel: Option<&'a std::sync::atomic::AtomicBool>,
     lane: usize,
     budget_us: u64,
     reserve_us: u64,
@@ -509,11 +524,13 @@ impl Pool {
             let rx = rx.clone();
             let reference = reference.clone();
             let results = results.clone();
+            let revision = revision.clone();
             workers.push(thread::spawn(move || -> Result<_> {
                 let mut completed = Completions::start(count, inherited, nice, cpu)?;
                 let mut output = vec![0xff; BYTES];
                 let mut quiet = quiet::Quiet::default();
                 let worker = Worker {
+                    cancel: revision.as_ref().and_then(|r| r.cancel_flag()),
                     lane,
                     budget_us: lead as u64 * 20_000,
                     reserve_us,
@@ -601,13 +618,16 @@ impl Pool {
             }
         }
         declined.sort_unstable();
-        drafts.sort_unstable();
+        drafts.sort_unstable_by_key(|r| r.source);
         let revision = self
             .decision
             .map(|d| d.report(&drafts, &results))
             .transpose()?;
         let refused = refused_jobs(&self.submit.refusals);
-        let reused_refused = drafts.iter().filter(|(i, _)| results[*i].is_none()).count();
+        let reused_refused = drafts
+            .iter()
+            .filter(|r| results[r.source].is_none())
+            .count();
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
         let (missing, late) = failed_jobs(&results, budget);

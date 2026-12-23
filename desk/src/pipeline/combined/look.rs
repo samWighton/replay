@@ -6,10 +6,35 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub(super) struct Revision {
+    cancel_drafts: Option<bool>,
+    draft_work: Option<Vec<(usize, usize, u64)>>,
     after: usize,
     offset_us: u64,
     // Source, completion of the old look, resubmission of the same input.
     reused: Vec<(usize, u64, u64)>,
+}
+
+impl Revision {
+    fn valid_work(&self, at: usize) -> bool {
+        let (enabled, work) = match (self.cancel_drafts, &self.draft_work) {
+            (None, None) => return true,
+            (Some(enabled), Some(work)) => (enabled, work),
+            _ => return false,
+        };
+        work.len() == self.reused.len()
+            && work
+                .iter()
+                .zip(&self.reused)
+                .all(|(&(i, rows, cpu), &(source, finish, _))| {
+                    i == source
+                        && rows <= 1080
+                        && rows.is_multiple_of(8)
+                        && cpu <= finish.saturating_add(super::clock_allowance(finish))
+                        && (rows == 1080
+                            || (enabled
+                                && finish >= (at - i) as u64 * super::PERIOD + self.offset_us))
+                })
+    }
 }
 
 #[derive(Deserialize)]
@@ -89,7 +114,7 @@ impl Grade {
             }
             previous = Some(i);
         }
-        true
+        rev.valid_work(at)
     }
 
     pub(super) fn revision_detail(&self, source: usize) -> Option<String> {
@@ -98,6 +123,18 @@ impl Grade {
         let ms = |us: u64| us as f64 / 1000.;
         let (_, old, submitted) = rev.reused.iter().find(|r| r.0 == source)?;
         let decision = (look.start + rev.after - source) as u64 * super::PERIOD + rev.offset_us;
+        if let Some((_, rows, cpu)) = rev
+            .draft_work
+            .as_ref()
+            .and_then(|w| w.iter().find(|r| r.0 == source && r.1 < 1080))
+        {
+            return Some(format!(
+                "Edit +{:.3} ms · HQ reused +{:.3} ms · Old stopped at {rows}/1080 rows · {:.3} ms CPU",
+                ms(decision),
+                ms(*submitted),
+                ms(*cpu)
+            ));
+        }
         let state = if *old < decision && *old < self.budget_us {
             "Ready before edit"
         } else if *old >= self.budget_us {
@@ -149,6 +186,8 @@ fn a_replacement_cannot_be_dispatched_before_the_decision_or_finish_before_dispa
     });
     g.finish_us.samples[13] = Some(222_000);
     g.revision = Some(Revision {
+        cancel_drafts: None,
+        draft_work: None,
         after: 7,
         offset_us: 70,
         reused: vec![(13, 86_000, 140_080)],
@@ -162,6 +201,16 @@ fn a_replacement_cannot_be_dispatched_before_the_decision_or_finish_before_dispa
     g.revision.as_mut().unwrap().reused[0] = (13, 157_000, 140_080);
     assert!(g.valid_revision());
     assert!(g.revision_detail(13).unwrap().contains("Not ready at edit"));
+    let rev = g.revision.as_mut().unwrap();
+    rev.draft_work = Some(vec![(13, 800, 28_000)]);
+    rev.cancel_drafts = Some(false);
+    assert!(!g.valid_revision());
+    g.revision.as_mut().unwrap().cancel_drafts = Some(true);
+    assert!(g.valid_revision());
+    assert!(g.revision_detail(13).unwrap().contains("800/1080"));
+    g.revision.as_mut().unwrap().reused[0].1 = 140_069;
+    assert!(!g.valid_revision());
+    g.revision.as_mut().unwrap().reused[0].1 = 157_000;
     g.revision
         .as_mut()
         .unwrap()

@@ -14,6 +14,7 @@ enum Pending {
 }
 
 pub(super) struct Revision {
+    cancel: bool,
     start: usize,
     after: usize,
     end: usize,
@@ -36,6 +37,7 @@ impl Revision {
             "revision requires programme, no reserve, and 0 < after < lead"
         );
         Ok(Some(Self {
+            cancel: config.cancel_drafts,
             start: range.start,
             after,
             end: range.end,
@@ -44,6 +46,10 @@ impl Revision {
                 .map(|_| Mutex::default())
                 .collect(),
         }))
+    }
+
+    pub fn cancel_flag(&self) -> Option<&AtomicBool> {
+        self.cancel.then_some(&self.decided)
     }
 
     // A capture that reaches dispatch after its revision goes straight
@@ -79,6 +85,7 @@ impl Revision {
         let reused = Vec::with_capacity(self.pending.len());
         super::super::wake(tick, 0)?;
         let mut decision = Decision {
+            cancel: self.cancel,
             after: self.after,
             offset_us: publication_offset_us(tick)?,
             reused,
@@ -98,27 +105,36 @@ impl Revision {
 }
 
 pub(super) struct Decision {
+    cancel: bool,
     after: usize,
     offset_us: u64,
     reused: Vec<(usize, u64)>,
 }
 
+pub(super) struct Draft {
+    pub source: usize,
+    pub finish_us: u64,
+    pub rows: usize,
+    pub cpu_us: u64,
+}
+
 impl Decision {
-    pub fn report(
-        self,
-        drafts: &[(usize, u64)],
-        results: &[Option<u64>],
-    ) -> Result<serde_json::Value> {
+    pub fn report(self, drafts: &[Draft], results: &[Option<u64>]) -> Result<serde_json::Value> {
         ensure!(drafts.len() == self.reused.len(), "missing draft grade");
         let mut jobs = Vec::with_capacity(drafts.len());
-        for (&(source, submit), &(draft, finish)) in self.reused.iter().zip(drafts) {
+        let mut work = Vec::with_capacity(drafts.len());
+        for (&(source, submit), draft) in self.reused.iter().zip(drafts) {
             ensure!(
-                source == draft && results[source].is_none_or(|t| submit <= t),
+                source == draft.source && results[source].is_none_or(|t| submit <= t),
                 "revision source or clock mismatch"
             );
-            jobs.push((source, finish, submit));
+            jobs.push((source, draft.finish_us, submit));
+            work.push((source, draft.rows, draft.cpu_us));
         }
-        Ok(serde_json::json!({"after":self.after,"offset_us":self.offset_us,"reused":jobs}))
+        Ok(
+            serde_json::json!({"after":self.after,"offset_us":self.offset_us,"reused":jobs,
+            "cancel_drafts":self.cancel,"draft_work":work}),
+        )
     }
 }
 
@@ -126,6 +142,7 @@ impl Decision {
 fn only_the_affected_prefix_is_pinned_and_a_full_queue_does_not_retain_input() {
     use std::sync::{Arc, OnceLock, mpsc::sync_channel};
     let revision = Revision {
+        cancel: true,
         start: 1,
         after: 2,
         end: 4,

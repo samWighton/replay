@@ -3277,6 +3277,20 @@ originals and proof triplets matched across runs. This includes
 rotating JPEG history and early Programme copying. Peak capture
 time still varied from +15.825 to +17.444 ms.
 
+**Recut between repeats.** In another three 800-turn runs the
+original edit chose B/F/F/B for the four presentations of source
+105. A one-tick decision changed these to B/B/H/H. Zero notice
+preserved the original. Both runs passed. For each, the two distinct
+alternative JPEGs matched the corresponding selected camera Grains
+of the opposite run, including B shared between both edits.
+
+With F105 deliberately stalled, the alternate F preview was absent
+while all 70 independent replay pictures matched the accepted edit.
+This run also missed an unrelated H63: the sampler returned pending
+at +16.651 ms, ahead of publication at +17.812 ms. The H worker
+recorded 2.247 ms render CPU and 11.766 ms runnable delay. Combined
+acceptance failed. All three runs returned 788 Programme pictures.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

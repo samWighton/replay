@@ -1450,7 +1450,7 @@ fn monitor<'a>(
     let cue_limit = cue::limit(schedules, switcher);
     Monitor {
         io_timing: metrics.io_timing(),
-        ingest: (status.publication_offset > 0).then_some(IngestTiming {
+        ingest: (status.capture_lag > 0).then_some(IngestTiming {
             publication_offset: status.publication_offset,
             capture_lag: status.capture_lag,
         }),

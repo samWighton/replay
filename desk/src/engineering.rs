@@ -54,7 +54,7 @@ impl IoTiming {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq)]
 pub(super) struct IngestTiming {
     pub publication_offset: u64,
     pub capture_lag: u64,

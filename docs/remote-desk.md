@@ -658,10 +658,12 @@ protocol uses the equivalent half-open range `[510,520)`.
    is free; the history window continues moving meanwhile. The desk
    checks the session and ordered camera identities. If the moment is
    ahead of the delayed feed, a countdown shows when it will arrive.
-   On a fixed-offset production path, **HQ due** and **Sample** show
-   the scheduled handoffs before that feed boundary. These are not
-   recording confirmations. Engineering shows the configured time
-   from publication to sampling and from sampling to the delayed feed.
+    On external inputs, **HQ due** and **Sample** show upcoming scheduled
+    handoffs before that feed boundary. Even when the nominal publication
+    offset is zero the recorder can sample several ticks later. These
+    are not recording confirmations. Engineering shows both intervals:
+    publication to sampling and sampling to delayed feed. The monitor
+    and Preview links must agree on this schedule within a session.
    If a reported capture gap intersects your selection, Replay names
    the affected angles and suggests a shorter preset if one clears
    that gap. If fewer than ten pictures remain, choose another moment.

@@ -27,6 +27,10 @@ impl Snapshot {
             self.delay == other.delay && self.instant_lead == other.instant_lead,
             "recorder delay or edit lead changed within the session"
         );
+        ensure!(
+            self.ingest == other.ingest,
+            "HQ publication or sampling schedule changed within the session"
+        );
         for (index, (a, b)) in self.inputs.iter().zip(&other.inputs).enumerate() {
             fn ids(i: &crate::Input) -> (&str, &str) {
                 (&i.source, &i.flow)
@@ -150,6 +154,22 @@ mod tests {
         }
         control.inputs.swap(0, 1);
         assert!(picture.check_control(&control, floor).is_err());
+    }
+
+    #[test]
+    fn links_must_agree_on_even_zero_offset_external_sampling() {
+        let sample = || crate::decode(include_bytes!("../monitor-example.json")).unwrap();
+        let mut picture = sample();
+        let mut control = sample();
+        control.ingest.as_mut().unwrap().capture_lag = 4;
+        assert!(picture.check_control(&control, 10).is_err());
+        control.ingest.as_mut().unwrap().capture_lag = 3;
+        control.ingest.as_mut().unwrap().publication_offset = 1;
+        assert!(picture.check_control(&control, 10).is_err());
+        control.ingest = None;
+        assert!(picture.check_control(&control, 10).is_err());
+        picture.ingest = None;
+        picture.check_control(&control, 10).unwrap();
     }
 
     #[test]

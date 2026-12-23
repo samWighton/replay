@@ -1,4 +1,8 @@
 {
+  "ingest": {
+    "publication_offset": 0,
+    "capture_lag": 3
+  },
   "inspection": {
     "epoch": 100,
     "next": 10,

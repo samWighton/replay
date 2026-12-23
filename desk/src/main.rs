@@ -688,6 +688,7 @@ impl Desk {
         &mut self,
         state: Result<Snapshot, String>,
         started: std::time::Instant,
+        ready: std::time::Instant,
         cx: &mut Context<Self>,
     ) {
         // A delayed reply can arrive before the UI's next expiry timer.
@@ -714,7 +715,7 @@ impl Desk {
                     }
                 }
                 Ok(s) => {
-                    progress.record(s, started);
+                    progress.record(s, started, Some(ready));
                     if progress.expired() {
                         if self.state.is_err() {
                             self.state = Err(progress.diagnostic());
@@ -1481,7 +1482,7 @@ fn main() -> Result<()> {
                             // Arm one request before GPUI paints the current
                             // picture. A slow redraw must not also postpone
                             // the timer. Never queue a second unconsumed reply.
-                            let (start, reply) = cx
+                            let (start, reply, ready) = cx
                                 .background_executor()
                                 .spawn(async move {
                                     let wait =
@@ -1490,7 +1491,8 @@ fn main() -> Result<()> {
                                         Timer::after(wait).await;
                                     }
                                     let start = std::time::Instant::now();
-                                    (start, path.sample())
+                                    let reply = path.sample();
+                                    (start, reply, std::time::Instant::now())
                                 })
                                 .await;
                             let state = reply
@@ -1524,7 +1526,7 @@ fn main() -> Result<()> {
                                     {
                                         return;
                                     }
-                                    desk.replace(state, start, cx);
+                                    desk.replace(state, start, ready, cx);
                                 })
                                 .is_err()
                             {

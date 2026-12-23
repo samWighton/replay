@@ -167,6 +167,15 @@ can report a stopped clock or a missing bus image; inspect the counts.
 An exchange failure, epoch change, backwards clock or changed camera
 identity ends the measurement rather than combining unrelated samples.
 
+For the interactive remote desk, Engineering breaks down the longest
+gap of at least 100 ms among the last 100 monitor replies. **Before
+request** runs from the previous observed reply to the next retained
+request, including pacing or a discarded reply after an edit.
+**Request + decode** includes transport and processing. **UI pickup** starts once
+the background worker has decoded the reply and ends when the desk
+records it, including validation. All three times refer to the same gap.
+They do not measure display refresh or change the 500 ms expiry.
+
 `picture_requests.output_age` estimates an upper bound from the **scheduled
 output boundary** to desk receipt after decode. The bridge samples the
 MXL clock after JPEG encoding and reports time since that boundary. Add

@@ -32,9 +32,9 @@ pub struct Progress {
 }
 
 impl Progress {
-    pub fn record(&mut self, s: &Snapshot, started: Instant) {
+    pub fn record(&mut self, s: &Snapshot, started: Instant, ready: Option<Instant>) {
         if self.network {
-            self.delivery.record(s, started, self.expired());
+            self.delivery.record(s, started, ready, self.expired());
         }
     }
 

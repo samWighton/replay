@@ -257,7 +257,7 @@ impl Link {
                 Some(&r.timing),
                 &decoded[..setup.flows.len()],
                 s.reply_bytes,
-                start,
+                (start, None),
                 clock.expired(),
             );
             if i + 1 < count {

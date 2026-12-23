@@ -104,6 +104,7 @@ impl ReturnTiming {
 }
 
 struct Sample {
+    interactive: Option<(Instant, Instant)>,
     expired: bool,
     reply_bytes: usize,
     received: Instant,
@@ -174,7 +175,7 @@ impl Window {
         timing: Option<&ReturnTiming>,
         images: &[bool],
         reply_bytes: usize,
-        started: Instant,
+        (started, ready): (Instant, Option<Instant>),
         expired: bool,
     ) {
         let received = Instant::now();
@@ -186,6 +187,7 @@ impl Window {
         let decoded = [images[0], images.get(1) == Some(&true)];
         let dual = images.len() == 2;
         self.push(Sample {
+            interactive: ready.map(|at| (started, at)),
             expired,
             reply_bytes,
             received,
@@ -220,7 +222,13 @@ impl Window {
         self.0.clear();
     }
 
-    pub fn record(&mut self, s: &Snapshot, started: Instant, expired: bool) {
+    pub fn record(
+        &mut self,
+        s: &Snapshot,
+        started: Instant,
+        ready: Option<Instant>,
+        expired: bool,
+    ) {
         let decoded = [&s.programme_output, &s.preview_output]
             .map(|r| r.as_ref().is_some_and(|bus| bus.proxy.is_some()));
         let n = if s.inputs[1].is_some() { 2 } else { 1 };
@@ -229,9 +237,34 @@ impl Window {
             s.return_timing.as_ref(),
             &decoded[..n],
             s.reply_bytes,
-            started,
+            (started, ready),
             expired,
         );
+    }
+
+    // Match all three intervals to one gap. A delayed UI can hold a
+    // decoded picture even when the recorder and link reply quickly.
+    fn slow_gap(&self) -> Option<String> {
+        let (a, b) = self
+            .0
+            .iter()
+            .zip(self.0.iter().skip(1))
+            .max_by_key(|(a, b)| b.received.duration_since(a.received))?;
+        if b.received.duration_since(a.received) < Duration::from_millis(100) {
+            return None;
+        }
+        let (start, ready) = b.interactive?;
+        let ms = |from: Instant, to: Instant| {
+            to.checked_duration_since(from)
+                .map(|v| v.as_secs_f64() * 1000.)
+        };
+        Some(format!(
+            "\nLongest gap → tick {}  ·  Before request {:.1} ms  ·  Request + decode {:.1} ms  ·  UI pickup {:.1} ms",
+            b.tick,
+            ms(a.received, start)?,
+            ms(start, ready)?,
+            ms(ready, b.received)?
+        ))
     }
 
     fn push(&mut self, sample: Sample) {
@@ -332,6 +365,7 @@ impl Window {
             "target"
         };
         let s = self.summary(interval)?;
+        let gap = self.slow_gap().unwrap_or_default();
         let fresh = s
             .fresh_sets_per_second
             .map_or_else(String::new, |n| format!("   {n:.1} fresh/s"));
@@ -359,7 +393,7 @@ impl Window {
                 .is_some_and(|gap| u128::from(gap) >= Progress::LIMIT.as_micros());
         Some((
             format!(
-                "Proxy {pacing} {} Hz{fresh}  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{expired}{age}",
+                "Proxy {pacing} {} Hz{fresh}  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{expired}{age}{gap}",
                 1000 / interval.as_millis(),
                 s.p95_us.div_ceil(1000),
                 s.max_us.div_ceil(1000),
@@ -395,7 +429,7 @@ impl Remote {
             let s = self.sample()?;
             first.check_run(&s)?;
             ensure!(progress.observe_sample(&s, start), "backwards monitor tick");
-            progress.record(&s, start);
+            progress.record(&s, start, None);
             if i + 1 < count {
                 let next = cadence.next(s.return_timing.as_ref(), start.elapsed());
                 adjustments += usize::from(next != interval);
@@ -509,6 +543,10 @@ mod tests {
         let mut window = Window::default();
         let base = Instant::now();
         let sample = |i: u64| Sample {
+            interactive: (i == 1).then_some((
+                base + Duration::from_millis(40),
+                base + Duration::from_millis(52),
+            )),
             expired: i == 3,
             reply_bytes: 20_000,
             epoch: 1,
@@ -536,12 +574,19 @@ mod tests {
             (100, Some(99), 1)
         );
         assert_eq!(s.longest_gap_us, Some(640_000));
+        let gap = window.slow_gap().unwrap();
+        assert!(
+            gap.contains("Before request 40.0 ms")
+                && gap.contains("decode 12.0 ms")
+                && gap.contains("UI pickup 588.0 ms")
+        );
         assert!((s.observed_reply_bps.unwrap() * 4.56 - 99. * 20_000. * 8.).abs() < 1e-6);
         assert_eq!(s.unsampled_ticks, 0);
         assert!((s.replies_per_second.unwrap() * 4.56 - 99.).abs() < 1e-9);
         assert_eq!(s.expired_replies, 1);
         assert!((s.fresh_sets_per_second.unwrap() * 4.56 - 96.).abs() < 1e-9);
         window.push(sample(100));
+        assert!(window.slow_gap().is_none());
         let s = window.summary(PICTURE_INTERVAL).unwrap();
         let held = s.before_next_reply.unwrap();
         assert_eq!((held.samples, held.max_upper_us), (98, 144_000));

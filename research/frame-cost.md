@@ -154,6 +154,16 @@ full-size → RGB thumbnails went from 0.820 to 0.778 ms wide and
 JPEG, MXL and transport. Compare against floating-point rounding on
 each decoded channel, including the chroma shared by each pixel pair.
 
+Separating chroma-pair conversion from byte quantisation saves another
+21% on the 320×180 v210 → RGB path. Write one row of 320 RGB float
+triples (3,840 bytes of stack scratch), then quantise the 960 channels
+in order. Mean of four call medians per binary, each measuring 40
+pictures in alternating orders: **0.381 → 0.301 ms** wide and
+**0.381 → 0.300 ms** isolation. The same independent noisy-padding
+and per-channel rounding checks passed. The small v210 generation
+medians stayed within 0.004 ms. This measures local display conversion,
+not end-to-end JPEG latency.
+
 ### Accumulate vertically before separating luma and chroma
 
 For each six-pixel group take the same four words from six successive

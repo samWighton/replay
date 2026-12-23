@@ -407,16 +407,18 @@ pub fn small_frame(src: &[u8], dst: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+fn display_byte(v: f32) -> u8 {
+    let code = (v * 1023. - 64.) * (255. / 876.);
+    // Inputs are finite ten-bit block means. Rust's saturating
+    // conversion handles negative codes; retain the half-code bit
+    // before limiting highlights to display white.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let byte = ((code * 2.) as u16).div_ceil(2).min(255) as u8;
+    byte
+}
+
 fn display_rgb(y: f32, cb: f32, cr: f32) -> [u8; 3] {
-    to_rgb(y, cb, cr).map(|v| {
-        let code = (v * 1023. - 64.) * (255. / 876.);
-        // Inputs are finite ten-bit block means. Rust's saturating
-        // conversion handles negative codes; retain the half-code bit
-        // before limiting highlights to display white.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let byte = ((code * 2.) as u16).div_ceil(2).min(255) as u8;
-        byte
-    })
+    to_rgb(y, cb, cr).map(display_byte)
 }
 
 /// Convert the active 320 pixels of each padded proxy line for JPEG delivery.
@@ -440,15 +442,19 @@ pub fn small_rgb(src: &[u8], dst: &mut [u8]) -> Result<()> {
         {
             *out = unpack_word(w);
         }
+        // Quantise one contiguous row independently of chroma sharing.
+        let mut colours = [[0.; 3]; PROXY_WIDTH];
         for (pair, pixels) in codes
             .as_chunks::<4>()
             .0
             .iter()
-            .zip(rgb.as_chunks_mut::<6>().0)
+            .zip(colours.as_chunks_mut::<2>().0)
         {
             let [cb, y0, cr, y1] = pair.map(f32::from);
-            pixels[..3].copy_from_slice(&display_rgb(y0, cb, cr));
-            pixels[3..].copy_from_slice(&display_rgb(y1, cb, cr));
+            *pixels = [to_rgb(y0, cb, cr), to_rgb(y1, cb, cr)];
+        }
+        for (out, &v) in rgb.iter_mut().zip(colours.as_flattened()) {
+            *out = display_byte(v);
         }
     }
     Ok(())

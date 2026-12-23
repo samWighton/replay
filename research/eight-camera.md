@@ -2496,6 +2496,20 @@ outputs and 788 independent returns each. The nine available
 320×180 GPUI stills differed from a separate JPEG decode of the
 camera references by under 0.011 code values per channel on average.
 
+A five-minute native controller run with replay 30 seconds after
+the mark **failed combined timing**. The independent monitor
+returned output 9,996 at +20.466 ms. It first checked at +4.932,
+finished the MXL read at +14.301 and recorded 5.684 ms runnable
+wait during the read and 3.955 ms during encoding (2.150 ms
+encoding CPU). This was the only late return. All 120,000 HQ
+captures, 29,976 read comparisons, 15,000 complete camera sets and
+14,988 Programme outputs arrived on time. Peak capture reached
++19.503 ms. The native Take completed with 2,343.947 ms spare;
+all 70 replay camera and return pictures matched the short run
+outside the stamp blocks. The desk displayed F and H at original
+12,120. Shared processing reused 45 grades, including three saved
+results, with 1.181358 s final render and transfer CPU.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

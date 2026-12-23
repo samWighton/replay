@@ -2335,6 +2335,13 @@ turns. The +35.114 ms G/H capture at 799 included 21.212 ms of
 runnable wait and no recorded page faults. The later burst is
 separate in time from the injected three-tick stall.
 
+Repeating the stall with the default queue lost H140 as well:
+the queue was full, extending the gap from nine to 13 replay
+presentations. With `REPLAY_WINDOW_LATEST_PROXY=1` the camera
+returned at H140. Both repeats failed combined acceptance on
+the missing samples and preserved all 888 Programme outputs and
+returns. The 200 replay returns matched the unstalled edit.
+
 **Immutable motion references.** With `--shared-rows` the
 publisher only stamps its expanded scratch frames. The full-read
 checker now shares the original row bank through immutable leases,

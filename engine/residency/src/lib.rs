@@ -118,17 +118,31 @@ fn mixed_window_order_matches_full_sort_before_coalescing() {
                 })
                 .collect();
             plan[prefix.min(length)..].sort_unstable_by_key(key);
-            store.scratch.clear();
             let split = plan
                 .windows(2)
                 .rposition(|w| w[0].source >= w[1].source)
                 .map_or(0, |i| i + 1);
-            store.order_windows(&plan, split);
-            assert!(store.scratch.is_sorted_by_key(key));
             let all = |r: &Requirement| (key(r), r.window.expiry);
-            store.scratch.sort_unstable_by_key(all);
-            plan.sort_unstable_by_key(all);
-            assert_eq!(store.scratch, plan);
+            let mut expected = plan.clone();
+            expected.sort_unstable_by_key(all);
+            for retained in [0, length / 2, length, MAX_FRAMES] {
+                store.scratch.clear();
+                store.scratch.resize(
+                    retained,
+                    Requirement {
+                        source: u64::MAX,
+                        window: Window {
+                            earliest: 0,
+                            deadline: None,
+                            expiry: 1,
+                        },
+                    },
+                );
+                store.order_windows(&plan, split);
+                assert!(store.scratch.is_sorted_by_key(key));
+                store.scratch.sort_unstable_by_key(all);
+                assert_eq!(store.scratch, expected);
+            }
         }
     }
 }
@@ -895,9 +909,9 @@ impl Residency {
             }
             last_open = w.earliest;
         }
-        self.scratch.clear();
         let grains = if split == 0 {
             self.scratch_by_open = if ordered_from == 0 { plan.len() } else { 0 };
+            self.scratch.clear();
             self.scratch.extend_from_slice(plan);
             plan.len()
         } else {
@@ -933,13 +947,20 @@ impl Residency {
         // prefix, then merge backwards from the borrowed tail. The
         // unread prefix always fits below the next destination.
         let key = |r: &Requirement| (r.source, r.window.earliest);
-        self.scratch.extend_from_slice(plan);
         if split > plan.len() / 2 {
+            self.scratch.clear();
+            self.scratch.extend_from_slice(plan);
             if !plan.is_sorted_by_key(key) {
                 self.scratch.sort_unstable_by_key(key);
             }
             return 0;
         }
+        // The previous active vector is already initialised. The merge
+        // overwrites every entry after the prefix from the borrowed plan,
+        // so only initialise new space when the plan has grown.
+        self.scratch.truncate(plan.len());
+        self.scratch.extend_from_slice(&plan[self.scratch.len()..]);
+        self.scratch[..split].copy_from_slice(&plan[..split]);
         self.scratch[..split].sort_unstable_by_key(key);
         let mut tail = &plan[split..];
         for i in (0..split).rev() {

@@ -69,6 +69,18 @@ Across the same comparison and its reverse, mixed medians fell from
 56.95–58.19 µs on edit bursts. The reversed runs measured p99
 37.91/37.50 versus 22.86/21.48 µs between bursts.
 
+The backwards merge writes the whole destination. Reuse initialised
+scratch entries from the previous plan, copying just the edit prefix
+and any growth before merging. The ordering test fills scratch with
+unrelated timestamps at four lengths, including full capacity.
+
+At 1,500 ticks the first comparison was noisy: mixed medians
+17.98/17.72 → 16.26/18.13 µs and bursts 58.02/57.41 →
+51.86/58.68 µs. Reversing the order gave 17.88/17.84 →
+15.89/15.92 µs and 57.91/57.73 → 51.14/51.18 µs. Burst p99
+reached 123.50 µs before and 104.60 µs after across the two
+orders. This avoids a redundant copy of delivery metadata only.
+
 ## Committed coverage at the feed boundary
 
 For the sorted committed slots below an exclusive feed end, the distance

@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::{io::Read, path::Path};
 
 mod cut;
+mod held;
 mod joint;
 mod look;
 mod monitor;
@@ -1051,7 +1052,7 @@ impl Report {
                 .count();
             return Some((
                 format!(
-                    "I   Replay at {:.2} s · {passed}/25 on time · {reads} · {checks} · Drain {:.3} ms ›",
+                    "I  Replay {:.2} s · {passed}/25 on time · {reads} · {checks} · Drain {:.2} ms ›",
                     (start + self.programme_delay()) as f64 / 50.,
                     peak as f64 / 1000.
                 ),
@@ -1570,6 +1571,7 @@ impl Report {
 }
 
 struct View {
+    trace: Option<held::Trace>,
     joint: bool,
     showing_proof: bool,
     bank: Option<super::sample::Bank>,
@@ -1867,6 +1869,9 @@ impl View {
     }
 
     fn diagnosis(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        if let Some((line, missing)) = self.traced_capture() {
+            return text(line, if missing { AMBER } else { BLUE }).into_any_element();
+        }
         if self.anchor == 6 && !self.joint && self.report.desk.with_return.is_some() {
             return row()
                 .flex_wrap()
@@ -2567,9 +2572,9 @@ impl Render for View {
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child(title)).child(verdict.text_xl()))
             .child(self.continuity(cx))
-            .when_some(r.retention_label(),|el,(line,color)|el.child(text(line,color).id("retention")
+            .when_some(r.retention_label(),|el,(line,color)|el.child(row().flex_wrap().child(text(line,color).id("retention")
                 .when(r.replay_start.is_some(),|el|el.cursor_pointer().bg(rgb(PANEL)).px_2()
-                    .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(|v,_,_,cx|v.jump_insert(cx))))))
+                    .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(|v,_,_,cx|v.jump_insert(cx))))).children(self.trace_button(cx))))
             .when(history_warning,|el| el.child(text("Legacy 4-slot ring · 3 ticks can reach the writer’s reserved slot · Retest with 5 slots", AMBER)))
             .when(r.cut_slip_us>0, |el|el.child(text(r.slip_label(follow,self.output.missed_cuts.len()),BLUE)
                 .id("next-injection").cursor_pointer().bg(rgb(PANEL)).px_2()
@@ -2648,6 +2653,7 @@ impl Render for View {
                 if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
                 if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
                 if e.keystroke.key=="r" && !e.is_held && e.keystroke.modifiers==Default::default() {v.rehearse(cx);return;}
+                if e.keystroke.key=="h" && !e.is_held && e.keystroke.modifiers==Default::default() {v.trace_hq(cx);return;}
                 if e.keystroke.key=="i" && !e.is_held && e.keystroke.modifiers==Default::default() {v.jump_insert(cx);return;}
                 if e.keystroke.key=="v" && !e.is_held && e.keystroke.modifiers==Default::default() {v.next_look(cx);return;}
                 if e.keystroke.key=="p" && !e.is_held && e.keystroke.modifiers==Default::default() {v.open_proof(cx);return;}
@@ -2714,6 +2720,7 @@ pub(super) fn open(path: &Path, bank: Option<super::sample::Bank>) -> Result<()>
                 cx.new(|_| View {
                     joint: false,
                     showing_proof: false,
+                    trace: None,
                     bank,
                     failed_open: false,
                     miss_index: 0,

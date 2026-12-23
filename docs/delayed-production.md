@@ -830,6 +830,12 @@ picture number (0–24). Input lanes continue on the recording clock.
 The lab cannot model a jump in camera time, so **R** is unavailable
 for any 200-picture window that crosses the replay.
 
+**H** traces a replay picture from Grade, Programme or Return to
+the selected camera's original HQ capture. If the camera lacked
+a complete mark, H shows its first missing capture instead. Press
+H there to return to the same replay picture and lane. You can
+switch clocks with **T** during this inspection.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use

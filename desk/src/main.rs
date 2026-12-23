@@ -1,6 +1,7 @@
 //! A separate GPUI client. Never open the recording file or own media buffers.
 mod compare;
 mod identity;
+mod jpeg;
 mod operator;
 mod output;
 mod pipeline;

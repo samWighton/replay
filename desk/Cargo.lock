@@ -4322,6 +4322,7 @@ dependencies = [
  "replay-processing",
  "serde",
  "serde_json",
+ "zune-jpeg",
 ]
 
 [[package]]

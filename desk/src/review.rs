@@ -6,9 +6,9 @@ use gpui::{
     App, Application, Bounds, Context, RenderImage, Window, WindowBounds, WindowOptions, div, img,
     prelude::*, px, rgb, size,
 };
-use image::{Frame, ImageDecoder, RgbaImage};
+use image::{Frame, RgbaImage};
 use replay_processing::proxy::{Review, Selection};
-use std::{ffi::OsString, io::Cursor, sync::Arc};
+use std::{ffi::OsString, sync::Arc};
 mod cut;
 mod grid;
 mod history;
@@ -25,15 +25,7 @@ fn decode(bytes: Vec<u8>) -> Result<Option<RgbaImage>> {
     if bytes.is_empty() {
         return Ok(None);
     }
-    let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes))?;
-    let (w, h) = decoder.dimensions();
-    ensure!(
-        w <= 1920 && h <= 1080 && w * 9 == h * 16,
-        "expected a 16:9 proxy up to 1080p"
-    );
-    Ok(Some(
-        image::DynamicImage::from_decoder(decoder)?.into_rgba8(),
-    ))
+    crate::jpeg::archive(&bytes).map(Some)
 }
 
 impl Pair {

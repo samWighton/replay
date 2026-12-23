@@ -361,7 +361,10 @@ no longer resolves the uncertainty, check the server log before rebooking.
   Preview **control** channel never waits for the JPEG worker.
   Readers are reused across samples and
   reattached on an epoch change. An unavailable publication has an empty
-  image slot, never the previous picture. A missing proxy is not evidence
+  image slot, never the previous picture. Live proxy slots require a complete
+  JPEG ending in its end-of-image marker at exactly 320×180. The desk checks
+  dimensions before allocating the picture and decodes YCbCr directly to
+  BGRA. A missing proxy is not evidence
   that playout missed its deadline.
 * **Preview:** `--preview` opens another SSH connection running
   `replay bridge SESSION preview`. The bridge parses the same control

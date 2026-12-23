@@ -98,7 +98,11 @@ Each run used a separate session; setup is excluded from percentiles.
 |---|---:|---:|---:|---:|
 | Development, previous | 37.03 | 38.38 | 40.21 | 42.64 |
 | Development, `image` + `zune-jpeg` opt-level 2 | 20.87 | 21.81 | 22.03 | 44.87 |
+| Same, direct YCbCr JPEG → BGRA | 12.32 | 13.03 | 15.17 | 42.97 |
 
+The direct path asks the same JPEG library for GPUI byte order instead
+of decoding to RGB, expanding to RGBA and swapping red/blue in a separate
+pass. A full-picture regression checks each channel against the old path.
 All 50 pairs decoded in each run. Recorder status after each sample window
 showed zero capture gaps, misses or late outputs. The desk still requests
 at 40 ms intervals. This comparison measures development build overhead,

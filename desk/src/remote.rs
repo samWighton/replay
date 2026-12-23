@@ -5,13 +5,9 @@ mod delivery;
 pub const PICTURE_INTERVAL: Duration = Duration::from_millis(40);
 use crate::{Snapshot, compare, decode};
 use anyhow::{Context, Result, ensure};
-use image::ImageDecoder;
-use replay_processing::{
-    proxy::{MAX_REQUEST, Packet},
-    v210::{PROXY_HEIGHT, PROXY_WIDTH},
-};
+use replay_processing::proxy::{MAX_REQUEST, Packet};
 use std::{
-    io::{self, Cursor, Read, Write},
+    io::{self, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -436,18 +432,7 @@ fn live_pictures(packet: Packet) -> Result<Snapshot> {
 }
 
 fn decode_proxy(bytes: Vec<u8>) -> Result<std::sync::Arc<gpui::RenderImage>> {
-    let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes))?;
-    ensure!(
-        decoder.dimensions() == (PROXY_WIDTH.try_into()?, PROXY_HEIGHT.try_into()?),
-        "invalid proxy dimensions"
-    );
-    let mut pixels = image::DynamicImage::from_decoder(decoder)?
-        .into_rgba8()
-        .into_raw();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    compare::image_from_bgra(pixels)
+    compare::image_from_bgra(crate::jpeg::live(&bytes)?)
 }
 
 pub fn export(s: &Snapshot) -> Result<()> {
@@ -470,6 +455,7 @@ mod transport_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use replay_processing::v210::{PROXY_HEIGHT, PROXY_WIDTH};
     #[test]
     fn repeated_publications_cannot_keep_the_edit_window_alive() {
         let mut p = Progress::default();

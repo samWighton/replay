@@ -11,6 +11,7 @@ publish = false
 anyhow = "1"
 gpui = "0.2.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+zune-jpeg = "0.5"
 replay-processing = { path = "../processing" }
 replay-pipeline = { path = "../pipeline" }
 serde = { version = "1", features = ["derive"] }

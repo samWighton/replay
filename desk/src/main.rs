@@ -1,5 +1,6 @@
 //! A separate GPUI client. Never open the recording file or own media buffers.
 mod compare;
+mod engineering;
 mod identity;
 mod jpeg;
 mod operator;
@@ -388,18 +389,26 @@ impl Pressure {
         ))
     }
 
+    fn capture_block(&self) -> Option<&'static str> {
+        match (self.free_write_buffers, self.empty, self.oldest_evictable) {
+            (Some(0), _, _) => Some("waiting for write buffer"),
+            (Some(_), 0, None) if self.evicted.is_some() => Some("no reusable disk slot"),
+            _ => None,
+        }
+    }
+
     fn ingest(&self) -> Option<(String, bool)> {
         let free = self.free_write_buffers?;
         let evicted = self.evicted?;
-        let (slot, blocked) = match (free, self.empty, self.oldest_evictable) {
-            (0, _, _) => ("waiting for write buffer".into(), true),
-            (_, 0, None) => ("no reusable disk slot".into(), true),
-            (_, 0, Some(tick)) => (format!("oldest reusable tick {tick}"), false),
-            (_, empty, _) => (format!("{empty} empty slots"), false),
+        let blocked = self.capture_block();
+        let slot = match (blocked, self.empty, self.oldest_evictable) {
+            (Some(cause), _, _) => cause.into(),
+            (_, 0, Some(tick)) => format!("oldest reusable tick {tick}"),
+            (_, empty, _) => format!("{empty} empty slots"),
         };
         Some((
             format!("{free} write buffers free  ·  {slot}  ·  {evicted} evicted"),
-            blocked,
+            blocked.is_some(),
         ))
     }
 }
@@ -827,8 +836,9 @@ impl Snapshot {
         let state = p.grain.state();
         let mode = p.insert.as_ref().map_or("feed", |i| i.speed.as_str());
         let mut card = card
-            .child(div().text_2xl().child(format!(
-                "{}   /   source tick {}",
+            .child(div().text_base().child(format!(
+                "Scheduled {}   ·   {} source tick {}",
+                self.inspection.tick,
                 self.camera(&p.grain.source),
                 p.grain.source_tick
             )))
@@ -878,7 +888,7 @@ impl Snapshot {
         }
     }
 
-    fn view(&self) -> gpui::Div {
+    fn view(&self, narrow: bool) -> gpui::Div {
         let s = &self.inspection;
         let mut buses = div().flex().gap_3().child(self.bus(
             "PROGRAMME",
@@ -1051,24 +1061,31 @@ impl Snapshot {
                 )),
             );
         }
-        let warn = [
-            self.misses,
-            self.capture_gaps,
-            self.late_outputs,
-            self.dropped,
-        ]
-        .iter()
-        .any(|n| *n != 0);
-        div().flex().flex_col().gap_4()
-            .child(format!("Epoch {}    /    Next scheduled tick {}", s.epoch, s.tick))
-            .when_some(verify::alignment(self),|row,(line,aligned)|row.child(
-                div().text_sm().text_color(rgb(if aligned {MINT}else{AMBER})).child(line)))
-            .when_some(self.latest_mark,|row,[start,end,until]|row.child(
-                format!("Latest shared mark [{start}, {end})   ·   expires {until}   ·   {} ticks left",until-s.tick)))
-            .child(buses).child(storage)
-            .child(div().text_color(rgb(if warn { AMBER } else { MINT })).child(format!(
-                "Session totals    /    {} misses    ·    {} capture gaps    ·    {} late outputs    ·    {} telemetry drops",
-                self.misses, self.capture_gaps, self.late_outputs, self.dropped)))
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.session_totals())
+            .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                "Epoch {}    /    Next scheduled tick {}",
+                s.epoch, s.tick
+            )))
+            .when_some(verify::alignment(self), |row, (line, aligned)| {
+                row.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(if aligned { MINT } else { AMBER }))
+                        .child(line),
+                )
+            })
+            .when_some(self.latest_mark, |row, [start, end, until]| {
+                row.child(format!(
+                    "Latest shared mark [{start}, {end})   ·   expires {until}   ·   {} ticks left",
+                    until - s.tick
+                ))
+            })
+            .child(buses.when(narrow, |el| el.flex_col()))
+            .child(storage.when(narrow, |el| el.flex_col()))
     }
 }
 
@@ -1133,6 +1150,14 @@ impl Render for Desk {
                     .and_then(preview::Controls::last_result),
             ),
         };
+        let root = root.when(self.role == Role::Engineering && !stale, |root| {
+            root.children(
+                self.state
+                    .as_ref()
+                    .ok()
+                    .and_then(Snapshot::engineering_alert),
+            )
+        });
         match &self.state {
             Ok(s) => root.child(
                 div()
@@ -1177,7 +1202,7 @@ impl Render for Desk {
                             .child(if stale {
                                 s.operator(true, None, layout)
                             } else {
-                                s.view()
+                                s.view(window.viewport_size().width < px(800.))
                             }),
                     }),
             ),

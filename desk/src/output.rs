@@ -52,7 +52,37 @@ struct Miss {
     capture_gap: Option<String>,
 }
 
+impl Miss {
+    fn cause(&self) -> String {
+        self.capture_gap.as_ref().map_or_else(
+            || self.reason.replace('_', " "),
+            |gap| format!("{} gap", gap.replace('_', " ")),
+        )
+    }
+}
+
 impl Report {
+    pub(super) fn latest_fault(&self) -> Option<String> {
+        let p = self.latest.as_ref()?;
+        match (&p.picture, p.late) {
+            (Picture::Miss, late) => {
+                let cause = self
+                    .last_miss
+                    .as_ref()
+                    .filter(|m| m.tick == p.tick)
+                    .map(Miss::cause);
+                let status = if late { "late miss" } else { "miss" };
+                Some(format!(
+                    "{status} at {}{}",
+                    p.tick,
+                    cause.map_or_else(String::new, |c| format!(" · {c}"))
+                ))
+            }
+            (_, true) => Some(format!("late at {}", p.tick)),
+            _ => None,
+        }
+    }
+
     fn reason_line(&self) -> Option<String> {
         let counts = self.reasons.as_ref()?;
         let mut reasons: Vec<_> = counts.iter().filter(|(_, n)| **n > 0).collect();
@@ -305,11 +335,7 @@ impl Report {
             row = row.child(self.screen(180.));
         }
         if let Some(m) = &self.last_miss {
-            let cause = m
-                .capture_gap
-                .as_ref()
-                .map_or_else(|| m.reason.clone(), |g| format!("{g} gap"))
-                .replace('_', " ");
+            let cause = m.cause();
             row = row.child(format!(
                 "Last miss {}  ·  {} source {}  ·  {cause}",
                 m.tick,

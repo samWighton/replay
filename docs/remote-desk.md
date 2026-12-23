@@ -131,7 +131,15 @@ the previous return can get between updates. Compare it at both rates;
 faster polling can reduce this age even when request latency is unchanged.
 Check decoded counts and repeated ticks before interpreting the result.
 
-**Engineering** shows the latest 100 accepted remote picture replies,
+**Engineering** pins current publication faults, missing local proxies,
+capture interruptions, blocked ingest and overdue delivery counts above
+the scrolling details. The separate feed gap countdown describes the
+underlying input, not the selected bus. A proxy can be unavailable even
+when publication succeeded. Session totals include past incidents; read
+the published and scheduled ticks separately. The desk hides the alerts
+when the connection goes stale. Saved snapshots refer to the saved tick.
+
+Engineering shows the latest 100 accepted remote picture replies,
 including attachment. Amber indicates a missing decode, p95 over the
 request interval or a gap of at least 500 ms. A repeated tick counts as
 another response but cannot refresh the safety clock. The window resets

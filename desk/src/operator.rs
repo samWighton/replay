@@ -112,7 +112,7 @@ impl Timing {
 impl Snapshot {
     // This is a hole in the underlying camera, independent of routing or
     // inserts. Never predict a programme miss from it.
-    fn feed_warning(&self, stale: bool) -> Option<String> {
+    pub(super) fn feed_warning(&self, stale: bool) -> Option<String> {
         if stale {
             return None;
         }

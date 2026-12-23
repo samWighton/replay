@@ -30,6 +30,10 @@ fn an_early_edit_after_unopened_feed_windows_remains_dispatchable() {
     assert_eq!(store.backlog().due, 1);
     assert_eq!(store.read_queue().hard, 1);
     assert_eq!(store.occupancy().demanded_only, 100);
+    assert_eq!(store.demand_span(), Some(0..100));
+    // Repeated windows cannot justify extending a live subscription.
+    assert_eq!(store.continuous_demand(), None);
+    store.assert_consistent();
     // An inversion inside the feed invalidates the opening-time hint.
     plan[43] = req(42, 0);
     store.replace(&plan).unwrap();
@@ -40,6 +44,56 @@ fn an_early_edit_after_unopened_feed_windows_remains_dispatchable() {
     assert_eq!(store.occupancy().demanded_only, 99);
     store.advance_to(105);
     assert_eq!(store.read_queue().hard, 2);
+    store.assert_consistent();
+}
+
+#[test]
+fn mixed_occupancy_counts_each_held_source_once_and_preserves_holes() {
+    let mut store = Residency::new(128);
+    for source in 0..128 {
+        let w = store.capture(source).unwrap();
+        store.complete(w.buffer, source != 40);
+    }
+    store
+        .hold(Hold {
+            start: 90,
+            end: 105,
+            until: 300,
+        })
+        .unwrap();
+    let requirement = |source, earliest| Requirement {
+        source,
+        window: Window {
+            earliest,
+            expiry: earliest + 3,
+            deadline: None,
+        },
+    };
+    for omitted in [None, Some(8), Some(96), Some(95)] {
+        let mut plan = vec![requirement(95, 1), requirement(95, 5)];
+        plan.extend(
+            (0..100)
+                .filter(|&i| Some(i) != omitted)
+                .map(|i| requirement(i, i + 10)),
+        );
+        store.replace(&plan).unwrap();
+        let dense = matches!(omitted, None | Some(95));
+        assert_eq!(store.demand_span(), dense.then_some(0..100));
+        let used = store.occupancy();
+        assert_eq!(
+            used.held_and_demanded,
+            10 - usize::from(omitted == Some(96))
+        );
+        assert_eq!(used.held_only, 5 + usize::from(omitted == Some(96)));
+        assert_eq!(used.demanded_only, 89 - usize::from(omitted == Some(8)));
+        assert_eq!(
+            used.oldest_evictable,
+            Some(if omitted == Some(8) { 8 } else { 105 })
+        );
+        store.assert_consistent();
+    }
+    store.advance_to(8);
+    assert_eq!(store.demand_span(), None);
     store.assert_consistent();
 }
 
@@ -389,7 +443,10 @@ impl Residency {
     }
 
     fn oldest_evictable_index(&self) -> Option<usize> {
-        let continuous = self.continuous_demand();
+        self.oldest_outside(self.continuous_demand())
+    }
+
+    fn oldest_outside(&self, continuous: Option<Range<u64>>) -> Option<usize> {
         let mut i = 0;
         while let Some(&slot) = self.by_source.get(i) {
             let cell = self.disk[usize::from(slot)];
@@ -452,17 +509,40 @@ impl Residency {
         assert_eq!(used.writing + used.reading + used.retired, self.inflight());
         used
     }
+    // A replay can add a second delivery window for a live Grain.
+    // Occupancy depends only on the union of sources. Prove the
+    // distinct prefix from its endpoints, then check each adjacent
+    // pair across the boundary and through the short edited tail.
+    fn demand_span(&self) -> Option<Range<u64>> {
+        let prefix = self.active_by_open;
+        if prefix == self.active.len() {
+            return self.continuous_demand();
+        }
+        if prefix < self.active.len() - prefix {
+            return None;
+        }
+        let start = self.active[0].source;
+        let tail = &self.active[prefix - 1..];
+        if tail[0].source - start != (prefix - 1) as u64
+            || tail.windows(2).any(|p| p[1].source - p[0].source > 1)
+        {
+            return None;
+        }
+        Some(start..tail.last()?.source.checked_add(1)?)
+    }
+
     fn count_slots(&self, used: &mut Occupancy) {
-        if let Some(range) = self.continuous_demand() {
+        if let Some(range) = self.demand_span() {
             let demanded = self.before(range.end) - self.before(range.start);
-            let (held_only, overlap) = self.hold_counts(&self.active, self.active.len());
+            let distinct = usize::try_from(range.end - range.start).unwrap();
+            let (held_only, overlap) = self.hold_counts(&self.active, distinct);
             used.held_only = held_only;
             used.held_and_demanded = overlap;
             used.demanded_only = demanded - overlap;
             used.io_only = self.uncovered_reads(&self.active);
             used.evictable = self.stored() - demanded - held_only - used.io_only;
             used.oldest_evictable = self
-                .oldest_evictable_index()
+                .oldest_outside(Some(range))
                 .map(|i| self.tick(self.by_source[i]));
         } else {
             self.scan_slots(used);

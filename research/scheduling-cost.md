@@ -150,6 +150,28 @@ rose from 0.500 to 1.000 µs; the other stayed at 0.500. A separate
 subscription supplied in reverse order, including write failures,
 pending captures, expiring holds and replacement.
 
+The mixed case can use the same index when later delivery windows
+repeat a source. For occupancy alone, prove the distinct ordered
+prefix is continuous from its endpoints, then require steps of
+zero or one through the edited tail, including the join. Count each
+held source once. Keep the linear scan for holes, a longer mixed
+tail or an unrepresentable exclusive end. Appending to a subscription
+still requires distinct sources and ordered opening times.
+
+Adding `black_box(s.storage.occupancy())` immediately before each
+camera's `advance` in the dual scheduling measurement, 1,800 slots,
+1,500 ticks of delay, both alternating orders:
+
+| Median µs per mixed turn | Before | After |
+|---|---:|---:|
+| Between edit bursts | 21.15–21.81 | 12.98–13.05 |
+| Edit burst | 54.27–55.19 | 46.09–46.15 |
+
+Without the occupancy calls the between-burst medians overlapped
+at 12.29–12.52 and 12.31–12.53 µs. One monitored run after the
+change reached 80.59 µs p99 on edit bursts. These short runs
+establish a median saving, not a worst-case bound.
+
 ## Intersecting recorded ranges
 
 Synchronous availability queries can borrow the ordered committed

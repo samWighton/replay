@@ -239,6 +239,11 @@ enum ProxyStatus {
     Empty,
     Pending,
     Rejected,
+    Expired,
+    WrongIndex,
+    BadLayout,
+    Incomplete,
+    PostCopy,
 }
 
 #[derive(Deserialize)]
@@ -1223,6 +1228,11 @@ impl View {
                 Some(ProxyStatus::Empty) => "empty ring",
                 Some(ProxyStatus::Pending) => "pending",
                 Some(ProxyStatus::Rejected) => "rejected",
+                Some(ProxyStatus::Expired) => "outside history",
+                Some(ProxyStatus::WrongIndex) => "wrong Grain",
+                Some(ProxyStatus::BadLayout) => "bad layout",
+                Some(ProxyStatus::Incomplete) => "partial slices",
+                Some(ProxyStatus::PostCopy) => "post-copy failure",
                 None => "missing",
             };
             let mut summary = format!(

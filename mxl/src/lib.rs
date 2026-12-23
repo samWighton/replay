@@ -237,6 +237,11 @@ fn check(rc: i32) -> Result<()> {
         -3 => anyhow::bail!("invalid, incomplete or overwritten grain"),
         -4 => anyhow::bail!("timed out waiting for the first grain"),
         -5 => anyhow::bail!("timed out waiting for grain"),
+        -6 => anyhow::bail!("grain outside readable history"),
+        -7 => anyhow::bail!("grain index mismatch"),
+        -8 => anyhow::bail!("invalid grain layout or payload"),
+        -9 => anyhow::bail!("incomplete grain slices"),
+        -10 => anyhow::bail!("grain failed post-copy validation"),
         _ => anyhow::bail!("MXL status {rc}"),
     }
 }
@@ -595,7 +600,7 @@ impl Reader {
         // SAFETY: the bridge checks payload size and never retains the slice.
         let rc = unsafe { replay_read(&mut self.0, index, frame.as_mut_ptr(), frame.len(), 0) };
         match rc {
-            -5..=-3 => Ok(false),
+            -10..=-3 => Ok(false),
             _ => check(rc)
                 .map(|()| true)
                 .with_context(|| format!("sample MXL grain {index}")),
@@ -834,6 +839,7 @@ mod tests {
         let file = std::fs::OpenOptions::new().write(true).open(slot)?;
         // mxlGrainInfo.index follows the two u32 version and size fields.
         file.write_all_at(&index.to_ne_bytes(), 8)?;
+        assert!(!reader.try_read(index + 10, &mut output)?);
         assert!(reader.read(index + 10, &mut output, 0).is_err());
         Ok(())
     }

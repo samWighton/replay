@@ -900,6 +900,24 @@ of private processing time without recovering any more cuts here.
 All three runs failed the combined test because the 31 deliberately
 late publisher turns count even when programme recovers.
 
+With the **eight-angle rotation**, a 1,000-turn baseline at two ticks
+passed all checks, including 39 cuts and 988 programme pictures
+(113 A, 125 each B–H). It had 500 fully concurrent turns. Then a
+40 ms slip on 31 cuts in each of two 800-turn tests produced:
+
+| Sampling slack | Grade budget | HQ missing | Timely graded output | Cuts on time | Complete JPEG sets |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 40 ms | 300 ms | 62 | 757/788 | 0/31 | 800/800 |
+| 60 ms | 280 ms | 0 | 788/788 | 31/31 | 797/800 |
+
+At 40 ms slack, the 15 first-member checks overlapped publication.
+The other 16 checks ended before the second member's publication
+started. At 60 ms slack every check began at least 14.687 ms after
+publication ended. Both tests had 62 late HQ publisher turns: the
+deliberate slip also delayed the next picture. The second test still
+failed three JPEG sets. Moving the HQ sample did not change the proxy
+deadline or extend the 10 s presentation delay.
+
 ### Inspect an eight-input trial
 
 For an uninterrupted five-minute rehearsal set the turn count to
@@ -1304,8 +1322,23 @@ not have seen the new picture. Overlapping calls do not locate the
 instant of commitment. This instrumentation does not retry a miss.
 Newer observations include the final exact-index bridge `status`:
 `empty` means no head yet, `pending` means too early or timed out,
-and `rejected` covers an expired, invalid, incomplete or changed
-picture. These describe the read itself, not subsequent availability.
+and `rejected` originally covered an expired, invalid, incomplete or
+changed picture. Detailed reports separate `expired` (outside readable
+history), `wrong_index`, `bad_layout` (including missing payload),
+`incomplete` (slice count), and `post_copy` (failed second check).
+With those distinctions `rejected` means the SDK header carried the
+invalid flag. These describe the read itself, not subsequent availability.
+
+One 15,000-turn run with five physical slots, the three-row accumulator,
+10 s output delay, 40 ms sampling slack and the original A/C/E/G
+rotation passed all HQ and programme checks. Two of the 15,000 JPEG
+sets failed despite a proxy publication/readback peak of 10.660 ms.
+The two exact checks returned the original `rejected` status: H at
+source 50 checked at 2.099–2.104 ms against publication at 2.051–2.103 ms;
+D at 3,083 checked at 2.179–2.198 ms against 2.130–2.185 ms. Both
+overlapped the writer with time left before the 12 ms cutoff. One
+was before the 14,500-turn concurrent interval, the other inside.
+The coarse code cannot identify the failing check retrospectively.
 
 A deliberately short 2–3 ms sampling window over 250 turns produced
 373 missing cameras across 210 sets. Of the first 32 missing cameras,

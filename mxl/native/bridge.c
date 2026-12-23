@@ -86,9 +86,14 @@ int replay_publish_bands(Endpoint *ep, uint64_t index, const Part *parts, size_t
     return publish(ep, index, parts, count, bytes);
 }
 
-static bool complete(const mxlGrainInfo *g, uint64_t index, size_t len) {
-    return g->size == sizeof(*g) && g->index == index && !(g->flags & MXL_GRAIN_FLAG_INVALID) &&
-           layout(g, len) && g->validSlices == g->totalSlices;
+// The SDK returns nonnegative status codes. Keep the first failed
+// precondition distinct from a failed second check after copying.
+static int validate(const mxlGrainInfo *g, uint64_t index, size_t len, const uint8_t *payload) {
+    if (!payload || g->size != sizeof(*g) || !layout(g, len)) return -8;
+    if (g->index != index) return -7;
+    if (g->flags & MXL_GRAIN_FLAG_INVALID) return -3;
+    if (g->validSlices != g->totalSlices) return -9;
+    return 0;
 }
 
 int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64_t timeout_ns) {
@@ -103,13 +108,14 @@ int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64
     rc = timeout_ns ? mxlFlowReaderGetGrain(ep->reader, index, timeout_ns, &g, &payload)
                     : mxlFlowReaderGetGrainNonBlocking(ep->reader, index, &g, &payload);
     if (rc == MXL_ERR_OUT_OF_RANGE_TOO_EARLY || rc == MXL_ERR_TIMEOUT) return -5;
-    if (rc == MXL_ERR_OUT_OF_RANGE_TOO_LATE) return -3;
+    if (rc == MXL_ERR_OUT_OF_RANGE_TOO_LATE) return -6;
     if (rc) return rc;
-    if (!payload || !complete(&g, index, len)) return -3;
+    rc = validate(&g, index, len, payload);
+    if (rc) return rc;
     memcpy(bytes, payload, len);
     // A producer can recycle the slot while the copy is in progress.
     rc = mxlFlowReaderGetGrainNonBlocking(ep->reader, index, &g, &payload);
-    if (rc == MXL_ERR_OUT_OF_RANGE_TOO_LATE || rc == MXL_ERR_OUT_OF_RANGE_TOO_EARLY) return -3;
+    if (rc == MXL_ERR_OUT_OF_RANGE_TOO_LATE || rc == MXL_ERR_OUT_OF_RANGE_TOO_EARLY) return -10;
     if (rc) return rc;
-    return complete(&g, index, len) ? 0 : -3;
+    return validate(&g, index, len, payload) == 0 ? 0 : -10;
 }

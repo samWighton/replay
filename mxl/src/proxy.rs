@@ -115,8 +115,13 @@ pub enum ProxySample {
     Complete,
     Empty,
     Pending,
-    /// Too old, invalid, incomplete or changed during the copy.
+    /// Producer marked the Grain invalid.
     Rejected,
+    Expired,
+    WrongIndex,
+    BadLayout,
+    Incomplete,
+    PostCopy,
 }
 
 impl ProxyReader {
@@ -179,6 +184,11 @@ impl ProxyReader {
                 (-5, _) => return Ok(ProxySample::Pending),
                 (-4, _) => return Ok(ProxySample::Empty),
                 (-3, _) => return Ok(ProxySample::Rejected),
+                (-6, _) => return Ok(ProxySample::Expired),
+                (-7, _) => return Ok(ProxySample::WrongIndex),
+                (-8, _) => return Ok(ProxySample::BadLayout),
+                (-9, _) => return Ok(ProxySample::Incomplete),
+                (-10, _) => return Ok(ProxySample::PostCopy),
                 _ => return check(rc).map(|()| ProxySample::Complete),
             }
         }
@@ -244,6 +254,17 @@ fn proxy_is_exact_and_cannot_attach_as_production() -> Result<()> {
         ProxySample::Rejected
     );
     writer.publish(t + 10, &input)?;
-    assert!(!reader.try_read(t, &mut output)?);
+    assert_eq!(
+        reader.sample_for(t, &mut output, Duration::ZERO)?,
+        ProxySample::Expired
+    );
+    use std::os::unix::fs::FileExt;
+    let slot = domain.join(format!("{proxy}.mxl-flow/grains/data.{}", t % 10));
+    let file = std::fs::OpenOptions::new().write(true).open(slot)?;
+    file.write_all_at(&t.to_ne_bytes(), 8)?;
+    assert_eq!(
+        reader.sample_for(t + 10, &mut output, Duration::ZERO)?,
+        ProxySample::WrongIndex
+    );
     Ok(())
 }

@@ -667,7 +667,8 @@ Before starting a recording, run `replay inputs DOMAIN FLOW_A [FLOW_B]
 [--lag TICKS]` against the producer. It opens each reader with the same
 format and history checks as `run`, without waiting for a picture or
 allocating a recording. The JSON `history` array follows `input_flows`
-in argument order. `maximum_lag` is the shortest history minus one,
+in argument order. `maximum_lag` is the publication offset (normally
+zero) plus the shortest history minus one,
 capped at Replay's 1,800-tick limit;
 `minimum_delay` is the timing minimum for the requested lag on two inputs
 (null for one). Check storage capacity separately with `plan`. An idle
@@ -680,14 +681,36 @@ previous session intact.
 The producer and replay engine must share the MXL TAI clock. Replay samples
 the preceding tick without waiting by default (`capture_lag: 1`). Append
 `--lag N` after the UUIDs for producers that take longer to finish a Grain.
-Use a positive number of 20 ms ticks smaller than each producer's MXL
-ring depth. `mark` and `instant` measure freshness from this capture edge.
+For normal producers use a positive number of 20 ms ticks smaller than
+each producer's MXL ring depth. `mark` and `instant` measure freshness
+from this capture edge.
 For session tick `t`
 the stored picture is still the producer's absolute Grain `epoch + t`.
 An absent, incomplete or overwritten picture increments `capture_gaps`
 and logs `input_gap`. No disk slot is evicted for that missing picture.
 If needed on a delayed output it presents as black at its original time.
 External delayed switching requires at least `lag + 2` ticks of total delay.
+
+For deliberately delayed HQ publication use `--offset D --lag N` on
+`inputs`, `plan`, `doctor` and `run`. `N` is the **total** time from
+source to recorder sample, not additional time after publication.
+Both production Flows must declare the same fixed offset `D` in
+`tags["replay:publication-offset-ticks"]` as one canonical decimal
+string, e.g. `["450"]`. This is a Replay convention, not an MXL
+standard. Untagged Flows have zero offset. `inputs` and `run` reject
+missing or mismatched declarations. `plan` and `doctor` do not read
+the producer's definition.
+
+For example, with `--offset 450 --lag 453 --delay 500` (place
+`--delay 500` before `--input`), HQ is published nine seconds after
+source time, sampled 60 ms later, and presented 940 ms after sampling.
+Only `sampling_slack = N - D` consumes MXL history. It must be positive
+and less than the shortest history. Ten slots allow N from 451 to 459.
+The offset does not reduce disk capacity requirements or change which
+source tick is recorded. Early bursts can overwrite a slot and late
+Grains can miss the sample. Use a paced writer, not this declaration
+alone, to absorb variable transport delay.
+
 `status.input_health` gives separate A and B counters. `attempted` counts
 source ticks sampled, `queued` counts accepted writes, and `recorded`
 counts successful completions, including footage since evicted.

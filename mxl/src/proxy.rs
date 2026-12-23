@@ -6,6 +6,24 @@ use serde_json::json;
 use std::path::Path;
 
 pub const PROXY_BYTES: usize = 896 * 180;
+const OFFSET: &str = "replay:publication-offset-ticks";
+
+/// Local timing contract, not an MXL clock adjustment. Untagged writers
+/// publish against the original source boundary.
+pub fn publication_offset(def: &serde_json::Value) -> Result<u64> {
+    let Some(tag) = def["tags"].get(OFFSET) else {
+        return Ok(0);
+    };
+    let Some([value]) = tag.as_array().map(Vec::as_slice) else {
+        anyhow::bail!("invalid publication offset")
+    };
+    let Some(text) = value.as_str() else {
+        anyhow::bail!("invalid publication offset")
+    };
+    let offset = text.parse::<u64>()?;
+    ensure!(offset.to_string() == text, "invalid publication offset");
+    Ok(offset)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProxyPair {
@@ -29,12 +47,21 @@ impl ProxyPair {
 
     /// Publish the full-size partner with the same Source identity.
     pub fn production_writer(self, domain: &Path) -> Result<super::Writer> {
+        self.delayed_writer(domain, 0)
+    }
+
+    /// Publish at source boundary + offset, retaining the source index.
+    pub fn delayed_writer(self, domain: &Path, offset: u64) -> Result<super::Writer> {
         let flow = self.production.text();
         let mut def = super::video_definition(flow);
         def["source_id"] = json!(self.source.text());
+        if offset != 0 {
+            def["tags"][OFFSET] = json!([offset.to_string()]);
+        }
         let ep = Endpoint::open(domain, flow, Some(def))?;
+        let actual = ep.definition(flow, 1920, 1080)?;
         ensure!(
-            ep.definition(flow, 1920, 1080)?["source_id"] == self.source.text(),
+            actual["source_id"] == self.source.text() && publication_offset(&actual)? == offset,
             "unexpected production Source"
         );
         Ok(super::Writer(ep))
@@ -94,6 +121,23 @@ impl ProxyReader {
             -5..=-3 => Ok(false),
             rc => check(rc).map(|()| true),
         }
+    }
+}
+
+#[test]
+fn malformed_offset_never_defaults_to_immediate() {
+    assert_eq!(publication_offset(&json!({})).unwrap(), 0);
+    for invalid in [
+        json!(null),
+        json!("50"),
+        json!([50]),
+        json!(["50", "51"]),
+        json!(["-1"]),
+        json!(["05"]),
+    ] {
+        let mut def = json!({"tags":{}});
+        def["tags"][OFFSET] = invalid;
+        assert!(publication_offset(&def).is_err());
     }
 }
 

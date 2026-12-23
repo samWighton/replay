@@ -186,6 +186,33 @@ matched the regenerated proxy bytes. No verification pass crossed a
 tick. Deliberately testing the five-tick producer with zero allowance
 failed all 24 HQ reads while all 24 proxy reads succeeded.
 
+### Separate the publication offset from MXL history
+
+With a second decoder per angle, the local producer can now publish
+HQ seconds later without queuing seconds of full-size frames. The
+recorder checks the configured offset against both Flow declarations
+and requires the remaining sampling slack to fit both histories.
+This is a fixed clocked handoff, not a jitter buffer.
+
+- **One-second offset, real recorder:** 50 ticks to HQ publication,
+  51 to sampling and 70 to output. Both ten-slot MXL histories were
+  sufficient. All 288 attempted captures recorded, 108 evictions,
+  zero gaps, bus misses, late outputs or dropped events. The early
+  reader obtained 100/100 proxy pairs and no complete HQ pair at the
+  same 100 indices. Proxy bridge median/p95 were 1.806/2.091 ms.
+- **Nine-second offset, independent verifier:** the first serial
+  decode run missed both HQ angles at picture 4. Moving each decoder
+  to a bounded four-buffer worker yielded 300/300 matches, but the
+  verifier crossed 26 deadlines. This failed the timing check.
+  After adding wake and work timing and skipping idle probes, a
+  further run passed 300/300 with a 9.988 ms peak finish offset.
+  The previous overruns remain unexplained. This test used no disk
+  recorder. All 300 proxies were sampled before HQ availability.
+
+An offset of 450 ticks and ten-slot histories admitted recorder lags
+451–459. Omitting the offset, sampling at the offset or using the
+entire ten-tick history as slack were all refused.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

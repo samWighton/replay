@@ -17,11 +17,11 @@ use std::{
 };
 
 const USAGE: &str = "usage:
-  replay doctor /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
-  replay plan RECORDING_ROOT [--dual [--delay TICKS]] [--lag TICKS]
-  replay inputs DOMAIN FLOW_A [FLOW_B] [--lag TICKS]
+  replay doctor /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--offset TICKS] [--lag TICKS]]
+  replay plan RECORDING_ROOT [--dual [--delay TICKS]] [--offset TICKS] [--lag TICKS]
+  replay inputs DOMAIN FLOW_A [FLOW_B] [--offset TICKS] [--lag TICKS]
   replay events /dev/shm/SESSION [--summary | --cue ID | --arrivals FIRST]
-  replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--lag TICKS]]
+  replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--offset TICKS] [--lag TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT
   replay return-cut /dev/shm/SESSION programme|preview ALTERNATE_SOURCE_UUID EXPECTED_RETURN
   replay uncut /dev/shm/SESSION programme|preview SOURCE_UUID AT

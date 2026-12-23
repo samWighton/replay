@@ -21,7 +21,22 @@ struct Setup {
     proxy_flows: Option<[String; 2]>,
     delay: u64,
     capture_lag: u64,
+    #[serde(default)]
+    publication_offset: u64,
     lookback: u64,
+}
+
+impl Setup {
+    fn missing(&self) -> &'static str {
+        if self.proxy_flows.is_none()
+            && self.publication_offset > self.lookback
+            && self.flows.len() == 2
+        {
+            "HQ delayed · Use --proxies"
+        } else {
+            "Camera proxy unavailable"
+        }
+    }
 }
 #[derive(serde::Deserialize)]
 struct Report {
@@ -66,6 +81,7 @@ impl Sample {
                     == Some(report.grain)
                 && c.delay <= 1800
                 && c.capture_lag <= 1800
+                && (c.publication_offset == 0 || c.publication_offset < c.capture_lag)
                 && matches!(n, 1 | 2)
                 && c.sources.len() == n
                 && [&c.sources, &c.flows]
@@ -193,10 +209,10 @@ impl Link {
                     "{}",
                     serde_json::json!({"epoch":r.setup.epoch,"grain":r.grain,"source_tick":r.grain-r.setup.epoch,
                     "flows":r.setup.flows,"sources":r.setup.sources,"decoded":decoded,"capture_lag":r.setup.capture_lag,
-                    "lookback":r.setup.lookback,"next":r.next,"proxy_flows":r.setup.proxy_flows,
+                    "lookback":r.setup.lookback,"next":r.next,"proxy_flows":r.setup.proxy_flows,"publication_offset":r.setup.publication_offset,
                     "bus_delay":r.setup.delay,"age_upper_us":r.timing.age_bound(start.elapsed().as_micros().try_into()?)})
                 );
-                ensure!(decoded.iter().all(|ok| *ok), "Camera proxy unavailable");
+                ensure!(decoded.iter().all(|ok| *ok), "{}", r.setup.missing());
                 return Ok(());
             }
             setup = Some(s.report.setup);
@@ -402,7 +418,7 @@ impl Render for View {
                         .object_fit(gpui::ObjectFit::Contain),
                 )
             } else {
-                picture.child(div().text_color(amber).child("Camera proxy unavailable"))
+                picture.child(div().text_color(amber).child(r.setup.missing()))
             };
             panel = panel
                 .child(

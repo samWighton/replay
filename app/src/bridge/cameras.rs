@@ -16,6 +16,8 @@ struct Clock {
     cameras: usize,
     input_flows: [Option<String>; 2],
     capture_lag: u64,
+    #[serde(default)]
+    publication_offset: u64,
     delay: usize,
 }
 
@@ -191,6 +193,7 @@ impl Cameras {
             "sources":&[control::SOURCE,control::SOURCE_B][..clock.cameras],
             "flows":&clock.input_flows[..clock.cameras],
             "proxy_flows":a.proxies,
+            "publication_offset":clock.publication_offset,
             "delay":clock.delay,"capture_lag":clock.capture_lag,"lookback":clock.lookback(),
             "next":clock.next,
             "timing":{"service_us":service,"boundary_us":boundary}
@@ -207,6 +210,7 @@ fn camera_boundary_is_independent_of_feed_delay_and_extra_recording_lag() {
         cameras: 1,
         input_flows: [None, None],
         capture_lag: 3,
+        publication_offset: 0,
         delay: 1500,
     };
     assert_eq!(clock.index().unwrap(), 102);

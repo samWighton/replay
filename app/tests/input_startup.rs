@@ -45,6 +45,41 @@ fn probe_grade_reports_parent_and_process_without_reading_media() -> Result<()> 
 }
 
 #[test]
+fn offset_requires_every_producer_and_preserves_history_limit() -> Result<()> {
+    let dir = tempfile::tempdir_in("/dev/shm")?;
+    let domain = dir.path();
+    fs::write(domain.join("options.json"), OPTIONS)?;
+    let _a = replay_mxl::ProxyPair::new(
+        replay_app::SOURCE,
+        A,
+        "dc046630-66f1-4c73-bf81-ab345a5bb740",
+    )?
+    .delayed_writer(domain, 450)?;
+    let _b = Writer::new(domain, B)?;
+    let probe = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_replay"))
+            .arg("inputs")
+            .arg(domain)
+            .args(args)
+            .output()
+    };
+    let ok = probe(&[A, "--offset", "450", "--lag", "451"])?;
+    ensure!(ok.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&ok.stdout)?;
+    assert_eq!(result["maximum_lag"], 451);
+    assert_eq!(result["sampling_slack"], 1);
+    for args in [
+        &[A, "--lag", "1"][..],
+        &[A, "--offset", "450", "--lag", "452"],
+        &[A, B, "--offset", "450", "--lag", "451"],
+    ] {
+        let rejected = probe(args)?;
+        ensure!(!rejected.status.success() && rejected.stdout.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {
     let dir = tempfile::tempdir_in("/dev/shm")?;
     let domain = dir.path();

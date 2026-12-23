@@ -230,6 +230,7 @@ impl Drop for Session {
 }
 
 struct Input {
+    offset: u64,
     grade: Option<replay_mxl::Grade>,
     health: InputHealth,
     reader: Reader,
@@ -238,6 +239,7 @@ struct Input {
 }
 
 struct Config {
+    offset: u64,
     lag: u64,
     dual: bool,
     delay: usize,
@@ -261,7 +263,7 @@ impl Config {
         };
         Ok((dual, delay, rest))
     }
-    fn lag(options: &[String], delay: usize, planning: bool) -> Result<(u64, &[String])> {
+    fn lag(options: &[String], delay: usize, planning: bool) -> Result<(u64, u64, &[String])> {
         let (lag, rest) = match options {
             [args @ .., flag, value] if flag == "--lag" => {
                 let n = value.parse::<u64>()?;
@@ -277,12 +279,23 @@ impl Config {
             delay == 0 || delay as u64 >= lag + 2,
             "delay must exceed external capture lag by at least two ticks"
         );
-        Ok((lag, rest))
+        let (offset, rest) = match rest {
+            [args @ .., flag, value] if flag == "--offset" => {
+                let n = value.parse::<u64>()?;
+                ensure!(
+                    (planning || !args.is_empty()) && n > 0 && n < lag,
+                    "publication offset must be positive and below capture lag"
+                );
+                (n, args)
+            }
+            _ => (0, rest),
+        };
+        Ok((lag, offset, rest))
     }
 
     fn parse(session: &Path, options: &[String]) -> Result<Self> {
         let (dual, delay, rest) = Self::layout(options)?;
-        let (lag, rest) = Self::lag(rest, delay, false)?;
+        let (lag, offset, rest) = Self::lag(rest, delay, false)?;
         let mut flows = [FlowId::parse(CAMERA)?, FlowId::parse(control::CAMERA_B)?];
         let external = match rest {
             [] => None,
@@ -302,6 +315,7 @@ impl Config {
         };
         Ok(Self {
             lag,
+            offset,
             dual,
             delay,
             external,
@@ -318,8 +332,9 @@ impl Config {
             } else {
                 Some(Writer::new(domain, flow.text())?)
             };
-            let reader = open_input(domain, flow, self.lag)?;
+            let reader = open_input(domain, flow, self.lag, self.offset)?;
             inputs.push(Input {
+                offset: self.offset,
                 grade: replay_mxl::Grade::from_definition(reader.definition()),
                 health: InputHealth::default(),
                 flow,
@@ -331,11 +346,22 @@ impl Config {
     }
 }
 
-fn open_input(domain: &Path, flow: FlowId, lag: u64) -> Result<Reader> {
+fn open_input(domain: &Path, flow: FlowId, lag: u64, offset: u64) -> Result<Reader> {
     let reader = Reader::new(domain, flow.text())?;
+    let declared = replay_mxl::publication_offset(reader.definition())?;
     ensure!(
-        lag < reader.history(),
-        "capture lag must be less than the {}-Grain history of {}",
+        declared == offset,
+        "Flow {} declares publication offset {declared}, requested {offset}",
+        flow.text()
+    );
+    ensure!(
+        lag - offset < reader.history(),
+        "capture lag{} must be less than the {}-Grain history of {}",
+        if offset == 0 {
+            ""
+        } else {
+            " after publication"
+        },
         reader.history(),
         flow.text()
     );
@@ -354,7 +380,7 @@ fn maximum_lag(history: impl Iterator<Item = u64>, delay: usize) -> u64 {
 
 /// Validate producer contracts without opening a recording or waiting for media.
 pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
-    let (lag, ids) = Config::lag(options, 0, false)?;
+    let (lag, offset, ids) = Config::lag(options, 0, false)?;
     ensure!((1..=2).contains(&ids.len()), "{}", crate::USAGE);
     let domain = replay_app::shm::external_domain(path)?;
     let flows = ids
@@ -368,7 +394,7 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     let mut history = Vec::with_capacity(flows.len());
     let mut grades = Vec::new();
     for &flow in &flows {
-        let input = open_input(&domain, flow, lag)?;
+        let input = open_input(&domain, flow, lag, offset)?;
         history.push(input.history());
         let def = input.definition();
         if let Some(grade) = replay_mxl::Grade::from_definition(def) {
@@ -384,11 +410,15 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
             grades.push(entry);
         }
     }
-    let maximum = maximum_lag(history.iter().copied(), 0);
+    let maximum = maximum_lag(history.iter().map(|h| h.saturating_add(offset)), 0);
     let mut result = serde_json::json!({
         "input_flows": flows, "history": history, "capture_lag": lag,
         "maximum_lag": maximum, "minimum_delay": (flows.len() == 2).then_some(lag + 2)
     });
+    if offset > 0 {
+        result["publication_offset"] = offset.into();
+        result["sampling_slack"] = (lag - offset).into();
+    }
     if !grades.is_empty() {
         result["grades"] = grades.into();
     }
@@ -599,15 +629,20 @@ impl StoragePlan {
         (minimum <= maximum).then_some([minimum, maximum])
     }
 
-    fn timing(&self, lag: u64) -> serde_json::Value {
+    fn timing(&self, lag: u64, offset: u64) -> serde_json::Value {
         let maximum = (self.frames_per_camera - self.buffers.writes_per_camera) as u64;
         let minimum = (lag + 2).max(self.buffers.feed_ticks as u64);
         let delays = (self.cameras == 2 && minimum <= maximum).then_some([minimum, maximum]);
-        serde_json::json!({
+        let mut timing = serde_json::json!({
             "capture_lag":lag,
-            "minimum_history":(lag > 0).then_some(lag + 1),
+            "minimum_history":(lag > 0).then_some(lag-offset + 1),
             "delay_range":delays
-        })
+        });
+        if offset > 0 {
+            timing["publication_offset"] = offset.into();
+            timing["sampling_slack"] = (lag - offset).into();
+        }
+        timing
     }
 
     fn disk(&self, available_bytes: u64) -> DiskBudget {
@@ -664,7 +699,7 @@ impl FixedBuffers {
 
 pub fn plan(root: &Path, options: &[String]) -> Result<()> {
     let (dual, delay, rest) = Config::layout(options)?;
-    let (lag, rest) = Config::lag(rest, delay, true)?;
+    let (lag, offset, rest) = Config::lag(rest, delay, true)?;
     ensure!(rest.is_empty(), "{}", crate::USAGE);
     let layout = StoragePlan::configured(1 + usize::from(dual), delay)?;
     let available_bytes = Store::available_bytes(root)
@@ -682,7 +717,7 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
             "frame_range":disk.frame_range,
             "file_size_shortfall_bytes":layout.file_shortfall(),
             "shared_memory":shared_memory,
-            "timing":layout.timing(lag),
+            "timing":layout.timing(lag,offset),
             "fixed_buffers":fixed_buffers
         })
     );
@@ -858,9 +893,16 @@ impl Driver {
     fn status(&self) -> Status {
         let input_history = std::array::from_fn(|i| self.inputs.get(i).map(|v| v.reader.history()));
         let capture_lag = self.schedules[0].capture_lag();
+        let publication_offset = self.inputs[0].offset;
         let delay = self.switcher.delay();
         let maximum_lag = (capture_lag != 0).then(|| {
-            let limit = maximum_lag(input_history.into_iter().flatten(), delay);
+            let limit = maximum_lag(
+                input_history
+                    .into_iter()
+                    .flatten()
+                    .map(|h| h.saturating_add(publication_offset)),
+                delay,
+            );
             assert!(capture_lag <= limit);
             limit
         });
@@ -871,6 +913,7 @@ impl Driver {
             input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),
             input_grades: std::array::from_fn(|i| self.inputs.get(i).and_then(|input| input.grade)),
             input_history,
+            publication_offset,
             maximum_lag,
             capture_lag,
             delay,
@@ -1230,7 +1273,7 @@ mod session_tests {
         let layout = plan(3600)?;
         assert_eq!(layout.protection_per_camera, 288);
         assert_eq!(layout.frame_range(u64::MAX), Some([3024, 3600]));
-        assert_eq!(layout.timing(0)["delay_range"][1], 1788);
+        assert_eq!(layout.timing(0, 0)["delay_range"][1], 1788);
         let pool = FixedBuffers::budget(2, layout.buffers, Some(128 << 20))?;
         assert_eq!(pool.slots, 40);
         assert_eq!(pool.pool_bytes, 221_184_000);
@@ -1274,6 +1317,30 @@ mod session_tests {
         let single = StoragePlan::new(1, 0, 5, u64::MAX, reserve)?;
         assert_eq!(single.frame_range(reserve + 5 * bytes), Some([5, 5]));
         assert_eq!(single.frame_range(u64::MAX), Some([5, MAX_FRAMES]));
+        Ok(())
+    }
+
+    #[test]
+    fn publication_offset_moves_the_history_window_but_never_the_output_deadline() -> Result<()> {
+        let options = ["--offset", "450", "--lag", "453"].map(String::from);
+        let (lag, offset, rest) = Config::lag(&options, 500, true)?;
+        assert!(rest.is_empty());
+        let layout = StoragePlan::new(2, 500, 1100, 10_000_000_000, 20_000_000_000)?;
+        let timing = layout.timing(lag, offset);
+        assert_eq!(timing["minimum_history"], 4);
+        assert_eq!(timing["delay_range"][0], 455);
+        assert!(Config::lag(&options, 454, true).is_err());
+        assert!(Config::lag(&options, 500, false).is_err());
+        for n in ["450", "451", "0"] {
+            assert!(
+                Config::lag(
+                    &["--offset", n, "--lag", "450"].map(String::from),
+                    500,
+                    true
+                )
+                .is_err()
+            );
+        }
         Ok(())
     }
 

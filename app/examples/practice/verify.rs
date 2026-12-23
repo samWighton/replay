@@ -1,7 +1,7 @@
 //! Independent, read-only check of the practice producer's paired paths.
 use super::{A, B, BYTES, SMALL_BYTES, now, pairs, small_frame, until};
 use anyhow::{Result, ensure};
-use replay_mxl::{ProxyReader, Reader};
+use replay_mxl::{ProxyReader, Reader, publication_offset_us};
 use std::path::Path;
 
 struct Pending {
@@ -60,8 +60,8 @@ impl Check {
 
 pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
     ensure!(
-        lag <= 8 && (1..=1500).contains(&count),
-        "expected HQ lag 0–8 and 1–1500 comparisons"
+        lag <= 1450 && (1..=1500).contains(&count),
+        "expected HQ lag 0–1450 and 1–1500 comparisons"
     );
     let path = replay_app::shm::external_domain(domain)?;
     let mut checks = Vec::new();
@@ -77,7 +77,7 @@ pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
         checks.push(Check {
             hq,
             proxy: ProxyReader::new(&path, pair)?,
-            queue: (0..=lag)
+            queue: (0..count.min(lag + 1))
                 .map(|_| Pending {
                     bytes: vec![0; SMALL_BYTES],
                     index: None,
@@ -90,28 +90,9 @@ pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
             different: Vec::new(),
         });
     }
-    let mut frame = vec![0xff; BYTES];
-    let mut reference = vec![0xff; SMALL_BYTES];
-    let first = now() + 2;
-    let mut overruns = Vec::new();
-    for i in 0..count + lag {
-        let tick = first + u64::try_from(i)? + 1;
-        std::thread::sleep(until(tick)?);
-        if i < count {
-            for check in &mut checks {
-                check.sample(i, tick - 1, &mut frame)?;
-            }
-        }
-        if let Some(j) = i.checked_sub(lag) {
-            for check in &mut checks {
-                check.compare(j, first + u64::try_from(j)?, &mut frame, &mut reference)?;
-            }
-        }
-        if now() != tick {
-            overruns.push(i);
-        }
-    }
-    let clean = overruns.is_empty() && checks.iter().all(|c| c.verified == count && c.early == 0);
+    let (first, timing) = measure(&mut checks, count, lag)?;
+    let clean =
+        timing.overruns.is_empty() && checks.iter().all(|c| c.verified == count && c.early == 0);
     let cameras = checks
         .iter()
         .map(|c| {
@@ -124,8 +105,50 @@ pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
     println!(
         "{}",
         serde_json::json!({"first":first,"frames":count,"hq_lag":lag,"early_check":lag>=2,
-        "overruns":overruns,"cameras":cameras,"clean":clean})
+        "overruns":timing.overruns,"peak_wake_us":timing.wake,"peak_finish_us":timing.finish,
+        "peak_work_us":timing.work,"cameras":cameras,"clean":clean})
     );
     ensure!(clean, "pair verification failed");
     Ok(())
+}
+
+#[derive(Default)]
+struct Timing {
+    wake: u64,
+    work: u64,
+    finish: u64,
+    overruns: Vec<usize>,
+}
+
+fn measure(checks: &mut [Check], count: usize, lag: usize) -> Result<(u64, Timing)> {
+    let mut frame = vec![0xff; BYTES];
+    let mut reference = vec![0xff; SMALL_BYTES];
+    let first = now() + 2;
+    let mut timing = Timing::default();
+    for i in 0..count + lag {
+        if i >= count && i < lag {
+            continue;
+        }
+        let tick = first + u64::try_from(i)? + 1;
+        std::thread::sleep(until(tick)?);
+        let wake = publication_offset_us(tick)?;
+        if i < count {
+            for check in checks.iter_mut() {
+                check.sample(i, tick - 1, &mut frame)?;
+            }
+        }
+        if let Some(j) = i.checked_sub(lag) {
+            for check in checks.iter_mut() {
+                check.compare(j, first + u64::try_from(j)?, &mut frame, &mut reference)?;
+            }
+        }
+        let finish = publication_offset_us(tick)?;
+        timing.wake = timing.wake.max(wake);
+        timing.finish = timing.finish.max(finish);
+        timing.work = timing.work.max(finish.saturating_sub(wake));
+        if finish >= 20_000 {
+            timing.overruns.push(i);
+        }
+    }
+    Ok((first, timing))
 }

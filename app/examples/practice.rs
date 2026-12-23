@@ -124,17 +124,22 @@ fn probe(path: &Path) -> Result<u64> {
 }
 
 struct Camera {
-    decoder: Child,
-    picture: Vec<u8>,
+    current: Decoder,
+    delayed: Option<Decoder>,
     writer: Writer,
-    pending: Vec<Vec<u8>>,
-    next: usize,
-    filled: usize,
 }
 
-impl Camera {
-    fn open(path: &Path, writer: Writer, delay: usize) -> Result<Self> {
-        let decoder = Command::new("ffmpeg")
+struct Decoder {
+    decoder: Child,
+    free: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    ready: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    worker: Option<thread::JoinHandle<()>>,
+    picture: Vec<u8>,
+}
+
+impl Decoder {
+    fn open(path: &Path) -> Result<Self> {
+        let mut decoder = Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-xerror", "-stream_loop", "-1"])
             .args(["-threads", "2", "-protocol_whitelist", "file", "-i"])
             .arg(path)
@@ -144,53 +149,88 @@ impl Camera {
             .args(["-f", "rawvideo", "pipe:1"])
             .stdout(Stdio::piped())
             .spawn()?;
-        Ok(Self {
+        // One buffer on the clock thread and three available for decoding.
+        // Never let pipe backpressure accumulate a queue of stale images.
+        let (free, buffers) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+        let (send, ready) = std::sync::mpsc::sync_channel(4);
+        for _ in 0..3 {
+            free.send(vec![0; BYTES]).unwrap();
+        }
+        let mut pipe = decoder.stdout.take().expect("piped decoder stdout");
+        let mut stream = Self {
             decoder,
+            free: Some(free),
+            ready,
+            worker: None,
             picture: vec![0; BYTES],
-            writer,
-            pending: (0..delay).map(|_| vec![0xff; BYTES]).collect(),
-            next: 0,
-            filled: 0,
-        })
-    }
-
-    fn advance(&mut self, index: u64, on_time: bool) -> Result<()> {
-        let delay = self.pending.len();
-        if delay == 0 {
-            if on_time {
-                self.writer.publish(index, &self.picture)?;
-            }
-            return Ok(());
-        }
-        // Rotate once per decoded source tick, including missed boundaries.
-        // Never publish a later decode under an earlier timestamp.
-        let due = &mut self.pending[self.next];
-        if self.filled == delay {
-            if on_time {
-                self.writer.publish(index - u64::try_from(delay)?, due)?;
-            }
-        } else {
-            self.filled += 1;
-        }
-        std::mem::swap(due, &mut self.picture);
-        self.next = (self.next + 1) % delay;
-        Ok(())
+        };
+        stream.worker = Some(
+            thread::Builder::new()
+                .name("practice-decode".into())
+                .spawn(move || {
+                    while let Ok(mut picture) = buffers.recv() {
+                        if let Err(error) = pipe.read_exact(&mut picture) {
+                            let _ = send.send(Err(error));
+                            break;
+                        }
+                        if send.send(Ok(picture)).is_err() {
+                            break;
+                        }
+                    }
+                })?,
+        );
+        Ok(stream)
     }
 
     fn decode(&mut self) -> Result<()> {
-        self.decoder
-            .stdout
-            .as_mut()
-            .context("missing pipe")?
-            .read_exact(&mut self.picture)
-            .context("incomplete v210 picture")
+        let next = self
+            .ready
+            .recv()
+            .context("decoder stopped")?
+            .context("incomplete v210 picture")?;
+        let old = std::mem::replace(&mut self.picture, next);
+        let _ = self.free.as_ref().unwrap().send(old);
+        Ok(())
     }
 }
 
-impl Drop for Camera {
+impl Drop for Decoder {
     fn drop(&mut self) {
+        self.free.take();
         let _ = self.decoder.kill();
         let _ = self.decoder.wait();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Camera {
+    fn open(path: &Path, writer: Writer, lag: u64) -> Result<Self> {
+        // Predecode the first delayed frame. The other decoder is free
+        // to run ahead without retaining seconds of uncompressed media.
+        let delayed = if lag > 0 {
+            let mut d = Decoder::open(path)?;
+            d.decode()?;
+            Some(d)
+        } else {
+            None
+        };
+        Ok(Self {
+            current: Decoder::open(path)?,
+            delayed,
+            writer,
+        })
+    }
+
+    fn decode(&mut self, elapsed: u64, lag: u64) -> Result<()> {
+        self.current.decode()?;
+        if elapsed > lag
+            && let Some(d) = &mut self.delayed
+        {
+            d.decode()?;
+        }
+        Ok(())
     }
 }
 
@@ -215,12 +255,14 @@ fn main() -> Result<()> {
         [op, left, right] if op == "check" => (left, right, true, None),
         [op, left, right] if op == "paired" => (left, right, false, Some(0)),
         [op, left, right, flag, ticks] if op == "paired" && flag == "--hq-lag" => {
-            let lag = ticks.to_str().context("invalid HQ lag")?.parse::<usize>()?;
-            ensure!(lag <= 8, "HQ lag must be 0–8 ticks");
+            let lag = ticks.to_str().context("invalid HQ lag")?.parse::<u64>()?;
+            ensure!(lag <= 1450, "HQ lag must be 0–1450 ticks");
             (left, right, false, Some(lag))
         }
         _ => {
-            anyhow::bail!("usage: practice [check|paired] ANGLE_A.mp4 ANGLE_B.mp4 [--hq-lag 0..8]")
+            anyhow::bail!(
+                "usage: practice [check|paired] ANGLE_A.mp4 ANGLE_B.mp4 [--hq-lag 0..1450]"
+            )
         }
     };
     let (left, right) = (Path::new(left), Path::new(right));
@@ -234,7 +276,7 @@ fn main() -> Result<()> {
     play(left, right, count, paired)
 }
 
-fn play(left: &Path, right: &Path, count: u64, paired: Option<usize>) -> Result<()> {
+fn play(left: &Path, right: &Path, count: u64, paired: Option<u64>) -> Result<()> {
     let lag = paired.unwrap_or_default();
     let domain = tempfile::Builder::new()
         .prefix("practice-")
@@ -242,8 +284,8 @@ fn play(left: &Path, right: &Path, count: u64, paired: Option<usize>) -> Result<
     replay_app::shm::Budget::practice(&std::fs::File::open(domain.path())?)?.check()?;
     let pairs = pairs()?;
     let mut cameras = [
-        Camera::open(left, pairs[0].production_writer(domain.path())?, lag)?,
-        Camera::open(right, pairs[1].production_writer(domain.path())?, lag)?,
+        Camera::open(left, pairs[0].delayed_writer(domain.path(), lag)?, lag)?,
+        Camera::open(right, pairs[1].delayed_writer(domain.path(), lag)?, lag)?,
     ];
     let mut proxies = Vec::new();
     if paired.is_some() {
@@ -252,18 +294,24 @@ fn play(left: &Path, right: &Path, count: u64, paired: Option<usize>) -> Result<
         }
     }
     let mut next = None;
+    let mut elapsed = 0;
     while !STOP.load(Ordering::Relaxed) {
         for camera in &mut cameras {
-            camera.decode()?;
+            camera.decode(elapsed, lag)?;
         }
         for (camera, (_, small)) in cameras.iter().zip(&mut proxies) {
-            small_frame(&camera.picture, small)?;
+            small_frame(&camera.current.picture, small)?;
         }
         let index = *next.get_or_insert_with(|| {
             let first = now() + 2;
             println!("first={first} loop_frames={count}");
+            let offset = if lag == 0 {
+                String::new()
+            } else {
+                format!(" --offset {lag}")
+            };
             println!(
-                "--input {} {A} {B} --lag {}",
+                "--input {} {A} {B}{offset} --lag {}",
                 domain.path().display(),
                 (lag + 1).max(3)
             );
@@ -280,10 +328,14 @@ fn play(left: &Path, right: &Path, count: u64, paired: Option<usize>) -> Result<
             for (writer, small) in &mut proxies {
                 writer.publish(index, small)?;
             }
+            if elapsed >= lag {
+                for camera in &mut cameras {
+                    let picture = &camera.delayed.as_ref().unwrap_or(&camera.current).picture;
+                    camera.writer.publish(index - lag, picture)?;
+                }
+            }
         }
-        for camera in &mut cameras {
-            camera.advance(index, on_time)?;
-        }
+        elapsed += 1;
     }
     Ok(())
 }

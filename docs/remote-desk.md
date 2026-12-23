@@ -504,8 +504,11 @@ on both paths. The check returns `proxy_flows` in camera order and
 keeps `flows` for the production identities used by Replay marks.
 Swapping the two IDs fails attachment. A missing proxy stays blank;
 it never triggers a read of the larger picture.
+`publication_offset` reports the scheduled HQ offset in ticks. If it
+exceeds the camera lookback, a direct HQ thumbnail request is early.
+Use `--proxies` to watch the action before that publication.
 
-The rehearsal producer prepares both sizes from the same decoded
+By default the rehearsal producer prepares both sizes from the same decoded
 frame before its boundary and publishes proxies first. This tests
 the pairing and separate readers, not independent network arrival.
 The final hop to the desk still uses JPEG over SSH.
@@ -519,10 +522,11 @@ target/release/examples/practice paired A.mp4 B.mp4 --hq-lag 5
 target/release/examples/practice verify-pairs "$domain" 5 150
 ```
 
-`--hq-lag` delays production publication by 0–8 ticks (here 100 ms).
-The original Grain index stays intact. Each extra tick uses two more
-full-size buffers in the producer. Use the **printed** recorder `--lag`
-value, which leaves at least one tick for publication. The verifier
+`--hq-lag` delays production publication by 0–1450 ticks (here 100 ms).
+The original Grain index stays intact. For nonzero offsets two independent
+decoders per angle read the same timestamp-checked file, starting at the
+same picture. Each decoder rotates four buffers regardless of the delay.
+Use the **printed** recorder `--offset` and `--lag` values. The verifier
 instead takes the **producer** lag and 1–1500 pictures per camera.
 
 The check reads each proxy one period after its boundary, then reads
@@ -532,7 +536,10 @@ two ticks or more, HQ must still be unavailable at the first probe.
 JSON lists zero-based missing or different pictures per angle. The
 check exits unsuccessfully on any mismatch, unexpected early HQ or
 verification pass crossing the next boundary. This checks two sample
-times, not the exact instant HQ arrived.
+times, not the exact instant HQ arrived. It holds at most
+`min(count, lag + 1)` small pictures per angle. To check nine seconds
+of separation without a recorder, use `--hq-lag 450` and
+`verify-pairs "$domain" 450 150`.
 
 The viewer targets 20 ms between requests with one outstanding at a time.
 Input age is estimated from the scheduled Grain boundary at render time,

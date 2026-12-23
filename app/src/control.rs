@@ -95,6 +95,8 @@ pub struct Status {
     pub input_grades: [Option<replay_mxl::Grade>; 2],
     #[serde(default)]
     pub input_history: [Option<u64>; 2],
+    #[serde(default)]
+    pub publication_offset: u64,
     pub maximum_lag: Option<u64>,
     pub capture_lag: u64,
     pub delay: usize,

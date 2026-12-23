@@ -100,8 +100,8 @@ impl Checks {
         );
         if let Some(domain) = &config.external {
             self.add("external_inputs", Unchecked,
-                json!({"domain":domain.to_string_lossy(), "input_flows":&config.flows[..cameras], "minimum_history":config.lag+1}),
-                "Check A/B in argument order with replay inputs DOMAIN FLOW_A [FLOW_B] --lag TICKS. Flow presence, format and history require readers.");
+                json!({"domain":domain.to_string_lossy(), "input_flows":&config.flows[..cameras], "minimum_history":config.lag-config.offset+1,"publication_offset":config.offset}),
+                "Check A/B in argument order with replay inputs DOMAIN FLOW_A [FLOW_B] [--offset TICKS] --lag TICKS. Flow presence, format and history require readers.");
         }
     }
 
@@ -116,7 +116,7 @@ impl Checks {
                 self.add(
                     "layout",
                     Pass,
-                    json!({"layout":layout, "timing":layout.timing(config.lag)}),
+                    json!({"layout":layout, "timing":layout.timing(config.lag,config.offset)}),
                     "",
                 );
                 self.storage(&layout, Store::available_bytes(root));
@@ -331,6 +331,7 @@ mod tests {
     #[test]
     fn external_inputs_are_identified_in_camera_order_without_readers() -> Result<()> {
         let config = Config {
+            offset: 0,
             lag: 3,
             dual: true,
             delay: 5,

@@ -80,11 +80,11 @@ impl View {
         let (trace, back) = self.capture_trace()?;
         let camera = self.report.grade.angle(trace.output);
         let label = if back {
-            format!("H  {camera} replay {}", self.report.replayed(trace.output)?)
+            format!("H  Replay {camera} {}", self.report.replayed(trace.output)?)
         } else if trace.missing {
-            format!("H  {camera} gap at {}", trace.capture)
+            format!("H  Gap {camera} at {}", trace.capture)
         } else {
-            format!("H  {camera} capture {}", trace.capture)
+            format!("H  Capture {camera} {}", trace.capture)
         };
         Some(
             text(

@@ -711,7 +711,7 @@ capture shard installs that spare only when the history slot wraps.
 The original cannot become a spare until both the worker and history
 release it. Even if all workers stall, every lent cell already has its
 replacement. Refusal counts as a missing grade, never as a delayed
-capture. `grade.loaned` counts accepted loans including subsequent
+capture. `grade.loaned` counts accepted rotating loans including subsequent
 worker declines. This is a volatile rehearsal, not a change to disk
 retention, grading inside the storage engine, or an MXL reader keeping
 a borrowed SDK pointer beyond its lifetime.
@@ -1575,9 +1575,9 @@ every surviving ring cell is checked byte for byte after the trial.
 The last E dispatch turns occur after capture ends. In the initial
 350-turn E=16 test, loaning until the end exhausted all grade spares:
 sources 333–337 staged black even though every input was present.
-History never wrapped again to release them. Copy the selected angle
-during those last E turns, keeping both the final history and the
-fixed grade pool intact. `replay-window-3` records `retained_extra_ticks`,
+History never wrapped again to release them. The first fix copied
+the selected angle during those last E turns, keeping both the final
+history and the fixed grade pool intact. `replay-window-3` records `retained_extra_ticks`,
 `slots_per_input` and `read_drain_us` (slowest shard per final turn).
 Each dispatch has a 20 ms limit independent of the grade budget.
 
@@ -1769,8 +1769,27 @@ after capture. `1627:127` presents the same mark after 30 seconds.
 Nonzero marks use `replay-window-6` with `replay_source` alongside
 the output ordinal `replay_start`. The range is scripted in advance.
 The recorder admits each camera's hold only after checking the
-complete interval. Copies protect the spare pool until the ordinary
-read position passes the mark.
+complete interval. Before the start of the mark, the larger rolling
+history requires copies to protect the spare pool.
+
+With `--loan`, a protected replay picture and the same picture on
+its first ordinary read can share the retained bytes directly. The
+final E dispatches can also borrow since capture has stopped. Each
+job retains one pool permit, shared with any revision. These cells
+need no replacement: finishing the last job releases the permit even
+while the original remains in history. `grade.immutable` counts these
+admissions separately from `grade.loaned`. The desk sums both for
+the grade lane. The partner angle still copies and both pictures
+still undergo the configured byte checks.
+
+Rechecking `627:127` and `1627:127` avoided 73 more Programme
+input copies per run (403,660,800 payload bytes). Both passed.
+The 23 final dispatches had median completion 5.594 and 5.516 ms
+versus 5.962 and 6.054 ms with copies. All return sizes and proof
+JPEGs matched. With the GH fault injection, H was absent at 114
+instead of 239. H was selected at 114, so that return alone changed
+to black (80 total). All 25 replay outputs remained black. The
+drain borrowed 22 present inputs; no grade requests were refused.
 
 Shared runs at `627:127` and `1627:127` both passed. The receiver
 verified source 127–140 on H and 141–151 on A. All 25 return JPEG

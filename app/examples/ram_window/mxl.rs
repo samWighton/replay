@@ -299,15 +299,17 @@ impl Input {
         let source = replay.map(usize::try_from).transpose()?.unwrap_or(ordinal);
         // An incomplete clip leaves 25 extra rolling cells. Waiting for
         // wrap on that camera would exhaust the processor's spare pool.
-        let lend = c.id == c.rotation.camera(tick)
-            && (self.replay.is_none() || self.index.marked())
-            && grade.is_some_and(|g| g.lends(ordinal));
+        let delivery = grade
+            .filter(|_| c.id == c.rotation.camera(tick))
+            .map_or(grade::Delivery::Copy, |g| {
+                g.delivery(ordinal, self.index.marked())
+            });
         self.index.read(source, now, |slot| {
             transfer.read_start[c.id % 2] = Some(publication_offset_us(release)?);
             c.select_at(
                 source,
                 slot,
-                lend,
+                delivery != grade::Delivery::Copy,
                 (!self.reference.is_empty())
                     .then(|| self.reference[source % self.reference.len()].as_slice()),
             );
@@ -318,7 +320,7 @@ impl Input {
                 source
             );
             if let Some(tx) = grade {
-                tx.submit_at(c, tick, release, slot, lend)?;
+                tx.submit_at(c, tick, release, slot, delivery)?;
             }
             Ok(())
         })?;

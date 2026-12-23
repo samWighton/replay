@@ -159,6 +159,7 @@ fn only_the_affected_prefix_is_pinned_and_a_full_queue_does_not_retain_input() {
     };
     let pixels = Arc::new(vec![7]);
     let job = |source| Job {
+        _permit: None,
         draft: false,
         source,
         released: 123,

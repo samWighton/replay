@@ -495,6 +495,7 @@ struct Grade {
     loan: bool,
     #[serde(default)]
     loaned: usize,
+    immutable: Option<usize>,
     input_slots: usize,
     #[serde(default)]
     nice_increment: u8,
@@ -1543,6 +1544,23 @@ impl Report {
             && self.hq_offset == 0
     }
 
+    fn valid_immutable(&self, n: usize) -> bool {
+        let g = &self.grade;
+        let Some(count) = g.immutable else {
+            return true;
+        };
+        if !g.loan {
+            return count == 0;
+        }
+        count
+            == g.loan_count(n, |i| {
+                i >= n - self.retained_extra_ticks
+                    || (self.replay_start.is_some()
+                        && (self.mark().contains(&i) || self.replayed(i).is_some())
+                        && self.held_camera_mask.unwrap_or_default() & (1 << g.camera(i)) != 0)
+            })
+    }
+
     fn validate_output(&self, n: usize) -> Result<()> {
         let g = &self.grade;
         let p = &g.programme;
@@ -1595,6 +1613,7 @@ impl Report {
                         .copied()
                         .filter(|&i| g.declined.binary_search(&i).is_err()
                             && self.read_mask(i) & (1 << g.camera(i)) == 0)))
+                && self.valid_immutable(n)
                 && g.loaned
                     == if g.loan {
                         g.loan_count(n - self.retained_extra_ticks, |i| {
@@ -2472,7 +2491,9 @@ impl View {
                             4 if r.grade.loan || r.grade.nice_increment != 0 => {
                                 let mut s = String::from("Private grade");
                                 if r.grade.loan {
-                                    s.push_str(&format!(" · {} loans", r.grade.loaned));
+                                    let loans =
+                                        r.grade.loaned + r.grade.immutable.unwrap_or_default();
+                                    s.push_str(&format!(" · {loans} loans"));
                                 }
                                 if r.grade.nice_increment != 0 {
                                     s.push_str(&format!(" · nice +{}", r.grade.nice_increment));
@@ -2946,6 +2967,7 @@ mod tests {
                 slowest_jobs: None,
                 loan: false,
                 loaned: 0,
+                immutable: None,
                 input_slots: 12,
                 verified: 188,
                 workers: 6,
@@ -3804,6 +3826,11 @@ mod tests {
         assert_eq!(r.release_delay(5), 74);
         assert_eq!(r.point(4, 139).unwrap().drain, None);
         assert_eq!(r.point(4, 140).unwrap().drain, Some(5000));
+        r.grade.immutable = Some(48);
+        r.validate().unwrap();
+        r.grade.immutable = Some(49);
+        assert!(r.validate().is_err());
+        r.grade.immutable = None;
         r.read_drain_us[47] = 19999;
         assert_eq!(r.closest(), 187);
         assert_eq!(r.anchor(187), 4);

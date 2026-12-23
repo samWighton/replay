@@ -170,6 +170,9 @@ impl Results {
 
 #[derive(Clone)]
 struct Job {
+    // A non-wrapping picture still consumes one pool slot. Drafts and
+    // revisions share the permit until the last job releases its input.
+    _permit: Option<Arc<Vec<u8>>>,
     draft: bool,
     source: usize,
     released: u64,
@@ -185,8 +188,7 @@ pub(super) struct SendGrade {
     free: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     refusals: Arc<[OnceLock<Refusal>]>,
     pub loan: bool,
-    // Once capture stops the ring no longer wraps. Lending the remaining
-    // tail would pin every processor spare until the final verification.
+    // Only this range can use a replacement that returns at wrap.
     loans: std::ops::Range<usize>,
     replay: Option<replay_pipeline::Insert>,
 }
@@ -200,15 +202,26 @@ enum Refusal {
     QueueFull,
 }
 
-fn loanable(
-    range: &std::ops::Range<usize>,
-    replay: Option<replay_pipeline::Insert>,
-    source: usize,
-) -> bool {
-    range.contains(&source) && !replay.is_some_and(|r| r.presentation().contains(&(source as u64)))
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Delivery {
+    Copy,
+    Replace,
+    Immutable,
 }
 
 impl SendGrade {
+    fn routes(&self, mask: u8, rotation: super::Rotation) -> impl Fn(usize) -> Delivery + use<> {
+        let (loan, loans, replay) = (self.loan, self.loans.clone(), self.replay);
+        move |i| {
+            Self::route(
+                loan,
+                &loans,
+                replay,
+                i,
+                mask & (1 << rotation.camera(i + DELAY)) != 0,
+            )
+        }
+    }
     fn refuse(&self, source: usize, cause: Refusal) -> Result<()> {
         ensure!(
             self.refusals[source].set(cause).is_ok(),
@@ -225,8 +238,37 @@ impl SendGrade {
         Ok(())
     }
 
-    pub fn lends(&self, source: usize) -> bool {
-        self.loan && loanable(&self.loans, self.replay, source)
+    pub fn delivery(&self, source: usize, marked: bool) -> Delivery {
+        Self::route(self.loan, &self.loans, self.replay, source, marked)
+    }
+
+    fn route(
+        loan: bool,
+        loans: &std::ops::Range<usize>,
+        replay: Option<replay_pipeline::Insert>,
+        source: usize,
+        marked: bool,
+    ) -> Delivery {
+        if !loan {
+            return Delivery::Copy;
+        }
+        if source >= loans.end {
+            // No further writes on this camera during the final drain.
+            return Delivery::Immutable;
+        }
+        if let Some(r) = replay {
+            if !marked {
+                return Delivery::Copy;
+            }
+            if r.timestamp(source as u64).is_some() || r.recorded().contains(&(source as u64)) {
+                return Delivery::Immutable;
+            }
+        }
+        if loans.contains(&source) {
+            Delivery::Replace
+        } else {
+            Delivery::Copy
+        }
     }
 
     #[cfg(test)]
@@ -236,7 +278,7 @@ impl SendGrade {
             tick,
             released,
             (tick - DELAY) % camera.ring.len(),
-            self.lends(tick - DELAY),
+            self.delivery(tick - DELAY, false),
         )
     }
 
@@ -246,7 +288,7 @@ impl SendGrade {
         tick: usize,
         released: u64,
         slot: usize,
-        lend: bool,
+        delivery: Delivery,
     ) -> Result<()> {
         if camera.id != camera.rotation.camera(tick) {
             return Ok(());
@@ -260,14 +302,21 @@ impl SendGrade {
         let Some(spare) = pool.iter_mut().find(|s| Arc::strong_count(s) == 1) else {
             return self.refuse(source, Refusal::InputsHeld);
         };
-        if lend {
-            camera.lend(slot, spare);
-        } else {
-            std::mem::swap(Arc::get_mut(spare).unwrap(), &mut camera.output);
-        }
-        let pixels = spare.clone();
+        let pixels = match delivery {
+            Delivery::Replace => {
+                camera.lend(slot, spare);
+                spare.clone()
+            }
+            Delivery::Copy => {
+                std::mem::swap(Arc::get_mut(spare).unwrap(), &mut camera.output);
+                spare.clone()
+            }
+            Delivery::Immutable => camera.ring[slot].clone(),
+        };
+        let permit = (delivery == Delivery::Immutable).then(|| spare.clone());
         drop(pool);
         let job = Job {
+            _permit: permit,
             draft: false,
             source,
             released,
@@ -352,7 +401,27 @@ impl Looks {
 }
 
 #[test]
-fn drain_copies_do_not_pin_spares_when_capture_stops_wrapping() {
+fn protected_inputs_and_tail_do_not_require_wrap_to_release_a_permit() {
+    let replay = replay_pipeline::Insert::new(127..152, 574);
+    let route = |i, marked| SendGrade::route(true, &(152..692), replay, i, marked);
+    for i in [127, 151, 574, 598] {
+        assert_eq!(route(i, true), Delivery::Immutable);
+        assert_eq!(route(i, false), Delivery::Copy);
+    }
+    for i in [152, 573, 599, 691] {
+        assert_eq!(route(i, true), Delivery::Replace);
+        assert_eq!(route(i, false), Delivery::Copy);
+    }
+    assert_eq!(route(126, true), Delivery::Copy);
+    assert_eq!(route(692, false), Delivery::Immutable);
+    assert_eq!(
+        SendGrade::route(false, &(152..692), replay, 692, true),
+        Delivery::Copy
+    );
+}
+
+#[test]
+fn drain_borrows_without_pinning_spares_when_capture_stops_wrapping() {
     let mut c = Camera::with_history(0, 4);
     let (jobs, rx) = sync_channel(1);
     let tx = SendGrade {
@@ -366,11 +435,15 @@ fn drain_copies_do_not_pin_spares_when_capture_stops_wrapping() {
     };
     for i in 0..4 {
         c.copy(i);
-        c.select(i + DELAY, tx.lends(i), None);
+        c.select(i + DELAY, tx.delivery(i, false) != Delivery::Copy, None);
         tx.submit(&mut c, i + DELAY, 100 + i as u64).unwrap();
         let job = rx.try_recv().unwrap();
-        assert_ne!(job.pixels.as_ptr(), c.ring[i].as_ptr());
-        assert_eq!(job.pixels, c.ring[i]);
+        assert!(Arc::ptr_eq(&job.pixels, &c.ring[i]));
+        let revision = job.clone();
+        drop(job);
+        assert_eq!(Arc::strong_count(&tx.free.lock().unwrap()[0]), 2);
+        drop(revision);
+        assert_eq!(Arc::strong_count(&tx.free.lock().unwrap()[0]), 1);
         assert!(c.replacements[i].is_none());
     }
 }
@@ -727,6 +800,7 @@ impl Pool {
 
     pub fn finish(mut self, count: usize, loan_mask: u8) -> Result<(bool, serde_json::Value)> {
         let budget = self.lead as u64 * 20_000;
+        let routes = self.submit.routes(loan_mask, self.reference.base.rotation);
         drop(self.submit.jobs);
         let mut results = vec![None; count - DELAY];
         let lanes = self.workers.len();
@@ -764,10 +838,7 @@ impl Pool {
             .map(|d| d.report(&drafts, &results))
             .transpose()?;
         let refused = refused_jobs(&self.submit.refusals);
-        let loaned = submitted(&results, &declined, &drafts, |i| {
-            loanable(&self.submit.loans, self.submit.replay, i)
-                && loan_mask & (1 << self.reference.base.rotation.camera(i + DELAY)) != 0
-        });
+        let count = |kind| submitted(&results, &declined, &drafts, |i| routes(i) == kind);
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
         let (missing, late) = failed_jobs(&results, budget);
@@ -787,7 +858,7 @@ impl Pool {
                 "camera_cycle":self.reference.base.rotation.cycle(),
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
-                "loan":self.submit.loan,"loaned":if self.submit.loan{loaned}else{0},
+                "loan":self.submit.loan,"loaned":count(Delivery::Replace),"immutable":count(Delivery::Immutable),
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
                 "declined_at_us":declined_at_us,

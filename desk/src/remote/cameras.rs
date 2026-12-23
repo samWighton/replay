@@ -25,6 +25,8 @@ struct Setup {
     #[serde(default)]
     publication_offset: u64,
     lookback: u64,
+    #[serde(default)]
+    current: bool,
 }
 
 impl Setup {
@@ -75,7 +77,8 @@ impl Sample {
             report.schema == "replay-cameras-1"
                 && c.epoch > 0
                 && report.grain >= c.epoch
-                && c.lookback == u64::from(c.capture_lag > 0)
+                && (!c.current || c.proxy_flows.is_some())
+                && c.lookback == u64::from(c.capture_lag > 0 && !c.current)
                 && report
                     .next
                     .checked_sub(1 + c.lookback)
@@ -179,6 +182,14 @@ fn camera_sample_must_match_session_and_lookback_not_the_feed_or_recording_tick(
         "ff095c88-1938-4caa-b9c3-0e8e4a400006"
     ]);
     assert!(Sample::decode(packet(&report), None).is_ok());
+    let mut current = report.clone();
+    current["current"] = true.into();
+    assert!(Sample::decode(packet(&current), None).is_err());
+    current["grain"] = 133.into();
+    current["lookback"] = 0.into();
+    assert!(Sample::decode(packet(&current), None).is_ok());
+    current["proxy_flows"] = serde_json::Value::Null;
+    assert!(Sample::decode(packet(&current), None).is_err());
     for duplicate in [
         &report["sources"][0],
         &report["input_sources"][1],
@@ -194,6 +205,7 @@ fn camera_sample_must_match_session_and_lookback_not_the_feed_or_recording_tick(
 }
 
 struct Link {
+    current: bool,
     cadence: Cadence,
     proxies: Option<[String; 2]>,
     remote: Remote,
@@ -263,7 +275,8 @@ impl Link {
             self.expected,
         )?;
         ensure!(
-            sample.report.setup.proxy_flows == self.proxies,
+            sample.report.setup.proxy_flows == self.proxies
+                && sample.report.setup.current == self.current,
             "Unexpected camera proxy Flows"
         );
         Ok(sample)
@@ -578,6 +591,10 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
         }
         _ => (extra, Cadence::Fast),
     };
+    let (extra, current) = match extra {
+        [rest @ .., flag] if flag == "--current" => (rest, true),
+        _ => (extra, false),
+    };
     let (extra, proxies) = match extra {
         [dir, flag, a, b] if flag == "--proxies" => {
             let ids = [a, b].map(|v| v.to_str().unwrap_or_default().to_owned());
@@ -589,12 +606,21 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
         }
         _ => (extra, None),
     };
+    ensure!(
+        !current || proxies.is_some(),
+        "--current requires dedicated --proxies"
+    );
     let request = match extra {
         [] => "cameras".into(),
         [dir] if dir.to_str().is_some_and(|s| s.starts_with("/dev/shm/")) => {
             let path = dir.to_str().unwrap();
             if let Some([a, b]) = &proxies {
-                format!("cameras-proxy {a} {b} {path}")
+                let mode = if current {
+                    "cameras-current"
+                } else {
+                    "cameras-proxy"
+                };
+                format!("{mode} {a} {b} {path}")
             } else {
                 format!("cameras {path}")
             }
@@ -602,6 +628,7 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
         _ => anyhow::bail!("Expected external input domain under /dev/shm"),
     };
     let link = Arc::new(Link {
+        current,
         cadence,
         proxies,
         remote: Remote::new(

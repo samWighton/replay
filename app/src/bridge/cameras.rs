@@ -28,16 +28,16 @@ impl Clock {
         Ok(serde_json::from_str(&control::send(session, "status")?)?)
     }
 
-    fn lookback(&self) -> u64 {
+    fn lookback(&self, current: bool) -> u64 {
         // Internal writers have already published at next-1. External
         // producers get one full period, independent of HQ ingest slack.
-        u64::from(self.capture_lag != 0)
+        u64::from(self.capture_lag != 0 && !current)
     }
 
-    fn index(&self) -> Result<u64> {
+    fn index(&self, current: bool) -> Result<u64> {
         self.next
             .checked_sub(1)
-            .and_then(|t| t.checked_sub(self.lookback()))
+            .and_then(|t| t.checked_sub(self.lookback(current)))
             .and_then(|source| self.epoch.checked_add(source))
             .filter(|n| *n <= replay_mxl::MAX_CLOCK_INDEX)
             .context("no camera tick yet")
@@ -59,7 +59,10 @@ enum Input {
 }
 
 fn parse_request(request: &str, clock: &Clock) -> Result<(String, Option<[String; 2]>)> {
-    let Some(args) = request.strip_prefix("cameras-proxy ") else {
+    let Some(args) = request
+        .strip_prefix("cameras-proxy ")
+        .or_else(|| request.strip_prefix("cameras-current "))
+    else {
         ensure!(
             request == "cameras" || request.starts_with("cameras /dev/shm/"),
             "expected read-only camera request"
@@ -178,7 +181,10 @@ impl Cameras {
                 && clock.input_flows[0] != clock.input_flows[1],
             "invalid camera configuration"
         );
-        let index = clock.index()?;
+        // Only dedicated, zero-offset proxy readers can opt out of
+        // the extra external tick. Never retry on an older index.
+        let current = request.starts_with("cameras-current ");
+        let index = clock.index(current)?;
         if self
             .attachment
             .as_ref()
@@ -218,7 +224,7 @@ impl Cameras {
             "flows":&clock.input_flows[..clock.cameras],
             "proxy_flows":a.proxies,
             "publication_offset":clock.publication_offset,
-            "delay":clock.delay,"capture_lag":clock.capture_lag,"lookback":clock.lookback(),
+            "delay":clock.delay,"capture_lag":clock.capture_lag,"lookback":clock.lookback(current),"current":current,
             "next":clock.next,
             "timing":{"service_us":service,"boundary_us":boundary}
         }))?;
@@ -238,15 +244,17 @@ fn camera_boundary_is_independent_of_feed_delay_and_extra_recording_lag() {
         publication_offset: 0,
         delay: 1500,
     };
-    assert_eq!(clock.index().unwrap(), 102);
+    assert_eq!(clock.index(false).unwrap(), 102);
+    assert_eq!(clock.index(true).unwrap(), 103);
     clock.capture_lag = 1;
-    assert_eq!(clock.index().unwrap(), 102);
+    assert_eq!(clock.index(false).unwrap(), 102);
     clock.next = 1;
-    assert!(clock.index().is_err());
+    assert!(clock.index(false).is_err());
+    assert_eq!(clock.index(true).unwrap(), 100);
     clock.next = 3;
-    assert_eq!(clock.index().unwrap(), 101);
+    assert_eq!(clock.index(false).unwrap(), 101);
     clock.capture_lag = 0;
-    assert_eq!(clock.index().unwrap(), 102);
+    assert_eq!(clock.index(false).unwrap(), 102);
     assert!(domain(Path::new("/dev/shm/example"), "cameras", 1).is_err());
     assert!(domain(Path::new("/dev/shm/example"), "pictures", 0).is_err());
 }

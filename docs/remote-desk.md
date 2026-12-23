@@ -533,6 +533,22 @@ it never triggers a read of the larger picture.
 exceeds the camera lookback, a direct HQ thumbnail request is early.
 Use `--proxies` to watch the action before that publication.
 
+For a producer that publishes dedicated proxies promptly at the start
+of each tick, try **`--current`** after the proxy UUIDs, before `--align50`:
+
+```sh
+"$desk" --check-cameras "$host" "$session" --measure 100 "$domain" \
+  --proxies "$proxy_a" "$proxy_b" --current --align50
+```
+
+This optional camera mode asks for `epoch + next - 1` on both proxy
+Flows (`lookback: 0`). It can save one period, but the producer now
+has only the request phase to finish publishing. Missing pictures
+remain blank. Neither an earlier pair nor an HQ image substitutes.
+Compare decoded counts and held age against the one-tick default before
+using the same flags with `--cameras`. The bridge and desk must both
+support the option. Recorder sampling and delayed buses are independent.
+
 By default the rehearsal producer prepares both sizes from the same decoded
 frame before its boundary and publishes proxies first. This tests
 the pairing and separate readers, not independent network arrival.

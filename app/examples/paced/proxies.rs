@@ -8,6 +8,18 @@ use std::{sync::OnceLock, thread, time::Instant};
 
 const CAMERAS: usize = 8;
 
+#[test]
+fn skipped_lane_does_not_shift_later_camera_faults() {
+    let mut faults = [[0; 2]; 3];
+    let camera = Camera {
+        samples: vec![20_000, 20_001],
+        bytes: 2,
+    };
+    camera.mark_faults(7, &[Some(20_000), None, Some(20_001)], &mut faults);
+    camera.mark_faults(0, &[Some(20_000), Some(20_001), None], &mut faults);
+    assert_eq!(faults, [[0, 0], [1, 128], [128, 1]]);
+}
+
 pub(super) fn prepare(
     inputs: &[Clip; 2],
     directory: Option<&std::path::Path>,
@@ -31,6 +43,29 @@ struct Camera {
 }
 
 impl Camera {
+    fn encode(&mut self, frame: &[u8], rgb: &mut Vec<u8>, release: Instant) -> Result<()> {
+        let jpeg = encode(frame, rgb)?;
+        ensure!(!jpeg.is_empty(), "empty JPEG");
+        self.bytes += jpeg.len() as u64;
+        self.samples
+            .push(release.elapsed().as_nanos().div_ceil(1000));
+        Ok(())
+    }
+
+    // Reconstruct release positions before sorting the completed samples.
+    // A lane skips the entire group or encodes it in camera order.
+    fn mark_faults(&self, index: usize, lane: &[Option<u128>], faults: &mut [[u8; 2]]) {
+        let mut times = self.samples.iter();
+        for (set, release) in faults.iter_mut().zip(lane) {
+            if release.is_none() {
+                set[1] |= 1 << index;
+            } else if *times.next().expect("completed lane") > PERIOD.as_micros() {
+                set[0] |= 1 << index;
+            }
+        }
+        assert!(times.next().is_none());
+    }
+
     fn report(mut self, index: usize, sets: usize) -> Value {
         self.samples.sort_unstable();
         let n = self.samples.len();
@@ -78,12 +113,7 @@ pub(super) fn run(
                         continue;
                     }
                     for (clip, camera) in pictures.iter().zip(&mut stats) {
-                        let jpeg = encode(&clip[(first + i) % clip.len()], &mut rgb)?;
-                        ensure!(!jpeg.is_empty(), "empty JPEG");
-                        camera.bytes += jpeg.len() as u64;
-                        camera
-                            .samples
-                            .push(release.elapsed().as_nanos().div_ceil(1000));
+                        camera.encode(&clip[(first + i) % clip.len()], &mut rgb, release)?;
                     }
                     samples.push(stats[count - 1].samples.last().copied());
                 }
@@ -94,11 +124,13 @@ pub(super) fn run(
         epoch.set(start).unwrap();
         let mut report = render(start)?;
         let mut last = vec![Some(0); sets];
+        let mut faults = vec![[0u8; 2]; sets];
         let mut skipped = 0;
         let mut cameras = Vec::with_capacity(CAMERAS);
         for task in tasks {
             let (samples, stats) = task.join().unwrap()?;
             for camera in stats {
+                camera.mark_faults(cameras.len(), &samples, &mut faults);
                 cameras.push(camera.report(cameras.len(), sets));
             }
             for (slowest, sample) in last.iter_mut().zip(samples) {
@@ -114,6 +146,7 @@ pub(super) fn run(
         let over = complete.iter().filter(|&&v| v > PERIOD.as_micros()).count();
         report["proxies"] = json!({
             "per_camera":cameras,
+            "late_skipped_masks":faults,
             "lanes": lanes, "cameras": CAMERAS, "sets": sets, "preroll":preroll, "complete": n,
             "skipped_pictures": skipped, "last_proxy_us": &last[..],
             "p95_us": (n > 0).then(|| complete[(n*95).div_ceil(100)-1]),

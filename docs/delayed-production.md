@@ -554,6 +554,11 @@ time includes earlier work on that lane. The desk reports the highest
 camera p95 and aggregate encoded payload over all scheduled periods.
 Skipped images contribute no bytes. This is not measured network traffic.
 
+For each release, `proxies.late_skipped_masks` contains a pair of
+eight-bit masks `[late, skipped]` (bit zero is A, bit seven H). The
+inspector names the affected cameras, including late images from other
+lanes when a set is incomplete. Older reports lack that attribution.
+
 The workers start on the same monotonic clock as the HQ preroll,
 and continue every 20 ms even during the two HQ dispatch interruptions.
 They skip unstarted batches a period behind. `proxies.last_proxy_us`
@@ -591,17 +596,18 @@ target/release/examples/paced look.clf A.v210 B.v210 6 12 12 --proxy-lanes 4 > t
 replay-desk --pipeline --paced trial.json
 ```
 
-This read-only view opens one `replay-paced-1` JSON report (128 KiB
+This read-only view opens one `replay-paced-1` JSON report (256 KiB
 maximum). It begins at the first budget failure or, for a clean run,
-the insert. Both charts use the same wall-clock offsets, including
+the insert. All charts use the same wall-clock offsets, including
 proxy preroll before the first HQ handoff. Long trials show four seconds
 per page. **Page Up / Down** step through pages, **Home / End** go to
 the first and last release. The strip under the charts shows every
 page; click an amber segment to jump to that page's first failure.
 Counts cover the entire trial.
-**Click** either chart or
+**Click** any chart or
 use **← →** to inspect a release. **M** jumps to the start of the next
-incident, including a new HQ miss during a proxy slowdown. **E**, **I**
+incident, including a new HQ miss or another camera falling behind
+during a proxy slowdown. **E**, **I**
 and **O** jump to edit receipt, the B insert and the
 return to A. An empty HQ lane during preroll is expected. A missing
 proxy section means the run did not measure proxy work.

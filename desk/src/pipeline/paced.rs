@@ -62,6 +62,7 @@ struct Arrivals {
 
 #[derive(Deserialize)]
 struct Proxies {
+    late_skipped_masks: Option<Vec<[u8; 2]>>,
     input_files: Option<usize>,
     per_camera: Option<[CameraCost; 8]>,
     skipped_pictures: Option<usize>,
@@ -86,7 +87,71 @@ struct CameraCost {
 }
 
 impl Proxies {
+    fn faults_at(&self, slot: usize) -> [u8; 2] {
+        if let Some(masks) = &self.late_skipped_masks {
+            return masks.get(slot).copied().unwrap_or_default();
+        }
+        // Older reports only distinguish the two set-level failure kinds.
+        match self.last_proxy_us.get(slot) {
+            Some(None) => [0, 1],
+            Some(Some(us)) if *us > 20_000 => [1, 0],
+            _ => [0, 0],
+        }
+    }
+
+    fn validate_faults(&self) -> Result<()> {
+        let Some(faults) = &self.late_skipped_masks else {
+            return Ok(());
+        };
+        let cameras = self
+            .per_camera
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Missing camera costs"))?;
+        ensure!(faults.len() == self.sets, "Missing proxy releases");
+        for (&[late, skipped], sample) in faults.iter().zip(&self.last_proxy_us) {
+            ensure!(
+                late & skipped == 0
+                    && (skipped != 0) == sample.is_none()
+                    && sample.is_none_or(|us| (us > 20_000) == (late != 0)),
+                "Inconsistent proxy release"
+            );
+        }
+        for (i, camera) in cameras.iter().enumerate() {
+            let count = |field: usize| faults.iter().filter(|m| m[field] & (1 << i) != 0).count();
+            ensure!(
+                count(0) == camera.over_period && count(1) == camera.skipped,
+                "Inconsistent proxy incidents for {}",
+                camera.camera
+            );
+        }
+        Ok(())
+    }
+
+    fn release_label(&self, slot: usize) -> Option<String> {
+        let mut label = match self.last_proxy_us.get(slot)? {
+            Some(us) => format!("Last of eight proxies   ·   {:.3} ms", *us as f64 / 1000.),
+            None => "Proxy set incomplete".to_owned(),
+        };
+        if let Some(&[late, skipped]) = self
+            .late_skipped_masks
+            .as_ref()
+            .and_then(|sets| sets.get(slot))
+        {
+            for (cause, mask) in [("Skipped", skipped), ("Late", late)] {
+                if mask != 0 {
+                    let names: String = ('A'..='H')
+                        .enumerate()
+                        .filter_map(|(i, c)| (mask & (1 << i) != 0).then_some(c))
+                        .collect();
+                    label.push_str(&format!("   ·   {cause}: {names}"));
+                }
+            }
+        }
+        Some(label)
+    }
+
     fn validate_cameras(&self) -> Result<()> {
+        self.validate_faults()?;
         let Some(cameras) = &self.per_camera else {
             return Ok(());
         };
@@ -334,11 +399,10 @@ impl Trial {
             || self
                 .publication(slot)
                 .is_some_and(|(o, i)| o.problem(i).is_some())
-            || self.proxies.as_ref().is_some_and(|p| {
-                p.last_proxy_us
-                    .get(slot)
-                    .is_some_and(|x| x.is_none_or(|v| v > 20_000))
-            })
+            || self
+                .proxies
+                .as_ref()
+                .is_some_and(|p| p.faults_at(slot) != [0, 0])
     }
     // Skip a sustained run of the same failure, but stop if the other
     // path fails during it or delayed proxies turn into a missing set.
@@ -352,14 +416,7 @@ impl Trial {
                     Some(_) => "overrun",
                 })
             });
-            let proxy = self
-                .proxies
-                .as_ref()
-                .and_then(|p| match *p.last_proxy_us.get(i)? {
-                    None => Some("missing"),
-                    Some(n) if n > 20_000 => Some("late"),
-                    _ => None,
-                });
+            let proxy = self.proxies.as_ref().map_or([0, 0], |p| p.faults_at(i));
             (
                 hq,
                 proxy,
@@ -367,9 +424,11 @@ impl Trial {
             )
         };
         let (hq, proxy, output) = state(slot);
-        let (old_hq, old_proxy, old_output) = slot.checked_sub(1).map_or((None, None, None), state);
+        let (old_hq, old_proxy, old_output) =
+            slot.checked_sub(1).map_or((None, [0, 0], None), state);
         (hq.is_some() && hq != old_hq)
-            || (proxy.is_some() && proxy != old_proxy)
+            || proxy[0] & !old_proxy[0] != 0
+            || proxy[1] & !old_proxy[1] != 0
             || (output.is_some() && output != old_output)
     }
     fn stage(&self, slot: usize) -> String {
@@ -602,18 +661,11 @@ impl View {
                 if o.problem(i).is_some() { AMBER } else { MINT },
             ));
         }
-        if let Some(&sample) = t
-            .proxies
-            .as_ref()
-            .and_then(|p| p.last_proxy_us.get(self.slot))
+        if let Some(p) = &t.proxies
+            && let Some(label) = p.release_label(self.slot)
         {
-            card = card.child(match sample {
-                None => text("Proxy set incomplete", AMBER),
-                Some(us) => text(
-                    format!("Last of eight proxies   ·   {:.3} ms", us as f64 / 1000.),
-                    if us > 20_000 { AMBER } else { BLUE },
-                ),
-            });
+            let clean = p.last_proxy_us[self.slot].is_some_and(|us| us <= 20_000);
+            card = card.child(text(label, if clean { BLUE } else { AMBER }));
         }
         card
     }
@@ -676,11 +728,14 @@ impl Render for View {
 }
 
 pub(super) fn open(path: &Path) -> Result<()> {
+    // Allow a full minute with per-release camera masks and repeated
+    // missed indices in the stage breakdown and MXL substitution list.
+    const MAX_BYTES: usize = 256 * 1024;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(131073)
+        .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 131072, "Trial exceeds 128 KiB");
+    ensure!(bytes.len() <= MAX_BYTES, "Trial exceeds 256 KiB");
     let trial: Trial = serde_json::from_slice(&bytes)?;
     trial.validate()?;
     let slot = (0..trial.len())
@@ -717,6 +772,7 @@ mod tests {
     #[test]
     fn per_camera_summary_counts_payload_over_all_releases() {
         let mut p = Proxies {
+            late_skipped_masks: Some(vec![[0, 0]; 100]),
             cameras: 8,
             lanes: 8,
             sets: 100,
@@ -737,7 +793,21 @@ mod tests {
             })),
         };
         p.last_proxy_us[0] = None;
+        p.late_skipped_masks.as_mut().unwrap()[0] = [128, 1];
+        let h = &mut p.per_camera.as_mut().unwrap()[7];
+        h.over_period = 1;
+        h.max_us = Some(21_000);
         p.validate_cameras().unwrap();
+        assert_eq!(
+            p.release_label(0).unwrap(),
+            "Proxy set incomplete   ·   Skipped: A   ·   Late: H"
+        );
+        assert!(p.release_label(100).is_none());
+        p.late_skipped_masks.as_mut().unwrap()[0] = [1, 1]; // Same image late and skipped.
+        assert!(p.validate_cameras().is_err());
+        p.late_skipped_masks.as_mut().unwrap()[0] = [64, 1]; // Wrong camera.
+        assert!(p.validate_cameras().is_err());
+        p.late_skipped_masks.as_mut().unwrap()[0] = [128, 1];
         let label = p.workload().unwrap();
         assert!(label.contains("32.00 Mbit/s") && label.contains("H · 8.007 ms"));
         p.skipped_pictures = Some(0);
@@ -773,6 +843,12 @@ mod tests {
         assert!(!t.incident(91));
         assert!(t.incident(92)); // Concurrent HQ miss.
         assert!(!t.incident(93));
+        let mut masks = vec![[0, 0]; 168];
+        masks[90..94].copy_from_slice(&[[1, 0], [3, 0], [3, 0], [2, 0]]);
+        t.proxies.as_mut().unwrap().late_skipped_masks = Some(masks);
+        assert!(t.incident(91)); // B joins the slowdown on A.
+        assert!(!t.incident(93)); // A recovers while B stays late.
+        t.proxies.as_mut().unwrap().late_skipped_masks = None;
         t.proxies.as_mut().unwrap().last_proxy_us[90..94].fill(Some(20_000));
         t.validate().unwrap();
         t.clean = true;

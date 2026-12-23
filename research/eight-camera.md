@@ -2366,6 +2366,19 @@ two different angles on that timestamp. A half-speed middle section
 instead gave 40 outputs with 15 shared renders. These are volatile
 rehearsals with repeating fixtures and scripted edits.
 
+The five-minute mixed-speed repeat with a 30-second entry passed
+120,000 HQ captures, 29,976 full comparisons (165,755,289,600
+bytes), 15,000 complete JPEG sets, 14,988 Programme pictures and
+14,988 independent returns. Peak ingest was +17.953 ms, complete
+capture +17.976 ms, Programme +10.246 ms and return +15.989 ms.
+There were no refusals, black pictures, skips or late publications.
+The last shot changed with 19.924 ms remaining before dispatch.
+All 70 original and return samples matched the short run outside
+the two JPEG blocks containing new timestamps. This used 64 slots
+per angle, synchronous partner checks and latest-pending proxy
+handoff. A preceding start was refused with 1,095,568 KiB swapped.
+The admitted process reported zero anonymous swap at startup.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

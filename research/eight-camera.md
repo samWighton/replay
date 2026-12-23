@@ -1444,6 +1444,38 @@ both competing profiles missed 14,988 of 16,488 turns and the backlog
 reached over 18 seconds. Test 100 Mbit/s or more on a real link before
 adding desks; this FIFO has no headers, packet loss or decode time.
 
+### How early should the monitor start?
+
+After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),
+run 1,500 input turns per trial with a 10 s delay, 12 ms wait
+cutoff and T=8 decision, moving the look interval to `[213,1213)` and
+the proof to 213. Test +2/+4/+8/+8/+4/+2 ms, in that order. All six
+passed, including 8,928 final pictures and 354 cuts. The three proof
+JPEGs matched byte for byte between trials. Camera payload totals
+(187,078,911 bytes per run) and individual return sizes matched too.
+
+Pooled **concurrent** measurements in ms, 2,000 turns per row. Each
+run also checked the 500-turn lead-in and 488-turn output tail.
+
+| Start | Camera JPEG p95 | HQ capture p95 | Programme p95 / peak | Return p95 / peak |
+| --- | ---: | ---: | ---: | ---: |
+| +2 | 5.200 | 11.542 | 2.490 / 9.398 | 8.222 / 13.099 |
+| +4 | 4.582 | 11.736 | 2.421 / 7.739 | 12.080 / 13.290 |
+| +8 | 4.563 | 11.342 | 2.415 / 3.557 | 12.723 / 16.645 |
+
+Prefer +2 ms with a bounded wait for the next long trials. Its
+programme return was faster, at the cost of about 0.6 ms on the p95
+camera JPEG set. In those two trials 754 successful checks began before
+writer completion and three rechecked slices. The +9.398 ms publication
+was source 3. In **all six** runs the largest writer duration was
+among the first four pictures (first use of a four-slot ring). At
++2 ms the peak writer durations in those two starts were 9.332 and
+4.586 ms versus 3.322 and 3.029 ms in the rest of the overlap. This
+correlation does not identify page faults. Keep startup in acceptance;
+do not pre-publish filler or discard the first ring for a cleaner result.
+
+### Programme decision slips at cuts
+
 Four 500-turn runs at 2 s presentation delay (HQ +70, capture +72,
 15 grade ticks, 4 HQ and 8 proxy shards) each delivered all 500 JPEG
 sets and 488 timely grades. None staged black or hit a busy slot.

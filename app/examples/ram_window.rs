@@ -280,29 +280,54 @@ fn affinity_is_an_explicit_one_to_one_worker_mapping() {
 fn output_delay_injection_requires_programme_and_is_bounded() {
     let args = ["--programme", "--programme-slip-us", "40000"].map(String::from);
     assert!(programme_options(&args[1..]).is_err());
-    assert_eq!(programme_options(&args[..1]).unwrap().1, Some(0));
-    assert_eq!(programme_options(&args).unwrap().1, Some(40000));
+    assert_eq!(
+        programme_options(&args[..1]).unwrap().1,
+        Some(mxl::OutputTiming::Phase(0))
+    );
+    assert_eq!(
+        programme_options(&args).unwrap().1,
+        Some(mxl::OutputTiming::CutSlip(40000))
+    );
     let mut invalid = args;
     invalid[2] = "40001".into();
     assert!(programme_options(&invalid).is_err());
+    invalid[1] = "--programme-phase-us".into();
+    invalid[2] = "20000".into();
+    assert!(programme_options(&invalid).is_err());
+    invalid[2] = "12000".into();
+    assert_eq!(
+        programme_options(&invalid).unwrap().1,
+        Some(mxl::OutputTiming::Phase(12000))
+    );
 }
 
-fn programme_options(args: &[String]) -> Result<(&[String], Option<u64>)> {
+fn programme_options(args: &[String]) -> Result<(&[String], Option<mxl::OutputTiming>)> {
     let (args, slip) = option(args, "--programme-slip-us");
-    let us = match slip {
+    let (args, phase) = option(args, "--programme-phase-us");
+    ensure!(
+        slip.is_none() || phase.is_none(),
+        "choose a programme phase or a cut slip, not both"
+    );
+    let timing = match slip {
         Some(value) => {
             let us = value.parse()?;
             ensure!(
                 (1..=40_000).contains(&us),
                 "expected 1–40000 us programme slip"
             );
-            us
+            mxl::OutputTiming::CutSlip(us)
         }
-        None => 0,
+        None => {
+            let us = phase.unwrap_or("0").parse()?;
+            ensure!(us < 20_000, "programme phase must be inside one tick");
+            mxl::OutputTiming::Phase(us)
+        }
     };
     match args {
-        [rest @ .., flag] if flag == "--programme" => Ok((rest, Some(us))),
-        _ if slip.is_some() => anyhow::bail!("--programme-slip-us requires --programme"),
+        [rest @ .., flag] if flag == "--programme" => Ok((rest, Some(timing))),
+        _ if slip.is_some() || phase.is_some() => {
+            anyhow::bail!("programme timing requires --programme")
+        }
         _ => Ok((args, None)),
     }
 }
@@ -500,7 +525,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
         )
     };
     let workers = workers.parse()?;

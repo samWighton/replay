@@ -952,6 +952,35 @@ itself finished in 13.165 ms with two fewer pictures to encode.
 
 ### Check the programme clock independently of the grade
 
+To study contention, use `--programme --programme-phase-us N` to
+start every publication at or after +N µs on its own tick, 0–19,999.
+This consumes existing headroom. The budget remains 20 ms, not
+20 ms plus N. `grade.programme.phase_us` records this setting.
+The inspector names a nonzero phase above the lanes. Choose either
+the steady phase or the following cut-only injection.
+
+Six 1,500-turn runs in 0/8/12/12/8/0 ms order all passed. Same 10 s
+output delay, +470/+472, 15 grade ticks, 4 HQ and 8 proxy shards.
+Across all runs 72,000 HQ inputs, 9,000 JPEG sets and 8,928 programme
+pictures passed. The table pools only the 2,000 fully concurrent turns
+per phase. Durations are in ms. Write excludes waiting and verification;
+publication and verified offsets include waiting from the tick boundary.
+
+| p95 / peak | 0 ms | 8 ms | 12 ms |
+|---|---:|---:|---:|
+| JPEG ready | 4.661 / 12.076 | 4.021 / 6.065 | 4.063 / 7.992 |
+| HQ capture | 10.876 / 12.197 | 11.940 / 15.261 | 10.902 / 15.525 |
+| Grade | 91.674 / 117.946 | 93.726 / 115.812 | 93.904 / 115.345 |
+| Programme write duration | 2.102 / 3.907 | 2.858 / 4.230 | 0.495 / 3.443 |
+| Programme publication offset | 2.219 / 4.005 | 11.083 / 12.410 | 12.560 / 15.510 |
+| Programme verified offset | 3.586 / 12.369 | 12.186 / 15.770 | 13.570 / 17.751 |
+
+The +12 ms phase moved the write out of the usual HQ copy window,
+reducing p95 write duration by 76%. However, the worst verification
+left only 2.249 ms before the next presentation boundary versus
+7.631 ms unshifted. +8 ms overlapped the HQ copies and made p95 worse
+on both paths. Keep the earliest start as the default.
+
 Append `--programme-slip-us 20000` **after** `--programme` for a
 deliberately late output at every camera change. This is a synthetic
 output-thread delay, distinct from `--cut-slip-us` on the incoming
@@ -1536,7 +1565,9 @@ does not remove a sustained queue. The black-output diagnosis names
 the interval that crossed the deadline only when that job was retained.
 
 For runs longer than one minute the overview has one segment per
-three-second page. Amber marks a page with a fault. Click it to reach
+three-second page. Amber height shows the fraction of affected positions
+on that page, with a 3 px minimum so a single incident stays visible.
+Hover for the exact count and target lane and position. Click it to reach
 the first affected position, or a clean page to find its least spare
 time. The counter counts distinct frames or release turns on the
 selected axis. A grade miss and the resulting black picture affect
@@ -1550,8 +1581,9 @@ source across pages or the least spare time in a passing run.
 Click a lane's fault count or press **N** on the selected lane to jump
 to its next run of faults. A single run shows its inclusive endpoints;
 multiple runs show their count. The range follows the active clock,
-including across page boundaries. Hover a bar for the source and Grain
-or release turn. Page Up/Down move 150 pictures. Check the input
+including across page boundaries. Hover a bar for its lane, timing
+or fault, source and Grain or release turn. Grey unscheduled cells
+cannot select a different lane. Page Up/Down move 150 pictures. Check the input
 letter and original Grain before diagnosing the grade. Black staged
 and skipped are distinct: a skipped output never reached the receiver.
 The report checks local deadlines, not a physical desk link.

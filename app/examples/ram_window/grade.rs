@@ -50,7 +50,17 @@ impl Results {
         Ok(us)
     }
 
-    fn play(&self, base: u64, lag: u64, count: usize, slip_us: u64) -> Result<serde_json::Value> {
+    fn play(
+        &self,
+        base: u64,
+        lag: u64,
+        count: usize,
+        timing: super::OutputTiming,
+    ) -> Result<serde_json::Value> {
+        let (phase_us, slip_us) = match timing {
+            super::OutputTiming::Phase(us) => (us, 0),
+            super::OutputTiming::CutSlip(us) => (0, us),
+        };
         let frames = count - DELAY;
         let preroll = lag + (DELAY + self.0.len() - 1) as u64;
         let mut output = loopback::Loopback::new(preroll, frames, Some(base))?;
@@ -84,13 +94,19 @@ impl Results {
             let staged = publication_offset_us(handoff)?;
             // Delay only this output decision. Do not move the presentation
             // clock, extend grade eligibility or replay expired pictures.
-            if slip_us != 0 && (i + DELAY).is_multiple_of(super::CUT_INTERVAL) {
-                super::wake(handoff + 1 + slip_us / 20_000, slip_us % 20_000)?;
+            let target = if (i + DELAY).is_multiple_of(super::CUT_INTERVAL) {
+                phase_us + slip_us
+            } else {
+                phase_us
+            };
+            if target != 0 {
+                super::wake(handoff + 1 + target / 20_000, target % 20_000)?;
             }
             let (attempt, checked) = output.publish(i)?;
             turns.push((staged, attempt, checked));
         }
         let mut report = output.report();
+        report["phase_us"] = serde_json::json!(phase_us);
         report["cut_slip_us"] = serde_json::json!(slip_us);
         report["turn_us"] = serde_json::json!(turns);
         report["slot_busy"] = serde_json::json!(busy);
@@ -343,7 +359,7 @@ pub(super) struct Pool {
     quiet_us: u64,
     reserve_us: u64,
     reference: Arc<Reference>,
-    results: Option<(Arc<Results>, u64)>,
+    results: Option<(Arc<Results>, super::OutputTiming)>,
     programme: Option<serde_json::Value>,
 }
 
@@ -418,7 +434,7 @@ impl Pool {
         self.programme = self
             .results
             .as_ref()
-            .map(|(r, slip)| r.play(base, lag, count, *slip))
+            .map(|(r, timing)| r.play(base, lag, count, *timing))
             .transpose()?;
         Ok(())
     }

@@ -748,6 +748,12 @@ fn partition(cpus: &[usize]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum OutputTiming {
+    Phase(u64),
+    CutSlip(u64),
+}
+
 pub(super) struct GradeConfig<'a> {
     pub cpus: Option<Vec<usize>>,
     pub loan: bool,
@@ -755,8 +761,7 @@ pub(super) struct GradeConfig<'a> {
     pub nice: i32,
     pub lanes: usize,
     pub path: &'a Path,
-    // None disables output; zero runs with no injected delay.
-    pub programme: Option<u64>,
+    pub programme: Option<OutputTiming>,
     pub quiet_us: u64,
     pub reserve_us: u64,
 }

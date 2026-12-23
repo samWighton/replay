@@ -575,6 +575,8 @@ impl Grade {
 struct Programme {
     first: u64,
     #[serde(default)]
+    phase_us: u64,
+    #[serde(default)]
     cut_slip_us: u64,
     turn_us: Option<Vec<presentation::Turn>>,
     slot_busy: Option<Vec<usize>>,
@@ -1329,6 +1331,24 @@ struct Page {
     jump: usize,
 }
 
+impl Page {
+    fn tip(&self, report: &Report, first: usize, last: usize) -> String {
+        let unit = if report.release { "Turns" } else { "Frames" };
+        let lane = report.anchor(self.jump);
+        let target = if self.affected == 0 {
+            let point = report.point(lane, self.jump).unwrap();
+            let left = point.budget - point.us.unwrap();
+            format!("Least spare {:.3} ms", left as f64 / 1000.)
+        } else {
+            "First fault".into()
+        };
+        format!(
+            "{unit} {first}–{last} · {} affected · {target}: {} at {}",
+            self.affected, NAMES[lane], self.jump
+        )
+    }
+}
+
 impl Report {
     fn pages(&self) -> Vec<Page> {
         if self.frames <= MINUTE && self.hq_offset == 0 {
@@ -1524,12 +1544,13 @@ impl View {
 
     fn overview(&self, cx: &Context<Self>) -> impl IntoElement {
         let current = self.slot / PAGE;
-        let mut strip = div().flex().flex_1().h(px(15.)).gap(px(1.));
+        let mut strip = div().flex().flex_1().h(px(20.)).gap(px(1.));
         let release = self.report.release;
         for (index, page) in self.axis.pages.iter().enumerate() {
             let jump = page.jump;
             let last = ((index + 1) * PAGE).min(self.report.width()) - 1;
-            let affected = page.affected;
+            let tip = page.tip(&self.report, index * PAGE, last);
+            let fraction = page.affected as f32 / (last + 1 - index * PAGE) as f32;
             let overlap = self.report.overlap();
             let outside = release
                 && self.report.hq_offset > 0
@@ -1537,25 +1558,24 @@ impl View {
             strip = strip.child(
                 div()
                     .id(("jump-page", index))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| {
-                            super::TimelineTip(format!(
-                                "{} {}–{last} · {affected} affected",
-                                if release { "Turns" } else { "Frames" },
-                                index * PAGE
-                            ))
-                        })
-                        .into()
-                    })
+                    .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
                     .flex_1()
                     .h_full()
-                    .bg(rgb(if affected > 0 {
-                        AMBER
-                    } else if outside {
-                        0x364557
-                    } else {
-                        0x286b69
-                    }))
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .bg(rgb(if outside { 0x364557 } else { 0x286b69 }))
+                    // One missing picture must be visible, but a nearly
+                    // clean page should not resemble a continuous outage.
+                    .when(fraction > 0., |el| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .h(gpui::relative(fraction))
+                                .min_h(px(3.))
+                                .bg(rgb(AMBER)),
+                        )
+                    })
                     .cursor_pointer()
                     .when(current == index, |el| {
                         el.border_b_4().border_color(rgb(0xffffff))
@@ -1739,7 +1759,7 @@ impl View {
             let source = point.as_ref().map(|_| i - r.delay(lane));
             let angle = source.filter(|_| lane >= 4).map(|s| r.grade.angle(s));
             let base = r.grade.programme.first - r.programme_delay() as u64;
-            let (color, h) = match point {
+            let (color, h) = match &point {
                 None => (0x364557, 0.1),
                 Some(p) if p.fault() => (AMBER, 1.),
                 Some(p) => (0x409b91, (p.us.unwrap() as f32 / p.budget as f32).max(0.12)),
@@ -1749,7 +1769,7 @@ impl View {
                     .id((NAMES[lane], i))
                     .tooltip(move |_, cx| {
                         cx.new(|_| {
-                            super::TimelineTip(match (source, angle) {
+                            let location = match (source, angle) {
                                 (Some(s), Some(a)) if release => {
                                     format!("Turn {i} · {a} source {s}")
                                 }
@@ -1761,6 +1781,12 @@ impl View {
                                     format!("Source {s} · Grain {}", base + s as u64)
                                 }
                                 (None, _) => "Not scheduled".into(),
+                            };
+                            let lane = NAMES[lane];
+                            super::TimelineTip(if let Some(p) = &point {
+                                format!("{lane} · {location} · {}", p.label())
+                            } else {
+                                format!("{lane} · {location}")
                             })
                         })
                         .into()
@@ -1770,25 +1796,23 @@ impl View {
                     .flex_col()
                     .justify_end()
                     .h_full()
-                    .cursor_pointer()
                     .when(i == self.slot, |el| el.bg(rgb(0x355372)))
-                    .hover(|el| el.bg(rgb(0x87caff)))
                     .when(i == self.slot, |el| {
                         el.child(div().w_full().h(px(4.)).bg(rgb(0xffffff)))
                     })
                     .child(div().w_full().h(px(h * (height - 4.))).bg(rgb(color)))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if release != v.report.release {
-                            return;
-                        }
-                        v.slot = i;
-                        v.anchor = if v.report.point(lane, i).is_some() {
-                            lane
-                        } else {
-                            v.report.anchor(i)
-                        };
-                        cx.notify();
-                    })),
+                    .when(source.is_some(), |el| {
+                        el.cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x87caff)))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if release != v.report.release {
+                                    return;
+                                }
+                                v.slot = i;
+                                v.anchor = lane;
+                                cx.notify();
+                            }))
+                    }),
             );
         }
         let p = r.point(lane, self.slot);
@@ -1977,7 +2001,9 @@ impl Render for View {
         } else {
             text(config, MUTED).into_any_element()
         };
-        let title = if p.cut_slip_us == 0 {
+        let title = if p.phase_us != 0 {
+            format!("8 cameras · Output phase +{} ms", p.phase_us as f64 / 1000.)
+        } else if p.cut_slip_us == 0 {
             "Eight-camera rehearsal".to_owned()
         } else {
             format!(
@@ -2167,6 +2193,7 @@ mod tests {
                     samples: vec![Some(98000); 188],
                 },
                 programme: Programme {
+                    phase_us: 0,
                     cut_slip_us: 0,
                     turn_us: None,
                     slot_busy: None,

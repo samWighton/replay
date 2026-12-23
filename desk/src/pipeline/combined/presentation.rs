@@ -9,11 +9,13 @@ pub(super) struct Turn(u64, u64, Option<u64>);
 impl Programme {
     pub(super) fn valid_turns(&self) -> bool {
         let (turns, busy) = match (&self.turn_us, &self.slot_busy) {
-            (None, None) => return self.cut_slip_us == 0,
+            (None, None) => return self.cut_slip_us == 0 && self.phase_us == 0,
             (Some(turns), Some(busy)) => (turns, busy),
             _ => return false,
         };
         if self.cut_slip_us > 40_000
+            || self.phase_us >= PERIOD
+            || (self.phase_us != 0 && self.cut_slip_us != 0)
             || turns.len() != self.offset_us.len()
             || !ordered(busy, turns.len())
             || busy
@@ -26,7 +28,9 @@ impl Programme {
         for (i, (&Turn(stage, start, checked), &published)) in
             turns.iter().zip(&self.offset_us).enumerate()
         {
-            if i > 0 && pair(i - 1) != pair(i) && start < self.cut_slip_us {
+            if start < self.phase_us
+                || (i > 0 && pair(i - 1) != pair(i) && start < self.cut_slip_us)
+            {
                 return false;
             }
             // One clocked output thread: it must finish checking (or
@@ -72,6 +76,7 @@ impl Programme {
 fn an_output_slip_can_skip_a_cut_and_its_successor_without_staging_black() {
     let mut p = Programme {
         first: 1000,
+        phase_us: 0,
         cut_slip_us: 40_000,
         turn_us: Some(
             (0..16)
@@ -107,6 +112,7 @@ fn an_output_slip_can_skip_a_cut_and_its_successor_without_staging_black() {
 fn readback_can_run_into_the_next_tick_but_not_past_the_next_stage() {
     let mut p = Programme {
         first: 1000,
+        phase_us: 500,
         cut_slip_us: 0,
         turn_us: Some(vec![
             Turn(10, 500, Some(41_000)),
@@ -121,6 +127,9 @@ fn readback_can_run_into_the_next_tick_but_not_past_the_next_stage() {
         clean: false,
     };
     assert!(p.valid_turns());
+    p.phase_us = 501;
+    assert!(!p.valid_turns());
+    p.phase_us = 500;
     assert!(p.turn_detail(0).unwrap().contains("Verify 39.500"));
     assert!(
         p.turn_detail(1)

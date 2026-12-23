@@ -54,8 +54,18 @@ impl Test {
         std::fs::File::open(file)?
             .take(32769)
             .read_to_end(&mut bytes)?;
+        let (setup, selection) = Self::decode(&bytes)?;
+        match (fixture, selection) {
+            (Some(f), Some(order)) => f.restore(&order)?,
+            (None, None) => (),
+            _ => bail!("Supply the same --sample or --clips fixture type as the copied test"),
+        }
+        Ok(setup)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<(Setup, Option<sample::Selection>)> {
         anyhow::ensure!(bytes.len() <= 32768, "Test exceeds 32 KiB");
-        let t: Self = serde_json::from_slice(&bytes)?;
+        let t: Self = serde_json::from_slice(bytes)?;
         anyhow::ensure!(
             t.schema == "replay-test-1" && t.inspect.is_none_or(|i| i < FRAMES),
             "Invalid pipeline test"
@@ -76,17 +86,15 @@ impl Test {
             );
             p.validate(trace.as_deref())?;
         }
-        match (fixture, t.fixture) {
-            (Some(f), Some(order)) => f.restore(&order)?,
-            (None, None) => (),
-            _ => bail!("Supply the same --sample or --clips fixture type as the copied test"),
-        }
-        Ok(Setup {
-            draft,
-            trace,
-            inspect: t.inspect,
-            probe: t.probe,
-        })
+        Ok((
+            Setup {
+                draft,
+                trace,
+                inspect: t.inspect,
+                probe: t.probe,
+            },
+            t.fixture,
+        ))
     }
 }
 
@@ -273,18 +281,40 @@ fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
 }
 
 impl Lab {
+    fn open_test(&self, code: &str, cx: &mut Context<Self>) -> (&'static str, u32) {
+        let Ok((setup, selection)) = Test::decode(code.as_bytes()) else {
+            return ("Invalid test · Check format or size", AMBER);
+        };
+        let monitor = if let Some(selection) = selection {
+            let Some(m) = self.sample.as_ref().and_then(|m| m.fork(&selection).ok()) else {
+                return ("Open matching media type and CLFs first", AMBER);
+            };
+            Some(m)
+        } else {
+            None
+        };
+        match super::window(cx, setup, monitor) {
+            Ok(()) => ("Test opened in new window", MINT),
+            Err(_) => ("Unable to open test window", AMBER),
+        }
+    }
+
     pub(super) fn share(&mut self, paste: bool, cx: &mut Context<Self>) {
         self.notice = Some(if paste {
             let code = cx
                 .read_from_clipboard()
                 .and_then(|i| i.text())
                 .unwrap_or_default();
-            match code.parse() {
-                Ok(draft) => {
-                    self.replace(draft);
-                    ("Recipe loaded", MINT)
+            if code.trim_start().starts_with('{') {
+                self.open_test(&code, cx)
+            } else {
+                match code.parse() {
+                    Ok(draft) => {
+                        self.replace(draft);
+                        ("Recipe loaded", MINT)
+                    }
+                    Err(_) => ("Expected recipe or test", AMBER),
                 }
-                Err(_) => ("Invalid recipe", AMBER),
             }
         } else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.draft.to_string()));
@@ -324,7 +354,7 @@ impl Lab {
                 })
         };
         let action = |paste| {
-            let label = if paste { "Paste recipe" } else { "Copy recipe" };
+            let label = if paste { "Paste" } else { "Copy recipe" };
             text(label, BLUE)
                 .id(label)
                 .p_1()
@@ -370,7 +400,8 @@ impl Lab {
                                     );
                                     let json = serde_json::to_string(&test).unwrap();
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
-                                    lab.notice = Some(("Save as test.json", MINT));
+                                    lab.notice =
+                                        Some(("Paste to compare or save as test.json", MINT));
                                     cx.notify();
                                 }
                             })),

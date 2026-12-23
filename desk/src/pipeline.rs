@@ -254,7 +254,7 @@ impl Lab {
                     cx.notify();
                 }
                 "c" => self.share(false, cx),
-                "v" => self.share(true, cx),
+                "v" if !event.is_held => self.share(true, cx),
                 _ => (),
             }
             return;

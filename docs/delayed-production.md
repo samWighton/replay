@@ -401,7 +401,13 @@ grade job. It blanks stale pictures rather than showing the wrong tick.
 **Copy test** captures the recipe, inspected frame, arrival trace, fixture
 type and selected CLF order as `replay-test-1` JSON. Save the clipboard
 as `test.json` or use `--test-json` to produce the same format from a
-command. **Copy recipe** and **Paste recipe** transfer timing and edit only.
+command. **Paste** (Ctrl/Cmd+V) a copied test into a rehearsal to open a
+separate comparison window. It starts with its own history and inspection
+point. Tests with media require matching local fixture type and ProcessList
+IDs in the receiving window; the new window shares the immutable fixture,
+with independent picture and grade jobs. Tests without media open without
+pictures. Pasting a **Copy recipe** code instead changes only timing and
+edit in the current rehearsal and can be undone.
 
 ```sh
 replay-desk --pipeline "$recipe" --sample A.v210 B.v210 cast.clf \

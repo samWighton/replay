@@ -113,12 +113,16 @@ impl Fixture {
         self.selection(self.initial)
     }
 
-    pub(super) fn restore(&mut self, selection: &Selection) -> Result<()> {
-        self.initial = [Order::First, Order::Second, Order::Both, Order::Reverse]
+    fn resolve(&self, selection: &Selection) -> Result<Order> {
+        [Order::First, Order::Second, Order::Both, Order::Reverse]
             .into_iter()
             .filter(|o| *o == Order::First || self.second.is_some())
             .find(|&o| self.selection(o) == *selection)
-            .context("Expected matching fixture type and CLF ProcessList IDs")?;
+            .context("Expected matching fixture type and CLF ProcessList IDs")
+    }
+
+    pub(super) fn restore(&mut self, selection: &Selection) -> Result<()> {
+        self.initial = self.resolve(selection)?;
         Ok(())
     }
 
@@ -238,9 +242,21 @@ impl Monitor {
         self.source.selection(self.order)
     }
     pub fn new(source: Fixture) -> Self {
+        let order = source.initial;
+        Self::with_order(Arc::new(source), order)
+    }
+
+    pub(super) fn fork(&self, selection: &Selection) -> Result<Self> {
+        Ok(Self::with_order(
+            self.source.clone(),
+            self.source.resolve(selection)?,
+        ))
+    }
+
+    fn with_order(source: Arc<Fixture>, order: Order) -> Self {
         Self {
-            order: source.initial,
-            source: Arc::new(source),
+            order,
+            source,
             shown: None,
             pending: false,
             grading: false,

@@ -175,6 +175,7 @@ fn value(s: Scenario, field: usize) -> String {
     match field {
         0 => crate::operator::seconds(s.arrival.into()),
         1 => format!("{} s", s.delay_seconds),
+        2 if s.ahead == 1 => "1 frame".into(),
         2 => format!("{} frames", s.ahead),
         3 => format!("{} fps", s.capacity_fps),
         4 if s.stall == 0 => "None".into(),
@@ -185,6 +186,7 @@ fn value(s: Scenario, field: usize) -> String {
             Change::GradedCut => "Grade B",
         }
         .into(),
+        6 if s.notice == 1 => "1 frame".into(),
         6 => format!("{} frames", s.notice),
         7 => format!("{} ms", u16::from(s.read_ticks) * 20),
         8 => format!("{} ms", u16::from(s.render_ticks) * 20),

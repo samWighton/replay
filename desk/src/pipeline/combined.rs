@@ -425,6 +425,7 @@ struct Grade {
     reserve_us: u64,
     #[serde(default)]
     declined: Vec<usize>,
+    declined_at_us: Option<Vec<u64>>,
     refused: Option<Vec<(usize, Refusal)>>,
     budget_us: u64,
     missing: Vec<usize>,
@@ -485,6 +486,29 @@ impl GradeJob {
     }
 }
 impl Grade {
+    fn valid_declines(&self) -> bool {
+        self.declined_at_us.as_ref().is_none_or(|times| {
+            times.len() == self.declined.len()
+                && times
+                    .iter()
+                    .all(|&us| us >= self.budget_us - self.reserve_us)
+        })
+    }
+
+    fn declined_at(&self, source: usize) -> Option<u64> {
+        let index = self.declined.binary_search(&source).ok()?;
+        self.declined_at_us.as_ref()?.get(index).copied()
+    }
+
+    fn decline_detail(&self, source: usize) -> String {
+        let Some(time) = self.declined_at(source) else {
+            return "Grade declined".into();
+        };
+        let margin = (self.budget_us as f64 - time as f64) / 1000.;
+        let reserve = self.reserve_us as f64 / 1000.;
+        format!("Grade declined · {margin:+.3} ms left · {reserve} ms required")
+    }
+
     // All indices here are source-relative, including on the release axis.
     fn next_refused(&self, source: usize) -> Option<usize> {
         let rows = self.refused.as_ref()?;
@@ -842,7 +866,7 @@ impl Report {
                 None if mask(&self.missing_masks, i) & (1 << g.camera(i)) != 0 => {
                     "HQ missing".into()
                 }
-                None if g.declined.binary_search(&i).is_ok() => "Grade declined".into(),
+                None if g.declined.binary_search(&i).is_ok() => g.decline_detail(i),
                 None => g.refusal(i).into(),
                 Some(us) if us >= g.budget_us => format!(
                     "Grade {:.3} ms over budget",
@@ -1137,6 +1161,7 @@ impl Report {
                 && g.nice_increment <= 19
                 && g.reserve_us < g.budget_us
                 && (g.reserve_us != 0 || g.declined.is_empty())
+                && g.valid_declines()
                 && ordered(&g.declined, n)
                 && g.declined
                     .iter()
@@ -2314,6 +2339,7 @@ mod tests {
                 quiet_us: 0,
                 reserve_us: 0,
                 declined: vec![],
+                declined_at_us: None,
                 refused: None,
                 budget_us: 240000,
                 missing: vec![],
@@ -2846,6 +2872,17 @@ mod tests {
         r.clean = false;
         r.validate().unwrap();
         assert!(r.point(4, 0).unwrap().declined);
+        let cutoff = r.grade.budget_us - r.grade.reserve_us;
+        r.grade.declined_at_us = Some(vec![cutoff - 1]);
+        assert!(r.validate().is_err());
+        r.grade.declined_at_us = Some(vec![cutoff]);
+        r.validate().unwrap();
+        assert!(
+            r.output_fault(r.delay(5))
+                .unwrap()
+                .contains("+80.000 ms left")
+        );
+        r.grade.declined_at_us = None;
         r.grade.loan = true;
         r.grade.loaned = r.grade.verified;
         assert!(r.validate().is_err());

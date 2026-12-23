@@ -1025,8 +1025,8 @@ network and decoder delays.
 ### Change the look after private rendering starts
 
 Add `--revise-after T` immediately after `--look START:END OTHER.clf`
-to rehearse a delayed editorial decision. Require `--programme`,
-`0 < T < grade lead` and no admission reserve. The decision is due
+to rehearse a delayed editorial decision. Require `--programme` and
+`0 < T < grade lead`. The decision is due
 at the **read** tick for START plus T, not T ticks after capture or
 after a render completes. With lead 15 and T=10 that leaves 100 ms
 to the first grade deadline, 120 ms to presentation, less actual
@@ -1088,6 +1088,13 @@ total draft CPU was 361.498/390.184 vs 358.413/350.139 ms. The
 first replacement finished at 291.748/274.209 vs 273.939/278.401 ms.
 Use cancellation to bound wasted work, not as a guaranteed reduction
 in the notice required.
+
+With `--reserve-us`, only the final request is subject to the worker
+start cutoff, including when it reuses a pinned input. The draft never
+counts as a second decline or loan. `grade.declined_at_us` parallels
+`grade.declined` in source order and measures the actual worker check
+relative to each scheduled read. The inspector shows time left at that
+check versus the requested reserve. Declining means black, not success.
 
 ### Test one camera change in the pipeline lab
 

@@ -377,7 +377,7 @@ struct Completion {
 struct Completions {
     drafts: Vec<revision::Draft>,
     graded: Vec<Completion>,
-    declined: Vec<usize>,
+    declined: Vec<(usize, u64)>,
 }
 impl Completions {
     fn process(
@@ -388,9 +388,10 @@ impl Completions {
         worker: &Worker<'_>,
     ) -> Result<()> {
         let started_us = publication_offset_us(job.released)?;
-        // Shed only an unstarted job. Its deadline and missing result stand.
-        if worker.reserve_us != 0 && started_us >= worker.budget_us - worker.reserve_us {
-            self.declined.push(job.source);
+        // Admission applies to the final request once, never to the old
+        // draft as well. Its deadline and missing result stand.
+        if !job.draft && worker.decline(started_us) {
+            self.declined.push((job.source, started_us));
             return Ok(());
         }
         let before = quiet.elapsed;
@@ -480,6 +481,12 @@ struct Worker<'a> {
     quiet_us: u64,
     reference: &'a Looks,
     results: Option<&'a Results>,
+}
+
+impl Worker<'_> {
+    fn decline(&self, started_us: u64) -> bool {
+        self.reserve_us != 0 && started_us >= self.budget_us - self.reserve_us
+    }
 }
 pub(super) struct Pool {
     decision: Option<Decision>,
@@ -618,6 +625,7 @@ impl Pool {
             }
         }
         declined.sort_unstable();
+        let (declined, declined_at_us): (Vec<_>, Vec<_>) = declined.into_iter().unzip();
         drafts.sort_unstable_by_key(|r| r.source);
         let revision = self
             .decision
@@ -626,7 +634,7 @@ impl Pool {
         let refused = refused_jobs(&self.submit.refusals);
         let reused_refused = drafts
             .iter()
-            .filter(|r| results[r.source].is_none())
+            .filter(|r| self.submit.refusals[r.source].get().is_some())
             .count();
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
@@ -650,6 +658,7 @@ impl Pool {
                 "loan":self.submit.loan,"loaned":if self.submit.loan{n+declined.len()+reused_refused}else{0},
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
+                "declined_at_us":declined_at_us,
                 "verified":n,"budget_us":budget,"missing":missing,"late":late,"programme":self.programme,
                 "finish_us":{"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last(),"samples":results}
             }),

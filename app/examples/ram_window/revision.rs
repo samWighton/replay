@@ -31,10 +31,8 @@ impl Revision {
             anyhow::bail!("a revision needs --look")
         };
         ensure!(
-            config.programme.is_some()
-                && config.reserve_us == 0
-                && (1..config.lead).contains(&after),
-            "revision requires programme, no reserve, and 0 < after < lead"
+            config.programme.is_some() && (1..config.lead).contains(&after),
+            "revision requires programme and 0 < after < lead"
         );
         Ok(Some(Self {
             cancel: config.cancel_drafts,

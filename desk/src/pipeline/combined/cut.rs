@@ -92,9 +92,13 @@ impl WindowCut {
         } else {
             format!("{from} → {to}")
         };
-        let notice = self
-            .notice
-            .map_or(String::new(), |n| format!(" · {n} full ticks’ notice"));
+        let notice = self.notice.map_or(String::new(), |n| {
+            if n == 1 {
+                " · 1 full tick of notice".into()
+            } else {
+                format!(" · {n} full ticks of notice")
+            }
+        });
         text(
             format!(
                 "Measured · Synthetic {action} at source {} · +{:.2} s{look}{notice} · Programme {outcome}",

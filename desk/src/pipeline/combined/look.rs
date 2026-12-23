@@ -29,7 +29,7 @@ impl Revision {
                     i == source
                         && rows <= 1080
                         && rows.is_multiple_of(8)
-                        && cpu <= finish.saturating_add(super::clock_allowance(finish))
+                        && cpu <= super::clock_allowance(finish)
                         && (rows == 1080
                             || (enabled
                                 && finish >= (at - i) as u64 * super::PERIOD + self.offset_us))
@@ -84,7 +84,9 @@ impl Grade {
         self.revision.as_ref().map_or(0, |rev| {
             rev.reused
                 .iter()
-                .filter(|(i, _, _)| self.finish_us.samples[*i].is_none())
+                .filter(|(i, _, _)| {
+                    self.finish_us.samples[*i].is_none() && self.declined.binary_search(i).is_err()
+                })
                 .count()
         })
     }
@@ -99,7 +101,9 @@ impl Grade {
             return late.count() == 0;
         };
         let Some(look) = &self.look else { return false };
-        if !(1..self.input_slots).contains(&rev.after) || self.reserve_us != 0 {
+        if !(1..self.input_slots).contains(&rev.after)
+            || (self.reserve_us != 0 && self.declined_at_us.is_none())
+        {
             return false;
         }
         let at = look.start + rev.after;
@@ -114,8 +118,12 @@ impl Grade {
             let earliest = ((at - i) as u64 * super::PERIOD).checked_add(rev.offset_us);
             if earliest.is_none_or(|t| submitted < t)
                 || self.finish_us.samples[i].is_some_and(|finish| submitted > finish)
+                || self
+                    .declined_at(i)
+                    .is_some_and(|declined| submitted > declined)
                 || self.job(i).is_some_and(|job| job.submitted_us != submitted)
                 || (self.finish_us.samples[i].is_none()
+                    && self.declined_at(i).is_none()
                     && !matches!(
                         self.refused.iter().flatten().find(|r| r.0 == i),
                         Some((_, super::Refusal::QueueFull))
@@ -219,6 +227,19 @@ fn a_replacement_cannot_be_dispatched_before_the_decision_or_finish_before_dispa
     g.revision.as_mut().unwrap().cancel_drafts = Some(true);
     assert!(g.valid_revision());
     assert!(g.revision_detail(13).unwrap().contains("800/1080"));
+    g.revision.as_mut().unwrap().draft_work.as_mut().unwrap()[0].2 = 158_000;
+    assert!(!g.valid_revision());
+    g.revision.as_mut().unwrap().draft_work.as_mut().unwrap()[0].2 = 28_000;
+    // A requeued input is still a single loan when final admission
+    // declines it. Its worker check must follow resubmission.
+    g.reserve_us = g.budget_us - 140_000;
+    g.finish_us.samples[13] = None;
+    g.declined.push(13);
+    g.declined_at_us = Some(vec![140_079]);
+    assert!(!g.valid_revision());
+    g.declined_at_us = Some(vec![140_080]);
+    assert!(g.valid_revision());
+    assert_eq!(g.refused_revisions(), 0);
     g.revision.as_mut().unwrap().reused[0].1 = 140_069;
     assert!(!g.valid_revision());
     g.revision.as_mut().unwrap().reused[0].1 = 157_000;

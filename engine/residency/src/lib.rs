@@ -8,6 +8,37 @@ use std::ops::Range;
 mod coverage;
 
 #[test]
+fn committed_lower_bound_survives_holes_and_reordered_writes_at_both_clock_limits() {
+    for base in [0, u64::MAX - 127] {
+        let mut s = Residency::new(32);
+        let mut committed = Vec::new();
+        for first in (0..128).step_by(4) {
+            let writes = [0, 1, 2, 3].map(|i| {
+                let (request, evicted) = s.capture_with_eviction(base + first + i).unwrap();
+                if let Some(old) = evicted {
+                    assert_eq!(committed.remove(0), old);
+                }
+                request
+            });
+            for i in [3, 0, 2, 1] {
+                let request = writes[i];
+                let ok = first >= 64 || request.source % 5 != 2;
+                s.complete(request.buffer, ok);
+                if ok {
+                    committed.push(request.source);
+                    committed.sort_unstable();
+                }
+                for tick in (0..128).map(|n| base + n).chain([0, u64::MAX]) {
+                    assert_eq!(s.before(tick), committed.partition_point(|&n| n < tick));
+                    assert_eq!(s.contains(tick), committed.contains(&tick));
+                }
+            }
+        }
+        s.assert_consistent();
+    }
+}
+
+#[test]
 fn an_early_edit_after_unopened_feed_windows_remains_dispatchable() {
     let mut store = Residency::new(128);
     for source in 0..128 {
@@ -770,7 +801,27 @@ impl Residency {
         self.disk[usize::from(slot)].committed()
     }
     fn before(&self, source: u64) -> usize {
-        self.by_source.partition_point(|&i| self.tick(i) < source)
+        let Some((&last, earlier)) = self.by_source.split_last() else {
+            return 0;
+        };
+        let newest = self.tick(last);
+        if source > newest {
+            return self.by_source.len();
+        }
+        // Unique ordered timestamps are at least one tick apart. On a
+        // continuous tail this distance gives the exact index. A gap
+        // moves the lower bound to the right, never to the left.
+        let distance = newest - source;
+        let start = if distance <= earlier.len() as u64 {
+            let i = earlier.len() - usize::try_from(distance).unwrap();
+            if self.tick(self.by_source[i]) == source {
+                return i;
+            }
+            i + 1
+        } else {
+            0
+        };
+        start + earlier[start..].partition_point(|&slot| self.tick(slot) < source)
     }
     fn find(&self, source: u64) -> Option<usize> {
         let &slot = self.by_source.get(self.before(source))?;

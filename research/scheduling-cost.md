@@ -127,6 +127,27 @@ read can serve the feed in that case.
 
 ## Committed coverage at the feed boundary
 
+For an individual lower-bound lookup, subtract the timestamp distance
+from the newest committed index. With distinct integer timestamps
+this gives the earliest possible matching index. If its timestamp
+is too early, binary search the remaining interval. This also works
+when completions arrive out of order or an older mark survives wrap.
+
+At 1,800 slots, 400,000 successful `contains` probes cycling across
+the whole index averaged 27.13–27.83 → 5.03–5.04 ns for continuous
+media and 27.04–27.38 → 5.60–5.65 ns with a 90,000-tick hole after
+25 held originals. Restricting probes to those 25 old originals
+cost 29.95–30.68 ns versus 25.93–26.38 ns before. Alternating
+recorded and missing ticks also regressed, from 27.08–27.51 to
+30.71–31.07 ns across all recorded slots.
+
+In the dual scheduling test at delay 1,500, mixed medians between
+edits fell from 2.09/2.03 to 1.82/1.83 µs (old/new/new/old).
+Burst medians were 35.16/34.15 and 33.53/33.51 µs respectively.
+The shortcut favours the normal contiguous recording case. Its
+differential test checks every lower bound after reordered writes,
+failures and eviction near both ends of the `u64` clock.
+
 For the sorted committed slots below an exclusive feed end, the distance
 from each timestamp to that end is at least the number of remaining
 slots. Equality marks the uninterrupted suffix. Binary search this

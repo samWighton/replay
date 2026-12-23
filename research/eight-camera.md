@@ -2444,6 +2444,18 @@ were 13.924 / 13.042 / 12.918 / 13.802 ms and p95 was 14.854 /
 15.952 / 15.077 ms) do not establish a tail improvement. Whole
 process CPU ranged from 254.34 to 257.64 s. Keep this optional.
 
+**One external choice.** A separate local process received the
+prepared B:5:F:69:A → B:5:F:65:H edit over a Unix datagram with
+500 ms of notice. A take and a keep both passed. A stale dispatch
+index, malformed message, absent reply and take without H100 all
+preserved the original edit and failed combined acceptance. The
+timeout receipt completed 505.081 ms after the window opened;
+the capture workers had already closed admission at dispatch.
+All six 800-turn trials retained 1,576 verified reads and 788
+Programme outputs and returns each. The 70 replay returns matched
+the respective scheduled edits. These timings concern one local
+decision on prepared alternatives.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

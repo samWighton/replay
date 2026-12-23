@@ -728,6 +728,19 @@ missing grade. Two consecutive black pictures interrupted output for
 coincided with the final ring scan. A 250-turn check after moving it
 verified all 128 tail slots and 238 graded outputs.
 
+With `--grade-lead 16` the next five-minute run delivered **14,988
+on-time graded programme pictures**, no skips or black. Twenty measured
+grades took at least 240 ms, with a peak of 260.110 ms, inside the new
+320 ms budget. That is direct evidence of using the extra time, not an
+estimate of the outcomes of a different run. All 120,000 HQ pictures,
+29,976 delayed reads and 128 surviving tail cells checked out. Combined
+acceptance still failed: camera B was missing from JPEG set 4784, two
+JPEG sets finished late, five HQ publish turns and thirteen capture
+turns were late. The worst capture took 28.409 ms. With two workers in
+the 150-turn overload check, even a full second of private lead left
+108 black pictures out of 138. More lead covered occasional grade
+latency, not insufficient throughput or the 20 ms camera deadlines.
+
 Save `ram_window` stdout, including on a failed run. Open a complete
 `replay-window-1` report with `replay-desk --pipeline --window trial.json`.
 Use shared sources, `--desk-us`, `--grade` and `--programme` together.
@@ -737,6 +750,21 @@ HQ publication and capture, then the private grade and clocked output.
 Each lane uses its own release boundary. Do not sum the heights.
 Amber marks misses or late work. Grey at the end is the last twelve
 inputs, for which the trial ended before the scheduled reads.
+
+Select **HQ publish** or **HQ capture** on one of its 32 slowest turns
+to see the shard, its actual start offset and its longest camera step.
+`slowest_shards` retains the winning shard's `start_us` and cumulative
+`through_us` after each camera, sorted by descending finish then source
+index. `first_camera` is zero-based. Start is measured immediately before
+the first camera operation, after any phase wait and publisher preparation.
+The capture step includes the selected history read and processor handoff
+when applicable. `read_start_us` gives the two selected cameras' offsets
+before their history copies (even camera then odd); null means no such
+read on this shard. A turn `i` reads **source `i−12`**, so use that
+source's missing mask, not the mask for the new capture. The desk checks
+this and shows the read portion when it falls in the longest step.
+An interval can include time descheduled; these are not
+isolated memory-copy benchmarks. A different shard can win on every turn.
 
 Use **T** or click the time-axis label to align by **scheduled release
 tick**. The blue lane name identifies the observation that stays selected.
@@ -762,7 +790,12 @@ peak value to locate that picture. Page Up/Down move 150 pictures. Check the inp
 letter and original Grain before diagnosing the grade. Black staged
 and skipped are distinct: a skipped output never reached the receiver.
 The report checks local deadlines, not a physical desk link.
-Click **Longest gap** to inspect the first picture in the longest run
+The inspector opens on the first missed cut, otherwise the longest
+programme gap, otherwise the first local fault or least remaining margin.
+**C** or the missed-cut count cycles through failed camera changes.
+The output detail follows that programme picture to its original grade,
+including in release mode where the adjacent grade is a different source.
+Press **G** or click **Longest gap** to inspect the first picture in the longest run
 without an on-time graded programme picture. Black, late and skipped
 outcomes count once per source. A missed cut is a failed first picture
 after a scheduled camera change, not a claim about switcher tally.

@@ -126,6 +126,7 @@ impl Input {
         index: u64,
         lag: u64,
         grade: Option<&grade::SendGrade>,
+        transfer: &mut Transfer,
     ) -> Result<bool> {
         let c = &mut self.camera;
         let slot = tick % SLOTS;
@@ -141,12 +142,10 @@ impl Input {
                 "wrong MXL input stamp"
             );
         }
-        if tick >= DELAY && self.valid[(tick - DELAY) % SLOTS] {
-            let before = c.reads;
+        if c.selected(tick) && self.valid[(tick - DELAY) % SLOTS] {
+            transfer.read_start[c.id % 2] = Some(publication_offset_us(index + lag)?);
             c.select(tick);
-            if c.reads != before
-                && let Some(tx) = grade
-            {
+            if let Some(tx) = grade {
                 tx.submit(c, tick, index + lag);
             }
         }
@@ -154,11 +153,85 @@ impl Input {
     }
 }
 
+// Preserve one complete shard observation per turn, not maxima of
+// unrelated stages. All offsets share the same scheduled boundary.
+#[derive(Clone, Copy, Default)]
+struct Transfer {
+    first: usize,
+    start: u64,
+    through: [u64; CAMERAS],
+    // Only the two members of the selected pair perform delayed reads.
+    read_start: [Option<u64>; 2],
+}
+
+impl Transfer {
+    fn begin(first: usize, index: u64) -> Result<Self> {
+        Ok(Self {
+            first,
+            start: publication_offset_us(index)?,
+            ..Self::default()
+        })
+    }
+    fn mark(&mut self, local: usize, index: u64) -> Result<()> {
+        self.through[local] = publication_offset_us(index)?;
+        Ok(())
+    }
+    fn finish(&self) -> u64 {
+        self.through
+            .iter()
+            .rev()
+            .copied()
+            .find(|&v| v != 0)
+            .unwrap_or(0)
+    }
+}
+
+fn transfers(rows: Vec<Transfer>, width: usize) -> serde_json::Value {
+    let mut times = timing(rows.iter().map(Transfer::finish).collect());
+    let mut order = (0..rows.len()).collect::<Vec<_>>();
+    order.sort_unstable_by_key(|&i| (std::cmp::Reverse(rows[i].finish()), i));
+    times["slowest_shards"] = order
+        .into_iter()
+        .take(32)
+        .map(|i| {
+            let t = &rows[i];
+            serde_json::json!({"source":i,"first_camera":t.first,"start_us":t.start,
+            "through_us":&t.through[..width],"read_start_us":t.read_start})
+        })
+        .collect::<Vec<_>>()
+        .into();
+    times
+}
+
+#[test]
+fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
+    let mut all = Shard::empty(40);
+    for first in [0, 2] {
+        let mut s = Shard::empty(40);
+        for (i, t) in s.captured.iter_mut().enumerate() {
+            t.first = first;
+            t.start = if first == 0 { 8_000 } else { 4_000 };
+            t.through[0] = t.start + 3_000;
+            t.through[1] = 19_960 + i as u64 + first as u64;
+        }
+        all.merge(s);
+    }
+    let report = transfers(all.captured, 2);
+    assert_eq!(report["late"], serde_json::json!([38, 39]));
+    let slow = report["slowest_shards"].as_array().unwrap();
+    assert_eq!(slow.len(), 32);
+    assert_eq!(
+        slow[0],
+        serde_json::json!({"first_camera":2,"source":39,"start_us":4000,"through_us":[7000,20001],"read_start_us":[null,null]})
+    );
+    assert_eq!(slow[31]["source"], 8);
+}
+
 struct Shard {
     checked: usize,
     grade: Option<(bool, serde_json::Value)>,
-    published: Vec<u64>,
-    captured: Vec<u64>,
+    published: Vec<Transfer>,
+    captured: Vec<Transfer>,
     gaps: Vec<u8>,
     reads: usize,
 }
@@ -168,8 +241,8 @@ impl Shard {
         Self {
             checked: 0,
             grade: None,
-            published: vec![0; count],
-            captured: vec![0; count],
+            published: vec![Transfer::default(); count],
+            captured: vec![Transfer::default(); count],
             gaps: vec![0; count],
             reads: 0,
         }
@@ -177,8 +250,12 @@ impl Shard {
     fn merge(&mut self, s: Self) {
         self.reads += s.reads;
         for i in 0..self.gaps.len() {
-            self.published[i] = self.published[i].max(s.published[i]);
-            self.captured[i] = self.captured[i].max(s.captured[i]);
+            if s.published[i].finish() > self.published[i].finish() {
+                self.published[i] = s.published[i];
+            }
+            if s.captured[i].finish() > self.captured[i].finish() {
+                self.captured[i] = s.captured[i];
+            }
             self.gaps[i] |= s.gaps[i];
         }
     }
@@ -220,6 +297,21 @@ struct History {
 }
 
 impl History {
+    fn checked(
+        first: usize,
+        sources: Vec<Source>,
+        rings: Vec<(Camera, [bool; SLOTS])>,
+    ) -> Result<Self> {
+        ensure!(
+            rings.iter().all(|(camera, _)| camera.invalid == 0),
+            "bad delayed stamp"
+        );
+        Ok(Self {
+            first,
+            sources,
+            rings,
+        })
+    }
     fn verify(self, count: usize) -> usize {
         self.rings
             .into_iter()
@@ -253,19 +345,21 @@ fn shard(
             let mut inputs = (first..first + width)
                 .map(|i| Input::open(domain, i))
                 .collect::<Result<Vec<_>>>()?;
-            let mut captured = vec![0; count];
+            let mut captured = vec![Transfer::default(); count];
             let mut gaps = vec![0; count];
             ready.send(())?;
             let base: u64 = epoch.recv()?;
             for tick in 0..count {
                 let index = base + tick as u64;
                 wake(index + lag, phase.capture)?;
-                for input in &mut inputs {
-                    if !input.receive(tick, index, lag, grade.as_ref())? {
+                let mut transfer = Transfer::begin(first, index + lag)?;
+                for (local, input) in inputs.iter_mut().enumerate() {
+                    if !input.receive(tick, index, lag, grade.as_ref(), &mut transfer)? {
                         gaps[tick] |= 1 << input.camera.id;
                     }
+                    transfer.mark(local, index + lag)?;
                 }
-                captured[tick] = publication_offset_us(index + lag)?;
+                captured[tick] = transfer;
             }
             let histories = inputs
                 .into_iter()
@@ -273,31 +367,24 @@ fn shard(
                 .collect::<Vec<_>>();
             Ok((captured, gaps, histories))
         });
-        let mut published = vec![0; count];
+        let mut published = vec![Transfer::default(); count];
         wait.recv()?;
         let base = publisher.go.recv()?;
         start.send(base)?;
         for (tick, finish) in published.iter_mut().enumerate() {
             let index = base + tick as u64;
             let source = publisher.prepare(first, tick, index, phase.publish)?;
-            for (frame, writer) in source.iter().zip(&mut outputs) {
+            *finish = Transfer::begin(first, index)?;
+            for (local, (frame, writer)) in source.iter().zip(&mut outputs).enumerate() {
                 writer.publish(index, frame)?;
+                finish.mark(local, index)?;
             }
-            *finish = publication_offset_us(index)?;
         }
         let (captured, gaps, histories) = consumer
             .join()
             .map_err(|_| anyhow::anyhow!("capture shard panicked"))??;
-        ensure!(
-            histories.iter().all(|(camera, _)| camera.invalid == 0),
-            "bad delayed stamp"
-        );
         let reads = histories.iter().map(|(camera, _)| camera.reads).sum();
-        let history = History {
-            first,
-            sources: publisher.sources,
-            rings: histories,
-        };
+        let history = History::checked(first, publisher.sources, histories)?;
         Ok((
             Shard {
                 checked: 0,
@@ -492,7 +579,10 @@ fn report(
             .is_none_or(|(_, d)| d.rows.iter().all(|r| r.gaps == 0 && r.finish < 20_000))
         && reads == 2 * (count - DELAY)
         && proxy_finish.iter().flatten().all(|&t| t < 20_000)
-        && published.iter().chain(&captured).all(|&t| t < 20_000);
+        && published
+            .iter()
+            .chain(&captured)
+            .all(|t| t.finish() < 20_000);
     let delivery = desk.map(|((us, end), Delivery { rows, replies })| {
         let gaps = rows
             .iter()
@@ -514,7 +604,7 @@ fn report(
     println!(
         "{}",
         serde_json::json!({"schema":"replay-window-1","verified_tail_slots":checked,"synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"shards":workers,"frames":count,"missing_masks":missing,
-        "delayed_reads":reads,"publisher_finish_us":timing(published),"capture_finish_us":timing(captured),"proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean})
+        "delayed_reads":reads,"publisher_finish_us":transfers(published,CAMERAS/workers),"capture_finish_us":transfers(captured,CAMERAS/workers),"proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean})
     );
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

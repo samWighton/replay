@@ -63,8 +63,11 @@ impl Camera {
         self.ring[at..at + BYTES].copy_from_slice(black_box(&self.input));
         self.select(tick);
     }
+    fn selected(&self, tick: usize) -> bool {
+        tick >= DELAY && self.id / 2 == (tick / 25) % (CAMERAS / 2)
+    }
     fn select(&mut self, tick: usize) {
-        if tick >= DELAY && self.id / 2 == (tick / 25) % (CAMERAS / 2) {
+        if self.selected(tick) {
             let source = tick - DELAY;
             let at = source % SLOTS * BYTES;
             self.output.copy_from_slice(&self.ring[at..at + BYTES]);

@@ -44,6 +44,106 @@ struct Report {
 struct Timing {
     samples: Vec<u64>,
     late: Vec<usize>,
+    slowest_shards: Option<Vec<Transfer>>,
+}
+
+#[derive(Deserialize)]
+struct Transfer {
+    source: usize,
+    first_camera: usize,
+    start_us: u64,
+    through_us: Vec<u64>,
+    read_start_us: [Option<u64>; 2],
+}
+
+impl Transfer {
+    fn reads_match(&self, gaps: Option<&[(usize, u8)]>) -> bool {
+        let Some((source, gaps)) = self.source.checked_sub(READ).zip(gaps) else {
+            return self.read_start_us == [None, None];
+        };
+        self.read_start_us
+            .iter()
+            .enumerate()
+            .all(|(member, &start)| {
+                let camera = pair(source) + member;
+                if camera < self.first_camera
+                    || camera >= self.first_camera + self.through_us.len()
+                    || mask(gaps, source) & (1 << camera) != 0
+                {
+                    return start.is_none();
+                }
+                let local = camera - self.first_camera;
+                let before = if local == 0 {
+                    self.start_us
+                } else {
+                    self.through_us[local - 1]
+                };
+                start.is_some_and(|us| (before..=self.through_us[local]).contains(&us))
+            })
+    }
+}
+
+impl Timing {
+    fn check_transfers(&self, width: usize, gaps: Option<&[(usize, u8)]>) -> Result<()> {
+        let Some(slow) = &self.slowest_shards else {
+            return Ok(());
+        };
+        let mut order = (0..self.samples.len()).collect::<Vec<_>>();
+        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.samples[i]), i));
+        ensure!(
+            slow.len() == 32
+                && slow.iter().zip(order).all(|(t, i)| {
+                    t.source == i
+                        && t.first_camera < 8
+                        && t.first_camera.is_multiple_of(width)
+                        && t.through_us.len() == width
+                        && t.through_us.is_sorted()
+                        && t.start_us <= t.through_us[0]
+                        && t.through_us.last() == Some(&self.samples[i])
+                        && t.reads_match(gaps)
+                }),
+            "Invalid HQ transfer breakdown"
+        );
+        Ok(())
+    }
+    fn detail(&self, source: usize, name: &str) -> Option<String> {
+        let t = self
+            .slowest_shards
+            .as_ref()?
+            .iter()
+            .find(|t| t.source == source)?;
+        let mut prev = t.start_us;
+        let mut longest = (0, 0);
+        for (i, &end) in t.through_us.iter().enumerate() {
+            if end - prev > longest.1 {
+                longest = (i, end - prev);
+            }
+            prev = end;
+        }
+        let camera = |i| char::from(b'A' + (t.first_camera + i) as u8);
+        let mut shard = camera(0).to_string();
+        if t.through_us.len() > 1 {
+            shard.push('–');
+            shard.push(camera(t.through_us.len() - 1));
+        }
+        let mut line = format!(
+            "{name} {shard}   ·   Start +{:.3} ms   ·   Longest step {} {:.3} ms",
+            t.start_us as f64 / 1000.,
+            camera(longest.0),
+            longest.1 as f64 / 1000.
+        );
+        let id = t.first_camera + longest.0;
+        if t.source >= READ
+            && pair(t.source - READ) == id / 2 * 2
+            && let Some(start) = t.read_start_us[id % 2]
+        {
+            line.push_str(&format!(
+                " incl. read {:.3} ms",
+                (t.through_us[longest.0] - start) as f64 / 1000.
+            ));
+        }
+        Some(line)
+    }
 }
 #[derive(Deserialize)]
 struct Desk {
@@ -89,7 +189,7 @@ struct Programme {
 #[derive(Default)]
 struct Continuity {
     timely: usize,
-    missed_cuts: usize,
+    missed_cuts: Vec<usize>,
     longest: usize,
     start: usize,
 }
@@ -106,7 +206,9 @@ impl Programme {
                 result.timely += 1;
                 consecutive = 0;
             } else {
-                result.missed_cuts += usize::from(i > 0 && pair(i) != pair(i - 1));
+                if i > 0 && pair(i) != pair(i - 1) {
+                    result.missed_cuts.push(i);
+                }
                 consecutive += 1;
                 if consecutive > result.longest {
                     result.start = i + 1 - consecutive;
@@ -184,6 +286,73 @@ impl Point {
 }
 
 impl Report {
+    fn detail(&self, lane: usize, slot: usize) -> gpui::Div {
+        let transfer = match lane {
+            2 => self.publisher_finish_us.detail(slot, "Publish"),
+            3 => self
+                .capture_finish_us
+                .detail(slot - self.delay(3), "Capture"),
+            _ => None,
+        };
+        if let Some(s) = transfer {
+            return text(s, BLUE);
+        }
+        if let Some(fault) = self.output_fault(slot) {
+            return text(fault, AMBER);
+        }
+        text(
+            format!(
+                "Programme delay {} ms   ·   Grade budget {} ms",
+                self.programme_delay() * 20,
+                self.grade.budget_us / 1000
+            ),
+            MUTED,
+        )
+    }
+    fn next_cut(&self, cuts: &[usize], slot: usize) -> Option<usize> {
+        let delay = self.delay(5);
+        let next = cuts.partition_point(|&i| i + delay <= slot);
+        cuts.get(next).or_else(|| cuts.first()).map(|&i| i + delay)
+    }
+
+    // On the release axis, the grade in the adjacent lane belongs to
+    // a different picture. Trace this output back to its own evidence.
+    fn output_fault(&self, slot: usize) -> Option<String> {
+        let point = self.point(5, slot)?;
+        if !point.fault() {
+            return None;
+        }
+        let i = slot - self.delay(5);
+        let camera = |s| char::from(b'A' + pair(s) as u8);
+        let target = if i > 0 && pair(i) != pair(i - 1) {
+            format!("Cut {} → {}", camera(i - 1), camera(i))
+        } else {
+            format!("Camera {}", camera(i))
+        };
+        let outcome = match point.us {
+            None => "Skipped",
+            Some(us) if point.black && us >= PERIOD => "Late black",
+            Some(_) if point.black => "Black",
+            Some(_) => "Late output",
+        };
+        let mut label = format!("{target}   ·   {outcome} at source {i}");
+        if point.black {
+            let g = &self.grade;
+            let detail = match g.finish_us.samples[i] {
+                None if mask(&self.missing_masks, i) & (1 << pair(i)) != 0 => "HQ missing".into(),
+                None if g.declined.binary_search(&i).is_ok() => "Grade declined".into(),
+                None => "Grade not submitted".into(),
+                Some(us) if us >= g.budget_us => format!(
+                    "Grade {:.3} ms over budget",
+                    (us - g.budget_us) as f64 / 1000.
+                ),
+                Some(_) => "Grade on time, black staged".into(),
+            };
+            label.push_str("   ·   ");
+            label.push_str(&detail);
+        }
+        Some(label)
+    }
     fn programme_delay(&self) -> usize {
         self.mxl_lag as usize + READ + self.grade.input_slots + 1
     }
@@ -336,6 +505,10 @@ impl Report {
                 "Invalid input timing"
             );
         }
+        self.publisher_finish_us
+            .check_transfers(8 / self.shards, None)?;
+        self.capture_finish_us
+            .check_transfers(8 / self.shards, Some(&self.missing_masks))?;
         self.validate_output(n - READ)?;
         ensure!(
             self.clean == self.next(0).is_none(),
@@ -422,6 +595,26 @@ struct Axis {
     peaks: [Option<(usize, u64)>; 6],
 }
 impl Axis {
+    fn next(&self, report: &Report, slot: usize) -> usize {
+        if report.clean {
+            return self.closest;
+        }
+        if self.pages.is_empty() {
+            return report.next(slot + 1).unwrap_or(self.closest);
+        }
+        let page = slot / PAGE;
+        if self.pages[page].affected != 0
+            && let Some(i) = (slot + 1..((page + 1) * PAGE).min(report.width()))
+                .find(|&i| (0..6).any(|l| report.point(l, i).is_some_and(|p| p.fault())))
+        {
+            return i;
+        }
+        self.pages[page + 1..]
+            .iter()
+            .chain(&self.pages[..=page])
+            .find(|p| p.affected != 0)
+            .map_or(self.closest, |p| p.jump)
+    }
     fn new(report: &Report) -> Self {
         Self {
             pages: report.pages(),
@@ -523,31 +716,48 @@ impl View {
         std::mem::swap(&mut self.axis, &mut self.other_axis);
         cx.notify();
     }
+    fn jump_output(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let slot = if cut {
+            self.report.next_cut(&self.output.missed_cuts, self.slot)
+        } else {
+            (self.output.longest > 0).then_some(self.output.start + self.report.delay(5))
+        };
+        if let Some(slot) = slot {
+            self.slot = slot;
+            self.anchor = 5;
+            cx.notify();
+        }
+    }
     fn continuity(&self, cx: &Context<Self>) -> impl IntoElement {
         let c = &self.output;
         let n = self.report.grade.programme.offset_us.len();
-        let label = format!("Programme: {} / {n} on-time grades", c.timely);
+        let label = format!("Programme: {} / {n} on time with grade", c.timely);
+        let cuts = c.missed_cuts.len();
         row()
             .flex_wrap()
             .child(text(label, if c.longest == 0 { MINT } else { AMBER }))
             .when(c.longest > 0, |el| {
                 el.child(
+                    text(format!("G   Longest gap {} ms   ›", 20 * c.longest), AMBER)
+                        .id("longest-gap")
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(PANEL)))
+                        .on_click(cx.listener(|v, _, _, cx| v.jump_output(false, cx))),
+                )
+            })
+            .when(cuts > 0, |el| {
+                el.child(
                     text(
                         format!(
-                            "Longest gap {} ms   ·   {} missed cuts   ›",
-                            20 * c.longest,
-                            c.missed_cuts
+                            "C   {cuts} missed cut{}   ›",
+                            if cuts == 1 { "" } else { "s" }
                         ),
                         AMBER,
                     )
-                    .id("longest-gap")
+                    .id("missed-cut")
                     .cursor_pointer()
                     .hover(|el| el.bg(rgb(PANEL)))
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.slot = v.output.start + v.report.delay(5);
-                        v.anchor = 5;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|v, _, _, cx| v.jump_output(true, cx))),
                 )
             })
     }
@@ -661,7 +871,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = window.viewport_size().height < px(625.);
+        let compact = window.viewport_size().height < px(670.);
         let r = &self.report;
         let p = &r.grade.programme;
         let i = self.slot;
@@ -706,14 +916,15 @@ impl Render for View {
         };
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
-            .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} workers  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
-            .child(row().flex_wrap().child(format!("Desk: {} / {} complete",r.desk.complete_sets,r.frames))
-                .child(format!("MXL: {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",p.read_back,p.black_staged.len(),p.skipped,p.late)))
             .child(self.continuity(cx))
+            .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} workers  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
+            .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
+                .child(format!("MXL: {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",p.read_back,p.black_staged.len(),p.skipped,p.late)))
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
             .child(row().flex_wrap().child(text(axis,BLUE).id("clock-axis").cursor_pointer()
                 .hover(|el|el.bg(rgb(PANEL))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx))))
-                .when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE)));
+                .when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE)))
+            .child(r.detail(self.anchor,i));
         for lane in 0..6 {
             body = body.child(self.strip(lane, if compact { 19. } else { 28. }, cx));
         }
@@ -721,11 +932,14 @@ impl Render for View {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
                 if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
+                if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
+                    v.jump_output(e.keystroke.key=="c",cx);return;
+                }
                 let n=v.report.width();
                 v.slot=match e.keystroke.key.as_str(){
                     "left"=>v.slot.saturating_sub(1),"right"=>(v.slot+1).min(n-1),
                     "pageup"=>v.slot.saturating_sub(PAGE),"pagedown"=>(v.slot+PAGE).min(n-1),
-                    "home"=>0,"end"=>n-1,"m"=>v.report.next(v.slot+1).unwrap_or(v.axis.closest),_=>return
+                    "home"=>0,"end"=>n-1,"m"=>v.axis.next(&v.report,v.slot),_=>return
                 };v.anchor=v.report.anchor(v.slot);cx.notify();
             }))
             .child(body.child(text(format!("Height: share of each deadline   ·   Grade {} ms, others 20 ms   ·   Amber: fault   ·   Grey: no output",r.grade.budget_us/1000),MUTED))
@@ -744,8 +958,15 @@ pub(super) fn open(path: &Path) -> Result<()> {
     report.validate()?;
     let output = report.grade.programme.continuity();
     let axis = Axis::new(&report);
-    let slot = report.next(0).unwrap_or(axis.closest);
-    let anchor = report.anchor(slot);
+    let (slot, anchor) = if output.longest > 0 {
+        (
+            output.missed_cuts.first().copied().unwrap_or(output.start),
+            5,
+        )
+    } else {
+        let slot = report.next(0).unwrap_or(axis.closest);
+        (slot, report.anchor(slot))
+    };
     report.release = true;
     let other_axis = Axis::new(&report);
     report.release = false;
@@ -789,6 +1010,7 @@ mod tests {
 
     fn fixture() -> Report {
         let timing = || Timing {
+            slowest_shards: None,
             samples: vec![2000; 200],
             late: vec![],
         };
@@ -842,6 +1064,42 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn transfer_breakdown_requires_same_peak_and_valid_shard() {
+        let mut r = fixture();
+        let t = &mut r.capture_finish_us;
+        t.samples[51] = 19_999;
+        t.slowest_shards = Some(
+            std::iter::once(51)
+                .chain(0..31)
+                .map(|i| Transfer {
+                    read_start_us: if i == 51 {
+                        [Some(1000), Some(12000)]
+                    } else {
+                        [None, None]
+                    },
+                    source: i,
+                    first_camera: 4,
+                    start_us: 500,
+                    through_us: vec![1500, t.samples[i]],
+                })
+                .collect(),
+        );
+        t.check_transfers(2, Some(&[])).unwrap();
+        assert!(t.check_transfers(2, Some(&[(39, 16)])).is_err());
+        assert!(t.check_transfers(2, None).is_err());
+        assert!(t.detail(51, "Capture").unwrap().contains("read 7.999 ms"));
+        assert!(t.detail(51, "Capture").unwrap().contains("F 18.499 ms"));
+        assert!(t.detail(32, "Capture").is_none());
+        let peak = &mut t.slowest_shards.as_mut().unwrap()[0];
+        peak.through_us[1] -= 1;
+        assert!(t.check_transfers(2, Some(&[])).is_err());
+        let peak = &mut t.slowest_shards.as_mut().unwrap()[0];
+        peak.through_us[1] += 1;
+        peak.first_camera = 5;
+        assert!(t.check_transfers(2, Some(&[])).is_err());
     }
 
     #[test]
@@ -917,6 +1175,10 @@ mod tests {
         assert_eq!(pages[100].affected, 2);
         assert_eq!(pages[100].jump, n);
         assert_eq!(r.next(n + 1), Some(n + 13));
+        let axis = Axis::new(&r);
+        assert_eq!(axis.next(&r, 301), n);
+        assert_eq!(axis.next(&r, n), n + 13);
+        assert_eq!(axis.next(&r, n + 13), 301);
     }
 
     #[test]
@@ -966,9 +1228,19 @@ mod tests {
         p.offset_us[14] = Some(PERIOD);
         let c = p.continuity();
         assert_eq!(
-            (c.timely, c.missed_cuts, c.start, c.longest),
-            (182, 2, 12, 3)
+            (c.timely, &c.missed_cuts[..], c.start, c.longest),
+            (182, &[13, 38][..], 12, 3)
         );
+        assert_eq!(r.next_cut(&c.missed_cuts, 13), Some(38));
+        assert_eq!(r.next_cut(&c.missed_cuts, 38), Some(13));
+        assert!(r.output_fault(13).unwrap().contains("Skipped"));
+        r.grade.finish_us.samples[38] = Some(253820);
+        let label = r.output_fault(38).unwrap();
+        assert!(label.contains("Cut C → E") && label.contains("13.820 ms over budget"));
+        r.release = true;
+        assert_eq!(r.next_cut(&c.missed_cuts, 0), Some(39));
+        assert_eq!(r.next_cut(&c.missed_cuts, 39), Some(64));
+        assert_eq!(r.output_fault(64), Some(label));
     }
 
     #[test]

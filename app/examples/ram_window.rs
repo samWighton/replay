@@ -441,6 +441,17 @@ fn option<'a>(args: &'a [String], key: &str) -> (&'a [String], Option<&'a str>) 
     }
 }
 
+fn proxy_count(value: Option<&str>, mode: mxl::Mode, workers: usize) -> Result<Option<usize>> {
+    let count = value.map(str::parse).transpose()?;
+    ensure!(
+        count.is_none_or(|n| matches!(mode, mxl::Mode::PairedClips(_))
+            && matches!(n, 1 | 2 | 4 | 8)
+            && n >= workers),
+        "--proxy-shards requires paired clips and 1/2/4/8 shards, at least as many as HQ"
+    );
+    Ok(count)
+}
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let (args, grading) = grade_options(&args)?;
@@ -453,6 +464,7 @@ fn main() -> Result<()> {
         .transpose()?;
     let (args, hq_cpus) = option(args, "--hq-cpus");
     let (args, proxy_cpus) = option(args, "--proxy-cpus");
+    let (args, proxy_shards) = option(args, "--proxy-shards");
     let (args, mode, mut phase) = fixture_mode(args)?;
     let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
@@ -460,7 +472,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
         )
     };
     let workers = workers.parse()?;
@@ -473,8 +485,9 @@ fn main() -> Result<()> {
         .map(|list| worker_cpus(list, 2 * workers))
         .transpose()?;
     phase.cpus = cpus.as_deref();
+    phase.proxy_shards = proxy_count(proxy_shards, mode, workers)?;
     let proxies = proxy_cpus
-        .map(|list| worker_cpus(list, workers))
+        .map(|list| worker_cpus(list, phase.proxy_shards.unwrap_or(workers)))
         .transpose()?;
     ensure!(
         proxies.is_none() || mode != mxl::Mode::Hq,

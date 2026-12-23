@@ -1164,6 +1164,41 @@ Four workers still overloaded: 166 missing grades and 959 late,
 1,125 staged black and 44 missed cuts despite 1,488 successful MXL
 readbacks. A short pass is not a sustained operating margin.
 
+With `--paired-clips`, place `--proxy-shards 8` after the HQ phase
+and before any CPU lists to give each proxy camera its own producer
+and JPEG sampler. HQ capture, publication, programme selection and
+grading keep their original grouping. The default uses as many proxy
+shards as HQ shards. Supported counts are 1, 2, 4 and 8, at least
+the HQ count. The existing duplicate fixture bank is split by camera,
+not duplicated again. Each shard still contributes one JPEG batch to
+the FIFO model, so changing the count also changes batch granularity.
+The inspector shows both counts when they differ.
+
+Four runs in 4/8/8/4 proxy-shard order held HQ at four shards,
+10 s presentation, 40 ms sampling slack, 300 ms grade budget, six
+workers, 5 ms quiet, loans, 4 ms HQ phase, 2–12 ms desk sampling and
+the 1 MiB copy experiment. All passed: 6,000 complete JPEG sets,
+48,000 HQ captures and 5,952 timely programme pictures. Each run
+encoded exactly 187,078,911 bytes. The table pools the 1,000 fully
+concurrent turns per run by layout (2,000 observations per column).
+
+| Lane, p95 / peak in ms | Four proxy shards | Eight proxy shards |
+|---|---:|---:|
+| Last proxy readback check | 3.766 / 9.106 | 3.313 / 5.053 |
+| Last JPEG ready | 7.680 / 10.873 | 4.993 / 6.700 |
+| HQ publication | 10.773 / 14.824 | 10.783 / 12.016 |
+| HQ capture | 10.834 / 11.409 | 10.856 / 12.267 |
+| Grade | 92.707 / 113.482 | 91.854 / 111.447 |
+| Programme publication | 1.283 / 3.809 | 2.178 / 4.053 |
+
+Eight independent producers removed the wait behind the other camera
+in each pair. Programme publication p95 increased by 0.895 ms. The
+minimum modelled FIFO rate for all sets within 20 ms fell from 72 in
+both four-shard runs to 62 and 63 Mbit/s. At 100 Mbit/s the worst
+modelled finish fell from 15.979 to 14.010 ms. This includes the
+change to smaller JPEG batches, excludes transport overhead, and
+does not establish sustained reliability.
+
 `--proxy-cpus 0:8:4:12` after the HQ phase and before `--hq-cpus`
 assigns one distinct Linux logical CPU to each proxy shard, in camera
 order. The JPEG sampler shares its shard's CPU. The launcher removes

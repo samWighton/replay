@@ -31,18 +31,29 @@ type Source = Arc<Vec<Vec<u8>>>;
 type Split = SyncSender<(u64, Source)>;
 
 impl Mode<'_> {
-    fn feed(self, sources: &[Source]) -> (Option<Split>, proxies::Feed) {
+    fn feeds(self, sources: &[Source], width: usize) -> (Option<Split>, Vec<proxies::Feed>) {
         if self.shared() {
             let (tx, rx) = sync_channel(1);
-            (Some(tx), proxies::Feed::Shared(rx))
+            (Some(tx), vec![proxies::Feed::Shared(rx)])
         } else if matches!(self, Self::PairedClips(_)) {
             // The delayed partner must not pin the live bank for
             // seconds. Clone the eight fixture frames before start,
             // then stamp identical pictures on independent clocks.
-            let banks = sources.iter().map(|s| Arc::new((**s).clone())).collect();
-            (None, proxies::Feed::Clips(banks))
+            let feeds = (0..sources[0].len())
+                .step_by(width)
+                .map(|first| {
+                    let banks = sources
+                        .iter()
+                        .map(|s| Arc::new(s[first..first + width].to_vec()))
+                        .collect();
+                    proxies::Feed::Clips(banks)
+                })
+                .collect();
+            (None, feeds)
+        } else if self == Self::Hq {
+            (None, vec![])
         } else {
-            (None, proxies::Feed::Bars)
+            (None, vec![proxies::Feed::Bars])
         }
     }
     fn shared(self) -> bool {
@@ -74,6 +85,28 @@ impl Mode<'_> {
             }
         }
         Ok(banks.into_iter().map(Arc::new).collect())
+    }
+}
+
+#[test]
+fn split_proxy_banks_keep_camera_and_time_order_without_borrowing_hq() {
+    let mut sources: Vec<_> = (0..3u8)
+        .map(|i| Arc::new(vec![vec![i, 0], vec![i, 1]]))
+        .collect();
+    let (split, feeds) = Mode::PairedClips(Path::new(".")).feeds(&sources, 1);
+    assert!(split.is_none());
+    assert_eq!(feeds.len(), 2);
+    for bank in &mut sources {
+        Arc::get_mut(bank).unwrap().clear();
+    }
+    for (camera, feed) in [0u8, 1].into_iter().zip(feeds) {
+        let proxies::Feed::Clips(banks) = feed else {
+            panic!("expected proxy clips")
+        };
+        assert_eq!(banks.len(), 3);
+        for (i, bank) in (0..3u8).zip(banks) {
+            assert_eq!(bank.as_slice(), [vec![i, camera]]);
+        }
     }
 }
 
@@ -380,6 +413,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub proxy_shards: Option<usize>,
     pub proxy_cpus: Option<&'a [usize]>,
     pub cut_slip_us: u64,
     pub offset: u64,
@@ -588,7 +622,7 @@ fn timing(values: Vec<u64>) -> serde_json::Value {
     serde_json::json!({"late":late,"median":ordered[n/2],"p95":ordered[(95*n).div_ceil(100)-1],"max":ordered[n-1],"samples":values})
 }
 
-fn start_clock() -> Result<u64> {
+fn start_clock(starts: Vec<SyncSender<u64>>) -> Result<u64> {
     // Leave room for startup, every source and the programme tail.
     const REQUIRED: u64 =
         75 + super::MAX_OFFSET + 3 + (super::MAX_TURNS + DELAY + super::MAX_GRADE_LEAD) as u64 + 2;
@@ -597,7 +631,11 @@ fn start_clock() -> Result<u64> {
         (1..=replay_mxl::MAX_CLOCK_INDEX - REQUIRED).contains(&clock),
         "invalid MXL clock"
     );
-    Ok(clock + 75)
+    let base = clock + 75;
+    for tx in starts {
+        tx.send(base)?;
+    }
+    Ok(base)
 }
 
 struct Delivery {
@@ -736,26 +774,30 @@ pub(super) fn trial(
     let tmp = fixture(phase)?;
     let domain = tmp.path();
     let width = CAMERAS / workers;
+    let proxy_count = phase.proxy_shards.unwrap_or(workers);
+    let proxy_width = CAMERAS / proxy_count;
     let mut all = Shard::empty(count);
     let mut histories = Vec::with_capacity(workers);
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
-    let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, workers);
+    let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, proxy_count);
     let mut pool = grading
         .map(|config| grade::Pool::new(mode, count, config))
         .transpose()?;
     let first_grain = thread::scope(|scope| -> Result<u64> {
         let mut tasks = Vec::new();
         let mut proxy_tasks = Vec::new();
-        let mut starts = Vec::with_capacity(workers * 2);
+        let mut starts = Vec::with_capacity(workers + proxy_count);
         for i in 0..workers {
             let sources = mode.sources(i * width, width)?;
-            let (split, source) = mode.feed(&sources);
-            if mode != Mode::Hq {
+            let (split, feeds) = mode.feeds(&sources, proxy_width);
+            for source in feeds {
+                let shard_id = proxy_tasks.len();
+                let first = shard_id * proxy_width;
                 let (tx, rx) = sync_channel(1);
                 starts.push(tx);
                 proxy_tasks.push(scope.spawn(move || {
-                    pin(phase.proxy_cpus.map(|ids| ids[i]))?;
-                    proxies::run(domain, i * width, width, count, rx, desk, source)
+                    pin(phase.proxy_cpus.map(|ids| ids[shard_id]))?;
+                    proxies::run(domain, first, proxy_width, count, rx, desk, source)
                 }));
             }
             let (tx, rx) = sync_channel(1);
@@ -770,10 +812,7 @@ pub(super) fn trial(
             starts.push(tx);
             tasks.push(scope.spawn(job));
         }
-        let base = start_clock()?;
-        for tx in starts {
-            tx.send(base)?;
-        }
+        let base = start_clock(starts)?;
         if let Some(p) = &mut pool {
             p.play(base, lag, count)?;
         }
@@ -852,6 +891,7 @@ fn report(
             "cut_checks":cuts,
             "mxl_history":5,
             "proxy_cpus":phase.proxy_cpus,
+            "proxy_shards":phase.proxy_shards,
             "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
             "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
             "publisher_finish_us":transfers(published,CAMERAS/workers),

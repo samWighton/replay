@@ -28,6 +28,7 @@ struct Report {
     clip_frames: usize,
     frames: usize,
     shards: usize,
+    proxy_shards: Option<usize>,
     hq_cpus: Option<Vec<usize>>,
     proxy_cpus: Option<Vec<usize>>,
     mxl_lag: u64,
@@ -896,7 +897,13 @@ impl Report {
                 && (100..=MAX_FRAMES).contains(&n)
                 && matches!(self.shards, 1 | 2 | 4 | 8)
                 && valid_placement(self.hq_cpus.as_deref(), 2 * self.shards)
-                && valid_placement(self.proxy_cpus.as_deref(), self.shards)
+                && self.proxy_shards.is_none_or(|p| !self.shared_source
+                    && matches!(p, 1 | 2 | 4 | 8)
+                    && p >= self.shards)
+                && valid_placement(
+                    self.proxy_cpus.as_deref(),
+                    self.proxy_shards.unwrap_or(self.shards)
+                )
                 && self.proxy_cpus.as_ref().is_none_or(|reserved| {
                     [&self.hq_cpus, &self.grade.worker_cpus]
                         .into_iter()
@@ -1761,14 +1768,14 @@ impl Render for View {
         } else {
             "No scheduled output".into()
         };
+        let shards = match r.proxy_shards {
+            Some(p) if p != r.shards => format!("{} HQ / {p} proxy shards", r.shards),
+            _ => format!("{} shards", r.shards),
+        };
         let reserve = if r.grade.reserve_us == 0 {
             String::new()
         } else {
-            format!(
-                " · Reserve {} ms · {} declined",
-                r.grade.reserve_us as f64 / 1000.,
-                r.grade.declined.len()
-            )
+            format!(" · Reserve {} ms", r.grade.reserve_us as f64 / 1000.)
         };
         let capture = r.capture_phase_us.unwrap_or(r.hq_phase_us);
         let hq = if r.hq_cpus.is_some() {
@@ -1821,7 +1828,7 @@ impl Render for View {
                         v.slot=next+v.report.delay(5);
                         cx.notify();
                     })))) ))
-            .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
+            .child(text(format!("SYNTHETIC  /  {} frames  ·  {shards}  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.grade.workers,r.grade.quiet_us),MUTED))
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
                 .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("Proxy rechecks: {}/{n} passed",r.desk.slice_recovered.unwrap()),BLUE)))
                 .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
@@ -1931,6 +1938,7 @@ mod tests {
             clip_frames: 8,
             frames: 200,
             shards: 4,
+            proxy_shards: None,
             hq_cpus: None,
             proxy_cpus: None,
             mxl_lag: 1,
@@ -2051,6 +2059,15 @@ mod tests {
         assert!(r.validate().is_err());
         r.first_grain = Some(900);
         r.validate().unwrap();
+        r.proxy_shards = Some(8);
+        r.proxy_cpus = Some(vec![0, 1, 2, 3]);
+        assert!(r.validate().is_err());
+        r.proxy_cpus = Some((0..8).collect());
+        r.validate().unwrap();
+        r.proxy_cpus = None;
+        r.proxy_shards = Some(2);
+        assert!(r.validate().is_err());
+        r.proxy_shards = None;
         r.publisher_finish_us.samples[50] = 15000;
         assert_eq!(r.change_axis(50, 2), (150, 2));
         assert!(r.point(2, 99).is_none());

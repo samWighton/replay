@@ -1,0 +1,172 @@
+//! Volatile slots only. The protected trial uses the recorder's admission,
+//! eviction and delivery rules with synchronous memory completions.
+use anyhow::{Context, Result, ensure};
+use replay_engine::residency::{Hold, Requirement, Residency, Window};
+
+pub(super) const MARK: usize = 2;
+const OPEN: Hold = Hold {
+    start: 0,
+    end: MARK as u64,
+    until: u64::MAX,
+};
+
+pub(super) enum Index {
+    Circular(Vec<Option<usize>>),
+    Protected(Box<Residency>),
+}
+
+impl Index {
+    pub fn new(slots: usize, protect: bool) -> Self {
+        if protect {
+            Self::Protected(Box::new(Residency::new(slots)))
+        } else {
+            Self::Circular(vec![None; slots])
+        }
+    }
+
+    pub fn capture(
+        &mut self,
+        tick: usize,
+        write: impl FnOnce(usize) -> Result<bool>,
+    ) -> Result<bool> {
+        let flow = match self {
+            Self::Protected(flow) => flow,
+            Self::Circular(owners) => {
+                let slot = tick % owners.len();
+                let ok = write(slot)?;
+                owners[slot] = ok.then_some(tick);
+                return Ok(ok);
+            }
+        };
+        flow.advance_to(tick as u64);
+        let req = flow
+            .capture(tick as u64)
+            .context("no capture slot during protected replay")?;
+        let result = write(req.disk);
+        flow.complete(req.buffer, matches!(result, Ok(true)));
+        if tick + 1 == MARK && flow.recorded(OPEN.start..OPEN.end) {
+            flow.hold(OPEN).map_err(anyhow::Error::msg)?;
+        }
+        result
+    }
+
+    // Access the physical cell only inside this read. A worker can keep
+    // its immutable Arc after completion because a spare replaces it.
+    pub fn read(
+        &mut self,
+        source: usize,
+        now: usize,
+        consume: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<bool> {
+        let flow = match self {
+            Self::Protected(flow) => flow,
+            Self::Circular(owners) => {
+                let slot = source % owners.len();
+                if owners[slot] != Some(source) {
+                    return Ok(false);
+                }
+                consume(slot)?;
+                return Ok(true);
+            }
+        };
+        let now = now as u64;
+        flow.advance_to(now);
+        let source = source as u64;
+        if !flow.contains(source) {
+            return Ok(false);
+        }
+        flow.replace(&[Requirement {
+            source,
+            window: Window {
+                earliest: now,
+                deadline: Some(now),
+                expiry: now + 1,
+            },
+        }])
+        .map_err(anyhow::Error::msg)?;
+        let req = flow.prefetch().context("missing protected read")?;
+        ensure!(req.source == source, "wrong retained request");
+        let result = consume(req.disk);
+        flow.complete(req.buffer, result.is_ok());
+        result?;
+        ensure!(
+            flow.ready(source) == Some(req.buffer),
+            "read did not complete"
+        );
+        // A loan or copy has independent ownership after handoff.
+        flow.replace(&[]).map_err(anyhow::Error::msg)?;
+        Ok(true)
+    }
+
+    pub fn marked(&self) -> bool {
+        matches!(self, Self::Protected(flow) if flow.holds() == [OPEN])
+    }
+
+    pub fn finish(&mut self) -> Result<()> {
+        if let Self::Protected(flow) = self {
+            if flow.holds() == [OPEN] {
+                flow.release(OPEN).map_err(anyhow::Error::msg)?;
+            }
+            ensure!(
+                flow.holds().is_empty() && flow.inflight() == 0,
+                "retained work still outstanding"
+            );
+            flow.assert_consistent();
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn protected_pair_survives_wrap_and_a_failed_replacement_cannot_resurrect_bytes() {
+    let mut index = Index::new(8, true);
+    let mut bytes = [usize::MAX; 8];
+    for i in 0..100 {
+        let ok = index
+            .capture(i, |slot| {
+                bytes[slot] = i;
+                Ok(i != 40)
+            })
+            .unwrap();
+        assert_eq!(ok, i != 40);
+        if i >= 4 {
+            let source = i - 4;
+            assert_eq!(
+                index
+                    .read(source, i, |slot| {
+                        assert_eq!(bytes[slot], source);
+                        Ok(())
+                    })
+                    .unwrap(),
+                source != 40
+            );
+        }
+    }
+    assert!(index.marked());
+    for i in [0, 1, 94, 95, 96, 97, 98, 99] {
+        assert!(
+            index
+                .read(i, 100, |slot| {
+                    assert_eq!(bytes[slot], i);
+                    Ok(())
+                })
+                .unwrap()
+        );
+    }
+    assert!(!index.read(93, 100, |_| panic!("stale cell")).unwrap());
+    index.finish().unwrap();
+    assert!(!index.marked());
+}
+
+#[test]
+fn incomplete_mark_never_pins_a_partial_range() {
+    for gap in 0..MARK {
+        let mut index = Index::new(8, true);
+        for i in 0..32 {
+            index.capture(i, |_| Ok(i != gap)).unwrap();
+        }
+        assert!(!index.marked());
+        assert!(!index.read(1 - gap, 32, |_| panic!("partial hold")).unwrap());
+        index.finish().unwrap();
+    }
+}

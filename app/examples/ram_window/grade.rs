@@ -187,7 +187,7 @@ pub(super) struct SendGrade {
     pub loan: bool,
     // Once capture stops the ring no longer wraps. Lending the remaining
     // tail would pin every processor spare until the final verification.
-    copy_from: usize,
+    loans: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -217,10 +217,21 @@ impl SendGrade {
     }
 
     pub fn lends(&self, source: usize) -> bool {
-        self.loan && source < self.copy_from
+        self.loan && self.loans.contains(&source)
     }
 
-    pub fn submit(&self, camera: &mut Camera, tick: usize, released: u64) -> Result<()> {
+    #[cfg(test)]
+    fn submit(&self, camera: &mut Camera, tick: usize, released: u64) -> Result<()> {
+        self.submit_at(camera, tick, released, (tick - DELAY) % camera.ring.len())
+    }
+
+    pub fn submit_at(
+        &self,
+        camera: &mut Camera,
+        tick: usize,
+        released: u64,
+        slot: usize,
+    ) -> Result<()> {
         if camera.id != camera.rotation.camera(tick) {
             return Ok(());
         }
@@ -234,7 +245,7 @@ impl SendGrade {
             return self.refuse(source, Refusal::InputsHeld);
         };
         if self.lends(source) {
-            camera.lend(source, spare);
+            camera.lend(slot, spare);
         } else {
             std::mem::swap(Arc::get_mut(spare).unwrap(), &mut camera.output);
         }
@@ -333,7 +344,7 @@ fn drain_copies_do_not_pin_spares_when_capture_stops_wrapping() {
         refusals: Arc::new(std::array::from_fn::<_, 4, _>(|_| OnceLock::new())),
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
         loan: true,
-        copy_from: 0,
+        loans: 0..0,
     };
     for i in 0..4 {
         c.copy(i);
@@ -358,7 +369,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
         refusals: Arc::new(std::array::from_fn::<_, 3, _>(|_| OnceLock::new())),
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
         loan: true,
-        copy_from: usize::MAX,
+        loans: 0..usize::MAX,
     };
     let original = c.ring[0].as_ptr();
     tx.submit(&mut c, DELAY, 100).unwrap();
@@ -651,7 +662,7 @@ impl Pool {
             submit: SendGrade {
                 revision,
                 loan: config.loan,
-                copy_from: count - DELAY - phase.extra,
+                loans: phase.mark_len()..count - DELAY - phase.extra,
                 jobs,
                 refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),
                 free: Arc::new(Mutex::new(free)),
@@ -726,7 +737,8 @@ impl Pool {
             .map(|d| d.report(&drafts, &results))
             .transpose()?;
         let refused = refused_jobs(&self.submit.refusals);
-        let loaned = submitted(&results[..self.submit.copy_from], &declined, &drafts);
+        let loaned = submitted(&results[..self.submit.loans.end], &declined, &drafts)
+            - submitted(&results[..self.submit.loans.start], &declined, &drafts);
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
         let (missing, late) = failed_jobs(&results, budget);

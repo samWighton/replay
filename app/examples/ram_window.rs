@@ -113,8 +113,7 @@ impl Camera {
         }
         Arc::get_mut(&mut self.ring[slot]).expect("capture cell still leased")
     }
-    fn lend(&mut self, source: usize, spare: &mut Arc<Vec<u8>>) {
-        let slot = source % self.ring.len();
+    fn lend(&mut self, slot: usize, spare: &mut Arc<Vec<u8>>) {
         assert!(self.replacements[slot].is_none());
         // Reserve a replacement before lending the picture. It stays
         // readable for the full history window, even after an early return.
@@ -126,22 +125,26 @@ impl Camera {
     fn select(&mut self, tick: usize, loan: bool, reference: Option<&[u8]>) {
         if self.selected(tick) {
             let source = tick - DELAY;
-            let original = &self.ring[source % self.ring.len()];
-            let got = if loan {
-                original.as_slice()
-            } else {
-                self.output.copy_from_slice(original);
-                black_box(self.output.as_slice())
-            };
-            let expected = Self::tag(source, self.id);
-            let n = expected.len();
-            self.invalid += usize::from(
-                got[..n] != expected
-                    || got[BYTES - n..] != expected
-                    || reference.is_some_and(|r| got[n..BYTES - n] != r[n..BYTES - n]),
-            );
-            self.reads += 1;
+            self.select_at(source, source % self.ring.len(), loan, reference);
         }
+    }
+    fn select_at(&mut self, source: usize, slot: usize, loan: bool, reference: Option<&[u8]>) {
+        let original = &self.ring[slot];
+        let got = if loan {
+            original.as_slice()
+        } else {
+            self.output.copy_from_slice(original);
+            black_box(self.output.as_slice())
+        };
+        self.invalid += usize::from(!Self::matches(got, source, self.id, reference));
+        self.reads += 1;
+    }
+    fn matches(got: &[u8], source: usize, id: usize, reference: Option<&[u8]>) -> bool {
+        let expected = Self::tag(source, id);
+        let n = expected.len();
+        got[..n] == expected
+            && got[BYTES - n..] == expected
+            && reference.is_none_or(|r| got[n..BYTES - n] == r[n..BYTES - n])
     }
     fn verify<'a>(
         &self,
@@ -682,6 +685,13 @@ fn retention_options<'a>(
     mode: mxl::Mode<'_>,
     phase: &mut mxl::Phase<'_>,
 ) -> Result<&'a [String]> {
+    let args = match args {
+        [rest @ .., flag] if flag == "--hold-first" => {
+            phase.hold = true;
+            rest
+        }
+        rest => rest,
+    };
     let (args, pair) = option(args, "--read-pair");
     phase.rotation = match pair {
         None => Rotation::All,
@@ -716,6 +726,10 @@ fn retention_options<'a>(
         pair.is_none() || phase.extra > 0,
         "--read-pair requires --retain-extra E"
     );
+    ensure!(
+        !phase.hold || phase.check_reads,
+        "--hold-first requires --check-reads"
+    );
     Ok(args)
 }
 
@@ -729,6 +743,7 @@ fn full_read_checks_require_captured_paired_clips_and_bounded_history() {
     assert_eq!(phase.extra, 48);
     for bad in [
         "--read-pair AB --paired-clips bank",
+        "--retain-extra 1 --hold-first --paired-clips bank",
         "--retain-extra 1 --read-pair AC --paired-clips bank",
         "--check-reads --paired-clips bank",
         "--retain-extra 0 --check-reads --paired-clips bank",
@@ -791,7 +806,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|--retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH]] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|--retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;

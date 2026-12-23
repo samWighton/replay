@@ -813,6 +813,13 @@ The **R** cut lab preserves the recorded camera order and actual
 Programme delay when importing either type of run. Its independent
 simulation still uses the 10–30 second range.
 
+**Held 0–1: 8/8** means all eight cameras retained their first two
+HQ pictures through the end of the rehearsal. The recorder's
+residency rules protect those slots and the rehearsal verifies the
+bytes again after wraparound. A smaller count means one or both
+initial pictures were missing on some cameras. This test uses RAM;
+it does not establish recovery after a restart.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use

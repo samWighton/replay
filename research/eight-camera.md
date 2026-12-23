@@ -1700,6 +1700,36 @@ paths. With GH, lag one and 40 ms HQ cut slips, all 13 cuts failed
 as intended. The proof at source 213 showed G followed by two black
 frames; the inspector reported 26 black among 338 MXL readbacks.
 
+### Holding an early mark through repeated wraps
+
+`--retain-extra 48 --check-reads --hold-first --paired-clips DIR`
+uses the recorder's `Residency` state machine for every Flow. For
+fixed pairs put `--read-pair GH` before `--hold-first`. The rehearsal
+completes transfers synchronously in RAM. The capture destination
+and delayed read come from the allocated physical slot in each
+request. The storage layer sees ticks and byte slots; fixture checks,
+grading and camera selection stay in the application.
+
+After the second capture, each camera with both pictures committed
+protects sources 0 and 1. Each protected picture is copied on initial
+selection to avoid pinning a grade spare indefinitely. With E=48, the
+same 64 slots per input now cover two protected and 62 rolling
+pictures. Reads still occur 60 ticks after capture. After the last
+dispatch, re-read the protected pictures and the surviving rolling
+window, compare with the expected bytes, then release the holds.
+`replay-window-4` records the successfully verified cameras in
+`held_camera_mask` (A is bit zero); `verified_tail_slots` excludes
+the protected prefix. Missing either early picture prevents protection
+of that camera. No partial span is presented as a complete mark.
+
+Each fixed pair passed the 350-turn test with 16 protected pictures,
+496 ordinary tail pictures, 676 delayed read checks and 338 on-time
+Programme pictures. Each run loaned 288 inputs and copied the first
+two and last 48. With GH and the same 40 ms slip injection at lag one,
+all 16 protected pictures remained intact while eight rolling tail
+positions were absent. The inspector must still reject that run:
+26 black pictures reached Programme.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),

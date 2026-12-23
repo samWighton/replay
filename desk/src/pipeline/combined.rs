@@ -58,6 +58,7 @@ pub(super) struct Report {
     delayed_reads: usize,
     read_cycle: Option<[usize; 8]>,
     verified_read_bytes: Option<u64>,
+    held_camera_mask: Option<u8>,
     verified_tail_slots: Option<usize>,
     #[serde(default)]
     retained_extra_ticks: usize,
@@ -1026,20 +1027,24 @@ impl Report {
                 )
             },
         );
+        let checks = match self.held_camera_mask {
+            Some(mask) => format!("Full checks · Held 0–1: {}/8", mask.count_ones()),
+            None if self.verified_read_bytes.is_some() => "Full read checks".into(),
+            None => "Stamp checks".into(),
+        };
         Some((
             format!(
-                "RAM {} ms · {reads} · {} slots/camera · {} · Last {} turns peak {:.3} ms at source {source}",
+                "RAM {} ms · {reads} · {} slots/cam · {checks} · Last {} peak {:.3} ms at {source}",
                 (READ + self.retained_extra_ticks) * 20,
                 16 + self.retained_extra_ticks,
-                if self.verified_read_bytes.is_some() {
-                    "Full read checks"
-                } else {
-                    "Stamp checks"
-                },
                 self.retained_extra_ticks,
                 peak as f64 / 1000.
             ),
-            if peak >= PERIOD { AMBER } else { BLUE },
+            if peak >= PERIOD || self.held_camera_mask.is_some_and(|mask| mask != 255) {
+                AMBER
+            } else {
+                BLUE
+            },
         ))
     }
 
@@ -1218,7 +1223,7 @@ impl Report {
         ensure!(
             (match self.schema.as_str() {
                 "replay-window-1" => self.grade.camera_cycle.is_none(),
-                "replay-window-2" | "replay-window-3" =>
+                "replay-window-2" | "replay-window-3" | "replay-window-4" =>
                     self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
                 _ => false,
             }) && self.valid_retention()
@@ -1269,11 +1274,15 @@ impl Report {
                     as usize
             })
             .sum::<usize>();
-        let surviving = (n - 16 - self.retained_extra_ticks..n)
+        let surviving = (n - 16 - self.retained_extra_ticks + self.mark_len()..n)
             .map(|i| mask(&self.missing_masks, i).count_zeros() as usize)
             .sum::<usize>();
         ensure!(
             self.delayed_reads == reads
+                && self
+                    .held_camera_mask
+                    .is_none_or(|held| held
+                        == !(mask(&self.missing_masks, 0) | mask(&self.missing_masks, 1)))
                 && self
                     .verified_read_bytes
                     .is_none_or(|bytes| self.retained_extra_ticks > 0
@@ -1348,8 +1357,26 @@ impl Report {
         Ok(())
     }
 
+    fn mark_len(&self) -> usize {
+        if self.held_camera_mask.is_some() {
+            2
+        } else {
+            0
+        }
+    }
+
     fn valid_retention(&self) -> bool {
         let extra = self.retained_extra_ticks;
+        if self.schema == "replay-window-4" {
+            if self.held_camera_mask.is_none()
+                || self.verified_read_bytes.is_none()
+                || self.read_cycle.is_none()
+            {
+                return false;
+            }
+        } else if self.held_camera_mask.is_some() {
+            return false;
+        }
         if self.read_cycle.is_some() && self.read_cycle != self.grade.camera_cycle {
             return false;
         }
@@ -1358,7 +1385,7 @@ impl Report {
         {
             return false;
         }
-        if self.schema != "replay-window-3" {
+        if !matches!(self.schema.as_str(), "replay-window-3" | "replay-window-4") {
             return extra == 0
                 && self.read_drain_us.is_empty()
                 && self.slots_per_input.is_none_or(|n| n == 16);
@@ -1421,7 +1448,7 @@ impl Report {
                             && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)))
                 && g.loaned
                     == if g.loan {
-                        g.loan_count(n - self.retained_extra_ticks)
+                        g.loan_count(n - self.retained_extra_ticks) - g.loan_count(self.mark_len())
                     } else {
                         0
                     }
@@ -2653,6 +2680,7 @@ mod tests {
             delayed_reads: 376,
             read_cycle: None,
             verified_read_bytes: None,
+            held_camera_mask: None,
             verified_tail_slots: None,
             retained_extra_ticks: 0,
             slots_per_input: None,
@@ -3408,6 +3436,27 @@ mod tests {
         r.grade.loaned = 140;
         r.grade.programme.first += 48;
         r
+    }
+
+    #[test]
+    fn protected_history_needs_complete_early_pictures_and_separate_tail_evidence() {
+        let mut r = retained_fixture();
+        r.schema = "replay-window-4".into();
+        r.read_cycle = r.grade.camera_cycle;
+        r.verified_read_bytes = Some(376 * replay_processing::v210::FRAME_BYTES as u64);
+        r.held_camera_mask = Some(255);
+        r.grade.loaned = 138;
+        assert!(r.validate().is_err());
+        r.verified_tail_slots = Some(496);
+        r.validate().unwrap();
+        r.missing_masks.push((1, 4));
+        r.clean = false;
+        assert!(r.validate().is_err());
+        r.held_camera_mask = Some(251);
+        r.validate().unwrap();
+        assert_eq!(r.retention_label().unwrap().1, AMBER);
+        r.schema = "replay-window-3".into();
+        assert!(r.validate().is_err());
     }
 
     #[test]

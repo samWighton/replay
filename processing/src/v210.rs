@@ -347,25 +347,37 @@ fn block_sums(band: &[u8; 6 * ROW_BYTES]) -> [[u32; 3]; PROXY_WIDTH] {
     // once we mask away the v210 padding. Six rows would overflow.
     let lines = band.as_chunks::<ROW_BYTES>().0;
     for (x, sum) in sums.iter_mut().enumerate() {
-        let mut outer = [[0u32; 4]; 2];
-        let mut middle = [0u32; 4];
+        // Each 64-bit load holds two independent v210 words. Neither
+        // partial can carry across the original 32-bit boundary.
+        let mut outer = [[0u64; 2]; 2];
+        let mut middle = [0u64; 2];
         for (three, partial) in lines.as_chunks::<3>().0.iter().zip(&mut outer) {
             for line in three {
                 let group = &line.as_chunks::<16>().0[x];
-                for (i, word) in group.as_chunks::<4>().0.iter().enumerate() {
-                    let v = u32::from_le_bytes(*word);
-                    partial[i] = partial[i].wrapping_add(v & 0x3ff0_03ff);
-                    middle[i] = middle[i].wrapping_add(v & 0x000f_fc00);
+                for (i, pair) in group.as_chunks::<8>().0.iter().enumerate() {
+                    let v = u64::from_le_bytes(*pair);
+                    partial[i] = partial[i].wrapping_add(v & 0x3ff0_03ff_3ff0_03ff);
+                    middle[i] = middle[i].wrapping_add(v & 0x000f_fc00_000f_fc00);
                 }
             }
         }
-        let [e, f, g, h] = middle.map(|v| v >> 10);
-        *sum = [e.wrapping_add(g), f, h];
-        for [a, b, c, d] in outer {
-            sum[0] = sum[0].wrapping_add((b & 4095) + (d & 4095) + (b >> 20) + (d >> 20));
-            sum[1] = sum[1].wrapping_add((a & 4095) + (c >> 20));
-            sum[2] = sum[2].wrapping_add((c & 4095) + (a >> 20));
-        }
+        let parts = |i: usize| {
+            let a = outer[0][i];
+            let b = outer[1][i];
+            let mask = 0x0000_0fff_0000_0fff;
+            let lo = (a & mask) + (b & mask);
+            let hi = ((a >> 20) & mask) + ((b >> 20) & mask);
+            (lo, hi)
+        };
+        let (a, b) = parts(0);
+        let (c, d) = parts(1);
+        let [e, f] = middle.map(|v| v >> 10);
+        // Low/high halves: a=Cb/Y, b=Cr/Y, c=Cr/Y, d=Cb/Y,
+        // e=Y/Cb, f=Y/Cr. Two six-line totals fit in 14 bits.
+        let y = ((e + f) & 0x3fff) + ((a + b + c + d) >> 32);
+        let cb = (e >> 32) + ((a + d) & 0x3fff);
+        let cr = (f >> 32) + ((b + c) & 0x3fff);
+        *sum = [y, cb, cr].map(|v| u32::try_from(v).unwrap());
     }
     sums
 }

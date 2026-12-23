@@ -208,6 +208,29 @@ with the newer display rounding in both binaries, gave:
 This saves about 14% of isolated small-picture creation time. It
 does not measure whether an exact proxy read met its deadline.
 
+One subsequent experiment accumulated contiguous words across eight
+groups before reducing channels. Despite avoiding strided loads in
+the inner loop, the extra intermediate arrays lost time. Mean of
+four alternating run medians, wide small v210 0.423 → 0.499 ms,
+isolation 0.423 → 0.501 ms. Reducing to two groups still cost
+0.421 → 0.439 and 0.427 → 0.439 ms. Both passed full-scale and
+noisy-padding checks; neither tiled implementation was retained.
+
+Instead load the four little-endian words in pairs. Within each u64,
+the two independent 32-bit halves hold the same masked partial sums.
+The high ten-bit field in either half still only accumulates three
+rows before extraction. No unsafe or architecture-specific operations
+are required. Full-scale, isolated chroma and randomized packed-image
+comparisons passed. Four alternating 40-picture call medians per binary,
+averaged (ms):
+
+| Conversion | Wide before → after | Isolation before → after |
+| --- | ---: | ---: |
+| BGRA thumbnail | 0.704 → 0.608 | 0.700 → 0.605 |
+| RGB thumbnail | 0.675 → 0.583 | 0.672 → 0.578 |
+| Small v210 | 0.421 → 0.327 | 0.418 → 0.325 |
+| Small v210 to RGB (unchanged) | 0.301 → 0.303 | 0.301 → 0.299 |
+
 ## Picture bridge: pair latency
 
 ```sh

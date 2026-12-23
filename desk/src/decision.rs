@@ -43,6 +43,16 @@ fn local_offer_checks_every_shot_before_display() {
     o.held = 254;
     assert_eq!(o.missing(false), "A");
     assert!(o.missing(true).is_empty());
+    assert_eq!(o.exposure(false), Some((69, 1)));
+    assert_eq!(o.exposure(true), None);
+    o.held = 255 ^ (1 << 5);
+    assert_eq!(o.exposure(false), Some((5, 64)));
+    assert_eq!(o.exposure(true), Some((5, 60)));
+    o.requested_second = Some((612, 1));
+    o.held = 255 ^ (1 << 1);
+    assert_eq!(o.exposure(true), Some((0, 10)));
+    assert_eq!(o.missing(true), "B");
+    o.requested_second = Some((612, 7));
     o.held = 0;
     assert_eq!(o.missing(true), "BFH");
     o.first_change = 616;
@@ -80,6 +90,44 @@ struct Offer {
 }
 
 impl Offer {
+    // Count presentations, including repeats and any return to an
+    // earlier angle. A missing mark disqualifies the entire angle.
+    fn exposure(&self, new: bool) -> Option<(u64, u64)> {
+        let mut gaps = (0..self.outputs).filter(|&i| {
+            let id = self.angle(new, self.entry + i) as u8 - b'A';
+            self.held & (1 << id) == 0
+        });
+        Some((gaps.next()?, 1 + gaps.count() as u64))
+    }
+
+    fn guidance(&self, enabled: bool, risk: bool) -> String {
+        if (enabled || risk)
+            && let Some((first, count)) = self.exposure(false)
+        {
+            let choice = if risk { "Selected edit" } else { "Keep" };
+            let action = if risk {
+                "Check Programme."
+            } else if self.exposure(true).is_none() {
+                "Take avoids this risk."
+            } else {
+                "Take unavailable."
+            };
+            return format!(
+                "{choice}: black risk totals {} ms · First at {:.2} s. {action}",
+                count * 20,
+                first as f64 / 50.
+            );
+        }
+        if enabled && self.exposure(true).is_some() {
+            "Take disabled. The proposed edit needs complete HQ on every angle."
+        } else if enabled {
+            "No reply keeps the original edit. A take requires complete HQ."
+        } else {
+            "Check Programme and the independent return in the rehearsal report."
+        }
+        .into()
+    }
+
     fn missing(&self, new: bool) -> String {
         let ((a, _, b), last) = if new {
             (self.requested, self.requested_second)
@@ -467,17 +515,16 @@ impl Render for View {
                         }),
                 );
             }
-            page = page.child(div().text_sm().text_color(rgb(MUTED)).child(if risk {
-                "Selected edit has missing HQ. Check Programme for black pictures."
-            } else if enabled && !o.missing(false).is_empty() {
-                "Original edit has missing HQ. Keeping it can put black on Programme."
-            } else if enabled && !o.missing(true).is_empty() {
-                "Take disabled. The proposed edit needs complete HQ on every angle."
-            } else if enabled {
-                "No reply keeps the original edit. A take requires complete HQ."
-            } else {
-                "Check Programme and the independent return in the rehearsal report."
-            }));
+            page = page.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(if risk || enabled && o.exposure(false).is_some() {
+                        AMBER
+                    } else {
+                        MUTED
+                    }))
+                    .child(o.guidance(enabled, risk)),
+            );
         } else if self.state == State::Waiting {
             page = page.child(
                 div()

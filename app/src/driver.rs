@@ -401,6 +401,20 @@ fn maximum_lag(history: impl Iterator<Item = u64>, delay: usize) -> u64 {
     }
 }
 
+fn input_grade(flow: FlowId, def: &serde_json::Value) -> Option<serde_json::Value> {
+    let grade = replay_mxl::Grade::from_definition(def)?;
+    let mut entry = serde_json::json!({
+        "flow":flow,"parents":def["parents"],"process_list":grade.process_list()
+    });
+    if let Some(profile) = grade.profile {
+        entry["profile"] = profile.into();
+    }
+    if let Some(clipping) = grade.clipping {
+        entry["clipping"] = clipping.into();
+    }
+    Some(entry)
+}
+
 /// Validate producer contracts; only an explicit sample waits for media.
 pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     let (options, count) = match options {
@@ -409,6 +423,10 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
             ensure!((1..=1500).contains(&n), "expected 1–1500 input samples");
             (rest, Some(n))
         }
+        _ => (options, None),
+    };
+    let (options, proxies) = match options {
+        [rest @ .., flag, a, b] if flag == "--proxies" => (rest, Some([a, b])),
         _ => (options, None),
     };
     let (lag, offset, ids) = Config::lag(options, 0, false)?;
@@ -428,17 +446,7 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     for &flow in &flows {
         let input = open_input(&domain, flow, lag, offset)?;
         history.push(input.history());
-        let def = input.definition();
-        if let Some(grade) = replay_mxl::Grade::from_definition(def) {
-            let mut entry = serde_json::json!({
-                "flow":flow, "parents":def["parents"], "process_list":grade.process_list()
-            });
-            if let Some(profile) = grade.profile {
-                entry["profile"] = profile.into();
-            }
-            if let Some(clipping) = grade.clipping {
-                entry["clipping"] = clipping.into();
-            }
+        if let Some(entry) = input_grade(flow, input.definition()) {
             grades.push(entry);
         }
         readers.push(input);
@@ -460,10 +468,15 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
         result["grades"] = grades.into();
     }
     if sources.iter().any(Option::is_some) {
-        result["input_sources"] = serde_json::to_value(sources)?;
+        result["input_sources"] = serde_json::to_value(&sources)?;
+    }
+    let mut small = Vec::new();
+    if let Some(proxy) = proxies {
+        small = sample::open_proxies(&domain, &flows, &sources, proxy)?;
+        result["proxy_flows"] = serde_json::to_value(proxy)?;
     }
     if let Some(count) = count {
-        let probe = sample::run(&mut readers, lag, count)?;
+        let probe = sample::run(&mut readers, &mut small, lag, count)?;
         let clean = probe.clean;
         result["sample"] = serde_json::to_value(probe)?;
         println!("{result}");

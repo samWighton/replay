@@ -84,6 +84,48 @@ fn offset_requires_every_producer_and_preserves_history_limit() -> Result<()> {
 }
 
 #[test]
+fn paired_probe_rejects_swaps_and_reports_both_idle_windows() -> Result<()> {
+    let dir = tempfile::tempdir_in("/dev/shm")?;
+    let domain = dir.path();
+    fs::write(domain.join("options.json"), OPTIONS)?;
+    let pa = "dc046630-66f1-4c73-bf81-ab345a5bb740";
+    let pb = "dc046630-66f1-4c73-bf81-ab345a5bb741";
+    let a = replay_mxl::ProxyPair::new(replay_app::SOURCE, A, pa)?;
+    let b = replay_mxl::ProxyPair::new("dc046630-66f1-4c73-bf81-ab345a5bb742", B, pb)?;
+    let _production = [a.delayed_writer(domain, 4)?, b.delayed_writer(domain, 4)?];
+    let _small = [
+        replay_mxl::ProxyWriter::new(domain, a)?,
+        replay_mxl::ProxyWriter::new(domain, b)?,
+    ];
+    let probe = |ids: [&str; 2]| {
+        Command::new(env!("CARGO_BIN_EXE_replay"))
+            .arg("inputs")
+            .arg(domain)
+            .args([A, B, "--offset", "4", "--lag", "5", "--proxies"])
+            .args(ids)
+            .args(["--sample", "2"])
+            .output()
+    };
+    let swapped = probe([pb, pa])?;
+    ensure!(!swapped.status.success() && swapped.stdout.is_empty());
+    let idle = probe([pa, pb])?;
+    ensure!(!idle.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&idle.stdout)?;
+    assert_eq!(data["proxy_flows"], serde_json::json!([pa, pb]));
+    let sample = &data["sample"];
+    assert_eq!(
+        sample["first_probe_tick"],
+        sample["first_grain"].as_u64().unwrap() + 1
+    );
+    for group in ["angles", "proxies"] {
+        for i in 0..2 {
+            assert_eq!(sample[group][i]["unavailable"], serde_json::json!([0, 1]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {
     let dir = tempfile::tempdir_in("/dev/shm")?;
     let domain = dir.path();

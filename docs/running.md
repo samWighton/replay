@@ -695,9 +695,24 @@ samples. A second failure does not establish permanent loss. If many
 pictures appear late, try another tick of lag within `maximum_lag` and
 recheck the remaining output budget with `plan`.
 
+When both camera proxies share the production domain, check all four
+Flows before starting a recording:
+
+```sh
+replay inputs "$domain" "$A" "$B" --offset 50 --lag 54 --proxies "$PA" "$PB" --sample 100
+```
+
+Without `--sample` this validates the proxy format, upstream Source,
+sole production parent and zero offset. With it, `sample.proxies` checks
+the **same source indices** as `sample.angles`, one tick after source time
+instead of at capture lag. Allow an extra `lag - 1` periods for HQ.
+Each list uses the same `first_grain` origin. This checks availability,
+not pixel correspondence or delivery to the desk.
+
 The command prints JSON and fails on any unavailable first sample or
-20 ms overrun, including the final follow-up pass at index `frames` if
-needed. Check `peak_wake_us` and `peak_finish_us` for probe delays.
+20 ms overrun, including diagnostic passes. Add `overruns` entries to
+`first_probe_tick` to locate the affected clock ticks. Check
+`peak_wake_us` and `peak_finish_us` for probe delays.
 This tests current input availability, not disk throughput, output
 continuity or the exact time of arrival.
 

@@ -17,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const COUNT: usize = 150;
 const PERIOD: Duration = Duration::from_millis(20);
 const FIRST: u64 = 499;
 const PAUSES: [u64; 2] = [35, 60];
@@ -105,8 +104,8 @@ struct Trial {
     pause: u64,
     pool: Pool<Pixels>,
     plans: Vec<Plan>,
-    sent: [bool; COUNT],
-    margin_us: [Option<i64>; COUNT],
+    sent: Vec<bool>,
+    margin_us: Vec<Option<i64>>,
     missed: Vec<usize>,
     costs: Vec<u128>,
     discarded: usize,
@@ -140,7 +139,8 @@ fn plan(budget: Budget, index: usize, edit: Option<u64>) -> Result<Plan> {
 }
 
 impl Trial {
-    fn new(eager: u64, pause: u64, process: u64, notice: u64) -> Result<Self> {
+    fn new(eager: u64, pause: u64, process: u64, notice: u64, frames: usize) -> Result<Self> {
+        ensure!((150..=3000).contains(&frames), "expected 150–3000 frames");
         ensure!(
             (1..=16).contains(&process) && (process + 2..=50).contains(&notice),
             "render ticks must be 1–16 and notice must be render ticks + 2 through 50"
@@ -157,20 +157,20 @@ impl Trial {
             budget,
             pause,
             pool: Pool::new((0..slots).map(|_| vec![0; FRAME_BYTES])),
-            plans: (0..COUNT)
+            plans: (0..frames)
                 .map(|i| plan(budget, i, None))
                 .collect::<Result<_>>()?,
-            sent: [false; COUNT],
-            margin_us: [None; COUNT],
-            missed: Vec::with_capacity(COUNT),
-            costs: Vec::with_capacity(COUNT + INSERT.len()),
+            sent: vec![false; frames],
+            margin_us: vec![None; frames],
+            missed: Vec::with_capacity(frames),
+            costs: Vec::with_capacity(frames + INSERT.len()),
             discarded: 0,
             retired: 0,
             late: 0,
             peak: 0,
             wake_us: 0,
             handoff_us: 0,
-            overrun: Vec::with_capacity(COUNT),
+            overrun: Vec::with_capacity(frames),
         })
     }
 
@@ -193,7 +193,19 @@ impl Trial {
             return Ok(());
         }
         let mut idle = workers.iter_mut().filter(|w| !w.busy);
-        for (sent, &plan) in self.sent.iter_mut().zip(&self.plans) {
+        // Only inspect the bounded range between latest and earliest starts.
+        // A revised plan can open later, never earlier than the original.
+        let last = tick + self.budget.process;
+        let start = usize::try_from(last.saturating_sub(FIRST))?;
+        let end = usize::try_from((last + self.budget.eager + 1).saturating_sub(FIRST))?
+            .min(self.plans.len());
+        if start >= end {
+            return Ok(());
+        }
+        for (sent, &plan) in self.sent[start..end]
+            .iter_mut()
+            .zip(&self.plans[start..end])
+        {
             // Synthetic input: one read period, then a preloaded HQ still.
             if *sent || tick <= plan.earliest || tick > plan.delivery {
                 continue;
@@ -270,7 +282,7 @@ impl Trial {
     ) -> Result<serde_json::Value> {
         let begin = self.plans[0].earliest;
         let clock = |t: u64| start + PERIOD * u32::try_from(t - begin).unwrap();
-        for tick in begin..FIRST + COUNT as u64 {
+        for tick in begin..FIRST + self.plans.len() as u64 {
             let due = clock(tick);
             thread::sleep(due.saturating_duration_since(Instant::now()));
             self.wake_us = self.wake_us.max(due.elapsed().as_micros());
@@ -310,11 +322,11 @@ impl Trial {
             "schema": "replay-paced-1", "hz": 50, "insert": [INSERT.start, INSERT.end],
             "edit_offset": self.edit-FIRST, "pause_offsets": PAUSES,
             "offline": true, "workers": workers, "lead": self.budget.eager, "render_ticks":self.budget.process,
-            "pause_ticks": self.pause, "frames": COUNT, "missed": self.missed,
+            "pause_ticks": self.pause, "frames": self.plans.len(), "missed": self.missed,
             "misses_by_stage": {"not_started":not_started, "late":late, "unavailable":unavailable},
             "finish_margin_us": &self.margin_us[..],
             "hq_clean":self.missed.is_empty() && self.overrun.is_empty(),
-            "verified": COUNT - self.missed.len(), "jobs": n, "invalidated": self.discarded,
+            "verified": self.plans.len() - self.missed.len(), "jobs": n, "invalidated": self.discarded,
             "unkept_completions": self.retired, "finished_late": self.late,
             "peak_ready": self.peak, "max_wake_us": self.wake_us,
             "max_verified_us_after_handoff": self.handoff_us,
@@ -364,7 +376,7 @@ fn main() -> Result<()> {
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--proxy-lanes 2|4|8] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000] [--proxy-lanes 2|4|8] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -383,6 +395,10 @@ fn main() -> Result<()> {
     let (extra, notice) = match extra {
         [flag, n, rest @ ..] if flag == "--notice" => (rest, parse(n)?),
         _ => (extra, 10),
+    };
+    let (extra, frames) = match extra {
+        [flag, n, rest @ ..] if flag == "--frames" => (rest, usize::try_from(parse(n)?)?),
+        _ => (extra, 150),
     };
     let lanes = match extra {
         [] => 0,
@@ -409,7 +425,7 @@ fn main() -> Result<()> {
         "choose distinct ProcessList IDs"
     );
     let inputs = [picture(a.as_ref())?, picture(b.as_ref())?];
-    let mut trial = Trial::new(lead, pause, render, notice)?;
+    let mut trial = Trial::new(lead, pause, render, notice, frames)?;
     let report = measure(&mut trial, &transform, &inputs, workers, lanes)?;
     println!("{report}");
     ensure!(
@@ -440,9 +456,13 @@ fn measure(
             .collect::<Vec<_>>();
         if lanes > 0 {
             #[cfg(feature = "bridge")]
-            return proxies::run(lanes, inputs, FIRST - trial.plans[0].earliest, |start| {
-                trial.run(&mut team, &reference, start)
-            });
+            return proxies::run(
+                lanes,
+                inputs,
+                trial.plans.len(),
+                FIRST - trial.plans[0].earliest,
+                |start| trial.run(&mut team, &reference, start),
+            );
             #[cfg(not(feature = "bridge"))]
             unreachable!();
         }

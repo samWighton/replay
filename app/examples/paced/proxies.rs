@@ -1,6 +1,6 @@
 //! Independent latest-only lanes, starting with HQ preroll and continuing
 //! through the last scheduled handoff. Never block HQ on proxy completion.
-use super::{COUNT, PERIOD, Pixels};
+use super::{PERIOD, Pixels};
 use anyhow::{Result, ensure};
 use replay_app::proxy::encode;
 use serde_json::{Value, json};
@@ -11,12 +11,13 @@ const CAMERAS: usize = 8;
 pub(super) fn run(
     lanes: usize,
     inputs: &[Pixels; 2],
+    frames: usize,
     preroll: u64,
     render: impl FnOnce(Instant) -> Result<Value>,
 ) -> Result<Value> {
     let epoch = OnceLock::<Instant>::new();
     let count = CAMERAS / lanes;
-    let sets = COUNT + usize::try_from(preroll)?;
+    let sets = frames + usize::try_from(preroll)?;
     thread::scope(|scope| {
         let mut tasks = Vec::new();
         for lane in 0..lanes {

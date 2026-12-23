@@ -451,6 +451,13 @@ The report records the ordered `stages` and `render_ticks`. In the
 desk's measured view the proxy preroll is `lead + render_ticks + 1`.
 Older `replay-paced-1` files without `render_ticks` use five.
 
+To check whether preroll is hiding a throughput deficit, add
+`--frames 1500` before `--proxy-lanes` for 30 seconds of handoffs
+(range 150–3000, default 150). This extends the tail after the same
+single insert and two optional pauses. It does not repeat the startup
+credit, grow the result pool or record footage. Use the final seconds
+to check for eroding margins even when the initial insert succeeded.
+
 `missed` lists zero-based picture indices without a valid result at
 handoff. `finished_late` counts jobs whose measured finish exceeded
 their scheduled handoff, including any obsolete work. `invalidated`
@@ -508,10 +515,13 @@ target/release/examples/paced look.clf A.v210 B.v210 6 12 12 --proxy-lanes 4 > t
 replay-desk --pipeline --paced trial.json
 ```
 
-This read-only view opens one `replay-paced-1` JSON report (32 KiB
+This read-only view opens one `replay-paced-1` JSON report (128 KiB
 maximum). It begins at the first budget failure or, for a clean run,
 the insert. Both charts use the same wall-clock offsets, including
-proxy preroll before the first HQ handoff. **Click** either chart or
+proxy preroll before the first HQ handoff. Long trials show four seconds
+per page. **Page Up / Down** step through pages, **Home / End** go to
+the first and last release. Counts cover the entire trial.
+**Click** either chart or
 use **← →** to inspect a release. **M** jumps to the start of the next
 incident, including a new HQ miss during a proxy slowdown. **E**, **I**
 and **O** jump to edit receipt, the B insert and the

@@ -59,7 +59,7 @@ impl Trial {
             self.schema == "replay-paced-1"
                 && self.offline
                 && self.hz == 50
-                && self.frames == 150
+                && (150..=3000).contains(&self.frames)
                 && (1..=8).contains(&self.workers)
                 && self.lead <= 24
                 && (1..=16).contains(&self.render_ticks)
@@ -126,7 +126,11 @@ impl Trial {
         self.preroll() + self.frames
     }
     fn hq_fault(&self, i: usize) -> bool {
-        self.missed.contains(&i) || self.verification_overran_presentation.contains(&i)
+        self.missed.binary_search(&i).is_ok()
+            || self
+                .verification_overran_presentation
+                .binary_search(&i)
+                .is_ok()
     }
     fn fault(&self, slot: usize) -> bool {
         slot.checked_sub(self.preroll())
@@ -195,10 +199,14 @@ struct View {
     focus: gpui::FocusHandle,
 }
 
+const PAGE: usize = 200;
+
 impl View {
     fn chart(&self, proxy: bool, cx: &Context<Self>) -> gpui::Div {
         let t = &self.trial;
-        let n = t.len();
+        let start = self.slot / PAGE * PAGE;
+        let n = t.len().min(PAGE);
+        let end = (start + n).min(t.len());
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let measured = bounds.clone();
         let mut plot = div()
@@ -215,7 +223,8 @@ impl View {
                     let b = bounds.get();
                     if b.size.width > px(0.) {
                         let fraction = (e.position.x - b.origin.x) / b.size.width;
-                        view.slot = ((fraction.clamp(0., 1.) * n as f32) as usize).min(n - 1);
+                        view.slot =
+                            (start + (fraction.clamp(0., 1.) * n as f32) as usize).min(end - 1);
                         cx.notify();
                     }
                 }),
@@ -225,7 +234,7 @@ impl View {
                     .absolute()
                     .size_full(),
             );
-        for slot in 0..n {
+        for slot in start..end {
             let (height, color) = if proxy {
                 match t.proxies.as_ref().unwrap().last_proxy_us[slot] {
                     None => (92., AMBER),
@@ -265,10 +274,13 @@ impl View {
             );
         }
         for at in [t.edit_offset, t.insert[0], t.insert[1]] {
+            if !(start..end).contains(&(at + t.preroll())) {
+                continue;
+            }
             plot = plot.child(
                 div()
                     .absolute()
-                    .left(relative((at + t.preroll()) as f32 / n as f32))
+                    .left(relative((at + t.preroll() - start) as f32 / n as f32))
                     .w(px(1.))
                     .h_full()
                     .bg(rgb(0x667689)),
@@ -277,7 +289,7 @@ impl View {
         plot.child(
             div()
                 .absolute()
-                .left(relative((self.slot as f32 + 0.5) / n as f32))
+                .left(relative(((self.slot - start) as f32 + 0.5) / n as f32))
                 .w(px(2.))
                 .h_full()
                 .bg(rgb(0xffffff)),
@@ -337,6 +349,10 @@ impl Render for View {
                 view.slot = match e.keystroke.key.as_str() {
                     "left" => view.slot.saturating_sub(1),
                     "right" => (view.slot+1).min(n-1),
+                    "pageup" => view.slot.saturating_sub(PAGE),
+                    "pagedown" => (view.slot+PAGE).min(n-1),
+                    "home" => 0,
+                    "end" => n-1,
                     "m" => (1..=n).map(|i| (view.slot+i)%n).find(|&i| t.incident(i)).unwrap_or(view.slot),
                     "e" => t.preroll()+t.edit_offset,
                     "i" => t.preroll()+t.insert[0],
@@ -359,7 +375,9 @@ impl Render for View {
                     .child(format!("Proxy time   ·   Lower is better   ·   {} lanes   ·   {} incomplete   ·   {} over 20 ms",p.lanes,p.sets-p.complete,p.over_period))
                     .child(self.chart(true,cx)))
                 .when(t.proxies.is_none(), |el| el.child(text("Proxies not measured", MUTED)))
-                .child(text("Amber = missed budget   ·   Vertical marks = edit, insert, return", MUTED))
+                .child(text(if t.len()>PAGE {
+                    format!("Page {}/{}   ·   PgUp / PgDn   ·   {} handoffs total   ·   Amber = missed budget",self.slot/PAGE+1,t.len().div_ceil(PAGE),t.frames)
+                } else { "Amber = missed budget   ·   Vertical marks = edit, insert, return".into() }, MUTED))
                 .child(self.detail())
                 .child(text("Click or ← → inspect   ·   M next incident   ·   E edit   ·   I insert   ·   O return", BLUE)))
     }
@@ -368,9 +386,9 @@ impl Render for View {
 pub(super) fn open(path: &Path) -> Result<()> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(32769)
+        .take(131073)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 32768, "Trial exceeds 32 KiB");
+    ensure!(bytes.len() <= 131072, "Trial exceeds 128 KiB");
     let trial: Trial = serde_json::from_slice(&bytes)?;
     trial.validate()?;
     let slot = (0..trial.len())

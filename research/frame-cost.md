@@ -324,3 +324,13 @@ ticks of notice with both interruptions, 20 lead missed frames 78–81;
 lost five frames, including 81. Neither 24-lead run cancelled any
 prepared A pictures. The difference cannot be attributed to edit
 timing alone. A short pass after preroll does not prove steady state.
+
+Extended the no-pause 20-lead, ten-tick render, 25-tick notice
+configuration to 1,500 consecutive handoffs (`--frames 1500`). The
+first 150 all passed. First miss: **235**. Across 30 seconds, 68 jobs
+never started and one finished 130 µs late; 1,431 pictures verified.
+Median margin among started jobs fell from 392 ms in the first three
+seconds to 51 ms in the last three. All 1,531 proxy sets completed;
+two exceeded 20 ms (29.44 ms peak). The coordinator only checked for
+free workers every 20 ms. Test completion-driven refill separately
+before treating this as a CPU limit.

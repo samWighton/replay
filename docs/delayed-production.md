@@ -113,7 +113,7 @@ completed results held ahead of handoff, excluding the one due now. Memory
 is a payload estimate, not a measurement. The comparison rows keep all
 other settings fixed.
 
-**L · Compare render leads** tests all 51 settings from zero to 50 frames
+**L · Compare lead and delay** tests all 51 settings from zero to 50 frames
 in the background. It keeps the arrival trace, edit, return and worker
 settings fixed. A candidate must preserve every picture delivered by the
 current recipe, even when moving a miss elsewhere would reduce the total.
@@ -125,6 +125,15 @@ Compare the additional prepared frames against the spare milliseconds.
 The margin is time before handoff, not extra edit notice. Changing the
 recipe discards an obsolete result.
 
+Below the comparison table, a separate test holds the **current** lead
+fixed and tries every whole-second output delay from 10 to 30. Close
+frame inspection with Esc to see it. It rules out new misses, minimises
+total misses, then maximises the worst margin for a complete sequence.
+Ties favour shorter delay. **D** applies the proposed delay alone.
+This is a timing rehearsal: check retention and capacity separately on
+the recorder. It does not jointly optimise lead and delay. After changing
+one, compare again before changing the other.
+
 ```sh
 replay-desk --pipeline --sweep | jq '.lead_sweep'
 replay-desk --pipeline DMFP1:10:50:1:20:84:12:cut:100:10 --sweep | jq '.lead_sweep'
@@ -134,6 +143,9 @@ replay-desk --pipeline DMFP1:10:50:1:20:84:12:cut:100:10 --sweep | jq '.lead_swe
 `new_misses_by_lead` indexed by lead, plus `best_lead` and `best_misses`.
 `minimum_margin_ms_by_lead` uses `null` for any run with a miss. If no
 lead delivers the full sequence, `margin_lead` is also `null`.
+`delay_at_current_lead` contains all 21 delay results with `seconds`,
+`misses`, `new_misses` and `minimum_margin_ms`. `best_delay_seconds`
+is the separate delay recommendation.
 The default pair of 12-tick interruptions needs 12 frames at 100 fps
 and 16 at 84 fps to avoid misses in these 200 simulated pictures. Both
 minima leave at least one frame with **zero** spare time. At 19 and 23

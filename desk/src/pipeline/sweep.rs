@@ -11,6 +11,27 @@ pub(super) struct Sweep {
     best_misses: usize,
     minimum_margin_ms_by_lead: Vec<Option<u64>>,
     margin_lead: Option<u8>,
+    delay_at_current_lead: Vec<Delay>,
+    best_delay_seconds: u8,
+}
+
+#[derive(serde::Serialize)]
+struct Delay {
+    seconds: u8,
+    misses: usize,
+    new_misses: usize,
+    minimum_margin_ms: Option<u64>,
+}
+
+fn spare(report: &super::Report) -> Option<u64> {
+    (report.misses == 0).then(|| {
+        report
+            .frames
+            .iter()
+            .map(|f| (f.plan.render_by - f.finished.unwrap()) * 20)
+            .min()
+            .unwrap()
+    })
 }
 
 pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep> {
@@ -20,27 +41,23 @@ pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep
     let mut best = (baseline.misses, s.ahead);
     let mut margins = Vec::with_capacity(51);
     let mut strongest = None;
-    for ahead in 0..=50 {
-        let candidate = Scenario { ahead, ..s }.run_with(trace).ok()?;
-        // A smaller count alone can hide a newly missed cut or return.
-        let new_misses = baseline
+    // A smaller count alone can hide a newly missed cut or return.
+    let regressions = |candidate: &super::Report| {
+        baseline
             .frames
             .iter()
             .zip(&candidate.frames)
             .filter(|(old, new)| old.picture().is_some() && new.picture().is_none())
-            .count();
+            .count()
+    };
+    for ahead in 0..=50 {
+        let candidate = Scenario { ahead, ..s }.run_with(trace).ok()?;
+        let new_misses = regressions(&candidate);
         if new_misses == 0 {
             best = best.min((candidate.misses, ahead));
         }
         // A single hole disqualifies the whole run from a margin claim.
-        let margin = (candidate.misses == 0).then(|| {
-            candidate
-                .frames
-                .iter()
-                .map(|f| (f.plan.render_by - f.finished.unwrap()) * 20)
-                .min()
-                .unwrap()
-        });
+        let margin = spare(&candidate);
         if let Some(ms) = margin
             && strongest.is_none_or(|(old, _)| ms > old)
         {
@@ -50,7 +67,29 @@ pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep
         misses_by_lead.push(candidate.misses);
         new_misses_by_lead.push(new_misses);
     }
+    let mut delays = Vec::with_capacity(21);
+    for seconds in 10..=30 {
+        let candidate = Scenario {
+            delay_seconds: seconds,
+            ..s
+        }
+        .run_with(trace)
+        .ok()?;
+        delays.push(Delay {
+            seconds,
+            misses: candidate.misses,
+            new_misses: regressions(&candidate),
+            minimum_margin_ms: spare(&candidate),
+        });
+    }
+    let best_delay_seconds = delays
+        .iter()
+        .filter(|d| d.new_misses == 0)
+        .min_by_key(|d| (d.misses, std::cmp::Reverse(d.minimum_margin_ms), d.seconds))?
+        .seconds;
     Some(Sweep {
+        delay_at_current_lead: delays,
+        best_delay_seconds,
         best_lead: best.1,
         best_misses: best.0,
         misses_by_lead,
@@ -78,6 +117,66 @@ impl Search {
 }
 
 impl Lab {
+    pub(super) fn delay_action(&mut self, cx: &mut Context<Self>) {
+        if let Search::Ready(result) = &self.sweep
+            && self.inspect.is_none()
+            && result.delay_at_current_lead[usize::from(result.best_delay_seconds - 10)].misses
+                < super::FRAMES
+            && result.best_delay_seconds != self.draft.delay_seconds
+        {
+            let delay_seconds = result.best_delay_seconds;
+            self.field = 1;
+            self.replace(Scenario {
+                delay_seconds,
+                ..self.draft
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn delay_result(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        let Search::Ready(result) = &self.sweep else {
+            return None;
+        };
+        let s = self.draft;
+        let seconds = result.best_delay_seconds;
+        let d = &result.delay_at_current_lead[usize::from(seconds - 10)];
+        if d.misses == super::FRAMES {
+            return Some(text("No pictures delivered at any tested delay", AMBER));
+        }
+        let outcome = d.minimum_margin_ms.map_or_else(
+            || format!("{} missed", d.misses),
+            |ms| format!("{ms} ms spare"),
+        );
+        if seconds == s.delay_seconds {
+            return Some(text(
+                format!("Delay {seconds} s · No gain at this lead · {outcome}"),
+                MUTED,
+            ));
+        }
+        Some(
+            gpui::div().child(
+                text(
+                    format!(
+                        "D · Use {seconds} s delay at {} fr lead · {outcome}",
+                        s.ahead
+                    ),
+                    BLUE,
+                )
+                .id("apply-delay")
+                .cursor_pointer()
+                .hover(|el| el.bg(rgb(0x25435b)))
+                .on_click(cx.listener(move |lab, _, _, cx| {
+                    if lab.draft == s
+                        && matches!(&lab.sweep,Search::Ready(r) if r.best_delay_seconds==seconds)
+                    {
+                        lab.delay_action(cx);
+                    }
+                })),
+            ),
+        )
+    }
+
     pub(super) fn margin_action(&mut self, cx: &mut Context<Self>) {
         if let Search::Ready(result) = &self.sweep
             && let Some(ahead) = result.margin_lead
@@ -100,6 +199,7 @@ impl Lab {
         let s = self.draft;
         match &self.sweep {
             Search::Running => return,
+            Search::Ready(result) if result.best_misses == super::FRAMES => return,
             Search::Ready(result) => {
                 self.field = 2;
                 self.replace(Scenario {
@@ -134,12 +234,15 @@ impl Lab {
         self.model.as_ref()?;
         let s = self.draft;
         let (label, colour, target) = match &self.sweep {
-            Search::Idle => ("L · Compare render leads".into(), BLUE, None),
-            Search::Running => return Some(text("Testing 0–50 frames…", MUTED)),
+            Search::Idle => ("L · Compare lead and delay".into(), BLUE, None),
+            Search::Running => return Some(text("Testing 0–50 frames and 10–30 s…", MUTED)),
             Search::Failed => ("L · Comparison failed · Retry".into(), AMBER, None),
             Search::Ready(result) => {
                 let n = result.best_lead;
                 let misses = result.best_misses;
+                if misses == super::FRAMES {
+                    return Some(text("Changing lead alone delivers no pictures", AMBER));
+                }
                 let colour = if misses == 0 { MINT } else { AMBER };
                 if let Some(h) = result.margin_lead {
                     let choice = |lead: u8, key: &'static str, heading: &str| {
@@ -217,6 +320,31 @@ mod tests {
         assert_eq!(sweep.new_misses_by_lead[29], 1);
         assert_eq!(sweep.new_misses_by_lead[usize::from(sweep.best_lead)], 0);
         assert!(sweep.best_misses < sweep.misses_by_lead[20]);
+    }
+
+    #[test]
+    fn delay_can_rescue_late_ingress_but_not_restore_missing_hq() {
+        let s = Scenario {
+            arrival: 500,
+            ..Scenario::default()
+        };
+        let mut trace = [[Some(0); 2]; FRAMES];
+        trace[s.at][1] = Some(50);
+        let late = compare(s, Some(&trace)).unwrap();
+        assert_eq!(late.best_delay_seconds, 12);
+        assert_eq!(late.best_misses, FRAMES);
+        // B's later indices queue behind the late picture. The read,
+        // render and handoff each need one more tick after that release.
+        assert_eq!(late.delay_at_current_lead[1].misses, 3);
+        assert_eq!(late.delay_at_current_lead[2].minimum_margin_ms, Some(140));
+        trace[s.at][1] = None;
+        let lost = compare(s, Some(&trace)).unwrap();
+        assert_eq!(lost.best_delay_seconds, 11);
+        assert!(
+            lost.delay_at_current_lead
+                .iter()
+                .all(|d| d.misses >= 1 && d.minimum_margin_ms.is_none())
+        );
     }
 
     #[test]

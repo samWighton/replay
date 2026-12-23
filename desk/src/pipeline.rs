@@ -265,6 +265,10 @@ impl Lab {
                 }
                 return;
             }
+            "d" if !event.is_held => {
+                self.delay_action(cx);
+                return;
+            }
             "h" if !event.is_held => {
                 self.margin_action(cx);
                 return;
@@ -687,7 +691,9 @@ impl Render for Lab {
         };
         let compact = width < px(780.);
         let report = match &self.model {
-            Some(model) => results(s, model, self.inspect, cx),
+            Some(model) => results(s, model, self.inspect, cx).when(self.inspect.is_none(), |el| {
+                el.children(self.delay_result(cx))
+            }),
             None if s.notice >= s.minimum_notice() => {
                 text("Model capacity exceeded. Reset the scenario.", AMBER)
             }

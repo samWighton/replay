@@ -208,3 +208,59 @@ explicitly: reserved rows can also contain the word OnDemand.
 [Transfer CSV](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/current/index.csv)
 16 Dec 2026, `KRXM4TG87VW2NPHA`, Sydney outbound first paid 10 TB/month.
 Current links roll forward.
+
+### What if only a rolling history is needed?
+
+For a short, disposable window, compare an explicitly **volatile RAM**
+store with NVMe. The current recorder requires direct I/O; this would
+be another backend, not a `tmpfs` configuration. Eight 1080p50 rings
+with 1,800 slots each occupy 74.16 GiB. At 30 seconds' delay, allowing
+12 capture slots and **another ten seconds per angle** for disjoint
+protected moments needs 2,012 slots per angle, 82.89 GiB total. This
+exceeds today's per-camera slot limit. A 128 GiB host would have about
+45 GiB left for MXL, decoders, private renders, registered buffers,
+processes and the OS. Prefault and keep the history resident; fail
+admission rather than rely on swap. One host loss erases its history.
+Any archive requires an independent path.
+
+The same Sydney CSV, filtering Intel/AMD Linux, ≥128 GiB and ≥16 vCPUs,
+gives these **compute screens**, not a quote for a working recorder.
+With eight compressed contributions, decoding and grading on 16 vCPUs
+in particular may be unrealistic. A vCPU is not necessarily a core.
+
+| Volatile candidate | vCPUs | Network | USD/h compute | With 24 Mbit/s out | With 73.73 Mbit/s out | SKU |
+|---|---:|---:|---:|---:|---:|---|
+| r6a.4xlarge | 16 | up to 12.5 Gb/s | 1.0872 | 2.32 | 4.87 | AXKTCZVS28CWWPM7 |
+| m6a.8xlarge | 32 | 12.5 Gb/s | 1.728 | 2.96 | 5.51 | DGK8ZCF89ZCRBT8V |
+| m6in.8xlarge | 32 | 50 Gb/s | 2.808 | 4.04 | 6.59 | 5RC4S2D2B8PYM6YV |
+
+Only the last passes the raw network screen. Its saving against
+`m6idn.8xlarge` is just $0.412/h. The bigger variable can be **where
+the desk pictures go**. Adding one copy of the [eight-angle rehearsal
+JPEG payload](frame-cost.md) at 49.73 Mbit/s to the 24 Mbit/s example
+adds $2.55/h in Internet egress. On `i4i.12xlarge` that makes **$8.72/h**
+single or **$17.44/h** if two independent paths both transmit everything.
+That excludes protocol overhead and assumes those returns are separate
+from the eight camera tiles. This is not a measured eight-camera WAN
+session. Fan out once at the destination when desks share a site, or
+send only selected tiles. Keep full-rate programme/preview monitoring
+independent of background multiview cadence.
+
+### Is copying eight inputs into RAM plausible?
+
+`cargo run --release -p replay-app --example ram_window -- 4 500`
+times a volatile byte-movement floor. Each 20 ms release copies eight
+synthetic 5,529,600-byte inputs into independent 16-slot windows and
+reads two pictures from 12 ticks ago. Both reads hit the same camera
+pair, which changes every 25 releases. The working history is 707.79 MB,
+not 30 seconds of media. Each turn copies 55.296 MB (2.765 GB/s at
+50 Hz, excluding cache and memory-bus overhead). Stamps at both ends
+check selected camera and tick. All 128 remaining slots are verified
+after the timed phase. Input bodies are fixed per camera. This measures
+no network, capture device, MXL, codec, disk or protection policy.
+
+On the Ryzen 3700X, 500 paced turns each with one and four persistent
+workers had zero 20 ms overruns. Median / p95 / maximum finish offset
+including coordinator wake and barriers: **7.764 / 8.114 / 9.857 ms**
+and **6.116 / 6.375 / 7.923 ms** respectively. Four shards did not
+give four times the throughput. The slowest shard also owns both reads.

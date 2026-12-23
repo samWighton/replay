@@ -415,8 +415,13 @@ fn input_grade(flow: FlowId, def: &serde_json::Value) -> Option<serde_json::Valu
     Some(entry)
 }
 
-/// Validate producer contracts; only an explicit sample waits for media.
-pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
+struct SampleOptions<'a> {
+    count: Option<usize>,
+    proxies: Option<[&'a String; 2]>,
+    current: bool,
+}
+
+fn sample_options(options: &[String]) -> Result<(&[String], SampleOptions<'_>)> {
     let (options, count) = match options {
         [rest @ .., flag, n] if flag == "--sample" => {
             let n = n.parse::<usize>()?;
@@ -425,10 +430,29 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
         }
         _ => (options, None),
     };
+    let current = options.last().is_some_and(|s| s == "--current-wait");
+    let options = &options[..options.len() - usize::from(current)];
     let (options, proxies) = match options {
         [rest @ .., flag, a, b] if flag == "--proxies" => (rest, Some([a, b])),
         _ => (options, None),
     };
+    ensure!(
+        !current || (proxies.is_some() && count.is_some()),
+        "--current-wait requires --proxies PA PB and --sample FRAMES"
+    );
+    Ok((
+        options,
+        SampleOptions {
+            count,
+            proxies,
+            current,
+        },
+    ))
+}
+
+/// Validate producer contracts; only an explicit sample waits for media.
+pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
+    let (options, sample) = sample_options(options)?;
     let (lag, offset, ids) = Config::lag(options, 0, false)?;
     ensure!((1..=2).contains(&ids.len()), "{}", crate::USAGE);
     let domain = replay_app::shm::external_domain(path)?;
@@ -470,13 +494,20 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     if sources.iter().any(Option::is_some) {
         result["input_sources"] = serde_json::to_value(&sources)?;
     }
-    let mut small = Vec::new();
-    if let Some(proxy) = proxies {
-        small = sample::open_proxies(&domain, &flows, &sources, proxy)?;
+    let mut pairs = Vec::new();
+    if let Some(proxy) = sample.proxies {
+        pairs = sample::pairs(&flows, &sources, proxy)?;
         result["proxy_flows"] = serde_json::to_value(proxy)?;
     }
-    if let Some(count) = count {
-        let probe = sample::run(&mut readers, &mut small, lag, count)?;
+    let mut small = sample::open(&domain, &pairs)?;
+    if let Some(count) = sample.count {
+        let probe = sample::run(
+            &mut readers,
+            &mut small,
+            lag,
+            count,
+            sample.current.then_some((&domain, &pairs)),
+        )?;
         let clean = probe.clean;
         result["sample"] = serde_json::to_value(probe)?;
         println!("{result}");

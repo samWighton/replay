@@ -709,13 +709,32 @@ instead of at capture lag. Allow an extra `lag - 1` periods for HQ.
 Each list uses the same `first_grain` origin. This checks availability,
 not pixel correspondence or delivery to the desk.
 
+To decide whether to try `--current-wait` instead of one-tick lookback
+on the camera desk, compare both against the same pictures:
+
+```sh
+replay inputs "$domain" "$A" "$B" --offset 50 --lag 54 \
+  --proxies "$PA" "$PB" --current-wait --sample 100 > inputs.json
+```
+
+An independent reader starts at each source boundary. As in the camera
+bridge, both exact proxy reads share one wait cutoff at source +12 ms.
+A caller reaching that cutoff still checks once without waiting; copying
+and scheduling can take the finish beyond 12 ms. `sample.current` gives
+unavailable indices in A/B order, peak wake and finish times, and any
+20 ms overruns indexed from `first_grain`. A miss or overrun fails the
+combined check. The baseline still samples the same proxies at +20 ms
+and production pictures at the selected lag. If only the current window
+fails, keep the default lookback. Test actual JPEG and transport timing
+with `--check-cameras` separately.
+
 Redirect the paired check's stdout to `inputs.json` and open it on the
 desk with `replay-desk --pipeline --inputs inputs.json`. A failed check
 still produces an inspectable report if all four Flows attached. The four
 strips align by source picture, not wall time. Click or step with ←/→,
 press **M** for the next incomplete set, and use Page Up/Down to move
 200 frames. Blue means unavailable at the requested time but seen on
-the next tick. A probe overrun is reported separately: one late pass
+a later check. A probe overrun is reported separately: one late pass
 can affect different proxy and HQ source indices.
 
 The command prints JSON and fails on any unavailable first sample or

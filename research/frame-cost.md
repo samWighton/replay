@@ -34,6 +34,16 @@ phase is a target, so an occasional late request can succeed even when
 the producer consistently exceeds the wait budget. Never choose the
 lowest age without checking how many pictures contributed.
 
+The paired `replay inputs --current-wait` preflight isolates that decision
+without requiring a recorder or a desk connection. With synthetic local
+MXL pictures and publication of B at +8 ms, all 100 current pairs were
+available (peak completion 8.175 ms). With B at +16 ms **none** of the
+100 B pictures were available to the current check (peak pass 12.608 ms).
+The very same 200 B indices were all available one tick back. Both HQ
+inputs passed at lag three, with no probe overruns. These are direct
+reads, before encoding or transport; +12 ms is a shared wait cutoff,
+not a guaranteed finish.
+
 ### Compute reference
 
 23 December 2026 · Ryzen 7 3700X, Linux x86-64, release defaults, processing

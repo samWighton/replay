@@ -19,7 +19,7 @@ use std::{
 const USAGE: &str = "usage:
   replay doctor /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--offset TICKS] [--lag TICKS]]
   replay plan RECORDING_ROOT [--dual [--delay TICKS]] [--offset TICKS] [--lag TICKS]
-  replay inputs DOMAIN FLOW_A [FLOW_B] [--offset TICKS] [--lag TICKS] [--proxies PA PB] [--sample FRAMES]
+  replay inputs DOMAIN FLOW_A [FLOW_B] [--offset TICKS] [--lag TICKS] [--proxies PA PB [--current-wait]] [--sample FRAMES]
   replay events /dev/shm/SESSION [--summary | --cue ID | --arrivals FIRST]
   replay run /dev/shm/SESSION RECORDING_ROOT [--dual [--delay TICKS]] [--input DOMAIN FLOW_A [FLOW_B] [--offset TICKS] [--lag TICKS]]
   replay cut /dev/shm/SESSION programme|preview SOURCE_UUID AT

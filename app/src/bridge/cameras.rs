@@ -214,14 +214,7 @@ impl Cameras {
             present[i] = match r {
                 Input::Production(r) => r.try_read(index, &mut self.frames[i])?,
                 Input::Proxy(r) if wait => {
-                    // Each reader gets only what remains of the same
-                    // source-relative budget, including recorder service.
-                    let left = 12_000u64.saturating_sub(replay_mxl::publication_offset_us(index)?);
-                    r.read_for(
-                        index,
-                        &mut self.frames[i],
-                        std::time::Duration::from_micros(left),
-                    )?
+                    replay_app::current_proxy(r, index, &mut self.frames[i])?
                 }
                 Input::Proxy(r) => r.try_read(index, &mut self.frames[i])?,
             };
@@ -237,7 +230,7 @@ impl Cameras {
             "proxy_flows":a.proxies,
             "publication_offset":clock.publication_offset,
             "delay":clock.delay,"capture_lag":clock.capture_lag,"lookback":clock.lookback(current),"current":current,
-            "next":clock.next,"wait_until_us":if wait{12_000}else{0},
+            "next":clock.next,"wait_until_us":if wait{replay_app::CURRENT_WAIT_US}else{0},
             "timing":{"service_us":service,"boundary_us":boundary}
         }))?;
         Ok(Packet { report, images })

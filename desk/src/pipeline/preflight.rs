@@ -27,9 +27,19 @@ struct Sample {
     frames: usize,
     angles: [Lane; 2],
     proxies: [Lane; 2],
+    current: Option<Current>,
     overruns: Vec<usize>,
     peak_finish_us: u64,
     clean: bool,
+}
+
+#[derive(Deserialize)]
+struct Current {
+    unavailable: [Vec<usize>; 2],
+    wait_until_us: u64,
+    peak_wake_us: u64,
+    peak_finish_us: u64,
+    overruns: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +64,27 @@ impl Lane {
 }
 
 impl Sample {
+    fn status(&self, lane: usize, i: usize) -> (&'static str, u32) {
+        let baseline = self.lanes()[lane].1;
+        if lane < 2
+            && let Some(current) = &self.current
+        {
+            let early = current.unavailable[lane].binary_search(&i).is_err();
+            return match (early, baseline.missing(i)) {
+                (true, false) => ("Both available", MINT),
+                (false, false) => ("Missed current · available at +20 ms", BLUE),
+                (true, true) => ("Current available · missed +20 ms", AMBER),
+                (false, true) if baseline.seen_one_tick_later.binary_search(&i).is_ok() => {
+                    ("Missed both · seen at +40 ms", BLUE)
+                }
+                (false, true) => ("Absent on all checks", AMBER),
+            };
+        }
+        baseline.status(i)
+    }
+    fn overruns(&self) -> usize {
+        self.overruns.len() + self.current.as_ref().map_or(0, |v| v.overruns.len())
+    }
     fn lanes(&self) -> [(&'static str, &Lane); 4] {
         [
             ("Proxy A", &self.proxies[0]),
@@ -64,6 +95,10 @@ impl Sample {
     }
     fn missing(&self, i: usize) -> bool {
         self.lanes().iter().any(|(_, lane)| lane.missing(i))
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|v| v.unavailable.iter().any(|m| m.binary_search(&i).is_ok()))
     }
     fn next(&self, from: usize) -> Option<usize> {
         (from..self.frames)
@@ -121,10 +156,20 @@ impl Report {
                 "Invalid sample indices"
             );
         }
+        if let Some(current) = &s.current {
+            ensure!(
+                current.wait_until_us == 12_000
+                    && current.peak_wake_us <= current.peak_finish_us
+                    && current.unavailable.iter().all(|m| ordered(m, s.frames))
+                    && ordered(&current.overruns, s.frames)
+                    && current.overruns.is_empty() == (current.peak_finish_us < 20_000),
+                "Invalid current proxy check"
+            );
+        }
         ensure!(
             ordered(&s.overruns, s.frames + self.capture_lag)
                 && s.overruns.is_empty() == (s.peak_finish_us < 20_000)
-                && s.clean == (s.overruns.is_empty() && s.next(0).is_none()),
+                && s.clean == (s.overruns() == 0 && s.next(0).is_none()),
             "Inconsistent probe verdict"
         );
         Ok(())
@@ -133,15 +178,34 @@ impl Report {
         let s = &self.sample;
         let late: usize = s.angles.iter().map(|l| l.seen_one_tick_later.len()).sum();
         let absent = s.angles.iter().map(|l| l.unavailable.len()).sum::<usize>() - late;
-        if let Some(turn) = s.overruns.first() {
+        if let Some(turn) = s.current.as_ref().and_then(|c| c.overruns.first()) {
+            format!(
+                "Current proxy probe exceeded 20 ms at Grain {}. Repeat before judging availability.",
+                s.first_grain + *turn as u64
+            )
+        } else if let Some(turn) = s.overruns.first() {
             format!(
                 "Probe exceeded 20 ms at tick {}. Repeat before judging input timing.",
                 s.first_probe_tick + *turn as u64
             )
+        } else if s
+            .current
+            .as_ref()
+            .is_some_and(|c| c.peak_wake_us >= c.wait_until_us)
+        {
+            "A current probe started after the wait cutoff. Repeat before judging the producer."
+                .into()
         } else if s.proxies.iter().any(|l| !l.unavailable.is_empty()) {
             "Check proxy delivery first. Increasing HQ lag cannot help the early picture.".into()
+        } else if s
+            .current
+            .as_ref()
+            .is_some_and(|v| v.unavailable.iter().any(|m| !m.is_empty()))
+        {
+            "Current proxies missed, but +20 ms passed. Try the default one-tick camera lookback."
+                .into()
         } else if s.clean {
-            "Both windows passed. This checks local availability, not desk delivery or recording."
+            "All windows passed. This checks local availability, not desk delivery or recording."
                 .into()
         } else if self.capture_lag < self.maximum_lag && late > 0 {
             format!(
@@ -161,13 +225,15 @@ struct View {
 }
 
 impl View {
-    fn strip(&self, name: &'static str, lane: &Lane, cx: &Context<Self>) -> gpui::Div {
+    fn strip(&self, index: usize, cx: &Context<Self>) -> gpui::Div {
+        let sample = &self.report.sample;
+        let (name, lane) = sample.lanes()[index];
         let start = self.slot / PAGE * PAGE;
         let n = self.report.sample.frames;
         let end = (start + PAGE).min(n);
         let mut plot = div().flex().w_full().h(px(24.)).bg(rgb(PANEL));
         for i in start..end {
-            let (_, color) = lane.status(i);
+            let (_, color) = sample.status(index, i);
             plot = plot.child(
                 div()
                     .id((name, i))
@@ -188,20 +254,23 @@ impl View {
                     })),
             );
         }
-        let (state, color) = lane.status(self.slot);
+        let (state, color) = sample.status(index, self.slot);
+        let counts = if index < 2
+            && let Some(c) = &sample.current
+        {
+            format!(
+                "{name}    {} current   ·   {} at +20 ms",
+                n - c.unavailable[index].len(),
+                n - lane.unavailable.len()
+            )
+        } else {
+            format!("{name}    {} / {n} available", n - lane.unavailable.len())
+        };
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(format!(
-                        "{name}    {} / {n} available",
-                        n - lane.unavailable.len()
-                    ))
-                    .child(text(state, color)),
-            )
+            .child(row().flex_wrap().child(counts).child(text(state, color)))
             .child(plot)
     }
 }
@@ -220,16 +289,24 @@ impl Render for View {
         } else {
             text("Sample failed", AMBER)
         };
-        let mut body=div().flex().flex_col().gap_3().p_4()
+        let mut body=div().flex().flex_col().gap_2().p_4()
             .child(row().flex_wrap().child(div().text_2xl().child("Paired input preflight")).child(verdict.text_xl()))
             .child(text(format!("HQ lag {} ticks   ·   History limit {}   ·   Earliest output +{} ms",r.capture_lag,r.maximum_lag,(r.capture_lag+2)*20),MUTED))
-            .child(format!("{complete} / {n} complete sets   ·   {} probe overruns   ·   Peak pass finish {:.2} ms",s.overruns.len(),s.peak_finish_us as f64/1000.))
+            .child(format!("{complete} / {n} complete sets   ·   {} probe overruns   ·   Baseline peak {:.2} ms",s.overruns(),s.peak_finish_us as f64/1000.))
             .child(text(r.advice(),if s.clean{MUTED}else{AMBER}))
             .child(row().flex_wrap().child(format!("Source frame {slot}   ·   Grain {grain}"))
                 .child(text(format!("Showing {start}–{}",(start+PAGE).min(n)-1),MUTED)));
-        for (i, (name, lane)) in s.lanes().into_iter().enumerate() {
+        for i in 0..4 {
             if i == 0 || i == 2 {
-                let label = if i == 0 {
+                let label = if i == 0
+                    && let Some(c) = &s.current
+                {
+                    format!(
+                        "PROXY    Current (wait until +12 ms)   ·   Peak {:.2} ms   ·   +20 ms at tick {}",
+                        c.peak_finish_us as f64 / 1000.,
+                        grain + 1
+                    )
+                } else if i == 0 {
                     format!("PROXY    +20 ms   ·   Tick {}", grain + 1)
                 } else {
                     format!(
@@ -241,7 +318,7 @@ impl Render for View {
                 };
                 body = body.child(text(label, MUTED));
             }
-            body = body.child(self.strip(name, lane, cx));
+            body = body.child(self.strip(i, cx));
         }
         div().id("preflight").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
             .track_focus(&self.focus)
@@ -253,7 +330,7 @@ impl Render for View {
                     "home"=>0,"end"=>s.frames-1,"m"=>s.next(v.slot+1).unwrap_or(v.slot),_=>return
                 };cx.notify();
             }))
-            .child(body.child(row().flex_wrap().child(text("Green · available",MINT)).child(text("Blue · seen next tick",BLUE)).child(text("Amber · absent twice",AMBER)))
+            .child(body.child(row().flex_wrap().child(text("Green · available",MINT)).child(text("Blue · seen later",BLUE)).child(text("Amber · unavailable",AMBER)))
             .child(text("Click or ← → inspect   ·   M next incomplete set   ·   Page Up / Down   ·   Home / End",MUTED)))
     }
 }
@@ -295,14 +372,13 @@ pub(super) fn open(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn followup_does_not_clear_a_miss_or_move_it_to_another_picture() {
+    fn paired() -> Report {
         let lane = || Lane {
             unavailable: vec![],
             seen_one_tick_later: vec![],
         };
         let id = |i| format!("d3586f72-e702-40da-9a38-20462854410{i}");
-        let mut r = Report {
+        Report {
             capture_lag: 54,
             publication_offset: 50,
             maximum_lag: 59,
@@ -313,12 +389,43 @@ mod tests {
                 first_grain: 1000,
                 first_probe_tick: 1001,
                 proxies: [lane(), lane()],
+                current: None,
                 angles: [lane(), lane()],
                 overruns: vec![],
                 peak_finish_us: 8000,
                 clean: false,
             },
-        };
+        }
+    }
+
+    #[test]
+    fn current_probe_never_hides_a_failed_baseline_or_turns_a_late_check_into_success() {
+        let mut r = paired();
+        r.sample.current = Some(Current {
+            unavailable: [vec![], vec![50]],
+            wait_until_us: 12_000,
+            peak_wake_us: 35,
+            peak_finish_us: 12_150,
+            overruns: vec![],
+        });
+        r.validate().unwrap();
+        assert_eq!(r.sample.next(0), Some(50));
+        assert_eq!(r.sample.status(1, 50).1, BLUE);
+        assert!(r.advice().contains("one-tick"));
+        r.sample.clean = true;
+        assert!(r.validate().is_err());
+        r.sample.clean = false;
+        r.sample.proxies[0].unavailable.push(11);
+        assert_eq!(r.sample.next(0), Some(11));
+        assert_eq!(r.sample.status(0, 11).1, AMBER);
+        assert!(!r.advice().contains("one-tick"));
+        r.sample.current.as_mut().unwrap().unavailable[1].push(201);
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn followup_does_not_clear_a_miss_or_move_it_to_another_picture() {
+        let mut r = paired();
         r.sample.angles[1].unavailable = vec![0, 200];
         r.sample.angles[1].seen_one_tick_later = vec![200];
         r.validate().unwrap();

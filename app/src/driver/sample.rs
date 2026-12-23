@@ -1,7 +1,10 @@
 //! Read-only, clocked preflight of already running production Flows.
 use super::{FlowId, control};
 use anyhow::{Context, Result, ensure};
-use replay_mxl::{BYTES, PROXY_BYTES, ProxyReader, Reader, now, publication_offset_us, until};
+use replay_mxl::{
+    BYTES, PROXY_BYTES, ProxyPair, ProxyReader, Reader, now, publication_offset_us, until,
+};
+use std::{path::Path, sync::mpsc::sync_channel, thread};
 
 #[derive(serde::Serialize)]
 struct Angle {
@@ -16,6 +19,8 @@ pub(super) struct Probe {
     angles: Vec<Angle>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     proxies: Vec<Angle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<Current>,
     first_probe_tick: u64,
     peak_wake_us: u64,
     peak_finish_us: u64,
@@ -32,12 +37,18 @@ impl Angle {
     }
 }
 
-pub(super) fn open_proxies(
-    domain: &std::path::Path,
+pub(super) fn open(domain: &Path, pairs: &[ProxyPair]) -> Result<Vec<ProxyReader>> {
+    pairs
+        .iter()
+        .map(|&pair| ProxyReader::new(domain, pair))
+        .collect()
+}
+
+pub(super) fn pairs(
     flows: &[FlowId],
     sources: &[Option<FlowId>],
     proxy: [&String; 2],
-) -> Result<Vec<ProxyReader>> {
+) -> Result<Vec<ProxyPair>> {
     ensure!(
         flows.len() == 2 && sources.len() == 2 && proxy[0] != proxy[1],
         "expected two distinct camera proxy Flows"
@@ -61,13 +72,20 @@ pub(super) fn open_proxies(
                 !flows.contains(source),
                 "production Source collides with a Flow"
             );
-            let pair = replay_mxl::ProxyPair::new(source.text(), flows[i].text(), id)?;
-            ProxyReader::new(domain, pair)
+            ProxyPair::new(source.text(), flows[i].text(), id)
         })
         .collect()
 }
 
 impl Probe {
+    fn available(&self) -> bool {
+        self.overruns.is_empty()
+            && self
+                .angles
+                .iter()
+                .chain(&self.proxies)
+                .all(|a| a.unavailable.is_empty())
+    }
     fn new(readers: &[Reader], proxies: &[ProxyReader], lead: usize, count: usize) -> Self {
         Self {
             first_grain: 0,
@@ -75,6 +93,7 @@ impl Probe {
             frames: count,
             angles: readers.iter().map(|_| Angle::new(count)).collect(),
             proxies: proxies.iter().map(|_| Angle::new(count)).collect(),
+            current: None,
             peak_wake_us: 0,
             peak_finish_us: 0,
             overruns: Vec::with_capacity(lead + count + 1),
@@ -83,11 +102,83 @@ impl Probe {
     }
 }
 
+#[derive(serde::Serialize)]
+struct Current {
+    wait_until_us: u64,
+    peak_wake_us: u64,
+    unavailable: [Vec<usize>; 2],
+    overruns: Vec<usize>,
+    peak_finish_us: u64,
+}
+
+impl Current {
+    fn sample(readers: &mut [ProxyReader], first: u64, count: usize) -> Result<Self> {
+        let mut frame = vec![0xff; PROXY_BYTES];
+        let mut report = Self {
+            wait_until_us: replay_app::CURRENT_WAIT_US,
+            peak_wake_us: 0,
+            unavailable: std::array::from_fn(|_| Vec::with_capacity(count)),
+            overruns: Vec::with_capacity(count),
+            peak_finish_us: 0,
+        };
+        for i in 0..count {
+            let index = first + i as u64;
+            thread::sleep(until(index)?);
+            report.peak_wake_us = report.peak_wake_us.max(publication_offset_us(index)?);
+            for (reader, missing) in readers.iter_mut().zip(&mut report.unavailable) {
+                if !replay_app::current_proxy(reader, index, &mut frame)? {
+                    missing.push(i);
+                }
+            }
+            let finish = publication_offset_us(index)?;
+            report.peak_finish_us = report.peak_finish_us.max(finish);
+            if finish >= 20_000 {
+                report.overruns.push(i);
+            }
+        }
+        Ok(report)
+    }
+}
+
 pub(super) fn run(
     readers: &mut [Reader],
     proxies: &mut [ProxyReader],
     lag: u64,
     count: usize,
+    current: Option<(&Path, &[ProxyPair])>,
+) -> Result<Probe> {
+    let Some((domain, pairs)) = current else {
+        return probe(readers, proxies, lag, count, None);
+    };
+    // The bounded wait must never delay the normal +1 or HQ probes.
+    thread::scope(|scope| {
+        let (ready, wait) = sync_channel(1);
+        let (start, epoch) = sync_channel(1);
+        let worker = scope.spawn(move || {
+            let mut inputs = open(domain, pairs)?;
+            ready.send(())?;
+            Current::sample(&mut inputs, epoch.recv()?, count)
+        });
+        let result = wait
+            .recv()
+            .context("current proxy setup failed")
+            .and_then(|()| probe(readers, proxies, lag, count, Some(start)));
+        let early = worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("current probe panicked"))??;
+        let mut report = result?;
+        report.clean &= early.overruns.is_empty() && early.unavailable.iter().all(Vec::is_empty);
+        report.current = Some(early);
+        Ok(report)
+    })
+}
+
+fn probe(
+    readers: &mut [Reader],
+    proxies: &mut [ProxyReader],
+    lag: u64,
+    count: usize,
+    start: Option<std::sync::mpsc::SyncSender<u64>>,
 ) -> Result<Probe> {
     let mut frame = vec![0xff; BYTES];
     let lead = if proxies.is_empty() {
@@ -101,6 +192,9 @@ pub(super) fn run(
     report.first_grain = (first + lead as u64)
         .checked_sub(lag)
         .context("invalid MXL clock")?;
+    if let Some(tx) = start {
+        tx.send(report.first_grain)?;
+    }
     let mut pending = [false; 2];
     let mut proxy_pending = [false; 2];
     for turn in 0..=lead + count {
@@ -151,11 +245,6 @@ pub(super) fn run(
             report.overruns.push(turn);
         }
     }
-    report.clean = report.overruns.is_empty()
-        && report
-            .angles
-            .iter()
-            .chain(&report.proxies)
-            .all(|a| a.unavailable.is_empty());
+    report.clean = report.available();
     Ok(report)
 }

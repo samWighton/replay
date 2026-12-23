@@ -56,6 +56,7 @@ impl Angle {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Desk {
     pub gaps: u8,
+    pub slice_rechecks: u8,
     pub finish: u64,
     pub bytes: usize,
 }
@@ -137,7 +138,12 @@ fn sample(
             } else {
                 end.saturating_sub(check_us)
             };
-            let status = reader.sample_for(index, buf, std::time::Duration::from_micros(budget))?;
+            let observed =
+                reader.observe_for(index, buf, std::time::Duration::from_micros(budget))?;
+            if observed.rechecked_slices {
+                row.slice_rechecks |= 1 << (first + i);
+            }
+            let status = observed.status;
             if status != replay_mxl::ProxySample::Complete {
                 row.gaps |= 1 << (first + i);
                 if misses.len() < KEEP {

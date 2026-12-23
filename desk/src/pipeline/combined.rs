@@ -224,6 +224,8 @@ impl Timing {
 }
 #[derive(Deserialize)]
 struct Desk {
+    slice_rechecks: Option<usize>,
+    slice_recovered: Option<usize>,
     miss_checks: Option<Vec<ProxyMiss>>,
     payload_model: Option<payload::Model>,
     phase_us: u64,
@@ -260,6 +262,23 @@ struct ProxyMiss {
 }
 
 impl Desk {
+    fn valid_rechecks(&self, frames: usize) -> bool {
+        match (self.slice_rechecks, self.slice_recovered) {
+            (None, None) => true,
+            (Some(n), Some(ok)) => {
+                let missed = self
+                    .missing_masks
+                    .iter()
+                    .map(|(_, m)| m.count_ones() as usize)
+                    .sum::<usize>();
+                (n == 0 || self.phase_us < self.wait_until_us)
+                    && ok <= n
+                    && n - ok <= missed
+                    && ok <= frames * 8 - missed
+            }
+            _ => false,
+        }
+    }
     fn valid_misses(&self, proxy: &Timing) -> bool {
         let Some(rows) = &self.miss_checks else {
             return true;
@@ -896,7 +915,7 @@ impl Report {
         self.publisher_finish_us
             .check_transfers(8 / self.shards, None)?;
         ensure!(
-            self.desk.valid_misses(&self.proxy_finish_us),
+            self.desk.valid_misses(&self.proxy_finish_us) && self.desk.valid_rechecks(n),
             "Invalid proxy miss evidence"
         );
         self.capture_finish_us
@@ -1738,6 +1757,7 @@ impl Render for View {
             .when(black>0,|el|el.child(text(substitutions,AMBER)))
             .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
+                .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("Proxy rechecks: {}/{n} passed",r.desk.slice_recovered.unwrap()),BLUE)))
                 .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
             .child(row().flex_wrap().child(text(format!("{anchor} · Source {follow}"),BLUE))
@@ -1862,6 +1882,8 @@ mod tests {
             publisher_finish_us: timing(),
             capture_finish_us: timing(),
             desk: Desk {
+                slice_rechecks: None,
+                slice_recovered: None,
                 miss_checks: None,
                 payload_model: None,
                 phase_us: 2000,
@@ -2463,6 +2485,19 @@ mod tests {
         r.grade.verified_by_camera.as_mut().unwrap().swap(0, 1);
         assert!(r.validate().is_err());
         r.grade.camera_cycle.as_mut().unwrap()[4] = usize::MAX;
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn slice_recheck_counts_respect_misses_and_wait_mode() {
+        let mut r = fixture();
+        r.desk.slice_rechecks = Some(3);
+        assert!(r.validate().is_err());
+        r.desk.slice_recovered = Some(2);
+        assert!(r.validate().is_err());
+        r.desk.slice_recovered = Some(3);
+        r.validate().unwrap();
+        r.desk.wait_until_us = r.desk.phase_us;
         assert!(r.validate().is_err());
     }
 

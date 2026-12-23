@@ -95,6 +95,7 @@ fn missing_jpeg_suppresses_the_estimate_instead_of_lowering_the_rate() {
         finish: 10_000,
         bytes: 62_500,
         gaps: 0,
+        slice_rechecks: 0,
     }];
     let estimate_one = |rows: &[Desk]| estimate(vec![Reply::new(0, &rows[0])], rows);
     let report = estimate_one(&rows);

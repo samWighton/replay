@@ -1,7 +1,7 @@
 //! Shared-memory MXL endpoints for progressive v210 at 50 fps.
 mod proxy;
 pub use proxy::publication_offset;
-pub use proxy::{PROXY_BYTES, ProxyPair, ProxyReader, ProxySample, ProxyWriter};
+pub use proxy::{PROXY_BYTES, ProxyObservation, ProxyPair, ProxyReader, ProxySample, ProxyWriter};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};

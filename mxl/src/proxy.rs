@@ -124,6 +124,12 @@ pub enum ProxySample {
     PostCopy,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyObservation {
+    pub status: ProxySample,
+    pub rechecked_slices: bool,
+}
+
 impl ProxyReader {
     pub fn new(domain: &Path, pair: ProxyPair) -> Result<Self> {
         let ep = Endpoint::open_video(domain, pair.proxy.text(), None, true)?;
@@ -151,15 +157,24 @@ impl ProxyReader {
         frame: &mut [u8],
         budget: Duration,
     ) -> Result<ProxySample> {
+        Ok(self.observe_for(index, frame, budget)?.status)
+    }
+
+    /// As `sample_for`, retaining whether an incomplete header needed
+    /// a second check. Only the final, fully validated copy is usable.
+    pub fn observe_for(
+        &mut self,
+        index: u64,
+        frame: &mut [u8],
+        budget: Duration,
+    ) -> Result<ProxyObservation> {
         ensure!(
             index <= super::MAX_CLOCK_INDEX
                 && frame.len() == PROXY_BYTES
                 && budget <= Duration::from_millis(20),
             "invalid proxy read"
         );
-        let mut remaining = budget;
-        let start = (!budget.is_zero()).then(Instant::now);
-        loop {
+        observe(budget, |remaining| {
             // SAFETY: the bridge checks payload size and never retains the slice.
             let rc = unsafe {
                 replay_read(
@@ -170,28 +185,89 @@ impl ProxyReader {
                     remaining.as_nanos().try_into()?,
                 )
             };
-            match (rc, start) {
-                // Empty rings have no SDK head to wait on. Only this
-                // startup case needs another check before the deadline.
-                (-4, Some(start)) if !remaining.is_zero() => {
-                    std::thread::sleep(
-                        budget
-                            .saturating_sub(start.elapsed())
-                            .min(Duration::from_micros(250)),
-                    );
-                    remaining = budget.saturating_sub(start.elapsed());
-                }
-                (-5, _) => return Ok(ProxySample::Pending),
-                (-4, _) => return Ok(ProxySample::Empty),
-                (-3, _) => return Ok(ProxySample::Rejected),
-                (-6, _) => return Ok(ProxySample::Expired),
-                (-7, _) => return Ok(ProxySample::WrongIndex),
-                (-8, _) => return Ok(ProxySample::BadLayout),
-                (-9, _) => return Ok(ProxySample::Incomplete),
-                (-10, _) => return Ok(ProxySample::PostCopy),
-                _ => return check(rc).map(|()| ProxySample::Complete),
+            Ok(rc)
+        })
+    }
+}
+
+fn observe(
+    budget: Duration,
+    mut read: impl FnMut(Duration) -> Result<i32>,
+) -> Result<ProxyObservation> {
+    let mut remaining = budget;
+    let start = (!budget.is_zero()).then(Instant::now);
+    let mut rechecked_slices = false;
+    let status = loop {
+        let rc = read(remaining)?;
+        match (rc, start) {
+            // Empty rings have no SDK head to wait on.
+            (-4, Some(start)) if !remaining.is_zero() => {
+                std::thread::sleep(
+                    budget
+                        .saturating_sub(start.elapsed())
+                        .min(Duration::from_micros(250)),
+                );
+                remaining = budget.saturating_sub(start.elapsed());
+            }
+            // The blocking SDK call can report success while its
+            // returned header still has partial slices. No bytes
+            // were copied. Check the same index once without waiting
+            // only if the original wait budget is still open.
+            (-9, Some(start)) if !remaining.is_zero() && start.elapsed() < budget => {
+                rechecked_slices = true;
+                remaining = Duration::ZERO;
+            }
+            (-5, _) => break ProxySample::Pending,
+            (-4, _) => break ProxySample::Empty,
+            (-3, _) => break ProxySample::Rejected,
+            (-6, _) => break ProxySample::Expired,
+            (-7, _) => break ProxySample::WrongIndex,
+            (-8, _) => break ProxySample::BadLayout,
+            (-9, _) => break ProxySample::Incomplete,
+            (-10, _) => break ProxySample::PostCopy,
+            _ => {
+                check(rc)?;
+                break ProxySample::Complete;
             }
         }
+    };
+    Ok(ProxyObservation {
+        status,
+        rechecked_slices,
+    })
+}
+
+#[test]
+fn partial_header_gets_only_one_immediate_check_within_a_wait() {
+    let budget = Duration::from_millis(20);
+    for (second, expected) in [
+        (0, ProxySample::Complete),
+        (-9, ProxySample::Incomplete),
+        (-10, ProxySample::PostCopy),
+        (-4, ProxySample::Empty),
+    ] {
+        let mut calls = [(budget, -9), (Duration::ZERO, second)].into_iter();
+        let got = observe(budget, |wait| {
+            let (expected, rc) = calls.next().unwrap();
+            assert_eq!(wait, expected);
+            Ok(rc)
+        })
+        .unwrap();
+        assert_eq!(
+            got,
+            ProxyObservation {
+                status: expected,
+                rechecked_slices: true
+            }
+        );
+    }
+    for code in [-10, -9, -8, -7, -6, -5, -3, 0] {
+        let mut once = Some(code);
+        let got = observe(if code == -9 { Duration::ZERO } else { budget }, |_| {
+            Ok(once.take().unwrap())
+        })
+        .unwrap();
+        assert!(!got.rechecked_slices);
     }
 }
 

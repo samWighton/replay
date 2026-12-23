@@ -1340,6 +1340,29 @@ overlapped the writer with time left before the 12 ms cutoff. One
 was before the 14,500-turn concurrent interval, the other inside.
 The coarse code cannot identify the failing check retrospectively.
 
+To isolate the read path, two threads exchanged 100,000 successive
+proxy indices on a single five-slot MXL Flow. One published complete
+pictures and waited for acknowledgement before advancing. The other
+varied the sampling phase over 20 µs and requested the exact index
+with a 10 ms budget. This was an unpaced overlap test, not 50 Hz
+production. The bridge rejected 64 incomplete headers before copying.
+The first eight diagnostic checks immediately afterwards all succeeded.
+The SDK had returned success with a matching index and layout, no
+invalid flag and fewer valid slices than required. This establishes
+the failed condition, not its cause inside the SDK.
+
+For a partial header only, a waiting proxy reader now makes one
+nonblocking check of the original index if time remains. It validates
+the complete header before and after the copy. The next run delivered
+100,000 exact pictures, including 2,439 second checks. The first and
+last eight bytes carried the expected sequence number on every accepted
+picture. Overlap frequency varies with scheduling; compare correctness,
+not the count of collisions. No change to immediate sampling, HQ reads,
+the common cutoff or the handling of failed post-copy validation.
+`desk.slice_rechecks` counts camera checks, `desk.slice_recovered`
+counts those that passed the second check. A failed check still costs
+the set and a late JPEG still fails the run.
+
 A deliberately short 2–3 ms sampling window over 250 turns produced
 373 missing cameras across 210 sets. Of the first 32 missing cameras,
 31 checks ended before publication began. At source 5, B's check ran

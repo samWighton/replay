@@ -597,6 +597,10 @@ proxy until 12 ms from the source boundary. A and B share this cutoff;
 if A uses all the time, B is sampled immediately. A later request still
 checks both once without waiting. `wait_until_us` reports the configured
 cutoff, not measured wait. This is a budget for MXL availability only;
+if the SDK returns an incomplete slice count during publication,
+the reader can check the same header once more without waiting inside
+that budget. Both the initial and post-copy checks must pass before
+using the picture. No other camera or previous Grain substitutes for it.
 JPEG and delivery add time. Compare against the one-tick default when
 the path cannot sustain 50 sets/s. Neither option changes the time
 associated with a copied camera moment.

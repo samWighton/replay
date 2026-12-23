@@ -269,6 +269,7 @@ impl View {
                         })
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if v.anchor >= 4 {
+                                v.stop_scan();
                                 v.slot = output + v.report.delay(v.anchor);
                                 cx.notify();
                             }
@@ -335,6 +336,7 @@ impl View {
     }
     pub(super) fn trace_hq(&mut self, cx: &mut Context<Self>) {
         if let Some((trace, back)) = self.capture_trace() {
+            self.stop_scan();
             self.showing_return = false;
             (self.slot, self.anchor) = trace.target(&self.report, back);
             self.trace = (!back).then_some(trace);

@@ -1833,6 +1833,7 @@ impl Report {
 }
 
 struct View {
+    scan: returns::Scan,
     showing_return: bool,
     trace: Option<held::Trace>,
     joint: bool,
@@ -2693,6 +2694,7 @@ impl Render for View {
             return self.proof_panel(cx).into_any_element();
         }
         if self.showing_return {
+            self.schedule_scan(cx);
             return self.return_panel(cx).into_any_element();
         }
         let compact = window.viewport_size().height < px(670.);
@@ -3015,6 +3017,7 @@ pub(super) fn open(path: &Path, bank: Option<super::sample::Bank>) -> Result<()>
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    scan: Default::default(),
                     joint: false,
                     showing_proof: false,
                     showing_return: false,

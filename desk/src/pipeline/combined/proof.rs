@@ -231,6 +231,7 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
 
 impl View {
     pub(super) fn inspect_proxy(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.stop_scan();
         let source = self.report.replayed(i).unwrap_or(i);
         self.trace = self.report.proxy_trace(i);
         self.miss_index = self

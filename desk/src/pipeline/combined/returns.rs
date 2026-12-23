@@ -3,6 +3,12 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::sync::Arc;
 
+#[derive(Default)]
+pub(super) struct Scan {
+    running: bool,
+    timer: Option<gpui::Task<()>>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Images {
@@ -138,17 +144,27 @@ impl Report {
     fn next_replay_issue(&self, i: usize) -> Option<usize> {
         let first = self.replay_start?;
         let end = first + self.grade.replay_ticks();
-        (i + 1..end).chain(first..i).find(|&at| {
-            let (programme, proxy, monitor) = self.replay_faults(at);
-            let (old, missed, returned) = if at == first {
-                (None, false, None)
-            } else {
-                self.replay_faults(at - 1)
-            };
-            programme.is_some() && programme != old
-                || proxy && !missed
-                || monitor.is_some() && monitor != returned
-        })
+        (i + 1..end)
+            .chain(first..i)
+            .find(|&at| self.starts_issue(at))
+    }
+
+    fn starts_issue(&self, at: usize) -> bool {
+        let (programme, proxy, monitor) = self.replay_faults(at);
+        let (old, missed, returned) = if Some(at) == self.replay_start {
+            (None, false, None)
+        } else {
+            self.replay_faults(at - 1)
+        };
+        programme.is_some() && programme != old
+            || proxy && !missed
+            || monitor.is_some() && monitor != returned
+    }
+
+    fn scan_step(&self, i: usize) -> Option<(usize, bool)> {
+        let next = self.return_step(i, "right")?;
+        let stop = self.return_step(next, "right").is_none() || self.starts_issue(next);
+        Some((next, stop))
     }
 
     fn return_step(&self, i: usize, key: &str) -> Option<usize> {
@@ -175,6 +191,53 @@ impl Report {
 }
 
 impl View {
+    pub(super) fn stop_scan(&mut self) {
+        self.scan = Scan::default();
+    }
+    fn toggle_scan(&mut self, cx: &mut Context<Self>) {
+        if self.scan.running {
+            self.stop_scan();
+        } else {
+            let delay = self.report.delay(self.anchor);
+            if self
+                .report
+                .return_step(self.slot - delay, "right")
+                .is_none()
+            {
+                self.slot = self.report.replay_start.unwrap() + delay;
+            }
+            self.scan.running = true;
+        }
+        cx.notify();
+    }
+
+    // Arm only when the selected picture is rendered. A stalled desk
+    // slows the inspection instead of skipping over evidence.
+    pub(super) fn schedule_scan(&mut self, cx: &mut Context<Self>) {
+        if !self.scan.running || self.scan.timer.is_some() {
+            return;
+        }
+        let delay = self.report.delay(self.anchor);
+        let Some((next, stop)) = self.report.scan_step(self.slot - delay) else {
+            self.stop_scan();
+            return;
+        };
+        let selection = (self.anchor, self.slot);
+        self.scan.timer = Some(cx.spawn(async move |this, cx| {
+            gpui::Timer::after(std::time::Duration::from_millis(100)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.scan.timer = None;
+                if !view.showing_return || (view.anchor, view.slot) != selection {
+                    view.stop_scan();
+                    return;
+                }
+                view.slot = next + delay;
+                view.scan.running = !stop;
+                cx.notify();
+            });
+        }));
+    }
+
     fn selected_return(&self) -> Option<&Images> {
         if self.anchor < 4 {
             return None;
@@ -257,6 +320,7 @@ impl View {
                     .child(
                         side("programme-sample")
                             .on_click(cx.listener(move |v, _, _, cx| {
+                                v.stop_scan();
                                 v.slot = i + v.report.delay(6);
                                 v.anchor = 6;
                                 v.showing_return = false;
@@ -289,18 +353,23 @@ impl View {
             .on_key_down(cx.listener(|v,e:&gpui::KeyDownEvent,_,cx|{
                 let key=e.keystroke.key.as_str();
                 if e.keystroke.modifiers!=Default::default() || e.is_held && !matches!(key,"left"|"right"|"up"|"down"){return;}
-                if matches!(key,"escape"|"space"){v.showing_return=false;}
+                if key=="l"{v.toggle_scan(cx);return;}
+                if matches!(key,"escape"|"space"){v.stop_scan();v.showing_return=false;}
                 else if key=="h"{v.trace_hq(cx);return;}
                 else {
                     let delay=v.report.delay(v.anchor);
                     let Some(next)=v.report.return_step(v.slot-delay,key) else{return;};
+                    v.stop_scan();
                     v.slot=next+delay;
                 }
                 cx.notify();
             }))
             .child(div().flex().flex_col().gap_2()
                 .child(row().justify_between().child("Synthetic MXL rehearsal · Independent Programme return")
-                    .child(text("Esc · Back to timing",BLUE).id("back").cursor_pointer().on_click(cx.listener(|v,_,_,cx|{v.showing_return=false;cx.notify();}))))
+                    .child(text(if self.scan.running{"L  Pause scan"}else if j+1==frames.len(){"L  Scan from start"}else{"L  Scan · 10 fps"},if self.scan.running{MINT}else{BLUE})
+                        .id("scan").cursor_pointer().hover(|el|el.bg(rgb(0x25435b)))
+                        .on_click(cx.listener(|v,_,_,cx|v.toggle_scan(cx))))
+                    .child(text("Esc · Back to timing",BLUE).id("back").cursor_pointer().on_click(cx.listener(|v,_,_,cx|{v.stop_scan();v.showing_return=false;cx.notify();}))))
                 .child(row().justify_between()
                     .child(format!("{}Planned {} · Picture {} · {:.2} s old",r.speed_label(),r.grade.angle(i),r.replay_position(i),(i+r.programme_delay()-source) as f64/50.))
                     .child(text(format!("Programme: {}",fault.unwrap_or("On time")),if fault.is_some(){AMBER}else{MINT}))
@@ -320,6 +389,7 @@ impl View {
                     .when_some(r.next_replay_issue(i),|el,next|el.child(
                         text(format!("N  Issue at {} ›",r.replay_position(next)),AMBER)
                         .id("return-issue").cursor_pointer().on_click(cx.listener(move|v,_,_,cx|{
+                            v.stop_scan();
                             v.slot=next+v.report.delay(v.anchor);
                             cx.notify();
                         }))
@@ -339,6 +409,12 @@ fn next_issue_skips_an_ongoing_black_run_but_stops_for_a_new_proxy_miss() {
     assert_eq!(r.next_replay_issue(57), Some(61));
     assert_eq!(r.next_replay_issue(61), Some(57));
     assert_eq!(r.next_replay_issue(74), Some(57));
+    assert_eq!(r.scan_step(55), Some((56, false)));
+    assert_eq!(r.scan_step(56), Some((57, true)));
+    assert_eq!(r.scan_step(57), Some((58, false)));
+    assert_eq!(r.scan_step(60), Some((61, true)));
+    assert_eq!(r.scan_step(73), Some((74, true)));
+    assert_eq!(r.scan_step(74), None);
 }
 
 #[test]

@@ -771,6 +771,13 @@ J lands on the exact angle change, even between repeats of the same
 timestamp. A single missing camera sample can affect several outputs;
 each Programme return has its own deadline and receipt.
 
+**Scan the comparison.** In the Space viewer, L starts or pauses a
+slow scan. It advances one output at a time, up to 10 per second,
+and stops at the next new issue or the last picture. Press L there
+to scan from the beginning. Selecting a picture or inspecting its
+timing cancels the scan. The scan uses the saved JPEGs. It does not
+measure or control live playback.
+
 **Inspect the full replay return.** With `--replay-at`, `--return-us`
 and `--proof`, press **I** to select the insert, then **Space** to
 inspect each JPEG sampled by the independent Programme monitor.

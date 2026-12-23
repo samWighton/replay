@@ -11,6 +11,9 @@ use std::{io::Read, path::Path};
 
 const READ: usize = 12;
 const PAGE: usize = 150;
+const MINUTE: usize = 3000;
+const MAX_FRAMES: usize = 5 * MINUTE;
+const REPORT_LIMIT: usize = 4 * 1024 * 1024;
 const PERIOD: u64 = 20_000;
 
 #[derive(Deserialize)]
@@ -283,7 +286,7 @@ impl Report {
                 && self.synthetic
                 && self.shared_source
                 && matches!(self.clip_frames, 0 | 8)
-                && (100..=3000).contains(&n)
+                && (100..=MAX_FRAMES).contains(&n)
                 && matches!(self.shards, 1 | 2 | 4 | 8)
                 && (1..=3).contains(&self.mxl_lag)
                 && self.hq_phase_us <= 10000
@@ -391,21 +394,121 @@ impl Report {
 }
 
 struct View {
+    axis: Axis,
+    other_axis: Axis,
     anchor: usize,
     output: Continuity,
     report: Report,
     focus: gpui::FocusHandle,
     slot: usize,
     totals: [usize; 6],
-    peaks: [Option<(usize, u64)>; 6],
+}
+
+struct Axis {
+    pages: Vec<Page>,
     closest: usize,
+    peaks: [Option<(usize, u64)>; 6],
+}
+impl Axis {
+    fn new(report: &Report) -> Self {
+        Self {
+            pages: report.pages(),
+            closest: report.closest(),
+            peaks: std::array::from_fn(|l| report.peak(l)),
+        }
+    }
+}
+
+/// One segment per three-second detail page. Count affected positions,
+/// not individual faults: a black output and its late grade may coincide.
+struct Page {
+    affected: usize,
+    jump: usize,
+}
+
+impl Report {
+    fn pages(&self) -> Vec<Page> {
+        if self.frames <= MINUTE {
+            return Vec::new();
+        }
+        (0..self.width())
+            .step_by(PAGE)
+            .map(|first| {
+                let mut jump = first;
+                let mut best = u64::MAX;
+                let mut affected = 0;
+                for i in first..(first + PAGE).min(self.width()) {
+                    let mut fault = false;
+                    for lane in 0..6 {
+                        let Some(p) = self.point(lane, i) else {
+                            continue;
+                        };
+                        if p.fault() {
+                            fault = true;
+                            if affected == 0 {
+                                jump = i;
+                            }
+                            break;
+                        }
+                        let margin = p.budget - p.us.unwrap();
+                        if affected == 0 && margin < best {
+                            jump = i;
+                            best = margin;
+                        }
+                    }
+                    affected += usize::from(fault);
+                }
+                Page { affected, jump }
+            })
+            .collect()
+    }
 }
 
 impl View {
+    fn overview(&self, cx: &Context<Self>) -> impl IntoElement {
+        let current = self.slot / PAGE;
+        let mut strip = div().flex().flex_1().h(px(15.)).gap(px(1.));
+        let release = self.report.release;
+        for (index, page) in self.axis.pages.iter().enumerate() {
+            let jump = page.jump;
+            strip = strip.child(
+                div()
+                    .id(("jump-page", index))
+                    .flex_1()
+                    .h_full()
+                    .bg(rgb(if page.affected == 0 { 0x286b69 } else { AMBER }))
+                    .cursor_pointer()
+                    .when(current == index, |el| {
+                        el.border_b_4().border_color(rgb(0xffffff))
+                    })
+                    .hover(|el| el.border_b_4().border_color(rgb(BLUE)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if v.report.release == release {
+                            v.slot = jump;
+                            v.anchor = v.report.anchor(jump);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let affected = self.axis.pages.iter().map(|p| p.affected).sum::<usize>();
+        let unit = if release { "turns" } else { "frames" };
+        row()
+            .child(text(
+                format!(
+                    "{}:{:02}   ·   {affected} affected {unit}",
+                    self.slot / MINUTE,
+                    (self.slot % MINUTE) / 50
+                ),
+                MUTED,
+            ))
+            .child(strip)
+            .child(text("Jump by 3 s", BLUE))
+    }
     fn toggle(&mut self, cx: &mut Context<Self>) {
+        // Keep the 15k-turn scans off the operator's key path.
         (self.slot, self.anchor) = self.report.change_axis(self.slot, self.anchor);
-        self.peaks = std::array::from_fn(|l| self.report.peak(l));
-        self.closest = self.report.closest();
+        std::mem::swap(&mut self.axis, &mut self.other_axis);
         cx.notify();
     }
     fn continuity(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -495,7 +598,7 @@ impl View {
         );
         let total = self.totals[lane];
         let count = if total == 0 {
-            let (_, us) = self.peaks[lane].unwrap();
+            let (_, us) = self.axis.peaks[lane].unwrap();
             format!("Peak {:.3} ms", us as f64 / 1000.)
         } else if total == 1 {
             "1 fault".to_string()
@@ -510,7 +613,7 @@ impl View {
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.anchor = lane;
                         v.slot = if total == 0 {
-                            v.peaks[lane].unwrap().0
+                            v.axis.peaks[lane].unwrap().0
                         } else {
                             v.report.next_run(lane, v.slot)
                         };
@@ -595,6 +698,7 @@ impl Render for View {
             .child(row().flex_wrap().child(format!("Desk: {} / {} complete",r.desk.complete_sets,r.frames))
                 .child(format!("MXL: {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",p.read_back,p.black_staged.len(),p.skipped,p.late)))
             .child(self.continuity(cx))
+            .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
             .child(row().flex_wrap().child(text(axis,BLUE).id("clock-axis").cursor_pointer()
                 .hover(|el|el.bg(rgb(PANEL))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx))))
                 .when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE)));
@@ -609,7 +713,7 @@ impl Render for View {
                 v.slot=match e.keystroke.key.as_str(){
                     "left"=>v.slot.saturating_sub(1),"right"=>(v.slot+1).min(n-1),
                     "pageup"=>v.slot.saturating_sub(PAGE),"pagedown"=>(v.slot+PAGE).min(n-1),
-                    "home"=>0,"end"=>n-1,"m"=>v.report.next(v.slot+1).unwrap_or(v.closest),_=>return
+                    "home"=>0,"end"=>n-1,"m"=>v.report.next(v.slot+1).unwrap_or(v.axis.closest),_=>return
                 };v.anchor=v.report.anchor(v.slot);cx.notify();
             }))
             .child(body.child(text("Height: share of each deadline   ·   Grade 240 ms, others 20 ms   ·   Amber: fault   ·   Grey: no output",MUTED))
@@ -621,16 +725,18 @@ impl Render for View {
 pub(super) fn open(path: &Path) -> Result<()> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(524289)
+        .take(REPORT_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 524288, "Window report exceeds 512 KiB");
-    let report: Report = serde_json::from_slice(&bytes)?;
+    ensure!(bytes.len() <= REPORT_LIMIT, "Window report exceeds 4 MiB");
+    let mut report: Report = serde_json::from_slice(&bytes)?;
     report.validate()?;
     let output = report.grade.programme.continuity();
-    let closest = report.closest();
-    let peaks = std::array::from_fn(|l| report.peak(l));
-    let slot = report.next(0).unwrap_or(closest);
+    let axis = Axis::new(&report);
+    let slot = report.next(0).unwrap_or(axis.closest);
     let anchor = report.anchor(slot);
+    report.release = true;
+    let other_axis = Axis::new(&report);
+    report.release = false;
     let totals = std::array::from_fn(|l| {
         (0..report.frames)
             .filter(|&i| report.point(l, i).is_some_and(|p| p.fault()))
@@ -648,14 +754,14 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    axis,
+                    other_axis,
                     anchor,
                     output,
                     report,
                     focus,
                     slot,
                     totals,
-                    peaks,
-                    closest,
                 })
             },
         )
@@ -722,6 +828,49 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn five_minute_index_keeps_grade_and_output_tail_distinct_in_release_time() {
+        let mut r = fixture();
+        let n = MAX_FRAMES;
+        r.frames = n;
+        r.delayed_reads = 2 * (n - READ);
+        r.desk.complete_sets = n - 1;
+        r.desk.missing_masks.push((301, 0x10));
+        for lane in [
+            &mut r.desk.finish_us,
+            &mut r.proxy_finish_us,
+            &mut r.publisher_finish_us,
+            &mut r.capture_finish_us,
+        ] {
+            lane.samples.resize(n, 2000);
+        }
+        r.capture_finish_us.samples[41] = 19_999;
+        r.grade.verified = n - READ;
+        r.grade.finish_us.samples.resize(n - READ, Some(120_000));
+        r.grade.programme.offset_us.resize(n - READ, Some(1000));
+        r.grade.programme.read_back = n - READ;
+        let last = n - READ - 1;
+        r.grade.finish_us.samples[last] = Some(240_001);
+        r.grade.late.push(last);
+        r.grade.programme.black_staged.push(last);
+        r.grade.programme.clean = false;
+        r.clean = false;
+        r.validate().unwrap();
+        let pages = r.pages();
+        assert_eq!(pages.len(), 100);
+        assert_eq!(pages[0].jump, 41);
+        assert_eq!(pages[2].jump, 301);
+        assert_eq!(pages[99].jump, last);
+        assert_eq!(pages.iter().map(|p| p.affected).sum::<usize>(), 2);
+        r.release = true;
+        let pages = r.pages();
+        assert_eq!(pages.len(), 101);
+        assert_eq!(pages[0].jump, 42);
+        assert_eq!(pages[100].affected, 2);
+        assert_eq!(pages[100].jump, n);
+        assert_eq!(r.next(n + 1), Some(n + 13));
     }
 
     #[test]

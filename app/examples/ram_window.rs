@@ -14,6 +14,9 @@ use std::{
 const CAMERAS: usize = 8;
 const SLOTS: usize = 16;
 const DELAY: usize = 12;
+// Five minutes at 50 Hz. The high field of the 10-bit stamp remains
+// <=570, and the sixteen history slots do not scale with trial length.
+const MAX_TURNS: usize = 15_000;
 const PERIOD: Duration = Duration::from_millis(20);
 
 struct Camera {
@@ -82,6 +85,23 @@ impl Camera {
             assert_eq!(&got[..n], &expected);
             assert_eq!(&got[BYTES - n..], &expected);
             assert!(got[n..BYTES - n] == original(tick)[n..BYTES - n]);
+        }
+    }
+}
+
+#[test]
+fn extended_trial_has_unique_legal_camera_stamps() {
+    let mut seen = std::collections::HashSet::new();
+    for tick in 0..MAX_TURNS {
+        for id in 0..CAMERAS {
+            let stamp = u32::from_le_bytes(Camera::tag(tick, id));
+            assert_eq!(stamp >> 30, 0);
+            assert!(
+                [0, 10, 20]
+                    .iter()
+                    .all(|shift| (64..=940).contains(&((stamp >> shift) & 1023)))
+            );
+            assert!(seen.insert(stamp));
         }
     }
 }
@@ -249,8 +269,8 @@ fn main() -> Result<()> {
     let workers = workers.parse()?;
     let count = count.parse()?;
     ensure!(
-        matches!(workers, 1 | 2 | 4 | 8) && (100..=3000).contains(&count),
-        "expected 1/2/4/8 workers and 100–3000 turns"
+        matches!(workers, 1 | 2 | 4 | 8) && (100..=MAX_TURNS).contains(&count),
+        "expected 1/2/4/8 workers and 100–15000 turns"
     );
     if let Some((us, end)) = desk {
         ensure!(

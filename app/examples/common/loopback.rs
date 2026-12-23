@@ -39,7 +39,7 @@ impl Loopback {
         ensure!(reader.history() == 4, "expected four-Grain history");
         let current = now();
         ensure!(
-            (1..=replay_mxl::MAX_CLOCK_INDEX - 4096).contains(&current),
+            (1..=replay_mxl::MAX_CLOCK_INDEX - 100).contains(&current),
             "invalid TAI clock"
         );
         // Leave time for the proxy lanes to load their independent inputs.
@@ -48,6 +48,16 @@ impl Loopback {
         ensure!(
             (current..=current + 100).contains(&epoch),
             "invalid loopback epoch"
+        );
+        let first = epoch
+            .checked_add(preroll)
+            .and_then(|v| v.checked_add(1))
+            .ok_or_else(|| anyhow::anyhow!("invalid programme preroll"))?;
+        ensure!(
+            first
+                .checked_add(frames as u64)
+                .is_some_and(|end| end <= replay_mxl::MAX_CLOCK_INDEX),
+            "programme extends beyond TAI clock"
         );
         let wait = until(epoch)?;
         ensure!(
@@ -59,7 +69,7 @@ impl Loopback {
             writer,
             _domain: domain,
             flow,
-            first: epoch + preroll + 1,
+            first,
             start: Instant::now() + wait,
             pending: vec![0; FRAME_BYTES],
             received: vec![0; FRAME_BYTES],

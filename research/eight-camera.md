@@ -632,6 +632,16 @@ so exclude it from capacity estimates. All four runs delivered 488 graded progra
 pictures. Compare longer samples before choosing a setting. Only
 the rehearsal waits up to 15 ms here; the bridge remains at 12 ms.
 
+Four 60-second trials in order +3, inherited, inherited, +3 did
+**not** support lowering priority. With the 5 ms quiet period, all
+four returned 2,988 clocked pictures without late or skipped programme
+publication. The +3 trials staged six and one black pictures and each
+missed a JPEG set. Inherited priority staged one and zero black pictures
+and delivered all 6,000 JPEG sets. The second inherited run missed only
+one capture deadline (20.069 ms), still a failed trial. Keep inherited
+priority. These outcomes show why a 500-turn screening pass is not
+sufficient to select a scheduling policy.
+
 ### Decline unstarted grades under overload
 
 For a deliberate overload trial, use two grade workers and add
@@ -665,6 +675,23 @@ other transforms without measuring them.
 
 ### Inspect an eight-input trial
 
+For an uninterrupted five-minute rehearsal set the turn count to
+`15000` (50 Hz). For example, with eight eight-frame v210 fixtures
+in `$clips`, the LUT33 ProcessList in `$lut` and the native JPEG build:
+
+```sh
+target/release/examples/ram_window 4 15000 --mxl 1 \
+  --shared-clips "$clips" --hq-phase-us 4000 --desk-us 2000:15000 \
+  --grade 6 "$lut" --quiet-us 5000 --programme > window.json
+```
+
+The expected totals are 120,000 HQ and 120,000 proxy pictures,
+29,976 selected private reads and 14,988 scheduled outputs. Each
+camera still has sixteen volatile slots. Only timing and incident
+records scale with the requested duration. The desk caps report
+input at 4 MiB. A longer fixture loop does not exercise longer media
+retention, a real WAN, or sustained writes to disk.
+
 Save `ram_window` stdout, including on a failed run. Open a complete
 `replay-window-1` report with `replay-desk --pipeline --window trial.json`.
 Use shared sources, `--desk-us`, `--grade` and `--programme` together.
@@ -684,6 +711,13 @@ to its publication boundary. The display includes the output tail
 after input stops. Press **T** again to follow the selected observation
 back to its source picture. Coinciding release ticks are a clue to
 resource contention, not evidence that jobs ran simultaneously.
+
+For runs longer than one minute the overview has one segment per
+three-second page. Amber marks a page with a fault. Click it to reach
+the first affected position, or a clean page to find its least spare
+time. The counter counts distinct frames or release turns on the
+selected axis. A grade miss and the resulting black picture affect
+one source frame, but their deadlines occur on different turns.
 
 Click a frame or step with ←/→. **M** advances to the next affected
 source across pages or the least spare time in a passing run.

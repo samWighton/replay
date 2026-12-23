@@ -286,10 +286,11 @@ fn timing(values: Vec<u64>) -> serde_json::Value {
 }
 
 fn start_clock() -> Result<u64> {
-    // Include all startup delays beyond this allowance in the report.
+    // Leave room for startup, every source and the programme tail.
+    const REQUIRED: u64 = 75 + super::MAX_TURNS as u64 + 3 + 25 + 1;
     let clock = now();
     ensure!(
-        (1..=replay_mxl::MAX_CLOCK_INDEX - 4096).contains(&clock),
+        (1..=replay_mxl::MAX_CLOCK_INDEX - REQUIRED).contains(&clock),
         "invalid MXL clock"
     );
     Ok(clock + 75)

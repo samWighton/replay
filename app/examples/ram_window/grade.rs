@@ -903,6 +903,7 @@ impl Looks {
         serde_json::json!({
             "replay_len":replay.map(|r|super::recorded(r).len()),
             "replay_repeats":slow.map(|r|r.speed().repeats()),
+            "slow_section":slow.and_then(replay_pipeline::Insert::section),
             "replay_work":work,
             "shared_grades":self.groups.as_ref().map(|_|repeats::receipts(rows)),
             "cached_grades":self.groups.as_ref().and_then(|g|g.cached(rows)),

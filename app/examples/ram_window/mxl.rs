@@ -839,13 +839,20 @@ fn recorded(r: replay_pipeline::Insert) -> std::ops::Range<usize> {
 
 #[cfg(test)]
 fn insert(value: &str, count: usize, delay: u64) -> Result<replay_pipeline::Insert> {
-    insert_at_speed(value, count, delay, replay_pipeline::ReplaySpeed::Normal)
+    insert_at_speed(
+        value,
+        count,
+        delay,
+        replay_pipeline::ReplaySpeed::Normal,
+        None,
+    )
 }
 fn insert_at_speed(
     value: &str,
     count: usize,
     delay: u64,
     speed: replay_pipeline::ReplaySpeed,
+    section: Option<(u64, u64)>,
 ) -> Result<replay_pipeline::Insert> {
     let (at, first) = value.split_once(':').unwrap_or((value, "0"));
     let (first, length) = match first.split_once(':') {
@@ -853,21 +860,46 @@ fn insert_at_speed(
         None => (first, history::CLIP),
     };
     ensure!((2..=MAX_CLIP).contains(&length), "expected 2–50 pictures");
-    let duration = length as u64 * speed.repeats();
     let at = at.parse::<u64>()?;
     let first = first.parse::<u64>()?;
     ensure!(
-        at < count as u64
-            && (500..=1500).contains(&at.saturating_sub(first))
-            && at + duration < count as u64,
+        at < count as u64 && (500..=1500).contains(&at.saturating_sub(first)),
         "expected TURN[:SOURCE[:LENGTH]] with 500–1500 ticks of replay age and a return during capture"
     );
-    replay_pipeline::Insert::at_speed(
+    let (a, b) = section.unwrap_or((0, length as u64));
+    let replay = replay_pipeline::Insert::with_section(
         first..first + length as u64,
         at.checked_sub(delay).context("invalid delay")?,
         speed,
+        a..b,
     )
-    .context("invalid replay")
+    .context("expected a nonempty speed section inside the recorded mark")?;
+    ensure!(
+        replay.presentation().end + delay < count as u64,
+        "replay must return during capture"
+    );
+    Ok(replay)
+}
+
+#[test]
+fn section_timing_counts_only_repeated_originals() {
+    let speed = replay_pipeline::ReplaySpeed::Quarter;
+    let parse = |section, count| insert_at_speed("600:100:25", count, 53, speed, Some(section));
+    assert!(parse((5, 20), 670).is_err());
+    let clip = parse((5, 20), 671).unwrap();
+    assert_eq!(clip.presentation(), 547..617);
+    assert_eq!(clip.recorded(), 100..125);
+    assert_eq!(
+        Phase {
+            replay: Some(clip),
+            ..Default::default()
+        }
+        .schema(),
+        "replay-window-12"
+    );
+    for bad in [(0, 26), (1, 1), (5, 4), (10, u64::MAX)] {
+        assert!(parse(bad, 800).is_err());
+    }
 }
 
 #[test]
@@ -907,9 +939,9 @@ fn slow_motion_bounds_output_duration_without_extending_the_hold() {
     for (speed, n) in [(Half, 25), (Quarter, 12), (Half, 50), (Quarter, 50)] {
         let timing = format!("627:127:{n}");
         let end = 627 + n * speed.repeats() as usize;
-        assert!(insert_at_speed(&timing, end, 53, speed).is_err());
-        assert!(insert_at_speed("627:127:51", 900, 53, speed).is_err());
-        let r = insert_at_speed(&timing, end + 1, 53, speed).unwrap();
+        assert!(insert_at_speed(&timing, end, 53, speed, None).is_err());
+        assert!(insert_at_speed("627:127:51", 900, 53, speed, None).is_err());
+        let r = insert_at_speed(&timing, end + 1, 53, speed, None).unwrap();
         let phase = Phase {
             extra: 23,
             replay: Some(r),
@@ -975,6 +1007,9 @@ impl Phase<'_> {
     }
 
     fn schema(self) -> &'static str {
+        if self.replay.is_some_and(|r| r.section().is_some()) {
+            return "replay-window-12";
+        }
         if self.rotation.second_cut().is_some() {
             return "replay-window-11";
         }
@@ -1017,7 +1052,7 @@ impl Phase<'_> {
             "replay needs --retain-extra 13–23 --check-reads and replaces --hold-first"
         );
         let delay = lag + (self.extra + DELAY + grade.lead + 1) as u64;
-        let replay = insert_at_speed(value.timing, count, delay, value.speed)?;
+        let replay = insert_at_speed(value.timing, count, delay, value.speed, value.section)?;
         ensure!(
             recorded(replay).len() == history::CLIP || value.cut.is_some(),
             "custom replay length requires --replay-cut"

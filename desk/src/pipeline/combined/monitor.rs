@@ -75,8 +75,7 @@ impl Report {
                         (
                             p.first + i as u64,
                             self.grade.camera(i),
-                            self.mark().start
-                                + (i - start) / self.grade.replay_repeats.unwrap_or(1),
+                            self.replayed(i).unwrap(),
                         )
                     }))
     }

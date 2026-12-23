@@ -914,7 +914,7 @@ fn pause(
 }
 
 const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|\
-    [--offset D|[--replay-at TURN[:SOURCE[:LENGTH]] [--replay-speed half|quarter [--share-grades]] [--replay-cut FROM:AFTER:TO[:AFTER:LAST] \
+    [--offset D|[--replay-at TURN[:SOURCE[:LENGTH]] [--replay-speed half|quarter[:IN:OUT] [--share-grades]] [--replay-cut FROM:AFTER:TO[:AFTER:LAST] \
     [--recut FROM:AFTER:TO[:AFTER:LAST]:NOTICE] [--omit-hq CAMERA:SOURCE]]] \
     --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] \
     (--shared-clips DIR|--shared-rows DIR|--paired-clips DIR [--cut-slip-us US])] \

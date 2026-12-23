@@ -195,6 +195,15 @@ impl Groups {
             return Admission::Independent;
         };
         let index = usize::try_from(media - self.insert.recorded().start).unwrap();
+        // The normal-speed lead-in and exit have no followers. Skip both
+        // the saved-picture lookup and the in-flight batch lock.
+        if self
+            .insert
+            .section()
+            .is_some_and(|(a, b)| !(a..b).contains(&(index as u64)))
+        {
+            return Admission::Independent;
+        }
         if let Some((leader, pixels)) = self
             .last
             .as_ref()
@@ -226,6 +235,33 @@ impl Groups {
             followers: Default::default(),
         });
         Admission::Lead(Leader(cell))
+    }
+}
+
+#[test]
+fn only_repeated_originals_enter_a_batch() {
+    let clip =
+        Insert::with_section(127..139, 574, replay_pipeline::ReplaySpeed::Quarter, 2..4).unwrap();
+    let groups = Groups::new(clip).unwrap().keep_last(true);
+    let mut job = Job {
+        _permit: None,
+        draft: false,
+        source: 574,
+        released: 0,
+        submitted_us: 0,
+        angle: 1,
+        pixels: Default::default(),
+    };
+    for i in 574..592 {
+        job.source = i;
+        match groups.admit(&job, true) {
+            Admission::Independent => assert!(!(576..584).contains(&i)),
+            Admission::Lead(batch) => {
+                assert!((576..584).contains(&i));
+                assert!(batch.close().iter().all(Option::is_none));
+            }
+            _ => panic!("no other batch active"),
+        }
     }
 }
 

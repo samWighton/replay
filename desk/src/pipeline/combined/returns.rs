@@ -214,7 +214,7 @@ impl Report {
         Some((next, stop))
     }
 
-    fn return_step(&self, i: usize, key: &str) -> Option<usize> {
+    pub(super) fn return_step(&self, i: usize, key: &str) -> Option<usize> {
         let first = self.replay_start?;
         let last = first + self.grade.replay_ticks() - 1;
         match key {
@@ -224,13 +224,28 @@ impl Report {
             "pagedown" if last - first >= 50 => Some((i + 50).min(last)),
             "left" if i > first => Some(i - 1),
             "right" if i < last => Some(i + 1),
-            "up" => i
-                .checked_sub(self.grade.replay_repeats?)
-                .filter(|&j| j >= first),
-            "down" => i
-                .checked_add(self.grade.replay_repeats?)
-                .filter(|&j| j <= last),
+            "up" | "down" if self.grade.replay_repeats.is_some() => {
+                let insert = self.insert()?;
+                let original = insert.timestamp(i as u64)?;
+                let phase = i as u64 - insert.presentations(original)?.start;
+                let target = if key == "up" {
+                    original.checked_sub(1)?
+                } else {
+                    original.checked_add(1)?
+                };
+                let span = insert.presentations(target)?;
+                Some((span.start + phase.min(span.end - span.start - 1)) as usize)
+            }
             "n" => self.next_replay_issue(i),
+            "s" => {
+                let (a, b) = self.grade.slow_section?;
+                let out = first + a + (b - a) * self.grade.replay_repeats?;
+                // At a trimmed end there is no 1× return to jump to.
+                [first + a, out]
+                    .into_iter()
+                    .filter(|&t| t <= last && t != i)
+                    .min_by_key(|&t| (t < i, t))
+            }
             "c" => self.proxy_gap(i)?.resume,
             "j" => (i + 1..=last)
                 .chain(first + 1..=i)
@@ -426,11 +441,12 @@ impl View {
                         .on_click(cx.listener(|v,_,_,cx|v.toggle_scan(cx))))
                     .child(text("Esc · Back to timing",BLUE).id("back").cursor_pointer().on_click(cx.listener(|v,_,_,cx|{v.stop_scan();v.showing_return=false;cx.notify();}))))
                 .child(row().justify_between()
-                    .child(format!("{}Planned {} · Picture {} · {:.2} s old",r.speed_label(),r.grade.angle(i),r.replay_position(i),(i+r.programme_delay()-source) as f64/50.))
+                    .child(format!("{}Planned {} · Picture {} · {:.2} s old",r.speed_at(i),r.grade.angle(i),r.replay_position(i),(i+r.programme_delay()-source) as f64/50.))
                     .child(text(format!("Programme: {}",fault.unwrap_or("On time")),if fault.is_some(){AMBER}else{MINT}))
                     .child(text(status,if received.is_none_or(|us|us>=PERIOD){AMBER}else{BLUE})))
                 .child(pictures)
                 .children(self.shot_row(i,cx))
+                .children(self.section_row(i,cx))
                 .when(frames.len()>50,|el|el.child(self.replay_overview(i,cx)))
                 .child(self.retention_row(String::new(),MUTED,cx))
                 .child(p.monitor_detail(i))
@@ -453,6 +469,49 @@ impl View {
                             cx.notify();
                         }))
                     ))))
+    }
+}
+
+#[test]
+fn stepping_between_originals_respects_both_speed_changes() {
+    let mut r = super::tests::fixture();
+    r.schema = "replay-window-12".into();
+    r.replay_start = Some(50);
+    r.replay_source = Some(10);
+    r.grade.replay_len = Some(25);
+    r.grade.replay_repeats = Some(4);
+    r.grade.slow_section = Some((5, 20));
+    assert!(r.valid_length());
+    assert_eq!(r.grade.replay_ticks(), 70);
+    assert_eq!(r.speed_at(54), "1× ");
+    assert_eq!(r.speed_at(55), "¼× ");
+    assert_eq!(r.replay_position(54), "14");
+    assert_eq!(r.replay_position(55), "15 (1/4)");
+    assert_eq!(r.replay_position(114), "29 (4/4)");
+    assert_eq!(r.replay_position(115), "30");
+    assert_eq!(r.return_step(54, "down"), Some(55));
+    assert_eq!(r.return_step(58, "up"), Some(54));
+    assert_eq!(r.return_step(114, "down"), Some(115));
+    assert_eq!(r.return_step(115, "up"), Some(111));
+    assert_eq!(r.return_step(119, "down"), None);
+    assert_eq!(r.return_step(50, "up"), None);
+    assert_eq!(r.return_step(50, "s"), Some(55));
+    assert_eq!(r.return_step(55, "s"), Some(115));
+    assert_eq!(r.return_step(115, "s"), Some(55));
+    r.grade.slow_section = Some((5, 25));
+    assert_eq!(r.return_step(55, "s"), None);
+    assert_eq!(r.return_step(56, "s"), Some(55));
+    r.grade.slow_section = Some((0, 10));
+    assert_eq!(r.return_step(90, "s"), Some(50));
+    for section in [
+        None,
+        Some((0, 25)),
+        Some((2, 1)),
+        Some((5, 5)),
+        Some((1, usize::MAX)),
+    ] {
+        r.grade.slow_section = section;
+        assert!(!r.valid_length());
     }
 }
 

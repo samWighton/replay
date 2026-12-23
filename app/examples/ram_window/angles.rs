@@ -6,6 +6,7 @@ use replay_pipeline::{AngleCut, Insert};
 pub(super) struct Schedule<'a> {
     pub share_grades: bool,
     pub speed: replay_pipeline::ReplaySpeed,
+    pub section: Option<(u64, u64)>,
     pub timing: &'a str,
     pub cut: Option<&'a str>,
     pub omit: Option<&'a str>,
@@ -29,12 +30,7 @@ pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>
         speed.is_none() || cut.is_some(),
         "--replay-speed requires --replay-cut"
     );
-    let speed = match speed {
-        None => replay_pipeline::ReplaySpeed::Normal,
-        Some("half") => replay_pipeline::ReplaySpeed::Half,
-        Some("quarter") => replay_pipeline::ReplaySpeed::Quarter,
-        _ => anyhow::bail!("expected --replay-speed half|quarter"),
-    };
+    let (speed, section) = parse_speed(speed)?;
     ensure!(
         (omit.is_none() && recut.is_none()) || cut.is_some(),
         "--omit-hq and --recut require --replay-cut"
@@ -49,12 +45,30 @@ pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>
         timing.map(|timing| Schedule {
             share_grades,
             speed,
+            section,
             timing,
             cut,
             omit,
             recut,
         }),
     ))
+}
+
+fn parse_speed(value: Option<&str>) -> Result<(replay_pipeline::ReplaySpeed, Option<(u64, u64)>)> {
+    let (speed, section) = match value.and_then(|s| s.split_once(':')) {
+        Some((name, range)) => {
+            let (a, b) = range.split_once(':').context("expected speed:IN:OUT")?;
+            (Some(name), Some((a.parse()?, b.parse()?)))
+        }
+        None => (value, None),
+    };
+    let speed = match speed {
+        None => replay_pipeline::ReplaySpeed::Normal,
+        Some("half") => replay_pipeline::ReplaySpeed::Half,
+        Some("quarter") => replay_pipeline::ReplaySpeed::Quarter,
+        _ => anyhow::bail!("expected --replay-speed half|quarter[:IN:OUT]"),
+    };
+    Ok((speed, section))
 }
 
 fn camera(part: Option<&str>) -> Result<usize> {
@@ -127,6 +141,23 @@ fn two_cuts_can_return_to_the_original_angle_between_repeats() {
         "B:97:F:98:B:99:A",
     ] {
         assert!(sequence(bad, insert).is_err());
+    }
+}
+
+#[test]
+fn parse_partial_slow_motion_requires_two_original_offsets() {
+    assert_eq!(
+        parse_speed(Some("quarter:5:20")).unwrap(),
+        (replay_pipeline::ReplaySpeed::Quarter, Some((5, 20)))
+    );
+    for bad in [
+        "quarter:5",
+        "quarter::20",
+        "half:5:20:1",
+        "normal:0:1",
+        "half:-1:3",
+    ] {
+        assert!(parse_speed(Some(bad)).is_err());
     }
 }
 

@@ -25,16 +25,39 @@ impl Report {
             _ => "",
         }
     }
+    pub(super) fn speed_at(&self, i: usize) -> &'static str {
+        if self.grade.slow_section.is_some_and(|(a, b)| {
+            self.replayed(i)
+                .is_some_and(|source| !(a..b).contains(&(source - self.mark().start)))
+        }) {
+            "1× "
+        } else {
+            self.speed_label()
+        }
+    }
     pub(super) fn replay_position(&self, i: usize) -> String {
         let source = self.replayed(i).unwrap();
-        if let Some(repeats) = self.grade.replay_repeats {
-            let phase = (i - self.replay_start.unwrap()) % repeats + 1;
+        let span = self.insert().unwrap().presentations(source as u64).unwrap();
+        let repeats = span.end - span.start;
+        if repeats > 1 {
+            let phase = i as u64 - span.start + 1;
             format!("{source} ({phase}/{repeats})")
         } else {
             source.to_string()
         }
     }
     pub(super) fn valid_length(&self) -> bool {
+        if let Some((a, b)) = self.grade.slow_section {
+            return self.schema == "replay-window-12"
+                && matches!(self.grade.replay_repeats, Some(2 | 4))
+                && self
+                    .grade
+                    .replay_len
+                    .is_some_and(|n| (2..=50).contains(&n) && a < b && b <= n && (a, b) != (0, n));
+        }
+        if self.schema == "replay-window-12" {
+            return false;
+        }
         if self.schema == "replay-window-11" {
             return matches!(self.grade.replay_len, Some(2..=50))
                 && matches!(self.grade.replay_repeats, None | Some(2 | 4));
@@ -86,27 +109,17 @@ impl Report {
     }
 
     pub(super) fn valid_replay_cut(&self) -> bool {
-        if (self.schema == "replay-window-11") != self.grade.second_cut.is_some() {
+        let Some(version) = self.window_version() else {
+            return false;
+        };
+        if version != 12 && (version == 11) != self.grade.second_cut.is_some() {
             return false;
         }
         let Some((start, a, change, b)) = self.grade.replay_cut else {
-            return !matches!(
-                self.schema.as_str(),
-                "replay-window-7"
-                    | "replay-window-8"
-                    | "replay-window-9"
-                    | "replay-window-10"
-                    | "replay-window-11"
-            );
+            return version < 7;
         };
-        matches!(
-            self.schema.as_str(),
-            "replay-window-7"
-                | "replay-window-8"
-                | "replay-window-9"
-                | "replay-window-10"
-                | "replay-window-11"
-        ) && self.replay_start == Some(start)
+        version >= 7
+            && self.replay_start == Some(start)
             && self.replay_source.is_some()
             && self.grade.camera_cycle == Some([0, 2, 4, 6, 1, 3, 5, 7])
             && self.cut_slip_us == 0
@@ -229,7 +242,7 @@ impl View {
             let age = selected + r.programme_delay() - r.replayed(selected).unwrap();
             caption = format!(
                 "I  After replay ›   ·   {}{:.2} s old",
-                r.speed_label(),
+                r.speed_at(selected),
                 age as f64 / 50.
             );
         }
@@ -504,6 +517,20 @@ fn omitted_hq_requires_an_observed_gap_and_has_independent_proxy_evidence() {
     for invalid in [(0, 32), (8, 32), (1, 33)] {
         r.omit_hq = Some(invalid);
         assert!(!r.valid_omission());
+    }
+}
+
+#[test]
+fn versions_require_canonical_known_numbers() {
+    let mut r = super::tests::fixture();
+    for version in 1..=12 {
+        r.schema = format!("replay-window-{version}");
+        assert_eq!(r.window_version(), Some(version));
+    }
+    for suffix in ["", "0", "01", "+1", "12 ", "-1", "13", "256", "1.0"] {
+        r.schema = format!("replay-window-{suffix}");
+        assert_eq!(r.window_version(), None);
+        assert!(!r.valid_retention());
     }
 }
 

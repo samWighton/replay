@@ -811,6 +811,21 @@ A shot starts later. The receipt preserves both requested and
 previous cuts. The rehearsal accepts one replacement with the same
 number of cuts. J follows the angles that actually took effect.
 
+To slow just the action, use `--replay-at 600:100:25
+--replay-speed quarter:5:20 --replay-cut B:5:F:65:H`. The speed
+offsets count **original pictures** from the start of the mark,
+with an exclusive end. Pictures 100–104 play once, 105–119 play
+four times each and 120–124 play once. That makes 70 outputs in
+1.40 seconds. The cut offsets still count **outputs**, so F covers
+the slow section and H starts as normal speed resumes.
+
+In the Space viewer press **S** or click the speed link to jump to
+the next speed boundary. Up and Down step by original, keeping the
+repeat number when available and landing on the only presentation
+of a normal-speed picture. `replay-window-12` records the original
+offsets in `grade.slow_section`. A section spanning the whole mark
+uses the existing constant-speed format.
+
 When a camera proxy is missing, the comparison shows how many
 original samples are missing and how many outputs they affect on
 that angle. Press **C** or click the link in the empty picture to

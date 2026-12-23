@@ -551,6 +551,7 @@ struct Grade {
     second_cut: Option<(usize, usize)>,
     replay_len: Option<usize>,
     replay_repeats: Option<usize>,
+    slow_section: Option<(usize, usize)>,
     replay_work: Option<Vec<(usize, u64)>>,
     shared_grades: Option<Vec<(usize, usize)>>,
     cached_grades: Option<Vec<usize>>,
@@ -720,7 +721,9 @@ impl Grade {
         }
     }
     fn replay_ticks(&self) -> usize {
-        self.replay_len.unwrap_or(25) * self.replay_repeats.unwrap_or(1)
+        let n = self.replay_len.unwrap_or(25);
+        let (a, b) = self.slow_section.unwrap_or((0, n));
+        n + (b - a) * (self.replay_repeats.unwrap_or(1) - 1)
     }
     // Older rehearsals always graded the first member of each pair.
     // Both schedules switch pairs on the same delayed read boundaries.
@@ -1219,7 +1222,11 @@ impl Report {
                 )
             });
             let len = self.grade.replay_ticks();
-            let speed = self.speed_label();
+            let speed = if self.grade.slow_section.is_some() {
+                "Mixed speed "
+            } else {
+                self.speed_label()
+            };
             let age = start + self.programme_delay() - self.mark().start;
             let drain = if peak >= PERIOD {
                 format!(" · Drain late {:.2} ms", peak as f64 / 1000.)
@@ -1468,16 +1475,21 @@ impl Report {
             .find(|&i| (0..LANES).any(|l| self.point(l, i).is_some_and(|p| p.fault())))
     }
 
+    fn window_version(&self) -> Option<u8> {
+        let suffix = self.schema.strip_prefix("replay-window-")?;
+        if !matches!(suffix.as_bytes().first(), Some(b'1'..=b'9')) {
+            return None;
+        }
+        suffix.parse::<u8>().ok().filter(|v| *v <= 12)
+    }
+
     fn validate(&self) -> Result<()> {
         let n = self.frames;
         ensure!(
-            (match self.schema.as_str() {
-                "replay-window-1" => self.grade.camera_cycle.is_none(),
-                "replay-window-2" | "replay-window-3" | "replay-window-4" | "replay-window-5"
-                | "replay-window-6" | "replay-window-7" | "replay-window-8" | "replay-window-9"
-                | "replay-window-10" | "replay-window-11" =>
-                    self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
-                _ => false,
+            (match self.window_version() {
+                Some(1) => self.grade.camera_cycle.is_none(),
+                Some(_) => self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
+                None => false,
             }) && self.valid_retention()
                 && self.synthetic
                 && self.grade.valid_rotation()
@@ -1638,9 +1650,10 @@ impl Report {
         Ok(())
     }
 
-    fn replayed(&self, i: usize) -> Option<usize> {
+    fn insert(&self) -> Option<replay_pipeline::Insert> {
         let first = self.replay_source.unwrap_or_default() as u64;
-        let insert = replay_pipeline::Insert::at_speed(
+        let (a, b) = self.grade.slow_section.unwrap_or((0, self.mark_len()));
+        replay_pipeline::Insert::with_section(
             first..first.checked_add(self.mark_len() as u64)?,
             self.replay_start? as u64,
             match self.grade.replay_repeats {
@@ -1649,8 +1662,11 @@ impl Report {
                 None => replay_pipeline::ReplaySpeed::Normal,
                 _ => return None,
             },
-        )?;
-        insert.timestamp(i as u64).map(|s| s as usize)
+            a as u64..b as u64,
+        )
+    }
+    fn replayed(&self, i: usize) -> Option<usize> {
+        self.insert()?.timestamp(i as u64).map(|s| s as usize)
     }
     fn read_mask(&self, i: usize) -> u8 {
         if self.replayed(i).is_some() {
@@ -1679,16 +1695,10 @@ impl Report {
         }
         let extra = self.retained_extra_ticks;
         let first = self.replay_source.unwrap_or_default();
-        if matches!(
-            self.schema.as_str(),
-            "replay-window-5"
-                | "replay-window-6"
-                | "replay-window-7"
-                | "replay-window-8"
-                | "replay-window-9"
-                | "replay-window-10"
-                | "replay-window-11"
-        ) != self.replay_start.is_some()
+        let Some(version) = self.window_version() else {
+            return false;
+        };
+        if (version >= 5) != self.replay_start.is_some()
             || (self.grade.replay_cut.is_none()
                 && (self.schema == "replay-window-6") != (first > 0))
             || !self.valid_replay_cut()
@@ -1712,17 +1722,7 @@ impl Report {
                 return false;
             }
         }
-        if matches!(
-            self.schema.as_str(),
-            "replay-window-4"
-                | "replay-window-5"
-                | "replay-window-6"
-                | "replay-window-7"
-                | "replay-window-8"
-                | "replay-window-9"
-                | "replay-window-10"
-                | "replay-window-11"
-        ) {
+        if version >= 4 {
             if self.held_camera_mask.is_none()
                 || self.verified_read_bytes.is_none()
                 || self.read_cycle.is_none()
@@ -1740,18 +1740,7 @@ impl Report {
         {
             return false;
         }
-        if !matches!(
-            self.schema.as_str(),
-            "replay-window-3"
-                | "replay-window-4"
-                | "replay-window-5"
-                | "replay-window-6"
-                | "replay-window-7"
-                | "replay-window-8"
-                | "replay-window-9"
-                | "replay-window-10"
-                | "replay-window-11"
-        ) {
+        if version < 3 {
             return extra == 0
                 && self.read_drain_us.is_empty()
                 && self.slots_per_input.is_none_or(|n| n == 16);
@@ -3259,6 +3248,7 @@ mod tests {
                 second_cut: None,
                 replay_len: None,
                 replay_repeats: None,
+                slow_section: None,
                 replay_work: None,
                 shared_grades: None,
                 cached_grades: None,

@@ -2346,6 +2346,26 @@ and 888 Programme outputs and returns. All 200 replay camera and
 return samples matched the scheduled three-shot trial even though
 the final shot was chosen during playback.
 
+**Speed changes within a retained mark.** A 25-picture replay
+used five normal-speed originals, 15 at quarter speed and five
+at normal speed. The middle 60 outputs were F. A one-tick recut
+replaced the final four F outputs and one A output of the previous
+plan with five H outputs. The 10- and 30-second trials and an
+independently rendered baseline matched all 70 camera and return
+JPEGs. Sharing avoided 44 and 45 renders; final render plus copy
+CPU was 1.161 and 1.234 s versus 2.783 s independently. The first
+10-second shared trial failed combined acceptance: D176 arrived
+at +17.522 ms after a proxy miss at +16.905 ms. All 788 Programme
+pictures and independent returns survived.
+
+Zero notice and missing H100 both preserved the previous edit.
+Delaying F119–121 removed four F119 presentations from the camera
+evidence. H120 was present immediately after the cut; it cannot
+establish F recovery. A B/F/F/B cut on original 105 preserved the
+two different angles on that timestamp. A half-speed middle section
+instead gave 40 outputs with 15 shared renders. These are volatile
+rehearsals with repeating fixtures and scripted edits.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

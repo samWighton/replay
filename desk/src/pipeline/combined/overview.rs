@@ -135,6 +135,43 @@ fn cut_navigation_cycles_between_repeats_and_overview_shows_both() {
 }
 
 impl View {
+    pub(super) fn section_row(&self, i: usize, cx: &Context<Self>) -> Option<gpui::Div> {
+        let r = &self.report;
+        let (a, b) = r.grade.slow_section?;
+        let first = r.mark().start;
+        let duration = (b - a) * r.grade.replay_repeats?;
+        let active = (first + a..first + b).contains(&r.replayed(i)?);
+        let label = format!(
+            "{} · Originals {}–{}  ·  {:.2} s",
+            r.speed_label().trim(),
+            first + a,
+            first + b - 1,
+            duration as f64 / 50.
+        );
+        Some(
+            row()
+                .justify_between()
+                .child(text(label, if active { MINT } else { MUTED }))
+                .when_some(r.return_step(i, "s"), |bar, target| {
+                    let time = (target - r.replay_start.unwrap()) as f64 / 50.;
+                    bar.child(
+                        text(
+                            format!("S  {} at {time:.2} s ›", r.speed_at(target).trim()),
+                            BLUE,
+                        )
+                        .id("speed-boundary")
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(0x25435b)))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.stop_scan();
+                            v.slot = target + v.report.delay(v.anchor);
+                            cx.notify();
+                        })),
+                    )
+                }),
+        )
+    }
+
     pub(super) fn shot_row(&self, i: usize, cx: &Context<Self>) -> Option<gpui::Div> {
         let (detail, target, label) = self.report.shot(i)?;
         Some(row().justify_between().child(detail).child(if i == target {

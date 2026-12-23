@@ -45,7 +45,7 @@ fn parallel(
     src: &[u8],
     reference: &[u8],
     workers: usize,
-    proxies: Option<usize>,
+    proxies: Option<(usize, bool)>,
 ) -> Result<()> {
     let mut dst = vec![0; FRAME_BYTES];
     let chunk = ROW_BYTES * 1080usize.div_ceil(workers);
@@ -78,8 +78,8 @@ fn parallel(
             }
             Ok(())
         };
-        if let Some(lanes) = proxies {
-            mixed::run(src, workers, lanes, grade)
+        if let Some((lanes, latest)) = proxies {
+            mixed::run(src, workers, lanes, latest, grade)
         } else {
             measure(&format!("grade/{workers}"), grade)
         }
@@ -107,7 +107,10 @@ fn main() -> Result<()> {
         let mut reference = vec![0; FRAME_BYTES];
         transform.frame(&src, &mut reference)?;
         for (workers, lanes) in [(8, 0), (8, 2), (8, 4), (8, 8), (6, 4), (4, 4)] {
-            parallel(&transform, &src, &reference, workers, Some(lanes))?;
+            parallel(&transform, &src, &reference, workers, Some((lanes, false)))?;
+            if lanes == 2 {
+                parallel(&transform, &src, &reference, workers, Some((lanes, true)))?;
+            }
         }
         return Ok(());
     }

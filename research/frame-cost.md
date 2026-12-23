@@ -89,7 +89,7 @@ glass-to-glass latency guarantee.
 
 ```sh
 cargo build --offline --locked --release -p replay-processing --example frame_cost
-prlimit --cpu=240:240 target/release/examples/frame_cost correction.clf --mixed < warm.v210 > mixed.jsonl
+prlimit --cpu=300:300 target/release/examples/frame_cost correction.clf --mixed < warm.v210 > mixed.jsonl
 ```
 
 The [mixed experiment](../processing/examples/frame_cost/mixed.rs) runs
@@ -97,7 +97,8 @@ each configuration for three seconds. One continuously backlogged grade
 uses persistent row workers; the proxy lanes each own an equal subset of
 eight independent input buffers. All buffers repeat warm frame 510. Every
 20 ms each lane converts its inputs to RGB thumbnails and encodes quality
-78 JPEGs. No tick is skipped. A delayed lane catches up in order, so the
+78 JPEGs. In the baseline (`latest: false`) no tick is skipped.
+A delayed lane catches up in order, so the
 last proxy's age includes any backlog, wakeup delay and a JPEG byte check.
 The 150 reported ages are measured from **scheduled release**, not the
 time a worker actually woke up. This is a deliberately demanding 400 JPEG/s
@@ -148,3 +149,23 @@ a persistent rate deficit. With eight HQ workers, two/four/eight proxy
 lanes exceeded 20 ms on 86/2/0 of 150 ticks, respectively; peaks were
 66.37/30.33/13.03 ms. Eight lanes is a useful next test configuration,
 not a production sizing claim.
+
+### Bounding proxy backlog
+
+The additional two-lane `latest: true` case skips a batch **before**
+starting it if a newer release already exists. It never interrupts work in
+progress. Each lane makes its own decision for its four cameras. A `null`
+entry in `last_proxy_us` indicates an incomplete eight-camera set; those
+ticks are excluded from latency percentiles. `skipped_pictures` counts
+individual missing proxies, not entire sets. Consumers must retain source
+timestamps and cannot assume that independently refreshed tiles match.
+No HQ job is dropped by this experiment.
+
+In a follow-up warm 33³ run, two lanes processing every tick reached
+78.95 ms peak with 68/150 sets over 20 ms. Latest-only reached 41.84 ms
+peak but skipped 28/1,200 pictures, leaving seven incomplete sets, and
+129/143 complete sets exceeded 20 ms. The runs had independent scheduling
+jitter, not identical service traces. The policy limits how old a job can
+be **when it starts**, not how quickly it finishes. Four lanes in that
+run delivered every set within 16.34 ms. Prefer enough proxy capacity;
+skipping stale work is a fallback, not a substitute.

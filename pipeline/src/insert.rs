@@ -10,6 +10,46 @@ pub struct Insert {
     end: u64,
 }
 
+/// A single angle change during a unit-speed replay. Callers resolve
+/// the selected Source to its own Flow at the original media timestamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AngleCut<T> {
+    insert: Insert,
+    change: u64,
+    angles: [T; 2],
+}
+
+impl<T: Copy + Eq> AngleCut<T> {
+    /// `after` counts complete pictures from the first angle.
+    pub fn new(insert: Insert, angles: [T; 2], after: u64) -> Option<Self> {
+        let change = insert.start.checked_add(after)?;
+        if after == 0 || change >= insert.end || angles[0] == angles[1] {
+            return None;
+        }
+        Some(Self {
+            insert,
+            change,
+            angles,
+        })
+    }
+
+    pub fn change(self) -> u64 {
+        self.change
+    }
+
+    pub fn angles(self) -> [T; 2] {
+        self.angles
+    }
+
+    pub fn select(self, presentation: u64) -> Option<(T, u64)> {
+        let timestamp = self.insert.timestamp(presentation)?;
+        Some((
+            self.angles[usize::from(presentation >= self.change)],
+            timestamp,
+        ))
+    }
+}
+
 impl Insert {
     pub fn new(recorded: std::ops::Range<u64>, start: u64) -> Option<Self> {
         if recorded.is_empty() || recorded.end > start {
@@ -38,6 +78,25 @@ impl Insert {
             .contains(&presentation)
             .then(|| self.first + (presentation - self.start))
     }
+}
+
+#[test]
+fn cut_requires_both_angles_and_preserves_the_original_clock() {
+    let insert = Insert::new(127..152, 574).unwrap();
+    let sources = [12_u128, 45_u128];
+    for after in [1, 7, 24] {
+        let cut = AngleCut::new(insert, sources, after).unwrap();
+        assert_eq!(cut.select(573), None);
+        assert_eq!(cut.select(574), Some((12, 127)));
+        assert_eq!(cut.select(cut.change() - 1), Some((12, 126 + after)));
+        assert_eq!(cut.select(cut.change()), Some((45, 127 + after)));
+        assert_eq!(cut.select(598), Some((45, 151)));
+        assert_eq!(cut.select(599), None);
+    }
+    for invalid in [0, 25, u64::MAX] {
+        assert!(AngleCut::new(insert, sources, invalid).is_none());
+    }
+    assert!(AngleCut::new(insert, [12, 12], 7).is_none());
 }
 
 #[test]

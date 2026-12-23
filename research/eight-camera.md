@@ -119,6 +119,34 @@ before rehearsals. Four balanced two-camera drives would each see
 5.97 PB. Check both aggregate endurance and worst-case read placement:
 one drive may serve both selected cameras while recording its pair.
 
+### Screen the drives before buying a recorder
+
+With fixed two-camera placement, a drive writes **11.0592 MB every
+20 ms**. The hot drive must also read 11.0592 MB per turn if both
+replay angles are on it. Test that **552.96 MB/s in each direction**
+at once, after the drive has warmed up, with the actual ring layout.
+Rotating the read pair spreads the average load but can hide a long
+hold on a single pair. Include a fixed-pair run, then alternate pairs
+at cuts and check the first picture after each change. Use the same
+capture and read deadlines; draining the queue after a cut cannot
+rescue a missed frame.
+
+For the event schedule above, one three-hour show writes **5.972 TB
+per drive**. Divide the five-year host writes per drive by rated
+decimal capacity and 1,825 days to screen drive writes per day (DWPD):
+
+| Capacity per drive | Average DWPD required | Full-drive writes per three-hour event |
+| --- | ---: | ---: |
+| 1.92 TB | 1.70 | 3.11 |
+| 3.84 TB | 0.85 | 1.56 |
+| 7.68 TB | 0.43 | 0.78 |
+
+For example, 3.84 TB at 1 DWPD over five years gives 7.008 PB,
+only about 17% above that schedule. Adding 20% more recorded hours
+would exceed it. Verify the vendor's TBW, workload and warranty terms.
+For a continuously armed recorder this event schedule is invalid:
+each pair writes 47.776 TB per day even when nobody saves a replay.
+
 ## Scale by reducing crossings
 
 * One tightly packed v210 camera is 5,529,600 B × 50 = 276.48 MB/s.

@@ -755,6 +755,11 @@ the slowest available image and **O** for publication of that picture.
 An early check can miss a good output; a late JPEG can also miss the
 20 ms target. Neither changes the number of cuts actually delivered.
 The monitor clock stops at local JPEG creation, before transmission.
+For early checks, `--return-us 2000:12000` starts at +2 ms and waits
+for the exact Grain until +12 ms. The same +20 ms deadline applies to
+the completed image. On the 32 slowest received images the desk shows
+encode CPU and, if measured, runnable delays for the read and encode.
+These are portions of elapsed time, not extra stages.
 
 If every camera and return JPEG is available, **B** on either JPEG lane
 models sending them together. It uses actual image sizes and ready times

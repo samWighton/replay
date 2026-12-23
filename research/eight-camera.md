@@ -1385,6 +1385,37 @@ JPEG finished locally at +19.089 ms. Even without queueing it reached
 +20.200 ms on the 100 Mbit/s model. This run required 122 Mbit/s in
 all three cases. A local pass does not guarantee transmission margin.
 
+### Five minutes with a bounded Programme return
+
+The 30 s delay run starting at +2 ms and waiting until +12 ms passed
+all seven local lanes. The same four HQ shards, eight proxy shards,
+four grade workers, 15-tick lead and T=8 revision ran for 15,000 input
+turns (13,500 fully concurrent). No gaps in 120,000 HQ captures, 29,976
+rotating reads or 15,000 camera JPEG sets. All 14,988 final grades,
+Programme pictures and independent returns were timely, including all
+599 cuts. Source 2488 had 81.206 ms left for the first replacement.
+The volatile fixture regenerates delayed HQ; this is not 30 s retention.
+
+| Local stage | Concurrent p99 (ms) | Peak across run (ms) |
+| --- | ---: | ---: |
+| Camera proxy publish | 4.663 | 11.808 |
+| Camera JPEG set | 6.292 | 14.424 |
+| HQ publish | 11.756 | 15.133 |
+| HQ capture | 11.920 | 15.803 |
+| Grade (300 ms budget) | 78.868 | 218.794 |
+| Programme publish | 2.553 | 3.930 |
+| Programme JPEG | 9.426 | 12.841 |
+
+1,637 successful monitor checks began before the publisher call ended;
+10 header rechecks succeeded. For the slowest JPEG (1442), 4.535 ms
+of the 9.050 ms read was runnable wait. Its encode took 1.631 ms.
+Model minima for all turns under 20 ms were **71/82/86 Mbit/s**
+(JPEGs / plus burst / plus paced), vs 63/75/77 without the return.
+At 100 Mbit/s the shared peaks were 16.279 and 17.638 ms. At 75 Mbit/s
+both competing profiles missed 14,988 of 16,488 turns and the backlog
+reached over 18 seconds. Test 100 Mbit/s or more on a real link before
+adding desks; this FIFO has no headers, packet loss or decode time.
+
 Four 500-turn runs at 2 s presentation delay (HQ +70, capture +72,
 15 grade ticks, 4 HQ and 8 proxy shards) each delivered all 500 JPEG
 sets and 488 timely grades. None staged black or hit a busy slot.

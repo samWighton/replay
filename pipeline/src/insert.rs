@@ -19,7 +19,44 @@ pub struct AngleCut<T> {
     angles: [T; 2],
 }
 
+/// Replacing a scheduled angle change is all-or-nothing. A refusal
+/// leaves the caller's existing cut in force.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecutRefusal<T> {
+    DifferentInsert,
+    Unchanged,
+    DispatchStarted,
+    Incomplete(T),
+}
+
 impl<T: Copy + Eq> AngleCut<T> {
+    /// `now` and `first_dispatch` share a clock and unit. Each proposed
+    /// Source must have a complete, protected copy of this same mark.
+    /// No partial segments or proxy-only Sources are eligible.
+    pub fn recut(
+        self,
+        proposal: Self,
+        now: u64,
+        first_dispatch: u64,
+        held: impl Fn(T, std::ops::Range<u64>) -> bool,
+    ) -> Result<Self, RecutRefusal<T>> {
+        if self.insert != proposal.insert {
+            return Err(RecutRefusal::DifferentInsert);
+        }
+        if self == proposal {
+            return Err(RecutRefusal::Unchanged);
+        }
+        if now >= first_dispatch {
+            return Err(RecutRefusal::DispatchStarted);
+        }
+        for source in proposal.angles {
+            if !held(source, self.insert.recorded()) {
+                return Err(RecutRefusal::Incomplete(source));
+            }
+        }
+        Ok(proposal)
+    }
+
     /// `after` counts complete pictures from the first angle.
     pub fn new(insert: Insert, angles: [T; 2], after: u64) -> Option<Self> {
         let change = insert.start.checked_add(after)?;
@@ -78,6 +115,37 @@ impl Insert {
             .contains(&presentation)
             .then(|| self.first + (presentation - self.start))
     }
+}
+
+#[test]
+fn recut_checks_both_complete_holds_before_the_first_dispatch() {
+    let insert = Insert::new(127..152, 627).unwrap();
+    let old = AngleCut::new(insert, ['H', 'A'], 14).unwrap();
+    let proposed = AngleCut::new(insert, ['B', 'F'], 7).unwrap();
+    let held = |id, range| matches!(id, 'B' | 'F') && range == (127..152);
+    assert_eq!(old.recut(proposed, 610, 611, held), Ok(proposed));
+    for t in [611, 612, u64::MAX] {
+        assert_eq!(
+            old.recut(proposed, t, 611, |_, _| panic!()),
+            Err(RecutRefusal::DispatchStarted)
+        );
+    }
+    for absent in ['B', 'F'] {
+        assert_eq!(
+            old.recut(proposed, 610, 611, |id, _| id != absent),
+            Err(RecutRefusal::Incomplete(absent))
+        );
+    }
+    assert_eq!(old.recut(old, 610, 611, held), Err(RecutRefusal::Unchanged));
+    for other in [Insert::new(128..153, 627), Insert::new(127..152, 628)] {
+        let wrong = AngleCut::new(other.unwrap(), ['B', 'F'], 7).unwrap();
+        assert_eq!(
+            old.recut(wrong, 610, 611, held),
+            Err(RecutRefusal::DifferentInsert)
+        );
+    }
+    assert_eq!(old.select(634), Some(('H', 134)));
+    assert_eq!(proposed.select(634), Some(('F', 134)));
 }
 
 #[test]

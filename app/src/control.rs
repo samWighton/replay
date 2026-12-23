@@ -18,10 +18,9 @@ use std::{
     time::Duration,
 };
 
-pub const SOURCE: &str = "ed180445-195c-4205-a442-f69c93ab277e";
+pub use replay_app::{SOURCE, SOURCE_B};
 pub const CAMERA: &str = "2ffe612f-e339-41a8-92cd-734eac0bca45";
 pub const PROGRAM: &str = "d9589b79-25b9-4182-8f15-48c090c687b4";
-pub const SOURCE_B: &str = "508e5b21-824c-4eda-9601-84be40958302";
 pub const CAMERA_B: &str = "3cb163ce-1bf7-4de4-9f72-43ab915da620";
 pub const PREVIEW: &str = "11bfdf58-df14-41b3-b5ae-568e187186b9";
 pub const B_MARK: u64 = 1 << 63;

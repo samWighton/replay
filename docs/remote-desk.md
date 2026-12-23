@@ -482,8 +482,33 @@ The bridge requests the same Grain index from every camera:
 so lookback is zero. External producers get one tick, even if the
 recorder waits several ticks to ingest HQ. A slow producer can therefore
 show an unavailable proxy and still record successfully. The camera path
-neither reads disk nor waits for replay processing. It makes JPEGs from
-the configured MXL inputs, not from a separately provisioned proxy Flow.
+neither reads disk nor waits for replay processing. By default, each
+request makes JPEGs directly from the production MXL inputs.
+
+### Use paired MXL camera Flows
+
+Run `target/release/examples/practice paired A.mp4 B.mp4` on Linux for
+a two-angle rehearsal. Use its `--input … --lag 3` line for the recorder.
+Use the **separate** `--proxies` line with the desk, for example:
+
+```sh
+"$desk" --check-cameras "$host" "$session" "$domain" --proxies "$proxy_a" "$proxy_b"
+"$desk" --cameras "$host" "$session" "$domain" --proxies "$proxy_a" "$proxy_b"
+```
+
+The camera bridge reads only the two small Flows in this mode. Each
+must be 320×180 progressive 50 Hz v210, narrow-range BT.709 SDR, with
+the configured camera `source_id` and the corresponding production
+Flow as its only `parents` entry. Use the same absolute Grain index
+on both paths. The check returns `proxy_flows` in camera order and
+keeps `flows` for the production identities used by Replay marks.
+Swapping the two IDs fails attachment. A missing proxy stays blank;
+it never triggers a read of the larger picture.
+
+The rehearsal producer prepares both sizes from the same decoded
+frame before its boundary and publishes proxies first. This tests
+the pairing and separate readers, not independent network arrival.
+The final hop to the desk still uses JPEG over SSH.
 
 The viewer targets 20 ms between requests with one outstanding at a time.
 Input age is estimated from the scheduled Grain boundary at render time,

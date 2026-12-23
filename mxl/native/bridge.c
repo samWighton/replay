@@ -14,7 +14,7 @@ uint64_t replay_now(void) {
     return mxlGetCurrentIndex(&rate);
 }
 
-int replay_open(Endpoint *ep, const char *domain, const char *flow, bool publish) {
+int replay_open(Endpoint *ep, const char *domain, const char *flow, bool publish, bool small) {
     ep->instance = mxlCreateInstance(domain, "{}");
     if (!ep->instance) return -1;
     mxlFlowConfigInfo config = {0};
@@ -27,7 +27,7 @@ int replay_open(Endpoint *ep, const char *domain, const char *flow, bool publish
     }
     if (rc) return rc;
     // Packed v210 has one plane. All remaining plane strides must be zero.
-    const uint32_t strides[MXL_MAX_PLANES_PER_GRAIN] = {5120};
+    const uint32_t strides[MXL_MAX_PLANES_PER_GRAIN] = {small ? 896 : 5120};
     if (config.common.format != MXL_DATA_FORMAT_VIDEO ||
         config.common.payloadLocation != MXL_PAYLOAD_LOCATION_HOST_MEMORY ||
         config.common.grainRate.numerator != 50 || config.common.grainRate.denominator != 1 ||
@@ -43,12 +43,17 @@ void replay_close(Endpoint *ep) {
     if (ep->instance) mxlDestroyInstance(ep->instance);
 }
 
+static bool layout(const mxlGrainInfo *g, size_t len) {
+    return g->grainSize == len && ((len == 5120 * 1080 && g->totalSlices == 1080) ||
+                                  (len == 896 * 180 && g->totalSlices == 180));
+}
+
 int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t len) {
     mxlGrainInfo g = {.size = sizeof(g)};
     uint8_t *payload = NULL;
     int rc = mxlFlowWriterOpenGrain(ep->writer, index, &g, &payload);
     if (rc) return rc;
-    if (!payload || g.index != index || g.grainSize != len || g.totalSlices != 1080) {
+    if (!payload || g.index != index || !layout(&g, len)) {
         rc = -3;
     } else {
         memcpy(payload, bytes, len);
@@ -62,7 +67,7 @@ int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t le
 
 static bool complete(const mxlGrainInfo *g, uint64_t index, size_t len) {
     return g->size == sizeof(*g) && g->index == index && !(g->flags & MXL_GRAIN_FLAG_INVALID) &&
-           g->grainSize == len && g->totalSlices == 1080 && g->validSlices == g->totalSlices;
+           layout(g, len) && g->validSlices == g->totalSlices;
 }
 
 int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64_t timeout_ns) {

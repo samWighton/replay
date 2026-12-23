@@ -2,7 +2,7 @@
 //! the delayed buses. No storage read, subscription or edit capability.
 use super::{Encoder, control};
 use anyhow::{Context, Result, ensure};
-use replay_mxl::{BYTES, FlowId, Reader};
+use replay_mxl::{BYTES, FlowId, PROXY_BYTES, ProxyPair, ProxyReader, Reader};
 use replay_processing::proxy::Packet;
 use std::{
     path::{Path, PathBuf},
@@ -44,16 +44,56 @@ struct Attachment {
     epoch: u64,
     request: String,
     flows: [Option<String>; 2],
-    readers: Vec<Reader>,
+    readers: Vec<Input>,
+    proxies: Option<[String; 2]>,
+}
+
+enum Input {
+    Production(Reader),
+    Proxy(ProxyReader),
+}
+
+fn parse_request(request: &str, clock: &Clock) -> Result<(String, Option<[String; 2]>)> {
+    let Some(args) = request.strip_prefix("cameras-proxy ") else {
+        ensure!(
+            request == "cameras" || request.starts_with("cameras /dev/shm/"),
+            "expected read-only camera request"
+        );
+        return Ok((request.into(), None));
+    };
+    let mut fields = args.splitn(3, ' ');
+    let a = fields.next().context("missing A")?;
+    let b = fields.next().context("missing B")?;
+    let path = fields.next().context("missing proxy domain")?;
+    ensure!(
+        clock.cameras == 2 && clock.capture_lag > 0 && path.starts_with("/dev/shm/") && a != b,
+        "expected two external proxy Flows"
+    );
+    for id in [a, b] {
+        FlowId::parse(id)?;
+        ensure!(
+            !clock.input_flows.iter().flatten().any(|f| f == id)
+                && ![control::SOURCE, control::SOURCE_B].contains(&id),
+            "proxy identity collision"
+        );
+    }
+    Ok((format!("cameras {path}"), Some([a.into(), b.into()])))
 }
 
 impl Attachment {
     fn open(session: &Path, request: &str, clock: &Clock) -> Result<Self> {
-        let domain = domain(session, request, clock.capture_lag)?;
+        let (path, proxies) = parse_request(request, clock)?;
+        let domain = domain(session, &path, clock.capture_lag)?;
         let mut readers = Vec::new();
-        for flow in clock.input_flows.iter().take(clock.cameras) {
+        for (i, flow) in clock.input_flows.iter().take(clock.cameras).enumerate() {
             let id = FlowId::parse(flow.as_deref().context("missing input Flow")?)?;
-            readers.push(Reader::new(&domain, id.text())?);
+            readers.push(if let Some(p) = &proxies {
+                let pair =
+                    ProxyPair::new([control::SOURCE, control::SOURCE_B][i], id.text(), &p[i])?;
+                Input::Proxy(ProxyReader::new(&domain, pair)?)
+            } else {
+                Input::Production(Reader::new(&domain, id.text())?)
+            });
         }
         let check = Clock::read(session)?;
         ensure!(
@@ -65,6 +105,7 @@ impl Attachment {
             request: request.to_owned(),
             flows: clock.input_flows.clone(),
             readers,
+            proxies,
         })
     }
 }
@@ -106,10 +147,6 @@ impl Cameras {
 
     pub fn sample(&mut self, session: &Path, request: &str) -> Result<Packet> {
         let start = Instant::now();
-        ensure!(
-            request == "cameras" || request.starts_with("cameras /dev/shm/"),
-            "expected read-only camera request"
-        );
         let clock = Clock::read(session)?;
         ensure!(
             matches!(clock.cameras, 1 | 2)
@@ -125,8 +162,14 @@ impl Cameras {
             .is_none_or(|a| a.epoch != clock.epoch)
         {
             self.attachment = None;
-            self.frames.resize_with(clock.cameras, || vec![0; BYTES]);
-            self.attachment = Some(Attachment::open(session, request, &clock)?);
+            let a = Attachment::open(session, request, &clock)?;
+            let bytes = if a.proxies.is_some() {
+                PROXY_BYTES
+            } else {
+                BYTES
+            };
+            self.frames = (0..clock.cameras).map(|_| vec![0; bytes]).collect();
+            self.attachment = Some(a);
         }
         let a = self.attachment.as_mut().unwrap();
         ensure!(
@@ -135,7 +178,10 @@ impl Cameras {
         );
         let mut present = [false; 2];
         for (i, r) in a.readers.iter_mut().enumerate() {
-            present[i] = r.try_read(index, &mut self.frames[i])?;
+            present[i] = match r {
+                Input::Production(r) => r.try_read(index, &mut self.frames[i])?,
+                Input::Proxy(r) => r.try_read(index, &mut self.frames[i])?,
+            };
         }
         let images = self.encoder.images(&mut self.frames, present)?;
         let service = start.elapsed().as_micros();
@@ -144,6 +190,7 @@ impl Cameras {
             "schema":"replay-cameras-1","epoch":clock.epoch,"grain":index,
             "sources":&[control::SOURCE,control::SOURCE_B][..clock.cameras],
             "flows":&clock.input_flows[..clock.cameras],
+            "proxy_flows":a.proxies,
             "delay":clock.delay,"capture_lag":clock.capture_lag,"lookback":clock.lookback(),
             "next":clock.next,
             "timing":{"service_us":service,"boundary_us":boundary}

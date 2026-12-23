@@ -1,4 +1,6 @@
-//! Shared-memory MXL endpoints for 1920x1080 progressive v210 at 50 fps.
+//! Shared-memory MXL endpoints for progressive v210 at 50 fps.
+mod proxy;
+pub use proxy::{PROXY_BYTES, ProxyPair, ProxyReader, ProxyWriter};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -148,6 +150,7 @@ unsafe extern "C" {
         path: *const c_char,
         flow: *const c_char,
         publish: bool,
+        small: bool,
     ) -> i32;
     fn replay_close(ep: &mut Endpoint);
     fn replay_publish(ep: &mut Endpoint, index: u64, bytes: *const u8, len: usize) -> i32;
@@ -204,22 +207,34 @@ fn check(rc: i32) -> Result<()> {
 }
 
 fn video_definition(flow: &str) -> Value {
+    definition_for(flow, 1920, 1080)
+}
+
+fn definition_for(flow: &str, width: u32, height: u32) -> Value {
     json!({
         "id": flow, "label": flow, "description": "Replay video", "parents": [],
         "tags": {"urn:x-nmos:tag:grouphint/v1.0": [format!("{flow}:Video")]},
         "format": "urn:x-nmos:format:video", "media_type": "video/v210",
         "grain_rate": {"numerator": 50, "denominator": 1}, "colorspace": "BT709",
-        "frame_width": 1920, "frame_height": 1080, "interlace_mode": "progressive",
+        "frame_width": width, "frame_height": height, "interlace_mode": "progressive",
         "components": [
-            {"name":"Y","width":1920,"height":1080,"bit_depth":10},
-            {"name":"Cb","width":960,"height":1080,"bit_depth":10},
-            {"name":"Cr","width":960,"height":1080,"bit_depth":10}
+            {"name":"Y","width":width,"height":height,"bit_depth":10},
+            {"name":"Cb","width":width/2,"height":height,"bit_depth":10},
+            {"name":"Cr","width":width/2,"height":height,"bit_depth":10}
         ]
     })
 }
 
 impl Endpoint {
     fn open(domain: &Path, flow: &str, definition: Option<Value>) -> Result<Self> {
+        Self::open_video(domain, flow, definition, false)
+    }
+    fn open_video(
+        domain: &Path,
+        flow: &str,
+        definition: Option<Value>,
+        small: bool,
+    ) -> Result<Self> {
         let path = CString::new(domain.as_os_str().as_encoded_bytes())?;
         let publish = definition.is_some();
         let arg = if let Some(definition) = definition {
@@ -246,7 +261,7 @@ impl Endpoint {
             history: 0,
         };
         // The SDK consumes both strings during open. Drop also handles partial opens.
-        check(unsafe { replay_open(&mut ep, path.as_ptr(), arg.as_ptr(), publish) })
+        check(unsafe { replay_open(&mut ep, path.as_ptr(), arg.as_ptr(), publish, small) })
             .with_context(|| format!("open MXL flow {flow} in {}", domain.display()))?;
         Ok(ep)
     }
@@ -261,7 +276,11 @@ impl Drop for Endpoint {
 pub struct Writer(Endpoint);
 pub struct Reader(Endpoint, Value);
 
+#[cfg(test)]
 fn validate_video(flow: &str, buffer: &[u8], size: usize) -> Result<Value> {
+    validate_layout(flow, buffer, size, 1920, 1080)
+}
+fn validate_layout(flow: &str, buffer: &[u8], size: usize, w: u32, h: u32) -> Result<Value> {
     let definition = buffer.get(..size).context("invalid MXL definition size")?;
     let definition =
         CStr::from_bytes_with_nul(definition).context("invalid MXL definition terminator")?;
@@ -286,11 +305,11 @@ fn validate_video(flow: &str, buffer: &[u8], size: usize) -> Result<Value> {
         "expected 50 Hz grain_rate"
     );
     ensure!(
-        data["frame_width"] == 1920
-            && data["frame_height"] == 1080
+        data["frame_width"] == w
+            && data["frame_height"] == h
             && data["interlace_mode"] == "progressive"
             && data["colorspace"] == "BT709",
-        "expected progressive 1920x1080 BT.709"
+        "expected progressive {w}x{h} BT.709"
     );
     // NMOS defaults to SDR and v210 defaults to narrow range. Explicit nulls are invalid.
     ensure!(
@@ -303,11 +322,11 @@ fn validate_video(flow: &str, buffer: &[u8], size: usize) -> Result<Value> {
         .as_array()
         .context("missing video components")?;
     ensure!(components.len() == 3, "expected three components");
-    for (name, width) in [("Y", 1920), ("Cb", 960), ("Cr", 960)] {
+    for (name, width) in [("Y", w), ("Cb", w / 2), ("Cr", w / 2)] {
         ensure!(
             components.iter().any(|c| c["name"] == name
                 && c["width"] == width
-                && c["height"] == 1080
+                && c["height"] == h
                 && c["bit_depth"] == 10),
             "expected 10-bit 4:2:2 component {name}"
         );
@@ -394,6 +413,13 @@ impl Reader {
     /// The definition must specify 50 Hz. Omitted transfer and range default to SDR and NARROW.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
         let ep = Endpoint::open(domain, flow, None)?;
+        let data = ep.definition(flow, 1920, 1080)?;
+        Ok(Self(ep, data))
+    }
+}
+
+impl Endpoint {
+    fn definition(&self, flow: &str, w: u32, h: u32) -> Result<Value> {
         let id = CString::new(flow)?;
         let mut definition = [0xff; 16 * 1024];
         let mut size = definition.len();
@@ -401,16 +427,18 @@ impl Reader {
         // the SDK receives the precise writable bound including the NUL.
         check(unsafe {
             mxlGetFlowDef(
-                ep.instance,
+                self.instance,
                 id.as_ptr(),
                 definition.as_mut_ptr().cast(),
                 &mut size,
             )
         })
         .context("read MXL Flow definition (16 KiB maximum)")?;
-        Ok(Self(ep, validate_video(flow, &definition, size)?))
+        validate_layout(flow, &definition, size, w, h)
     }
+}
 
+impl Reader {
     /// Snapshot captured and validated at open, not a query of live state.
     pub fn definition(&self) -> &Value {
         &self.1

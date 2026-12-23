@@ -12,6 +12,9 @@ pub const PROXY_WIDTH: usize = WIDTH / 6;
 pub const PROXY_HEIGHT: usize = 1080 / 6;
 pub const PROXY_BYTES: usize = PROXY_WIDTH * PROXY_HEIGHT * 4;
 pub const PROXY_RGB_BYTES: usize = PROXY_WIDTH * PROXY_HEIGHT * 3;
+/// MXL v210 scanlines are padded to groups of 48 pixels (128 bytes).
+pub const SMALL_STRIDE: usize = PROXY_WIDTH.div_ceil(48) * 128;
+pub const SMALL_BYTES: usize = SMALL_STRIDE * PROXY_HEIGHT;
 
 /// Full frame, before monitor scaling. Chroma is counted once per pair.
 pub struct Levels {
@@ -337,6 +340,106 @@ pub fn thumbnail_rgb(src: &[u8], dst: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+fn block_sums(band: &[u8; 6 * ROW_BYTES]) -> [[u32; 3]; PROXY_WIDTH] {
+    let mut sums = [[0u32; 3]; PROXY_WIDTH];
+    for line in band.as_chunks::<ROW_BYTES>().0 {
+        for (block, sum) in line.as_chunks::<16>().0.iter().zip(&mut sums) {
+            // One v210 group spans exactly one proxy column. Drop
+            // padding before adding; the largest sum is 36 × 1023.
+            let words = block.as_chunks::<4>().0;
+            let [a, b, c, d] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
+            let lo = |v: u32| v & 1023;
+            let mid = |v: u32| (v >> 10) & 1023;
+            let hi = |v: u32| (v >> 20) & 1023;
+            sum[0] += mid(a) + lo(b) + hi(b) + mid(c) + lo(d) + hi(d);
+            sum[1] += lo(a) + mid(b) + hi(c);
+            sum[2] += hi(a) + lo(c) + mid(d);
+        }
+    }
+    sums
+}
+
+/// Make a 320×180 v210 confidence picture directly from packed 1080p.
+/// Each pair shares the mean chroma over both 6×6 luma footprints.
+pub fn small_frame(src: &[u8], dst: &mut [u8]) -> Result<()> {
+    ensure!(
+        src.len() == FRAME_BYTES && dst.len() == SMALL_BYTES,
+        "expected full and small v210 frames"
+    );
+    for (band, line) in src
+        .as_chunks::<{ 6 * ROW_BYTES }>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<SMALL_STRIDE>().0)
+    {
+        let sums = block_sums(band);
+        // Zero-padded final triple and unused words. Never leak memory
+        // from a previous picture in the unused part of the scanline.
+        let mut codes = [0u32; SMALL_STRIDE / 4 * 3];
+        for ([a, b], out) in sums
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(codes.as_chunks_mut::<4>().0)
+        {
+            *out = [a[1] + b[1], a[0], a[2] + b[2], b[0]].map(|v| (v + 18) / 36);
+        }
+        for (&[a, b, c], word) in codes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(line.as_chunks_mut::<4>().0)
+        {
+            *word = (a | (b << 10) | (c << 20)).to_le_bytes();
+        }
+    }
+    Ok(())
+}
+
+fn display_rgb(y: f32, cb: f32, cr: f32) -> [u8; 3] {
+    to_rgb(y, cb, cr).map(|v| {
+        let code = (v * 1023. - 64.) * (255. / 876.);
+        #[allow(clippy::cast_possible_truncation)]
+        let byte = rounded_code(code, 0., 255.) as u8;
+        byte
+    })
+}
+
+/// Convert the active 320 pixels of each padded proxy line for JPEG delivery.
+pub fn small_rgb(src: &[u8], dst: &mut [u8]) -> Result<()> {
+    ensure!(
+        src.len() == SMALL_BYTES && dst.len() == PROXY_RGB_BYTES,
+        "expected small v210 and RGB frames"
+    );
+    for (line, rgb) in src
+        .as_chunks::<SMALL_STRIDE>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<{ PROXY_WIDTH * 3 }>().0)
+    {
+        let mut codes = [0u16; SMALL_STRIDE / 4 * 3];
+        for (w, out) in line
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(codes.as_chunks_mut::<3>().0)
+        {
+            *out = unpack_word(w);
+        }
+        for (pair, pixels) in codes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgb.as_chunks_mut::<6>().0)
+        {
+            let [cb, y0, cr, y1] = pair.map(f32::from);
+            pixels[..3].copy_from_slice(&display_rgb(y0, cb, cr));
+            pixels[3..].copy_from_slice(&display_rgb(y1, cb, cr));
+        }
+    }
+    Ok(())
+}
+
 fn downsample<const N: usize>(
     src: &[u8],
     dst: &mut [[u8; N]],
@@ -348,29 +451,12 @@ fn downsample<const N: usize>(
         .iter()
         .zip(dst.as_chunks_mut::<PROXY_WIDTH>().0)
     {
-        let mut sums = [[0u32; 3]; PROXY_WIDTH];
-        for line in band.as_chunks::<ROW_BYTES>().0 {
-            for (block, sum) in line.as_chunks::<16>().0.iter().zip(&mut sums) {
-                // One v210 group spans exactly one proxy column. Drop
-                // padding before adding; the largest sum is 36 × 1023.
-                let words = block.as_chunks::<4>().0;
-                let [a, b, c, d] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
-                let lo = |v: u32| v & 1023;
-                let mid = |v: u32| (v >> 10) & 1023;
-                let hi = |v: u32| (v >> 20) & 1023;
-                sum[0] += mid(a) + lo(b) + hi(b) + mid(c) + lo(d) + hi(d);
-                sum[1] += lo(a) + mid(b) + hi(c);
-                sum[2] += hi(a) + lo(c) + mid(d);
-            }
-        }
-        for ([y, cb, cr], pixel) in sums.into_iter().zip(output) {
-            let [r, g, b] = to_rgb(y as f32 / 36., cb as f32 / 18., cr as f32 / 18.).map(|v| {
-                let code = (v * 1023. - 64.) * (255. / 876.);
-                #[allow(clippy::cast_possible_truncation)]
-                let byte = rounded_code(code, 0., 255.) as u8;
-                byte
-            });
-            *pixel = format([r, g, b]);
+        for ([y, cb, cr], pixel) in block_sums(band).into_iter().zip(output) {
+            *pixel = format(display_rgb(
+                y as f32 / 36.,
+                cb as f32 / 18.,
+                cr as f32 / 18.,
+            ));
         }
     }
 }
@@ -707,6 +793,13 @@ mod tests {
         thumbnail(&src, &mut proxy).unwrap();
         let mut rgb = vec![0; PROXY_RGB_BYTES];
         thumbnail_rgb(&src, &mut rgb).unwrap();
+        let mut small = vec![0xff; SMALL_BYTES];
+        small_frame(&src, &mut small).unwrap();
+        let mut restored = vec![0; PROXY_RGB_BYTES];
+        small_rgb(&small, &mut restored).unwrap();
+        let mut pairs = restored.as_chunks::<6>().0.iter();
+        assert_eq!(SMALL_BYTES, 161_280);
+        let mut lines = small.as_chunks::<SMALL_STRIDE>().0.iter();
         for (bgra, pixel) in proxy.as_chunks::<4>().0.iter().zip(rgb.as_chunks::<3>().0) {
             let [b, g, r, _] = *bgra;
             assert_eq!(*pixel, [r, g, b]);
@@ -727,6 +820,27 @@ mod tests {
                     sums[i / 3][2] += cr;
                 }
             }
+            let mut words = lines
+                .next()
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|w| {
+                    assert_eq!(w[3] & 0xc0, 0);
+                    unpack_word(w)
+                });
+            for [a, b] in sums.as_chunks::<2>().0 {
+                let cb = ((a[1] + b[1]) / 36.).round();
+                let cr = ((a[2] + b[2]) / 36.).round();
+                let pair = pairs.next().unwrap();
+                assert_eq!(pair[..3], display_rgb((a[0] / 36.).round(), cb, cr));
+                assert_eq!(pair[3..], display_rgb((b[0] / 36.).round(), cb, cr));
+                for total in [a[1] + b[1], a[0], a[2] + b[2], b[0]] {
+                    assert_eq!(f32::from(words.next().unwrap()), (total / 36.).round());
+                }
+            }
+            assert!(words.all(|code| code == 0));
             for ([y, cb, cr], pixel) in sums.into_iter().zip(pixels.as_chunks::<4>().0) {
                 let [r, g, b] = to_rgb(y / 36., cb / 18., cr / 18.)
                     .map(|v| ((v * 1023. - 64.) * (255. / 876.)).round().clamp(0., 255.));

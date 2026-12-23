@@ -18,6 +18,7 @@ struct Setup {
     epoch: u64,
     sources: Vec<String>,
     flows: Vec<String>,
+    proxy_flows: Option<[String; 2]>,
     delay: u64,
     capture_lag: u64,
     lookback: u64,
@@ -73,6 +74,16 @@ impl Sample {
                 && (n == 2 || packet.images[1].is_empty()),
             "Invalid camera identities"
         );
+        if let Some(p) = &c.proxy_flows {
+            ensure!(
+                n == 2
+                    && c.capture_lag > 0
+                    && p[0] != p[1]
+                    && p.iter()
+                        .all(|id| uuid(id) && !c.flows.contains(id) && !c.sources.contains(id)),
+                "Invalid proxy Flow identities"
+            );
+        }
         ensure!(
             expected.is_none_or(|epoch| epoch == c.epoch),
             "Camera session epoch mismatch"
@@ -114,22 +125,51 @@ fn camera_sample_must_match_session_and_lookback_not_the_feed_or_recording_tick(
         assert!(Sample::decode(packet(&report), None).is_err());
     }
     report["grain"] = 132.into();
+    report["proxy_flows"] = serde_json::json!([
+        "ff095c88-1938-4caa-b9c3-0e8e4a400003",
+        "ff095c88-1938-4caa-b9c3-0e8e4a400004"
+    ]);
+    assert!(Sample::decode(packet(&report), None).is_err());
+    report["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push("508e5b21-824c-4eda-9601-84be40958302".into());
+    report["flows"]
+        .as_array_mut()
+        .unwrap()
+        .push("3cb163ce-1bf7-4de4-9f72-43ab915da620".into());
+    assert!(Sample::decode(packet(&report), None).is_ok());
+    for duplicate in [
+        &report["sources"][0],
+        &report["flows"][1],
+        &report["proxy_flows"][1],
+    ] {
+        let mut bad = report.clone();
+        bad["proxy_flows"][0] = duplicate.clone();
+        assert!(Sample::decode(packet(&bad), None).is_err());
+    }
     report["schema"] = "replay-output".into();
     assert!(Sample::decode(packet(&report), None).is_err());
 }
 
 struct Link {
+    proxies: Option<[String; 2]>,
     remote: Remote,
     request: String,
     expected: Option<u64>,
 }
 impl Link {
     fn read(&self) -> Result<Sample> {
-        Sample::decode(
+        let sample = Sample::decode(
             self.remote
                 .request(&self.remote.pictures, "cameras", self.request.as_bytes())?,
             self.expected,
-        )
+        )?;
+        ensure!(
+            sample.report.setup.proxy_flows == self.proxies,
+            "Unexpected camera proxy Flows"
+        );
+        Ok(sample)
     }
     fn check(&self) -> Result<()> {
         let mut clock = Progress::default();
@@ -153,7 +193,7 @@ impl Link {
                     "{}",
                     serde_json::json!({"epoch":r.setup.epoch,"grain":r.grain,"source_tick":r.grain-r.setup.epoch,
                     "flows":r.setup.flows,"sources":r.setup.sources,"decoded":decoded,"capture_lag":r.setup.capture_lag,
-                    "lookback":r.setup.lookback,"next":r.next,
+                    "lookback":r.setup.lookback,"next":r.next,"proxy_flows":r.setup.proxy_flows,
                     "bus_delay":r.setup.delay,"age_upper_us":r.timing.age_bound(start.elapsed().as_micros().try_into()?)})
                 );
                 ensure!(decoded.iter().all(|ok| *ok), "Camera proxy unavailable");
@@ -405,7 +445,12 @@ impl Render for View {
                 })
                 .when(!compact, |el| {
                     el.child(div().text_color(muted).child(format!(
-                        "Proxy lookback {} ms   ·   Feed delay {:.2} s",
+                        "{}   ·   Lookback {} ms   ·   Feed delay {:.2} s",
+                        if r.setup.proxy_flows.is_some() {
+                            "MXL proxies"
+                        } else {
+                            "HQ thumbnails"
+                        },
                         r.setup.lookback * 20,
                         r.setup.delay as f64 / 50.
                     )))
@@ -416,16 +461,33 @@ impl Render for View {
 
 pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Result<()> {
     let [host, path, extra @ ..] = args else {
-        anyhow::bail!("Expected HOST SESSION [INPUT_DOMAIN]")
+        anyhow::bail!("Expected HOST SESSION [INPUT_DOMAIN [--proxies FLOW_A FLOW_B]]")
+    };
+    let (extra, proxies) = match extra {
+        [dir, flag, a, b] if flag == "--proxies" => {
+            let ids = [a, b].map(|v| v.to_str().unwrap_or_default().to_owned());
+            ensure!(
+                ids[0] != ids[1] && ids.iter().all(|s| uuid(s)),
+                "Expected two distinct proxy UUIDs"
+            );
+            (std::slice::from_ref(dir), Some(ids))
+        }
+        _ => (extra, None),
     };
     let request = match extra {
         [] => "cameras".into(),
         [dir] if dir.to_str().is_some_and(|s| s.starts_with("/dev/shm/")) => {
-            format!("cameras {}", dir.to_str().unwrap())
+            let path = dir.to_str().unwrap();
+            if let Some([a, b]) = &proxies {
+                format!("cameras-proxy {a} {b} {path}")
+            } else {
+                format!("cameras {path}")
+            }
         }
         _ => anyhow::bail!("Expected external input domain under /dev/shm"),
     };
     let link = Arc::new(Link {
+        proxies,
         remote: Remote::new(
             host.to_str().unwrap_or_default(),
             path.to_str().unwrap_or_default(),

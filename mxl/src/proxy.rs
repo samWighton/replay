@@ -1,0 +1,129 @@
+//! A reduced-resolution v210 Flow derived from one production Flow.
+//! The Grain index is always the parent's source index, never conversion time.
+use super::{Endpoint, FlowId, check, definition_for, replay_publish, replay_read};
+use anyhow::{Result, ensure};
+use serde_json::json;
+use std::path::Path;
+
+pub const PROXY_BYTES: usize = 896 * 180;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProxyPair {
+    source: FlowId,
+    production: FlowId,
+    proxy: FlowId,
+}
+
+impl ProxyPair {
+    pub fn new(source: &str, production: &str, proxy: &str) -> Result<Self> {
+        ensure!(
+            source != production && production != proxy && source != proxy,
+            "expected distinct Source and Flow IDs"
+        );
+        Ok(Self {
+            source: FlowId::parse(source)?,
+            production: FlowId::parse(production)?,
+            proxy: FlowId::parse(proxy)?,
+        })
+    }
+
+    /// Publish the full-size partner with the same Source identity.
+    pub fn production_writer(self, domain: &Path) -> Result<super::Writer> {
+        let flow = self.production.text();
+        let mut def = super::video_definition(flow);
+        def["source_id"] = json!(self.source.text());
+        let ep = Endpoint::open(domain, flow, Some(def))?;
+        ensure!(
+            ep.definition(flow, 1920, 1080)?["source_id"] == self.source.text(),
+            "unexpected production Source"
+        );
+        Ok(super::Writer(ep))
+    }
+
+    fn check(self, ep: &Endpoint) -> Result<()> {
+        let def = ep.definition(self.proxy.text(), 320, 180)?;
+        ensure!(
+            def["source_id"] == self.source.text()
+                && def["parents"] == json!([self.production.text()]),
+            "unexpected proxy Source or production parent"
+        );
+        Ok(())
+    }
+}
+
+pub struct ProxyWriter(Endpoint);
+pub struct ProxyReader(Endpoint);
+
+impl ProxyWriter {
+    pub fn new(domain: &Path, pair: ProxyPair) -> Result<Self> {
+        let flow = pair.proxy.text();
+        let mut def = definition_for(flow, 320, 180);
+        def["source_id"] = json!(pair.source.text());
+        def["parents"] = json!([pair.production.text()]);
+        def["description"] = json!("Replay camera proxy");
+        let ep = Endpoint::open_video(domain, flow, Some(def), true)?;
+        pair.check(&ep)?;
+        Ok(Self(ep))
+    }
+
+    pub fn publish(&mut self, index: u64, frame: &[u8]) -> Result<()> {
+        ensure!(
+            index <= super::MAX_CLOCK_INDEX && frame.len() == PROXY_BYTES,
+            "invalid proxy Grain"
+        );
+        // SAFETY: the bridge checks payload size and copies the slice synchronously.
+        check(unsafe { replay_publish(&mut self.0, index, frame.as_ptr(), frame.len()) })
+    }
+}
+
+impl ProxyReader {
+    pub fn new(domain: &Path, pair: ProxyPair) -> Result<Self> {
+        let ep = Endpoint::open_video(domain, pair.proxy.text(), None, true)?;
+        pair.check(&ep)?;
+        Ok(Self(ep))
+    }
+
+    /// False means no exact complete picture. Discard the buffer in that case.
+    pub fn try_read(&mut self, index: u64, frame: &mut [u8]) -> Result<bool> {
+        ensure!(
+            index <= super::MAX_CLOCK_INDEX && frame.len() == PROXY_BYTES,
+            "invalid proxy read"
+        );
+        // SAFETY: the bridge checks payload size and never retains the slice.
+        match unsafe { replay_read(&mut self.0, index, frame.as_mut_ptr(), frame.len(), 0) } {
+            -5..=-3 => Ok(false),
+            rc => check(rc).map(|()| true),
+        }
+    }
+}
+
+#[test]
+fn proxy_is_exact_and_cannot_attach_as_production() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let domain = dir.path();
+    let source = "cc76b3ee-494d-4e7c-bc22-60d3e8340767";
+    let parent = "d19254bc-8944-4205-867c-631003e6b9bf";
+    let proxy = "bb931197-bb97-4a1d-b95f-a1e854cca081";
+    let pair = ProxyPair::new(source, parent, proxy)?;
+    let _hq = pair.production_writer(domain)?;
+    let hq_reader = super::Reader::new(domain, parent)?;
+    assert_eq!(hq_reader.definition()["source_id"], source);
+    assert!(ProxyReader::new(domain, ProxyPair::new(source, proxy, parent)?).is_err());
+    let mut writer = ProxyWriter::new(domain, pair)?;
+    assert!(super::Reader::new(domain, proxy).is_err());
+    assert!(ProxyReader::new(domain, ProxyPair::new(parent, source, proxy)?).is_err());
+    let mut reader = ProxyReader::new(domain, pair)?;
+    let t = super::now();
+    let mut output = vec![0; PROXY_BYTES];
+    let input = vec![71; PROXY_BYTES];
+    assert!(!reader.try_read(t, &mut output)?);
+    assert!(writer.publish(t, &input[1..]).is_err());
+    writer.publish(t, &input)?;
+    assert!(reader.try_read(t, &mut output)?);
+    assert_eq!(input, output);
+    writer.publish(t + 2, &input)?;
+    assert!(!reader.try_read(t + 1, &mut output)?);
+    writer.publish(t + 10, &input)?;
+    assert!(!reader.try_read(t, &mut output)?);
+    Ok(())
+}

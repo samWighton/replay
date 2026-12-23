@@ -2,7 +2,8 @@
 #[path = "practice/cues.rs"]
 mod cues;
 use anyhow::{Context, Result, ensure};
-use replay_mxl::{BYTES, Writer, now, until};
+use replay_mxl::{BYTES, ProxyPair, ProxyWriter, Writer, now, until};
+use replay_processing::v210::{SMALL_BYTES, small_frame};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read},
@@ -14,6 +15,8 @@ use std::{
 
 const A: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400001";
 const B: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400002";
+const PA: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400003";
+const PB: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400004";
 static STOP: AtomicBool = AtomicBool::new(false);
 
 struct Timing {
@@ -125,8 +128,7 @@ struct Camera {
 }
 
 impl Camera {
-    fn open(path: &Path, domain: &Path, flow: &str) -> Result<Self> {
-        let writer = Writer::new(domain, flow)?;
+    fn open(path: &Path, writer: Writer) -> Result<Self> {
         let decoder = Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-xerror", "-stream_loop", "-1"])
             .args(["-threads", "2", "-protocol_whitelist", "file", "-i"])
@@ -172,7 +174,8 @@ fn main() -> Result<()> {
     let (left, right, check) = match args.as_slice() {
         [left, right] => (left, right, false),
         [op, left, right] if op == "check" => (left, right, true),
-        _ => anyhow::bail!("usage: practice [check] ANGLE_A.mp4 ANGLE_B.mp4"),
+        [op, left, right] if op == "paired" => (left, right, false),
+        _ => anyhow::bail!("usage: practice [check|paired] ANGLE_A.mp4 ANGLE_B.mp4"),
     };
     let (left, right) = (Path::new(left), Path::new(right));
     let count = probe(left)?;
@@ -186,25 +189,44 @@ fn main() -> Result<()> {
         .prefix("practice-")
         .tempdir_in("/dev/shm")?;
     replay_app::shm::Budget::practice(&std::fs::File::open(domain.path())?)?.check()?;
-    let mut cameras = [
-        Camera::open(left, domain.path(), A)?,
-        Camera::open(right, domain.path(), B)?,
+    let pairs = [
+        ProxyPair::new(replay_app::SOURCE, A, PA)?,
+        ProxyPair::new(replay_app::SOURCE_B, B, PB)?,
     ];
+    let mut cameras = [
+        Camera::open(left, pairs[0].production_writer(domain.path())?)?,
+        Camera::open(right, pairs[1].production_writer(domain.path())?)?,
+    ];
+    let mut proxies = Vec::new();
+    if args.len() == 3 {
+        for pair in pairs {
+            proxies.push((ProxyWriter::new(domain.path(), pair)?, vec![0; SMALL_BYTES]));
+        }
+    }
     let mut next = None;
     while !STOP.load(Ordering::Relaxed) {
         for camera in &mut cameras {
             camera.decode()?;
         }
+        for (camera, (_, small)) in cameras.iter().zip(&mut proxies) {
+            small_frame(&camera.picture, small)?;
+        }
         let index = *next.get_or_insert_with(|| {
             let first = now() + 2;
             println!("first={first} loop_frames={count}");
             println!("--input {} {A} {B} --lag 3", domain.path().display());
+            if !proxies.is_empty() {
+                println!("--proxies {PA} {PB}");
+            }
             first
         });
         next = Some(index.checked_add(1).context("clock exhausted")?);
         thread::sleep(until(index)?);
         // Never relabel a late picture as a later instant of the match.
         if now() == index {
+            for (writer, small) in &mut proxies {
+                writer.publish(index, small)?;
+            }
             for camera in &mut cameras {
                 camera.writer.publish(index, &camera.picture)?;
             }

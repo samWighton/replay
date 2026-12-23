@@ -6,7 +6,11 @@ use replay_processing::v210;
 
 pub fn encode(frame: &[u8], pixels: &mut Vec<u8>) -> Result<Vec<u8>> {
     pixels.resize(v210::PROXY_RGB_BYTES, 0);
-    v210::thumbnail_rgb(frame, pixels)?;
+    if frame.len() == v210::SMALL_BYTES {
+        v210::small_rgb(frame, pixels)?;
+    } else {
+        v210::thumbnail_rgb(frame, pixels)?;
+    }
     #[cfg(feature = "native-jpeg")]
     {
         native(pixels, replay_processing::proxy::MAX_JPEG)

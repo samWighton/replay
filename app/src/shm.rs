@@ -16,9 +16,9 @@ pub fn external_domain(path: &Path) -> Result<PathBuf> {
 
 const MIB: u64 = 1024 * 1024;
 const SESSION: u64 = 512 * MIB;
-// Two producer histories of up to 17 v210 Grains, plus domain metadata.
+// Two paired producer histories of up to 17 v210 Grains, plus metadata.
 const PRACTICE: u64 = 256 * MIB;
-const _: () = assert!(2 * 17 * (replay_mxl::BYTES as u64) < PRACTICE);
+const _: () = assert!(2 * 17 * ((replay_mxl::BYTES + replay_mxl::PROXY_BYTES) as u64) < PRACTICE);
 
 #[derive(Serialize)]
 pub struct Budget {

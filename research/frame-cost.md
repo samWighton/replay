@@ -142,6 +142,36 @@ totalled 295,947 bytes at either cadence: 5.92 Mbit/s at 25 Hz or
 11.84 Mbit/s at 50 Hz before transport overhead. This is a payload
 comparison, not a sustained network test or an eight-camera projection.
 
+### Read a paired MXL Flow instead of repeatedly reducing the HQ picture
+
+`practice paired` publishes two 320×180 progressive 50 Hz v210 Flows
+alongside their full-size partners. The pinned SDK rounds a line to
+48-pixel groups, so the proxy takes 896 × 180 = 161,280 bytes per
+Grain versus 5,529,600 bytes. At 50 Hz this is 8.064 MB/s per camera
+in shared memory. Each proxy luma sample averages 6×6 input positions
+in code space. Each chroma pair averages 6×6 input chroma positions.
+Rounding to 10 bits and sharing chroma across adjacent luma samples
+means the resulting JPEG need not match one made directly from HQ.
+
+On this Linux host, two persistent native JPEG bridges sampled the
+same two-camera rehearsal while an 80-slot recorder captured both
+production Flows. Alternated request order over 100 periods. All 100
+comparisons had matching Grain indices and both JPEGs on both paths.
+
+| Reader | Median service | p95 | Peak |
+|---|---:|---:|---:|
+| 1080p inputs | 6.127 ms | 8.012 ms | 9.834 ms |
+| 180p proxies | 2.198 ms | 3.032 ms | 3.559 ms |
+
+Service includes the recorder status request, MXL copies, conversion
+and JPEG encoding. It excludes producer work and desk transport.
+The producer prepares both sizes before the boundary from looped
+rehearsal footage. Three additional local desk checks decoded both
+angles with estimated upper ages of 28.8–30.8 ms. Reversed proxy IDs
+and production IDs in place of proxies were refused. The recorder
+confirmed 280/280 pictures with no gaps, bus misses or late outputs.
+This short run tests the local read path, not independent WAN links.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

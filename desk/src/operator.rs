@@ -44,6 +44,43 @@ fn speed(name: &str) -> &str {
     }
 }
 
+// A new booking need not be a visible cut. Compare exclusive source
+// boundaries, not the currently displayed Grain or the final feed return.
+fn same_rate_cut(p: &Picture, q: &Queued, tick: u64) -> Option<String> {
+    let active = p.insert.as_ref()?;
+    let (start, end, at) = (active.start?, active.end?, active.at?);
+    if active.finish != Some(q.at)
+        || at > tick
+        || tick >= q.at
+        || active.source.as_ref()? != &q.source
+        || q.start >= q.end
+    {
+        return None;
+    }
+    let scale = match active.speed.as_str() {
+        "normal" => 1,
+        "half" => 2,
+        "quarter" => 4,
+        "freeze" => {
+            return (start == p.grain.source_tick
+                && start != q.start
+                && start.checked_add(1) == Some(end)
+                && q.start.checked_add(1) == Some(q.end))
+            .then(|| "Still change".into());
+        }
+        _ => return None,
+    };
+    if end.checked_sub(start)?.checked_mul(scale)? != q.at - at
+        || start.checked_add((tick - at) / scale)? != p.grain.source_tick
+        || (q.end - q.start).checked_mul(scale)? != q.finish.checked_sub(q.at)?
+        || end == q.start
+    {
+        return None;
+    }
+    let direction = if q.start < end { "back" } else { "forward" };
+    Some(format!("Jump {direction} {} fr", end.abs_diff(q.start)))
+}
+
 struct Timing {
     headline: String,
     emphasis: bool,
@@ -357,18 +394,22 @@ impl Snapshot {
                 && q.at > tick
                 && q.at < ret.at
                 && q.finish <= ret.at
-                && (q.source != p.grain.source || rate != speed(&q.speed))
             {
-                timing.detail = Some((
-                    format!(
-                        "{} {} in {}   ·   {} run",
-                        self.camera(&q.source),
-                        speed(&q.speed),
-                        seconds(q.at - tick),
-                        seconds(q.finish - q.at)
-                    ),
-                    MINT,
-                ));
+                let change = if q.source != p.grain.source || rate != speed(&q.speed) {
+                    Some(format!("{} {}", self.camera(&q.source), speed(&q.speed)))
+                } else {
+                    same_rate_cut(p, q, tick)
+                };
+                timing.detail = change.map(|what| {
+                    (
+                        format!(
+                            "{what} in {}   ·   {} run",
+                            seconds(q.at - tick),
+                            seconds(q.finish - q.at)
+                        ),
+                        MINT,
+                    )
+                });
             }
             timing.return_picture = ret.source.as_ref().map(|_| self.return_picture(ret));
             timing
@@ -487,8 +528,16 @@ impl Snapshot {
             );
         }
         let buses = buses.child(headers).child(pictures).child(schedules);
-        let warn =
-            self.misses > 0 || self.capture_gaps > 0 || self.late_outputs > 0 || self.dropped > 0;
+        let totals = [
+            ("Misses", self.misses),
+            ("Capture gaps", self.capture_gaps),
+            ("Late outputs", self.late_outputs),
+            ("Telemetry drops", self.dropped),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(label, n)| format!("{label} {n}"))
+        .collect::<Vec<_>>();
         let mut coverage = div()
             .flex()
             .flex_none()
@@ -525,7 +574,7 @@ impl Snapshot {
         div().h_full().flex().flex_col().gap_1().children(self.feed_alert(stale)).child(buses)
             .when(!stale,|row|row.child(coverage))
             .child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(format!("Epoch {}    ·    Tick {}    ·    Sampled server timing    ·    Switcher tally unavailable",i.epoch,i.tick)))
-            .when(warn,|row|row.child(div().flex_none().text_sm().text_color(rgb(AMBER)).child(format!("Session: {} misses   ·   {} capture gaps   ·   {} late outputs   ·   {} telemetry drops",self.misses,self.capture_gaps,self.late_outputs,self.dropped))))
+            .when(!totals.is_empty(),|row|row.child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(format!("Session totals   ·   {}   ·   3 Engineering",totals.join("   ·   ")))))
     }
 }
 
@@ -667,6 +716,11 @@ mod tests {
         s.preview_cue=Some(serde_json::from_value(serde_json::json!({
             "id":1,"source":q.source,"start":2,"end":102,"until":2000,"at":108,"finish":930,"ready":true
         })).unwrap());
+        s.inspection.tick = 104;
+        assert_eq!(
+            s.bus_timing(1, None, None, false).headline,
+            "Cue B in 0.08 s · 16.44 s hold"
+        );
         s.inspection.tick = 110;
         assert!(
             s.bus_timing(1, None, None, false)
@@ -681,7 +735,7 @@ mod tests {
             .unwrap(),
         );
         let standby = s.bus_timing(1, None, None, false);
-        assert_eq!(standby.headline, "Parked B · 16.40 s left");
+        assert_eq!(standby.headline, "Parked B · 16.40 s hold left");
         assert_eq!(
             standby.detail.unwrap().0,
             "2–101 · 2.00 s source   ·   Roll not booked"
@@ -754,6 +808,54 @@ mod tests {
         q.finish -= 101;
         q.source = p.grain.source.clone();
         assert_eq!(s.timing(Some(&p), Some(&q), false).headline, single);
+    }
+
+    #[test]
+    fn adjacent_same_camera_jump_uses_source_time_not_slow_motion_duration() {
+        let (s, mut p, mut q) = two_angles();
+        q.source = p.grain.source.clone();
+        let active = p.insert.as_mut().unwrap();
+        active.start = Some(2);
+        active.end = Some(52);
+        active.at = Some(s.inspection.tick);
+        active.finish = Some(q.at);
+        p.grain.source_tick = 2;
+        let call = |p: &Picture, q: &Queued| s.timing(Some(p), Some(q), false).detail.map(|d| d.0);
+        assert_eq!(
+            call(&p, &q).unwrap(),
+            "Jump back 52 fr in 2.00 s   ·   2.00 s run"
+        );
+        q.start = 52;
+        q.end = 102;
+        assert_eq!(call(&p, &q), None);
+        q.start += 1;
+        q.end += 1;
+        assert_eq!(
+            call(&p, &q).unwrap(),
+            "Jump forward 1 fr in 2.00 s   ·   2.00 s run"
+        );
+        p.insert.as_mut().unwrap().finish = None;
+        assert_eq!(call(&p, &q), None);
+    }
+
+    #[test]
+    fn extending_a_freeze_does_not_call_a_still_change() {
+        let (s, mut p, mut q) = two_angles();
+        q.source = p.grain.source.clone();
+        q.speed = "freeze".into();
+        q.start = p.grain.source_tick;
+        q.end = q.start + 1;
+        let active = p.insert.as_mut().unwrap();
+        active.speed = "freeze".into();
+        active.finish = Some(q.at);
+        assert!(s.timing(Some(&p), Some(&q), false).detail.is_none());
+        q.start += 1;
+        q.end += 1;
+        assert_eq!(
+            s.timing(Some(&p), Some(&q), false).detail.unwrap().0,
+            "Still change in 2.00 s   ·   2.00 s run"
+        );
+        assert!(s.timing(Some(&p), Some(&q), true).detail.is_none());
     }
 
     #[test]

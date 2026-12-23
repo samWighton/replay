@@ -1274,8 +1274,16 @@ impl Parked {
     }
 
     pub(crate) fn countdown(&self, s: &Snapshot) -> String {
+        if s.inspection.tick < self.at {
+            return format!(
+                "Cue {} in {} · {} hold",
+                s.camera(&self.source),
+                crate::operator::seconds(self.at - s.inspection.tick),
+                crate::operator::seconds(self.finish - self.at)
+            );
+        }
         format!(
-            "{} · {} left",
+            "{} · {} hold left",
             self.status(s),
             crate::operator::seconds(self.finish - s.inspection.tick)
         )

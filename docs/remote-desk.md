@@ -352,14 +352,22 @@ Held keys and modified shortcuts are ignored. While a
 menu is open, Esc closes it and transport shortcuts are disabled.
 
 The call line shows a scheduled angle change separately from the return
-to delayed feed. The final two seconds are highlighted. Buffered duration
+to delayed feed. For adjacent bookings on the same camera at the same
+speed, **Jump back** or **Jump forward** counts source frames from
+the expected next frame. The countdown and run length still
+use playout time. Continuous splits need no jump call. A new freeze
+on a different frame shows **Still change**. Older reports without
+complete shot boundaries cannot confirm jumps.
+The final two seconds are highlighted. Buffered duration
 is expressed in playout time, including holds and repeats. Recorded media
 is not necessarily in memory. A future return awaiting capture is distinct
 from a known gap. Neither a booking receipt nor buffer coverage proves
 that a picture was published.
 
-Replay and Director show the parked source length separately from the
-hold expiry. **Expiry →** shows what is scheduled if the still runs out
+Before the cue starts, Replay and Director show the time until it starts
+and the booked hold duration. Once active, **hold left** counts down to
+expiry, separately from source length and the Roll window.
+**Expiry →** shows what is scheduled if the still runs out
 without a Roll or Cancel. An adjacent insert starts immediately; in that
 case the eventual feed return is not the expiry destination. The desk
 omits the prediction until the schedule confirms the boundary.

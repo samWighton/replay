@@ -663,6 +663,7 @@ impl Delivery {
         serde_json::json!({
             "phase_us":us,
             "miss_checks":misses,
+            "slowest_batches":proxies::slowest(&rows),
             "slice_rechecks":rows.iter().map(|r|r.slice_rechecks.count_ones()).sum::<u32>(),
             "slice_recovered":rows.iter().map(|r|(r.slice_rechecks & !r.gaps).count_ones()).sum::<u32>(),
             "payload_model":link::estimate(replies,&rows),
@@ -698,10 +699,7 @@ fn combine(
     for (tick, row) in result.rows.into_iter().enumerate() {
         let t = &mut desk.rows[tick];
         desk.replies.push(link::Reply::new(tick, &row));
-        t.finish = t.finish.max(row.finish);
-        t.gaps |= row.gaps;
-        t.slice_rechecks |= row.slice_rechecks;
-        t.bytes += row.bytes;
+        t.merge(row);
     }
     Ok(())
 }

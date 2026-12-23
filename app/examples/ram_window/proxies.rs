@@ -59,9 +59,81 @@ pub(super) struct Desk {
     pub slice_rechecks: u8,
     pub finish: u64,
     pub bytes: usize,
+    pub last: Batch,
+}
+
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(super) struct Batch {
+    first: usize,
+    check_us: u64,
+    encode_us: u64,
+    encode_cpu_us: u64,
+}
+
+impl Desk {
+    // Combine in camera order. On a tie retain the first complete
+    // timing observation, never maxima from different shards.
+    pub fn merge(&mut self, row: Self) {
+        if row.finish > self.finish
+            || (row.finish == self.finish && row.last.first < self.last.first)
+        {
+            self.finish = row.finish;
+            self.last = row.last;
+        }
+        self.gaps |= row.gaps;
+        self.slice_rechecks |= row.slice_rechecks;
+        self.bytes += row.bytes;
+    }
+}
+
+pub(super) fn slowest(rows: &[Desk]) -> serde_json::Value {
+    let mut order: Vec<_> = (0..rows.len()).collect();
+    order.sort_unstable_by_key(|&i| (std::cmp::Reverse(rows[i].finish), i));
+    order.truncate(KEEP);
+    serde_json::json!(
+        order
+            .into_iter()
+            .map(|i| (i, rows[i].last))
+            .collect::<Vec<_>>()
+    )
 }
 
 pub(super) const KEEP: usize = 32;
+
+#[test]
+fn last_group_keeps_its_own_start_and_cpu_while_all_payloads_count() {
+    let mut row = Desk::default();
+    for (first, check_us, finish, cpu) in [
+        (0, 3100, 4000, 800),
+        (2, 2400, 6000, 200),
+        (4, 3500, 6000, 1400),
+    ] {
+        row.merge(Desk {
+            finish,
+            bytes: 500,
+            gaps: 1 << first,
+            slice_rechecks: 2 << first,
+            last: Batch {
+                first,
+                check_us,
+                encode_us: finish - cpu,
+                encode_cpu_us: cpu,
+            },
+        });
+    }
+    assert_eq!((row.bytes, row.gaps, row.slice_rechecks), (1500, 21, 42));
+    assert_eq!(
+        (row.last.first, row.last.check_us, row.last.encode_cpu_us),
+        (2, 2400, 200)
+    );
+    let mut rows = [row; 40];
+    rows[39].finish += 1;
+    let evidence = slowest(&rows);
+    assert_eq!(evidence.as_array().unwrap().len(), KEEP);
+    assert_eq!(evidence[0][0], 39);
+    assert_eq!(evidence[31][0], 30);
+}
+
 #[derive(Default, Clone, Copy, serde::Serialize)]
 struct Production {
     render_start_us: u64,
@@ -133,6 +205,10 @@ fn sample(
         // must not get extra time from another camera's encoder.
         for (i, (reader, buf)) in inputs.iter_mut().enumerate() {
             let check_us = publication_offset_us(index)?;
+            if i == 0 {
+                row.last.first = first;
+                row.last.check_us = check_us;
+            }
             let budget = if end == phase {
                 0
             } else {
@@ -158,11 +234,14 @@ fn sample(
                 }
             }
         }
+        row.last.encode_us = publication_offset_us(index)?;
+        let cpu = super::thread_us();
         for (i, (_, buf)) in inputs.iter().enumerate() {
             if row.gaps & (1 << (first + i)) == 0 {
                 row.bytes += replay_app::proxy::encode(buf, &mut rgb)?.len();
             }
         }
+        row.last.encode_cpu_us = super::thread_us().saturating_sub(cpu);
         row.finish = publication_offset_us(index)?;
     }
     Ok(())

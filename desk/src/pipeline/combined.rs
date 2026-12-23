@@ -158,15 +158,20 @@ impl Transfer {
 }
 
 impl Timing {
+    fn slowest(&self) -> Vec<usize> {
+        let mut order = (0..self.samples.len()).collect::<Vec<_>>();
+        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.samples[i]), i));
+        order.truncate(32);
+        order
+    }
+
     fn check_transfers(&self, width: usize, gaps: Option<&[(usize, u8)]>) -> Result<()> {
         let Some(slow) = &self.slowest_shards else {
             return Ok(());
         };
-        let mut order = (0..self.samples.len()).collect::<Vec<_>>();
-        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.samples[i]), i));
         ensure!(
             slow.len() == 32
-                && slow.iter().zip(order).all(|(t, i)| {
+                && slow.iter().zip(self.slowest()).all(|(t, i)| {
                     t.source == i
                         && t.first_camera < 8
                         && t.first_camera.is_multiple_of(width)
@@ -225,6 +230,7 @@ impl Timing {
 }
 #[derive(Deserialize)]
 struct Desk {
+    slowest_batches: Option<Vec<(usize, Batch)>>,
     slice_rechecks: Option<usize>,
     slice_recovered: Option<usize>,
     miss_checks: Option<Vec<ProxyMiss>>,
@@ -234,6 +240,14 @@ struct Desk {
     finish_us: Timing,
     missing_masks: Vec<(usize, u8)>,
     complete_sets: usize,
+}
+
+#[derive(Deserialize)]
+struct Batch {
+    first: usize,
+    check_us: u64,
+    encode_us: u64,
+    encode_cpu_us: u64,
 }
 
 #[derive(Deserialize)]
@@ -263,6 +277,51 @@ struct ProxyMiss {
 }
 
 impl Desk {
+    fn valid_batches(&self, width: usize) -> bool {
+        let Some(batches) = &self.slowest_batches else {
+            return true;
+        };
+        let order = self.finish_us.slowest();
+        batches.len() == order.len()
+            && batches.iter().zip(order).all(|((source, b), i)| {
+                let finish = self.finish_us.samples[i];
+                *source == i
+                    && b.first < 8
+                    && b.first.is_multiple_of(width)
+                    && self.phase_us <= b.check_us
+                    && b.check_us <= b.encode_us
+                    && b.encode_us <= finish
+                    && b.encode_cpu_us <= clock_allowance(finish - b.encode_us)
+                    && self.misses(i).iter().all(|miss| {
+                        !(b.first..b.first + width).contains(&miss.camera)
+                            || (b.check_us <= miss.check_us
+                                && miss.miss_us <= b.encode_us
+                                && (miss.camera != b.first || miss.check_us == b.check_us))
+                    })
+            })
+    }
+
+    fn batch_detail(&self, source: usize, width: usize) -> Option<String> {
+        let (_, b) = self
+            .slowest_batches
+            .as_ref()?
+            .iter()
+            .find(|(s, _)| *s == source)?;
+        let mut cameras = char::from(b'A' + b.first as u8).to_string();
+        if width > 1 {
+            cameras.push('–');
+            cameras.push(char::from(b'A' + (b.first + width - 1) as u8));
+        }
+        let ms = |n: u64| n as f64 / 1000.;
+        Some(format!(
+            "Last JPEG group {cameras} · Start +{:.3} ms · Read {:.3} ms · Encode {:.3} ms ({:.3} CPU)",
+            ms(b.check_us),
+            ms(b.encode_us - b.check_us),
+            ms(self.finish_us.samples[source] - b.encode_us),
+            ms(b.encode_cpu_us)
+        ))
+    }
+
     fn valid_rechecks(&self, frames: usize) -> bool {
         match (self.slice_rechecks, self.slice_recovered) {
             (None, None) => true,
@@ -1004,8 +1063,12 @@ impl Report {
         self.publisher_finish_us
             .check_transfers(8 / self.shards, None)?;
         ensure!(
-            self.desk.valid_misses(&self.proxy_finish_us) && self.desk.valid_rechecks(n),
-            "Invalid proxy miss evidence"
+            self.desk.valid_misses(&self.proxy_finish_us)
+                && self.desk.valid_rechecks(n)
+                && self
+                    .desk
+                    .valid_batches(8 / self.proxy_shards.unwrap_or(self.shards)),
+            "Invalid proxy sampling or JPEG batch evidence"
         );
         self.capture_finish_us
             .check_transfers(8 / self.shards, Some(&self.missing_masks))?;
@@ -1867,6 +1930,7 @@ impl Render for View {
                 .hover(|el|el.bg(rgb(0x25435b)))
                 .on_click(cx.listener(|v,_,_,cx|v.jump_cut(cx)))))
             .child(self.diagnosis(cx))
+            .when(self.anchor==1, |el|el.when_some(r.desk.batch_detail(i,8/r.proxy_shards.unwrap_or(r.shards)),|el,line|el.child(text(line,BLUE))))
             .when(black>0,|el|el.child(row().flex_wrap().child(text(r.grade.black_summary(),AMBER))
                 .when_some(r.grade.next_refused(follow), |el,next|el.child(
                     text(format!("{} refused at dispatch ›",r.grade.refused.as_ref().unwrap().len()),BLUE)
@@ -2008,6 +2072,7 @@ mod tests {
                 slice_rechecks: None,
                 slice_recovered: None,
                 miss_checks: None,
+                slowest_batches: None,
                 payload_model: None,
                 phase_us: 2000,
                 wait_until_us: 12000,
@@ -2238,6 +2303,44 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_breakdown_must_match_actual_shard_width_and_ranked_local_completion() {
+        let mut r = fixture();
+        r.desk.phase_us = 100;
+        r.desk.finish_us.samples[90] = 17_000;
+        r.desk.slowest_batches = Some(
+            r.desk
+                .finish_us
+                .slowest()
+                .into_iter()
+                .map(|i| {
+                    (
+                        i,
+                        Batch {
+                            first: 4,
+                            check_us: 100,
+                            encode_us: 200,
+                            encode_cpu_us: 100,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        assert!(r.desk.valid_batches(2));
+        let line = r.desk.batch_detail(90, 2).unwrap();
+        assert!(line.contains("E–F") && line.contains("16.800 ms"));
+        let rows = r.desk.slowest_batches.as_mut().unwrap();
+        rows[0].1.first = 5;
+        assert!(!r.desk.valid_batches(2));
+        assert!(r.desk.valid_batches(1));
+        r.desk.slowest_batches.as_mut().unwrap().swap(1, 2);
+        assert!(!r.desk.valid_batches(1));
+        let rows = r.desk.slowest_batches.as_mut().unwrap();
+        rows.swap(1, 2);
+        rows[0].1.encode_cpu_us = 17_000;
+        assert!(!r.desk.valid_batches(1));
+    }
+
+    #[test]
     fn failed_proxy_checks_match_camera_order_and_their_own_lane_clocks() {
         let mut r = fixture();
         r.clean = false;
@@ -2255,6 +2358,29 @@ mod tests {
             miss_us: 1800,
         };
         r.desk.miss_checks = Some(vec![miss(2), miss(7)]);
+        r.validate().unwrap();
+        r.desk.phase_us = 1000;
+        r.desk.slowest_batches = Some(
+            (0..32)
+                .map(|i| {
+                    (
+                        i,
+                        Batch {
+                            first: 2,
+                            check_us: 1500,
+                            encode_us: 1800,
+                            encode_cpu_us: 100,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        r.validate().unwrap();
+        // The same shard cannot start encoding before its failed read
+        // returns. Another group's interval is independent.
+        r.desk.slowest_batches.as_mut().unwrap()[25].1.encode_us = 1799;
+        assert!(r.validate().is_err());
+        r.desk.slowest_batches.as_mut().unwrap()[25].1.first = 4;
         r.validate().unwrap();
         r.desk.miss_checks.as_mut().unwrap()[0].render_cpu_us = Some(2000);
         assert!(r.validate().is_err());

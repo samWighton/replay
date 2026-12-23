@@ -1515,6 +1515,24 @@ lane timings do not change when the model rate changes.
 On reports with peak evidence, **K** or the model's peak time selects
 the source whose last bit would finish furthest from its own boundary.
 **W** still goes to the slowest local JPEG set. The two can differ.
+`desk.slowest_batches` retains the last finishing shard on the 32
+slowest local sets (earliest source and lowest camera break ties).
+Select JPEG at one of those sources to see its camera group, start
+offset, sampling interval including any wait, and RGB/JPEG elapsed
+and thread CPU times. The shard completing last need not contain a
+missing camera. An incomplete set encodes only the pictures available;
+the batch breakdown never upgrades its status. These are local
+measurements before the modelled link.
+
+Two further 1,500-turn local runs with the contiguous RGB conversion
+and block HQ packing passed. With eight proxy shards, the last group
+at the worst local set was B at source 1,204: start +2.073, read
+1.821, encode 4.013 (0.789 CPU), finish +7.907 ms. With four it was
+C–D at 576: start +2.136, read 3.972, encode 6.270 (3.221 CPU),
+finish +12.378 ms. On the same four-shard run E–F at 538 spent
+7.945 ms sampling but only 1.527 ms encoding. Slow completion alone
+does not identify a slow codec. CPU time does not explain the full
+elapsed interval in either peak.
 At the model peak the desk shows the measured ready time of the last
 shard, the modelled queue ahead of it and the service time for the
 last batch. Replies from that set released in the same final µs count

@@ -562,7 +562,7 @@ impl View {
         strip
     }
 
-    fn chart(&self, lane: Lane, cx: &Context<Self>) -> gpui::Div {
+    fn chart(&self, lane: Lane, plot_height: f32, cx: &Context<Self>) -> gpui::Div {
         let t = &self.trial;
         let start = self.slot / PAGE * PAGE;
         let n = t.len().min(PAGE);
@@ -571,7 +571,7 @@ impl View {
         let measured = bounds.clone();
         let mut plot = div()
             .w_full()
-            .h(px(92.))
+            .h(px(plot_height))
             .relative()
             .flex()
             .items_end()
@@ -626,7 +626,11 @@ impl View {
                 div()
                     .flex_none()
                     .w(relative(1. / n as f32))
-                    .h(px(height))
+                    .h(px(if height == 0. {
+                        0.
+                    } else {
+                        (height * plot_height / 92.).max(2.)
+                    }))
                     .bg(rgb(color)),
             );
         }
@@ -634,7 +638,7 @@ impl View {
             plot = plot.child(
                 div()
                     .absolute()
-                    .bottom(px(40.))
+                    .bottom(px(40. * plot_height / 92.))
                     .h(px(1.))
                     .w_full()
                     .bg(rgb(MUTED)),
@@ -718,8 +722,13 @@ impl View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.trial;
+        let height = f32::from(window.viewport_size().height);
+        let lanes = 1 + usize::from(t.mxl.is_some()) + usize::from(t.proxies.is_some());
+        let compact = height < 810.;
+        let fixed = if compact { 510. } else { 585. };
+        let plot_height = ((height - fixed) / lanes as f32).clamp(36., 108.);
         let verdict = if t.clean {
             text("Budgets met", MINT)
         } else {
@@ -745,7 +754,8 @@ impl Render for View {
                 cx.notify();
             }))
             .bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
-            .child(div().flex().flex_col().gap_3().p_5()
+            .child(div().flex().flex_col().gap_2().p_4()
+                .when(compact, |el|el.gap_1().p_3())
                 .child(row().flex_wrap().child(div().text_2xl().child(if t.disk.is_some() {"Recorded HQ trial"} else {"Measured CPU trial"})).child(verdict))
                 .child(text(t.setup(),MUTED))
                 .when_some(t.disk.as_ref(),|el,d|el.child(text(format!(
@@ -758,20 +768,23 @@ impl Render for View {
                     t.arrival_trace.as_ref().map(|a|format!("   ·   Trace: {} ticks of read pressure",a.pressure_ticks)).unwrap_or_default()
                 ),MUTED)))
                 .child(format!("HQ margin   ·   Higher is better   ·   {} missed   ·   {} verification overruns",t.missed.len(), t.verification_overran_presentation.len()))
-                .child(self.chart(Lane::Hq,cx))
+                .child(self.chart(Lane::Hq,plot_height,cx))
                 .when_some(t.mxl.as_ref(), |el,o| el
                     .child(format!("MXL loopback   ·   {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",o.read_back,o.black_staged.len(),o.skipped,o.late))
-                    .child(self.chart(Lane::Mxl,cx)))
+                    .child(self.chart(Lane::Mxl,plot_height,cx)))
                 .when_some(t.proxies.as_ref(), |el,p| el
                     .child(format!("Proxy time   ·   Lower is better   ·   {} lanes   ·   {} incomplete   ·   {} over 20 ms",p.lanes,p.sets-p.complete,p.over_period))
-                    .child(self.chart(Lane::Proxy,cx))
+                    .child(self.chart(Lane::Proxy,plot_height,cx))
                     .when_some(p.workload(), |el,label|el.child(text(label,MUTED))))
                 .when(t.proxies.is_none(), |el| el.child(text("Proxies not measured", MUTED)))
                 .when(t.len()>PAGE, |el| el.child(self.overview(cx)))
                 .child(text(if t.len()>PAGE {
                     let hint = if t.clean {"Home / End for first or last tick"} else {"Click amber to inspect first fault on page"};
                     format!("Page {}/{}   ·   PgUp / PgDn   ·   {} handoffs total   ·   {hint}",self.slot/PAGE+1,t.len().div_ceil(PAGE),t.frames)
-                } else { "Amber = missed budget   ·   Vertical marks = edit, insert, return".into() }, MUTED))
+                } else {
+                    let guide = if lanes > 1 {"   ·   Horizontal line = 20 ms"} else {""};
+                    format!("Amber = missed budget   ·   Vertical marks = edit, insert, return{guide}")
+                }, MUTED))
                 .child(self.detail())
                 .child(text("Click or ← → inspect   ·   M next incident   ·   E edit   ·   I insert   ·   O return", BLUE)))
     }

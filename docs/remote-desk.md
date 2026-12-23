@@ -106,7 +106,9 @@ in bits per second before SSH and network overhead. Compare like footage
 and check for missing images; a missing proxy reduces packet size.
 `replies_per_second` measures the actual arrival rate between the first
 and last reply. `fresh_sets_per_second` counts only subsequent replies
-with an advancing tick and every expected proxy decoded. A skipped tick
+with an advancing tick, unexpired monitor and every expected proxy
+decoded. `expired_replies` counts replies already outside the 500 ms
+budget when observed, even if both images decoded. A skipped tick
 doesn't earn an extra picture; a freeze can still deliver fresh output
 ticks. Neither rate measures screen refresh.
 Clock confirmation is independent of JPEG validity. A successful command
@@ -433,8 +435,14 @@ no longer resolves the uncertainty, check the server log before rebooking.
   The desk targets a minimum 40 ms between picture requests by default,
   or 20 ms with `--50fps`. Each response
   must complete before the next request, so WAN round trips can reduce
-  cadence. A stationary publication clock for 500 ms marks the remote
-  view stale and disables editing. The desk releases superseded proxy
+  cadence. The 500 ms freshness budget starts at request dispatch or
+  earlier if the bridge reports pre-request output age. An advancing
+  tick alone cannot make an old output fresh. Repeats never extend the
+  budget. Missing timing uses request dispatch; inconsistent service
+  duration exhausts the budget. Expiry disables edits and clears parked
+  comparisons. Two fresh samples showing forward motion are required to
+  recover. `--check-remote` and the `clock_confirmed` measurement use
+  the same test. The desk releases superseded proxy
   textures. The SSH transaction budget is ten seconds on a new channel
   and two seconds on a reused one, including partial reads and writes.
   An exchange failure identifies the channel, whether the link was new

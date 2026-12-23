@@ -16,6 +16,20 @@ pub(crate) struct ReturnTiming {
 }
 
 impl ReturnTiming {
+    /// Conservative time already consumed before the request. Never use
+    /// remote timing to extend the existing local freshness window.
+    pub(super) fn prior_age(&self, elapsed: Duration) -> Duration {
+        if u128::from(self.service_us) > elapsed.as_micros() {
+            return Progress::LIMIT;
+        }
+        Duration::from_micros(
+            self.boundary_us
+                .saturating_add(2)
+                .saturating_sub(self.service_us),
+        )
+        .min(Progress::LIMIT)
+    }
+
     // The residual includes both directions. Charging it all to the
     // response gives a conservative estimate without matching host clocks.
     fn age_bound(&self, elapsed_us: u64) -> Option<u64> {
@@ -26,6 +40,7 @@ impl ReturnTiming {
 }
 
 struct Sample {
+    expired: bool,
     reply_bytes: usize,
     received: Instant,
     epoch: u64,
@@ -41,6 +56,7 @@ pub(super) struct Window(VecDeque<Sample>);
 
 #[derive(Serialize)]
 struct Summary {
+    expired_replies: usize,
     reply_bytes: usize,
     target_reply_bps: u64,
     replies_per_second: Option<f64>,
@@ -90,7 +106,7 @@ impl Window {
         self.0.clear();
     }
 
-    pub fn record(&mut self, s: &Snapshot, started: Instant) {
+    pub fn record(&mut self, s: &Snapshot, started: Instant, expired: bool) {
         let received = Instant::now();
         let elapsed_us = received
             .duration_since(started)
@@ -101,6 +117,7 @@ impl Window {
             .map(|r| r.as_ref().is_some_and(|bus| bus.proxy.is_some()));
         let dual = s.inputs[1].is_some();
         self.push(Sample {
+            expired,
             reply_bytes: s.reply_bytes,
             received,
             epoch: s.inspection.epoch,
@@ -153,11 +170,14 @@ impl Window {
         let rate = |count: usize| (seconds > 0.).then(|| count as f64 / seconds);
         let fresh = adjacent
             .clone()
-            .filter(|(a, b)| b.tick > a.tick && b.decoded[0] && (!b.dual || b.decoded[1]))
+            .filter(|(a, b)| {
+                !b.expired && b.tick > a.tick && b.decoded[0] && (!b.dual || b.decoded[1])
+            })
             .count();
         let decoded = |index: usize| self.0.iter().filter(|s| s.decoded[index]).count();
         let reply_bytes: usize = self.0.iter().map(|s| s.reply_bytes).sum();
         Some(Summary {
+            expired_replies: self.0.iter().filter(|s| s.expired).count(),
             replies_per_second: rate(n - 1),
             fresh_sets_per_second: rate(fresh),
             reply_bytes,
@@ -214,14 +234,20 @@ impl Window {
                 age.samples
             )
         });
-        let warn = s.programme_decoded < s.samples
+        let expired = if s.expired_replies == 0 {
+            String::new()
+        } else {
+            format!("  ·  Expired {}", s.expired_replies)
+        };
+        let warn = s.expired_replies > 0
+            || s.programme_decoded < s.samples
             || s.preview_decoded.is_some_and(|n| n < s.samples)
             || u128::from(s.p95_us) > interval.as_micros()
             || s.longest_gap_us
                 .is_some_and(|gap| u128::from(gap) >= Progress::LIMIT.as_micros());
         Some((
             format!(
-                "Proxy target {} Hz{fresh}  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{age}",
+                "Proxy target {} Hz{fresh}  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{expired}{age}",
                 1000 / interval.as_millis(),
                 s.p95_us.div_ceil(1000),
                 s.max_us.div_ceil(1000),
@@ -247,16 +273,13 @@ impl Remote {
         first.check_epoch(expected)?;
         let setup_us = connected.elapsed().as_micros();
         let mut progress = Progress::new(true, interval);
-        progress.observe(first.inspection.epoch, first.inspection.tick, connected);
+        progress.observe_sample(&first, connected);
         std::thread::sleep(interval.saturating_sub(connected.elapsed()));
         for i in 0..count {
             let start = Instant::now();
             let s = self.sample()?;
             first.check_run(&s)?;
-            ensure!(
-                progress.observe(s.inspection.epoch, s.inspection.tick, start),
-                "backwards monitor tick"
-            );
+            ensure!(progress.observe_sample(&s, start), "backwards monitor tick");
             progress.record(&s, start);
             if i + 1 < count {
                 std::thread::sleep(interval.saturating_sub(start.elapsed()));
@@ -279,6 +302,38 @@ mod tests {
     use crate::remote::PICTURE_INTERVAL;
 
     #[test]
+    fn advancing_but_old_outputs_need_two_fresh_samples_to_recover() {
+        let mut s = crate::decode(include_bytes!("../../monitor-example.json")).unwrap();
+        let mut progress = Progress::new(true, PICTURE_INTERVAL);
+        let now = Instant::now();
+        for (us, stale) in [
+            (0, false),
+            (600_000, true),
+            (700_000, true),
+            (0, true),
+            (0, false),
+        ] {
+            if progress.last.is_none() {
+                progress.observe_sample(&s, now);
+            }
+            s.inspection.tick += 1;
+            s.return_timing = Some(ReturnTiming {
+                boundary_us: us,
+                service_us: 0,
+            });
+            assert!(progress.observe_sample(&s, now));
+            assert_eq!(progress.stale(), stale);
+        }
+        // Even a repeated publication can reveal earlier unknown age.
+        s.return_timing.as_mut().unwrap().boundary_us = 600_000;
+        assert!(progress.observe_sample(&s, now));
+        assert!(progress.stale());
+        s.return_timing = None;
+        assert!(progress.observe_sample(&s, now));
+        assert!(progress.stale());
+    }
+
+    #[test]
     fn return_age_charges_all_unknown_transit_to_the_response() {
         let t = ReturnTiming {
             service_us: 8_000,
@@ -294,6 +349,7 @@ mod tests {
         let mut window = Window::default();
         let base = Instant::now();
         let sample = |i: u64| Sample {
+            expired: i == 3,
             reply_bytes: 20_000,
             epoch: 1,
             tick: i.max(1),
@@ -321,7 +377,8 @@ mod tests {
         );
         assert_eq!(s.longest_gap_us, Some(640_000));
         assert!((s.replies_per_second.unwrap() * 4.56 - 99.).abs() < 1e-9);
-        assert!((s.fresh_sets_per_second.unwrap() * 4.56 - 97.).abs() < 1e-9);
+        assert_eq!(s.expired_replies, 1);
+        assert!((s.fresh_sets_per_second.unwrap() * 4.56 - 96.).abs() < 1e-9);
         window.push(sample(100));
         let s = window.summary(PICTURE_INTERVAL).unwrap();
         let held = s.before_next_reply.unwrap();

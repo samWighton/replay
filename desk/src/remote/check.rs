@@ -156,11 +156,18 @@ impl Remote {
         let mode = if preview { "preview" } else { "pictures" };
         let (mut errors, peer) = UnixStream::pair()?;
         errors.set_nonblocking(true)?;
-        let mut end = Instant::now() + CONNECT;
+        let mut start = Instant::now();
+        let mut end = start + CONNECT;
         let link = self.open_with_stderr(mode, Stdio::from(OwnedFd::from(peer)))?;
         let result = (|| -> Result<Snapshot> {
             let mut first: Option<Snapshot> = None;
-            for _ in 0..4 {
+            let mut progress = super::Progress::new(true, super::PICTURE_INTERVAL);
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    std::thread::sleep(super::PICTURE_INTERVAL.saturating_sub(start.elapsed()));
+                    start = Instant::now();
+                    end = start + EXCHANGE;
+                }
                 let mut tx = Transaction {
                     stream: &link.stream,
                     end,
@@ -179,17 +186,20 @@ impl Remote {
                 }
                 let s = pictures(packet).context("invalid picture packet")?;
                 s.check_epoch(expected)?;
+                ensure!(
+                    progress.observe_sample(&s, start),
+                    "{}",
+                    progress.diagnostic()
+                );
                 let i = &s.inspection;
                 let Some(baseline) = first.as_ref() else {
                     first = Some(s);
-                    end = Instant::now() + EXCHANGE;
                     continue;
                 };
                 baseline.check_run(&s)?;
                 let epoch = baseline.inspection.epoch;
                 let tick = baseline.inspection.tick;
-                ensure!(i.tick >= tick, "recorder clock changed during check");
-                if i.tick > tick {
+                if !progress.stale() {
                     println!("Clock: epoch {epoch}, tick {tick} → {}", i.tick);
                     ensure!(
                         s.programme_output
@@ -207,11 +217,13 @@ impl Remote {
                     }
                     return Ok(s);
                 }
-                end = Instant::now() + EXCHANGE;
+            }
+            if progress.expired() {
+                anyhow::bail!("{}", progress.diagnostic());
             }
             let first = first.map(|s| (s.inspection.epoch, s.inspection.tick));
             anyhow::bail!(
-                "no clock advance observed in four samples ({first:?}); verify the recorder clock"
+                "no confirmed fresh clock advance in four samples ({first:?}); verify the recorder clock"
             )
         })();
         if result.is_err() {

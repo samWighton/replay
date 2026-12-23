@@ -32,7 +32,7 @@ pub struct Progress {
 impl Progress {
     pub fn record(&mut self, s: &Snapshot, started: Instant) {
         if self.network {
-            self.delivery.record(s, started);
+            self.delivery.record(s, started, self.expired());
         }
     }
 
@@ -49,9 +49,28 @@ impl Progress {
     }
     const LIMIT: Duration = Duration::from_millis(500);
 
-    /// Age starts before the request, not when a delayed reply is decoded.
+    pub fn observe_sample(&mut self, s: &Snapshot, start: Instant) -> bool {
+        let prior = s
+            .return_timing
+            .as_ref()
+            .filter(|_| self.network)
+            .map_or(Duration::ZERO, |t| t.prior_age(start.elapsed()));
+        let Some(origin) = start.checked_sub(prior) else {
+            self.failed("Invalid publication clock");
+            return false;
+        };
+        let accepted = self.observe(s.inspection.epoch, s.inspection.tick, origin);
+        if accepted && self.expired() && !prior.is_zero() {
+            self.fault = Some(
+                "Output age reached the 500 ms limit. Check playout and the picture link.".into(),
+            );
+        }
+        accepted
+    }
+
+    /// Age starts no later than the request, never when the reply is decoded.
     /// An epoch change or reconnect needs two samples showing forward motion.
-    pub fn observe(&mut self, epoch: u64, tick: u64, start: Instant) -> bool {
+    fn observe(&mut self, epoch: u64, tick: u64, start: Instant) -> bool {
         let previous = self.last.filter(|(e, _, _)| *e == epoch);
         if let Some((_, t, _)) = previous
             && tick < t
@@ -75,6 +94,8 @@ impl Progress {
             if self.confirmed {
                 self.fault = None;
             }
+        } else if let Some((_, _, origin)) = &mut self.last {
+            *origin = (*origin).min(start);
         }
         self.failures = 0;
         true
@@ -128,8 +149,10 @@ impl Progress {
             .is_some_and(|(_, _, time)| time.elapsed() >= Self::LIMIT)
     }
 
-    pub fn mark_stale(&mut self) -> bool {
-        if self.notified || !self.stale() {
+    // Waiting for the second sample is stale but not yet expired. Don't
+    // consume the expiry notification while confirming the clock.
+    pub fn mark_expired(&mut self) -> bool {
+        if self.notified || !self.expired() {
             return false;
         }
         self.notified = true;
@@ -467,10 +490,11 @@ mod tests {
         p.observe(42, 3, now.checked_sub(Duration::from_secs(1)).unwrap());
         p.observe(42, 3, now);
         assert!(p.stale());
-        assert!(p.mark_stale());
-        assert!(!p.mark_stale());
+        assert!(p.mark_expired());
+        assert!(!p.mark_expired());
         p.observe(43, 1, Instant::now());
         assert!(p.stale());
+        assert!(!p.mark_expired());
         p.observe(43, 2, Instant::now());
         assert!(!p.stale());
     }

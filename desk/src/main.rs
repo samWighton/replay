@@ -663,13 +663,9 @@ impl Desk {
 
     fn check_clock(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = &mut self.remote
-            && p.mark_stale()
+            && p.mark_expired()
         {
-            if p.expired() {
-                self.interrupt_monitor(cx);
-            } else {
-                cx.notify();
-            }
+            self.interrupt_monitor(cx);
         }
     }
 
@@ -691,7 +687,7 @@ impl Desk {
         });
         if let Some(progress) = &mut self.remote {
             match &state {
-                Ok(s) if !progress.observe(s.inspection.epoch, s.inspection.tick, started) => {
+                Ok(s) if !progress.observe_sample(s, started) => {
                     self.interrupt_monitor(cx);
                     return;
                 }
@@ -702,7 +698,16 @@ impl Desk {
                         return;
                     }
                 }
-                Ok(s) => progress.record(s, started),
+                Ok(s) => {
+                    progress.record(s, started);
+                    if progress.expired() {
+                        if self.state.is_err() {
+                            self.state = Err(progress.diagnostic());
+                        }
+                        self.check_clock(cx);
+                        return;
+                    }
+                }
             }
         }
         if let Some(c) = &mut self.controls {

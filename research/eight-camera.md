@@ -2486,6 +2486,16 @@ black pictures (552–615). With A100 missing it indicated 20 ms at
 complete H alternative in a third run avoided that black picture.
 All three runs returned 788 pictures each, including the black ones.
 
+Five native decision rehearsals compared camera F and H at original
+120, the first changed output. Take and Keep passed. With H120–122
+proxy samples withheld by a three-tick stall, H had no still but
+remained eligible for a take. With H100 absent on the HQ path,
+the H120 still was present but Take was disabled. With A100 absent,
+the operator could switch to H. All five produced 788 Programme
+outputs and 788 independent returns each. The nine available
+320×180 GPUI stills differed from a separate JPEG decode of the
+camera references by under 0.011 code values per channel on average.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

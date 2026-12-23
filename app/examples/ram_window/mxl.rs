@@ -149,7 +149,7 @@ impl Input {
                 c.id.is_multiple_of(2) && grade.is_some_and(|g| g.loan),
             );
             if let Some(tx) = grade {
-                tx.submit(c, tick, index + lag);
+                tx.submit(c, tick, index + lag)?;
             }
         }
         Ok(ok)

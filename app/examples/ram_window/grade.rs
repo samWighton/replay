@@ -80,6 +80,7 @@ impl Results {
 struct Job {
     source: usize,
     released: u64,
+    submitted_us: u64,
     angle: usize,
     pixels: Arc<Vec<u8>>,
 }
@@ -92,17 +93,17 @@ pub(super) struct SendGrade {
 }
 
 impl SendGrade {
-    pub fn submit(&self, camera: &mut Camera, tick: usize, released: u64) {
+    pub fn submit(&self, camera: &mut Camera, tick: usize, released: u64) -> Result<()> {
         if !camera.id.is_multiple_of(2) {
-            return;
+            return Ok(());
         }
         // A missed submission is a missing result, never a licence to
         // hold up capture. One even camera is selected on each turn.
         let Ok(mut pool) = self.free.try_lock() else {
-            return;
+            return Ok(());
         };
         let Some(spare) = pool.iter_mut().find(|s| Arc::strong_count(s) == 1) else {
-            return;
+            return Ok(());
         };
         if self.loan {
             camera.lend(tick - DELAY, spare);
@@ -116,9 +117,11 @@ impl SendGrade {
         let _ = self.jobs.try_send(Job {
             source: tick - DELAY,
             released,
+            submitted_us: publication_offset_us(released)?,
             angle: camera.id,
             pixels,
         });
+        Ok(())
     }
 }
 
@@ -139,23 +142,23 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
         loan: true,
     };
     let original = c.ring[0].as_ptr();
-    tx.submit(&mut c, DELAY, 100);
+    tx.submit(&mut c, DELAY, 100).unwrap();
     let job = rx.try_recv().unwrap();
     assert_eq!(job.pixels.as_ptr(), original);
     assert_eq!(c.ring[0].as_ptr(), original);
     c.destination(0).fill(7);
     assert_ne!(c.ring[0].as_ptr(), original);
     assert_eq!(job.pixels[..4], Camera::tag(0, 0));
-    tx.submit(&mut c, DELAY + 1, 101);
+    tx.submit(&mut c, DELAY + 1, 101).unwrap();
     assert!(rx.try_recv().is_err());
     drop(job);
-    tx.submit(&mut c, DELAY + 1, 101);
+    tx.submit(&mut c, DELAY + 1, 101).unwrap();
     drop(rx.try_recv().unwrap());
     // Completed before eviction: the second picture is still in history.
-    tx.submit(&mut c, DELAY + 2, 102);
+    tx.submit(&mut c, DELAY + 2, 102).unwrap();
     assert!(rx.try_recv().is_err());
     assert_eq!(c.destination(1).as_ptr(), original);
-    tx.submit(&mut c, DELAY + 2, 102);
+    tx.submit(&mut c, DELAY + 2, 102).unwrap();
     assert_eq!(rx.try_recv().unwrap().source, 2);
 }
 
@@ -196,11 +199,70 @@ impl Reference {
     }
 }
 
+/// Offsets from this picture's scheduled delayed read. A single
+/// observation includes queueing, render and verification/handoff.
+#[derive(serde::Serialize)]
+struct Completion {
+    source: usize,
+    worker: usize,
+    submitted_us: u64,
+    started_us: u64,
+    rendered_us: u64,
+    finish_us: u64,
+    render_cpu_us: u64,
+    sleep_us: u64,
+}
+
 struct Completions {
-    graded: Vec<(usize, u64)>,
+    graded: Vec<Completion>,
     declined: Vec<usize>,
 }
 impl Completions {
+    fn process(
+        &mut self,
+        job: &Job,
+        output: &mut Vec<u8>,
+        quiet: &mut quiet::Quiet,
+        worker: &Worker<'_>,
+    ) -> Result<()> {
+        let started_us = publication_offset_us(job.released)?;
+        // Shed only an unstarted job. Its deadline and missing result stand.
+        if worker.reserve_us != 0 && started_us >= worker.budget_us - worker.reserve_us {
+            self.declined.push(job.source);
+            return Ok(());
+        }
+        let before = quiet.elapsed;
+        let cpu = super::thread_us();
+        quiet.render(
+            &worker.reference.transform,
+            &job.pixels,
+            output,
+            worker.quiet_us,
+            job.released,
+        )?;
+        let render_cpu_us = super::thread_us().saturating_sub(cpu);
+        let rendered_us = publication_offset_us(job.released)?;
+        worker.reference.check(job, output)?;
+        let finish_us = match worker.results {
+            Some(slots) => slots.offer(job, output)?,
+            None => publication_offset_us(job.released)?,
+        };
+        ensure!(
+            job.submitted_us <= started_us && started_us <= rendered_us && rendered_us <= finish_us,
+            "TAI moved backwards during grade"
+        );
+        self.graded.push(Completion {
+            source: job.source,
+            worker: worker.lane,
+            submitted_us: job.submitted_us,
+            started_us,
+            rendered_us,
+            finish_us,
+            render_cpu_us,
+            sleep_us: u64::try_from(quiet.elapsed.saturating_sub(before).as_micros())?,
+        });
+        Ok(())
+    }
     fn start(count: usize, inherited: i32, nice: i32, cpu: Option<usize>) -> Result<Self> {
         super::pin(cpu)?;
         // Linux nice is per thread. Only reduce priority here, never
@@ -217,6 +279,14 @@ impl Completions {
             declined: Vec::with_capacity(count),
         })
     }
+}
+struct Worker<'a> {
+    lane: usize,
+    budget_us: u64,
+    reserve_us: u64,
+    quiet_us: u64,
+    reference: &'a Reference,
+    results: Option<&'a Results>,
 }
 pub(super) struct Pool {
     cpus: Option<Vec<usize>>,
@@ -263,30 +333,18 @@ impl Pool {
                 let mut completed = Completions::start(count, inherited, nice, cpu)?;
                 let mut output = vec![0xff; BYTES];
                 let mut quiet = quiet::Quiet::default();
+                let worker = Worker {
+                    lane,
+                    budget_us: lead as u64 * 20_000,
+                    reserve_us,
+                    quiet_us,
+                    reference: &reference,
+                    results: results.as_deref(),
+                };
                 loop {
                     let job = rx.lock().unwrap().recv();
                     let Ok(job) = job else { break };
-                    // Shed only an unstarted private job. Its output still
-                    // has the original deadline and counts as missing.
-                    if reserve_us != 0
-                        && publication_offset_us(job.released)? >= lead as u64 * 20_000 - reserve_us
-                    {
-                        completed.declined.push(job.source);
-                        continue;
-                    }
-                    quiet.render(
-                        &reference.transform,
-                        &job.pixels,
-                        &mut output,
-                        quiet_us,
-                        job.released,
-                    )?;
-                    reference.check(&job, &output)?;
-                    let us = match &results {
-                        Some(slots) => slots.offer(&job, &mut output)?,
-                        None => publication_offset_us(job.released)?,
-                    };
-                    completed.graded.push((job.source, us));
+                    completed.process(&job, &mut output, &mut quiet, &worker)?;
                 }
                 Ok((completed, quiet))
             }));
@@ -326,6 +384,7 @@ impl Pool {
         let mut sleeps = 0;
         let mut paused_us = 0;
         let mut declined = Vec::new();
+        let mut slowest = Vec::with_capacity(results.len());
         for worker in self.workers {
             let (completed, quiet) = worker
                 .join()
@@ -333,11 +392,17 @@ impl Pool {
             sleeps += quiet.sleeps;
             paused_us += quiet.elapsed.as_micros();
             declined.extend(completed.declined);
-            for (source, us) in completed.graded {
-                ensure!(results[source].replace(us).is_none(), "duplicate grade");
+            for row in completed.graded {
+                ensure!(
+                    results[row.source].replace(row.finish_us).is_none(),
+                    "duplicate grade"
+                );
+                slowest.push(row);
             }
         }
         declined.sort_unstable();
+        slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
+        slowest.truncate(32);
         let missing: Vec<_> = results
             .iter()
             .enumerate()
@@ -358,6 +423,7 @@ impl Pool {
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":self.lead,
                 "worker_cpus":self.cpus,
+                "slowest_jobs":slowest,
                 "loan":self.submit.loan,"loaned":if self.submit.loan{n+declined.len()}else{0},
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,

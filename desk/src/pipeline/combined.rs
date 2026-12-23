@@ -182,6 +182,7 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    slowest_jobs: Option<Vec<GradeJob>>,
     worker_cpus: Option<Vec<usize>>,
     #[serde(default)]
     loan: bool,
@@ -202,6 +203,88 @@ struct Grade {
     late: Vec<usize>,
     finish_us: Grades,
     programme: Programme,
+}
+#[derive(Deserialize)]
+struct GradeJob {
+    source: usize,
+    worker: usize,
+    submitted_us: u64,
+    started_us: u64,
+    rendered_us: u64,
+    finish_us: u64,
+    render_cpu_us: u64,
+    sleep_us: u64,
+}
+impl GradeJob {
+    // Identify which observed interval crossed the cutoff. No inference
+    // about the cause of a long interval (for example, descheduling).
+    fn crossed(&self, budget: u64) -> Option<&'static str> {
+        if self.submitted_us >= budget {
+            Some("before submit")
+        } else if self.started_us >= budget {
+            Some("in queue")
+        } else if self.rendered_us >= budget {
+            Some("during render")
+        } else if self.finish_us >= budget {
+            Some("at check + offer")
+        } else {
+            None
+        }
+    }
+
+    fn detail(&self) -> String {
+        let ms = |v: u64| v as f64 / 1000.;
+        format!(
+            "Worker {} · Input {:.2} · Queue {:.2} · Render {:.2} (CPU {:.2}, sleep {:.2}) · Check + offer {:.2} ms",
+            self.worker + 1,
+            ms(self.submitted_us),
+            ms(self.started_us - self.submitted_us),
+            ms(self.rendered_us - self.started_us),
+            ms(self.render_cpu_us),
+            ms(self.sleep_us),
+            ms(self.finish_us - self.rendered_us)
+        )
+    }
+}
+impl Grade {
+    fn job(&self, source: usize) -> Option<&GradeJob> {
+        self.slowest_jobs
+            .as_ref()?
+            .iter()
+            .find(|job| job.source == source)
+    }
+
+    fn valid_jobs(&self) -> bool {
+        let Some(rows) = &self.slowest_jobs else {
+            return true;
+        };
+        let mut expected = self
+            .finish_us
+            .samples
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &us)| us.map(|v| (std::cmp::Reverse(v), i)))
+            .collect::<Vec<_>>();
+        expected.sort_unstable();
+        rows.len() == 32.min(expected.len())
+            && rows
+                .iter()
+                .zip(expected)
+                .all(|(j, (std::cmp::Reverse(finish), source))| {
+                    let Some(wall) = j.rendered_us.checked_sub(j.started_us) else {
+                        return false;
+                    };
+                    let allowance = wall.saturating_add(2 + wall / 1000);
+                    j.source == source
+                        && j.worker < self.workers
+                        && j.submitted_us <= j.started_us
+                        && j.rendered_us <= finish
+                        && j.finish_us == finish
+                        && j.render_cpu_us <= allowance
+                        && j.sleep_us <= allowance
+                        && (self.quiet_us != 0 || j.sleep_us == 0)
+                })
+    }
 }
 #[derive(Deserialize)]
 struct Programme {
@@ -327,6 +410,11 @@ impl Point {
 
 impl Report {
     fn detail(&self, lane: usize, slot: usize) -> gpui::Div {
+        if lane == 4
+            && let Some(job) = self.grade.job(slot - self.delay(4))
+        {
+            return text(job.detail(), BLUE);
+        }
         let transfer = match lane {
             2 => self.publisher_finish_us.detail(slot, "Publish"),
             3 => slot
@@ -398,6 +486,9 @@ impl Report {
             };
             label.push_str("   ·   ");
             label.push_str(&detail);
+            if let Some(interval) = g.job(i).and_then(|job| job.crossed(g.budget_us)) {
+                label.push_str(&format!(" · Deadline passed {interval}"));
+            }
         }
         Some(label)
     }
@@ -585,6 +676,7 @@ impl Report {
                     .all(|&i| g.missing.binary_search(&i).is_ok()
                         && mask(&self.missing_masks, i) & (1 << pair(i)) == 0)
                 && samples.len() == n
+                && g.valid_jobs()
                 && p.offset_us.len() == n
                 && ordered(&p.black_staged, n)
                 && p.first > self.programme_delay() as u64
@@ -1248,6 +1340,7 @@ mod tests {
                 complete_sets: 200,
             },
             grade: Grade {
+                slowest_jobs: None,
                 loan: false,
                 loaned: 0,
                 input_slots: 12,
@@ -1420,6 +1513,40 @@ mod tests {
     }
 
     #[test]
+    fn slow_grade_evidence_requires_the_same_source_and_ordered_offsets() {
+        let mut r = fixture();
+        r.grade.slowest_jobs = Some(
+            (0..32)
+                .map(|source| GradeJob {
+                    source,
+                    worker: 3,
+                    submitted_us: 8000,
+                    started_us: 18000,
+                    rendered_us: 97000,
+                    finish_us: 98000,
+                    render_cpu_us: 64000,
+                    sleep_us: 0,
+                })
+                .collect(),
+        );
+        r.validate().unwrap();
+        let jobs = r.grade.slowest_jobs.as_mut().unwrap();
+        assert!(jobs[0].detail().contains("Queue 10.00 · Render 79.00"));
+        jobs.swap(0, 1);
+        assert!(!r.grade.valid_jobs());
+        let jobs = r.grade.slowest_jobs.as_mut().unwrap();
+        jobs.swap(0, 1);
+        jobs[0].started_us = 7900;
+        assert!(!r.grade.valid_jobs());
+        let job = &mut r.grade.slowest_jobs.as_mut().unwrap()[0];
+        job.started_us = 18000;
+        job.render_cpu_us = 80000;
+        assert!(!r.grade.valid_jobs());
+        r.grade.slowest_jobs = None;
+        r.validate().unwrap();
+    }
+
+    #[test]
     fn report_rejects_impossible_worker_priority_or_wait_window() {
         let mut r = fixture();
         r.grade.nice_increment = 19;
@@ -1475,10 +1602,32 @@ mod tests {
         r.grade.finish_us.samples[38] = Some(253820);
         let label = r.output_fault(38).unwrap();
         assert!(label.contains("Cut C → E") && label.contains("13.820 ms over budget"));
+        assert!(!label.contains("Deadline passed"));
         r.release = true;
         assert_eq!(r.next_cut(&c.missed_cuts, 0), Some(39));
         assert_eq!(r.next_cut(&c.missed_cuts, 39), Some(64));
         assert_eq!(r.output_fault(64), Some(label));
+        r.grade.slowest_jobs = Some(vec![GradeJob {
+            source: 38,
+            worker: 0,
+            submitted_us: 8000,
+            started_us: 240000,
+            rendered_us: 252000,
+            finish_us: 253820,
+            render_cpu_us: 10000,
+            sleep_us: 0,
+        }]);
+        assert!(
+            r.output_fault(64)
+                .unwrap()
+                .ends_with("Deadline passed in queue")
+        );
+        r.grade.slowest_jobs.as_mut().unwrap()[0].started_us = 239999;
+        assert!(
+            r.output_fault(64)
+                .unwrap()
+                .ends_with("Deadline passed during render")
+        );
     }
 
     #[test]

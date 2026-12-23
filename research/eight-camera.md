@@ -909,6 +909,48 @@ none happened to be selected for a delayed read. Its slowest publisher
 finished at 41.170 ms with 30.235 ms outside thread CPU after starting
 at 4.067 ms. These are short runs with no exclusive CPU reservation.
 
+### Large-copy policy on Linux
+
+On this host, glibc 2.43 reports a 12 MiB non-temporal threshold,
+larger than the 5,529,600-byte HQ picture. Test a 1 MiB threshold by
+prefixing **only the rehearsal command** with
+`GLIBC_TUNABLES=glibc.cpu.x86_non_temporal_threshold=1048576`.
+Verify the setting with the same prefix on
+`/lib64/ld-linux-x86-64.so.2 --list-tunables`. The reported
+`x86_rep_movsb_threshold` remained 12 MiB. This is a process-wide libc
+experiment, not a guarantee about individual instructions, a portable
+MXL option or a change to the recorder.
+
+Four 30-second motion runs, default/lower/lower/default, inherited CPU
+placement, six grade workers, loans, 320 ms lead, 5 ms quiet, 4 ms HQ
+phase and 2–15 ms local JPEG sampling. Pooled p95 / peak offsets in ms
+from each lane's scheduled boundary:
+
+| Lane | Default | 1 MiB |
+|---|---:|---:|
+| Proxy MXL | 4.032 / 15.377 | 5.724 / 9.957 |
+| Desk JPEG | 9.094 / 16.655 | 9.672 / 13.040 |
+| HQ publish | 15.119 / 19.608 | 10.716 / 13.913 |
+| HQ capture | 15.711 / 30.083 | 10.796 / 17.243 |
+| Grade | 116.293 / 155.186 | 90.868 / 129.305 |
+| Programme | 2.363 / 4.169 | 1.219 / 3.729 |
+
+Both lower-threshold runs and one default run passed. The other default
+run missed one JPEG set and two capture deadlines. All 5,952 scheduled
+programme pictures were timely with verified grades. Proxy and JPEG p95
+**worsened** while HQ improved; keep both in the combined test.
+
+Repeat with 60 seconds per run, same order and grade timing probes
+enabled. All four passed individually: 96,000 HQ captures, 12,000
+JPEG sets, 23,904 delayed reads and 11,952 on-time graded outputs.
+At the lower threshold the worst HQ publication and capture offsets
+were 14.431 and 13.895 ms versus 19.577 and 19.524 ms at default.
+Grade p99 fell from 119.274 to 94.673 ms. The proxy trade-off repeated:
+proxy MXL p95 4.082 → 5.822 ms, JPEG p95 9.062 → 9.888 ms. All
+four reports retained the same 20 ms acceptance threshold.
+
+### Following a picture in the inspector
+
 Use **T** or click the time-axis label to align by **scheduled release
 tick**. The blue lane name identifies the observation that stays selected.
 Click a lane's bar first to follow a particular measurement. Each row
@@ -923,6 +965,36 @@ Press **O** from an input or grade to inspect the scheduled output for
 that source. From programme, **O** returns to the corresponding grade.
 In release mode the cursor changes turns to preserve the picture.
 There is no output link for the final twelve unselected source frames.
+
+For the slowest 32 completed grades, select **Private grade** and use
+**W** for the peak. `grade.slowest_jobs` preserves one row per picture
+in descending finish order, earliest source first on ties. Offsets
+start at the scheduled delayed read. The inspector shows durations:
+
+* **Input** ends just before the nonblocking submit. It includes wake-up,
+  other cameras ahead in the shard, capture and delayed read.
+* **Queue** ends when the worker takes the job. It includes channel and
+  scheduling time, not just time waiting behind other grades.
+* **Render** includes cooperative sleeps. Thread CPU and elapsed sleep
+  are observations inside this interval, not extra costs to add to it.
+* **Check + offer** covers byte verification and reaching the private
+  result slot, not the later clocked MXL publication.
+
+The JSON worker index starts at zero, the screen at one. Missing or
+declined grades have no render observation. These rows describe the
+slow tail, not a sample of typical throughput.
+
+In a 250-turn four-worker overload with 320 ms budget, the slowest
+grade (source 210) took 453.823 ms: 8.507 to submit, 326.422 in
+queue, 112.568 rendering and 6.326 to verify and offer. Its deadline
+had already passed at dequeue. On the release clock **O** links grade
+turn 223 to black output turn 240. Of the 238 outputs, 87 were black
+(16 grades missing and 71 late). The six-worker control delivered
+238 timely grades. For the slowest 32 completed jobs in each run,
+median queue time fell from 295.703 to 0.132 ms while median render
+time was similar (103.094 vs 105.792 ms). A longer grade budget alone
+does not remove a sustained queue. The black-output diagnosis names
+the interval that crossed the deadline only when that job was retained.
 
 For runs longer than one minute the overview has one segment per
 three-second page. Amber marks a page with a fault. Click it to reach

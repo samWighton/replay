@@ -4,7 +4,7 @@
 mod insert;
 pub mod rehearsal;
 pub mod renders;
-pub use insert::{AngleCut, Insert, RecutRefusal};
+pub use insert::{AngleCut, Insert, RecutRefusal, ReplaySpeed};
 
 /// One registered Source and its two time-aligned Flow UUIDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

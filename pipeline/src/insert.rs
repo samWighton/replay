@@ -1,5 +1,24 @@
-//! A unit-speed replay of already recorded pictures on a running
+//! A replay of already recorded pictures on a running
 //! presentation clock. Camera selection remains a separate decision.
+
+/// Number of 50 Hz presentations per recorded picture. This is an
+/// editorial choice; neither source timestamps nor Flow rates change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplaySpeed {
+    Normal,
+    Half,
+    Quarter,
+}
+
+impl ReplaySpeed {
+    pub const fn repeats(self) -> u64 {
+        match self {
+            Self::Normal => 1,
+            Self::Half => 2,
+            Self::Quarter => 4,
+        }
+    }
+}
 
 /// One complete recorded range inserted at a specific presentation tick.
 /// Both clocks use 50 Hz ticks in the same epoch. Endpoints are exclusive.
@@ -8,9 +27,10 @@ pub struct Insert {
     first: u64,
     start: u64,
     end: u64,
+    speed: ReplaySpeed,
 }
 
-/// A single angle change during a unit-speed replay. Callers resolve
+/// A single angle change during replay. Callers resolve
 /// the selected Source to its own Flow at the original media timestamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AngleCut<T> {
@@ -71,7 +91,8 @@ impl<T: Copy + Eq> AngleCut<T> {
         Ok(proposal)
     }
 
-    /// `after` counts complete pictures from the first angle.
+    /// `after` counts output ticks from the first angle. A cut can
+    /// switch angle between two presentations of the same timestamp.
     pub fn new(insert: Insert, angles: [T; 2], after: u64) -> Option<Self> {
         let change = insert.start.checked_add(after)?;
         if after == 0 || change >= insert.end || angles[0] == angles[1] {
@@ -103,14 +124,28 @@ impl<T: Copy + Eq> AngleCut<T> {
 
 impl Insert {
     pub fn new(recorded: std::ops::Range<u64>, start: u64) -> Option<Self> {
+        Self::at_speed(recorded, start, ReplaySpeed::Normal)
+    }
+
+    pub fn at_speed(
+        recorded: std::ops::Range<u64>,
+        start: u64,
+        speed: ReplaySpeed,
+    ) -> Option<Self> {
         if recorded.is_empty() || recorded.end > start {
             return None;
         }
+        let duration = (recorded.end - recorded.start).checked_mul(speed.repeats())?;
         Some(Self {
             first: recorded.start,
             start,
-            end: start.checked_add(recorded.end - recorded.start)?,
+            end: start.checked_add(duration)?,
+            speed,
         })
+    }
+
+    pub fn speed(self) -> ReplaySpeed {
+        self.speed
     }
 
     pub fn presentation(self) -> std::ops::Range<u64> {
@@ -118,7 +153,7 @@ impl Insert {
     }
 
     pub fn recorded(self) -> std::ops::Range<u64> {
-        self.first..self.first + (self.end - self.start)
+        self.first..self.first + (self.end - self.start) / self.speed.repeats()
     }
 
     /// Outside the insert the caller continues its original schedule.
@@ -127,8 +162,50 @@ impl Insert {
     pub fn timestamp(self, presentation: u64) -> Option<u64> {
         self.presentation()
             .contains(&presentation)
-            .then(|| self.first + (presentation - self.start))
+            .then(|| self.first + (presentation - self.start) / self.speed.repeats())
     }
+}
+
+#[test]
+fn repeated_outputs_keep_one_original_timestamp_and_independent_angle_deadlines() {
+    for speed in [ReplaySpeed::Half, ReplaySpeed::Quarter] {
+        let repeats = speed.repeats();
+        let insert = Insert::at_speed(127..139, 574, speed).unwrap();
+        assert_eq!(insert.recorded(), 127..139);
+        assert_eq!(insert.presentation(), 574..574 + 12 * repeats);
+        assert_eq!(insert.speed(), speed);
+        let old = AngleCut::new(insert, ['B', 'F'], 1).unwrap();
+        let new = AngleCut::new(insert, ['B', 'A'], 2).unwrap();
+        assert_eq!(old.select(573), None);
+        assert_eq!(old.select(574), Some(('B', 127)));
+        assert_eq!(old.select(575), Some(('F', 127)));
+        assert_eq!(new.select(575), Some(('B', 127)));
+        assert_eq!(old.first_change(new), Ok(575));
+        assert_eq!(
+            old.recut(new, 574, 575, |_, range| range == (127..139)),
+            Ok(new)
+        );
+        assert_eq!(
+            old.recut(new, 575, 575, |_, _| true),
+            Err(RecutRefusal::DispatchStarted)
+        );
+        for i in 0..12 * repeats {
+            assert_eq!(insert.timestamp(574 + i), Some(127 + i / repeats));
+        }
+        assert_eq!(insert.timestamp(574 + 12 * repeats), None);
+        let normal = AngleCut::new(Insert::new(127..139, 574).unwrap(), ['B', 'F'], 1).unwrap();
+        assert_eq!(old.first_change(normal), Err(RecutRefusal::DifferentInsert));
+    }
+}
+
+#[test]
+fn slow_replay_checks_duration_and_end_overflow_separately() {
+    let max = u64::MAX;
+    assert!(Insert::at_speed(0..max / 2 + 1, max / 2 + 1, ReplaySpeed::Half).is_none());
+    assert!(Insert::at_speed(5..7, max - 7, ReplaySpeed::Quarter).is_none());
+    let last = Insert::at_speed(5..7, max - 8, ReplaySpeed::Quarter).unwrap();
+    assert_eq!(last.timestamp(max - 1), Some(6));
+    assert_eq!(last.timestamp(max), None);
 }
 
 #[test]

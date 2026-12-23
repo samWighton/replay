@@ -264,3 +264,27 @@ workers had zero 20 ms overruns. Median / p95 / maximum finish offset
 including coordinator wake and barriers: **7.764 / 8.114 / 9.857 ms**
 and **6.116 / 6.375 / 7.923 ms** respectively. Four shards did not
 give four times the throughput. The slowest shard also owns both reads.
+
+`ram_window 4 1500 --mxl 1` instead uses an isolated MXL domain with
+eight full-size 50 Hz Flows. Four publisher threads write independently
+of four capture threads. Each capture shard copies its two inputs into
+the volatile windows one period after their source boundary. `--mxl`
+accepts 1–3 ticks within a four-Grain history. The output reports
+worst-shard finish per tick separately for publishers and capture;
+`missing_masks` pairs a zero-based source index with missing camera bits.
+Missed captures cannot be selected from a previous ring generation.
+Late turns fail even if all pictures could be retrieved. The rotating
+reads end in private buffers, not public programme outputs.
+
+The four-shard 30-second run retrieved **12,000/12,000** full-size
+Grains and checked 2,976 delayed reads (two per tick following a
+12-tick warm-up). No publisher or capture pass reached
+20 ms. Publisher p95 / maximum was 10.611 / 12.724 ms; capture was
+11.712 / 13.983 ms. The windows overlap across different source ticks:
+do not sum their p95 values. This demonstrates local synthetic transfer
+with a 320 ms RAM ring per input, not an eight-camera recorder or
+30 seconds of retained history.
+
+One worker pair per camera (eight shards, 500 turns) also retrieved
+everything, but p95 rose to 11.370 ms publishing and 12.159 ms capturing.
+Keep four shards as the next local comparison point.

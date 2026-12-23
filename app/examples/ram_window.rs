@@ -2,6 +2,8 @@
 //! inputs, two rotating reads, a deliberately short volatile history.
 use anyhow::{Result, ensure};
 use replay_mxl::BYTES;
+#[path = "ram_window/mxl.rs"]
+mod mxl;
 use std::{
     hint::black_box,
     sync::Barrier,
@@ -24,32 +26,47 @@ struct Camera {
 }
 
 impl Camera {
-    fn new(id: usize) -> Self {
+    fn pattern(id: usize) -> Vec<u8> {
         let mut input = vec![0; BYTES];
-        for (i, v) in input.iter_mut().enumerate() {
-            *v = (i.wrapping_mul(71) ^ id).to_le_bytes()[0];
-        }
+        replay_app::fixture::generate(&mut input, id as u64);
+        input
+    }
+    fn new(id: usize) -> Self {
         Self {
             id,
-            input,
+            input: Self::pattern(id),
             ring: vec![0xff; SLOTS * BYTES],
             output: vec![0xff; BYTES],
             reads: 0,
             invalid: 0,
         }
     }
-    fn copy(&mut self, tick: usize) {
-        let stamp = (tick * CAMERAS + self.id).to_ne_bytes();
+    // Three legal 10-bit samples in a little-endian v210 word, on
+    // both the first and the last line. Unique for every trial tick.
+    fn tag(tick: usize, id: usize) -> [u8; 4] {
+        let tick = u32::try_from(tick).unwrap();
+        let id = u32::try_from(id).unwrap();
+        ((64 + id) | ((64 + (tick & 255)) << 10) | ((512 + (tick >> 8)) << 20)).to_le_bytes()
+    }
+    fn stamp(input: &mut [u8], tick: usize, id: usize) {
+        let stamp = Self::tag(tick, id);
         let n = stamp.len();
-        self.input[..n].copy_from_slice(&stamp);
-        self.input[BYTES - n..].copy_from_slice(&stamp);
+        input[..n].copy_from_slice(&stamp);
+        input[BYTES - n..].copy_from_slice(&stamp);
+    }
+    fn copy(&mut self, tick: usize) {
+        Self::stamp(&mut self.input, tick, self.id);
         let at = tick % SLOTS * BYTES;
         self.ring[at..at + BYTES].copy_from_slice(black_box(&self.input));
+        self.select(tick);
+    }
+    fn select(&mut self, tick: usize) {
         if tick >= DELAY && self.id / 2 == (tick / 25) % (CAMERAS / 2) {
             let source = tick - DELAY;
             let at = source % SLOTS * BYTES;
             self.output.copy_from_slice(&self.ring[at..at + BYTES]);
-            let expected = (source * CAMERAS + self.id).to_ne_bytes();
+            let expected = Self::tag(source, self.id);
+            let n = expected.len();
             let got = black_box(&self.output);
             self.invalid += usize::from(got[..n] != expected || got[BYTES - n..] != expected);
             self.reads += 1;
@@ -59,7 +76,7 @@ impl Camera {
         assert_eq!(self.invalid, 0);
         for tick in end - SLOTS..end {
             let at = tick % SLOTS * BYTES;
-            let expected = (tick * CAMERAS + self.id).to_ne_bytes();
+            let expected = Self::tag(tick, self.id);
             let n = expected.len();
             let got = &self.ring[at..at + BYTES];
             assert_eq!(&got[..n], &expected);
@@ -128,8 +145,12 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let [workers, count] = args.as_slice() else {
-        anyhow::bail!("usage: ram_window WORKERS TURNS")
+    let (args, lag) = match args.as_slice() {
+        [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
+        rest => (rest, None),
+    };
+    let [workers, count] = args else {
+        anyhow::bail!("usage: ram_window WORKERS TURNS [--mxl LAG]")
     };
     let workers = workers.parse()?;
     let count = count.parse()?;
@@ -137,6 +158,10 @@ fn main() -> Result<()> {
         matches!(workers, 1 | 2 | 4 | 8) && (100..=3000).contains(&count),
         "expected 1/2/4/8 workers and 100–3000 turns"
     );
+    if let Some(lag) = lag {
+        ensure!((1..=3).contains(&lag), "expected MXL lag 1–3");
+        return mxl::trial(workers, count, lag);
+    }
     let mut cameras = (0..CAMERAS).map(Camera::new).collect::<Vec<_>>();
     trial(&mut cameras, workers, count)
 }

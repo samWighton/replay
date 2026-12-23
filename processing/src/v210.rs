@@ -411,8 +411,11 @@ pub fn small_frame(src: &[u8], dst: &mut [u8]) -> Result<()> {
 fn display_rgb(y: f32, cb: f32, cr: f32) -> [u8; 3] {
     to_rgb(y, cb, cr).map(|v| {
         let code = (v * 1023. - 64.) * (255. / 876.);
-        #[allow(clippy::cast_possible_truncation)]
-        let byte = rounded_code(code, 0., 255.) as u8;
+        // Inputs are finite ten-bit block means. Rust's saturating
+        // conversion handles negative codes; retain the half-code bit
+        // before limiting highlights to display white.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let byte = ((code * 2.) as u16).div_ceil(2).min(255) as u8;
         byte
     })
 }
@@ -888,8 +891,11 @@ mod tests {
                 let cb = ((a[1] + b[1]) / 36.).round();
                 let cr = ((a[2] + b[2]) / 36.).round();
                 let pair = pairs.next().unwrap();
-                assert_eq!(pair[..3], display_rgb((a[0] / 36.).round(), cb, cr));
-                assert_eq!(pair[3..], display_rgb((b[0] / 36.).round(), cb, cr));
+                for (pixel, y) in pair.as_chunks::<3>().0.iter().zip([a[0], b[0]]) {
+                    let reference = to_rgb((y / 36.).round(), cb, cr)
+                        .map(|v| ((v * 1023. - 64.) * (255. / 876.)).round().clamp(0., 255.));
+                    assert_eq!(pixel.map(f32::from), reference);
+                }
                 for total in [a[1] + b[1], a[0], a[2] + b[2], b[0]] {
                     assert_eq!(f32::from(words.next().unwrap()), (total / 36.).round());
                 }

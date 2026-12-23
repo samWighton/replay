@@ -137,6 +137,23 @@ The last stage does not use the accumulator. Changing the half-code
 rounding through a signed intermediate gave little further benefit and
 was discarded.
 
+### Saturating display conversion
+
+For the eight-bit desk image, convert twice the display code to a
+saturating unsigned 16-bit integer, round the half-code upwards with
+integer ceiling division and cap the result at 255. Negative values
+become zero. This keeps values immediately below a half-code on the
+correct side without adding 0.5 in floating point. The HQ grade and
+the small v210 picture do not use this display conversion.
+
+Alternating the two binaries in both orders (four calls each, 40
+pictures per call), median of call medians for small v210 → RGB fell
+from 0.533 to 0.380 ms wide and 0.531 to 0.382 ms isolation. Direct
+full-size → RGB thumbnails went from 0.820 to 0.778 ms wide and
+0.818 to 0.778 ms isolation. These are local conversions excluding
+JPEG, MXL and transport. Compare against floating-point rounding on
+each decoded channel, including the chroma shared by each pixel pair.
+
 ### Accumulate vertically before separating luma and chroma
 
 For each six-pixel group take the same four words from six successive

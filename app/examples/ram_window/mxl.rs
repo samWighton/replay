@@ -682,12 +682,20 @@ impl Shard {
         self.grade = pool
             .map(|p| p.finish(self.gaps.len(), eligible, History::reclaimed(&histories)))
             .transpose()?;
+        let mut check = desk.samples.cross_check();
+        self.verify_tail(histories, phase, &mut check)?;
+        check.finish(self.held)?;
         if let Some((_, grade)) = &mut self.grade {
             std::mem::take(&mut desk.samples).attach(phase.rotation, epoch, &desk.rows, grade)?;
         }
-        self.verify_tail(histories, phase)
+        Ok(())
     }
-    fn verify_tail(&mut self, histories: Vec<History>, phase: Phase<'_>) -> Result<()> {
+    fn verify_tail(
+        &mut self,
+        histories: Vec<History>,
+        phase: Phase<'_>,
+        proxies: &mut samples::CrossCheck<'_>,
+    ) -> Result<()> {
         if let Some((id, tick)) = phase.omit_hq {
             ensure!(
                 self.gaps[tick] & (1 << id) != 0,
@@ -714,7 +722,7 @@ impl Shard {
             );
         }
         for h in histories {
-            let (checked, held) = h.verify(&self.gaps, phase, &mut self.resident)?;
+            let (checked, held) = h.verify(&self.gaps, phase, &mut self.resident, proxies)?;
             self.checked += checked;
             self.held |= held;
         }
@@ -1299,6 +1307,7 @@ fn verify_slot(
     source: usize,
     now: usize,
     reference: &[u8],
+    inspect: impl FnOnce(&[u8]) -> Result<()>,
 ) -> Result<bool> {
     index.read(source, now, |slot| {
         ensure!(
@@ -1306,7 +1315,7 @@ fn verify_slot(
             "retained byte mismatch at {}/{source}",
             camera.id
         );
-        Ok(())
+        inspect(&camera.ring[slot])
     })
 }
 
@@ -1334,6 +1343,7 @@ impl History {
         gaps: &[u8],
         phase: Phase<'_>,
         resident: &mut [usize; CAMERAS],
+        proxies: &mut samples::CrossCheck<'_>,
     ) -> Result<(usize, u8)> {
         let count = gaps.len();
         let tail = count - phase.slots() + phase.mark_len();
@@ -1341,11 +1351,25 @@ impl History {
         let mut held = 0;
         for (camera, mut index) in self.rings {
             let id = camera.id;
-            let check = |index: &mut Index, source: usize| {
+            let protected = index.marked();
+            let mut check = |index: &mut Index, source: usize| {
                 let reference = &self.sources[source % self.sources.len()][id - self.first];
-                verify_slot(index, &camera, source, count + phase.extra, reference)
+                verify_slot(
+                    index,
+                    &camera,
+                    source,
+                    count + phase.extra,
+                    reference,
+                    |hq| {
+                        if protected {
+                            proxies.verify(source, id, hq)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
             };
-            if index.marked() {
+            if protected {
                 held |= 1 << id;
             }
             for source in index.survivors(gaps, id, phase.slots(), phase.mark()) {

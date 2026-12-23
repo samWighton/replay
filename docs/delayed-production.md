@@ -1006,6 +1006,16 @@ Press **P** to see the camera counts in `grade.programme.proof.proxy_mark`.
 The desk checks them against the proxy gaps for the original interval.
 HQ eligibility still comes from the recorder.
 
+After playout, the rehearsal also regenerates every sampled
+marked JPEG whose camera has a complete HQ hold. The input is the
+actual retained slot, including for angles that never went to
+Programme. The sampler and checker use the same conversion and
+encoder. A byte mismatch stops verification. `proxy_mark.hq_matches`
+counts matches by angle. A rejected HQ mark contributes zero,
+even if the camera has all its previews. These checks establish
+consistency between retained media and sampled proxies; they do
+not validate the encoder independently.
+
 When a recut accompanies this mode, open **Space** and press **D**
 to step through differences. At a changed output, the middle picture
 shows the same original time from the other edit. The selected

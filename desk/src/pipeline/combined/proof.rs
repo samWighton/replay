@@ -24,6 +24,7 @@ struct ProxyMark {
     tick: usize,
     depth: usize,
     pictures: [usize; 8],
+    hq_matches: Option<[usize; 8]>,
 }
 
 impl ProxyMark {
@@ -43,6 +44,17 @@ impl ProxyMark {
             && self.depth == slots + lag
             && self.tick == originals.end - 1 + mark.after + lag
             && self.tick < report.frames
+            && self.hq_matches.is_none_or(|matched| {
+                report.held_camera_mask.is_some_and(|mask| {
+                    matched.iter().enumerate().all(|(id, &n)| {
+                        n == if mask & (1 << id) != 0 {
+                            self.pictures[id]
+                        } else {
+                            0
+                        }
+                    })
+                })
+            })
             && self.pictures.iter().enumerate().all(|(id, &n)| {
                 n == originals
                     .clone()
@@ -60,17 +72,26 @@ impl ProxyMark {
             .map(|(id, n)| format!("{} {}", char::from(b'A' + id as u8), total - n))
             .collect::<Vec<_>>();
         let mut line = format!(
-            "Camera history · {count}/{} JPEGs retained at turn {} · {} slots per angle",
+            "Camera history · {count}/{} JPEGs · Turn {} · {} slots per angle",
             total * 8,
             self.tick,
             self.depth
         );
-        if missing.is_empty() {
-            (line, BLUE)
-        } else {
-            line.push_str(&format!(" · Missing: {}", missing.join(", ")));
-            (line, AMBER)
+        let matched = self.hq_matches.map(|counts| counts.iter().sum::<usize>());
+        if let Some(n) = matched {
+            line.push_str(&format!(" · {n} matched to HQ"));
         }
+        if !missing.is_empty() {
+            line.push_str(&format!(" · Missing: {}", missing.join(", ")));
+        }
+        (
+            line,
+            if !missing.is_empty() || matched.is_some_and(|n| n < count) {
+                AMBER
+            } else {
+                BLUE
+            },
+        )
     }
 }
 
@@ -322,6 +343,7 @@ fn proxy_inventory_follows_sampler_gaps_and_clock_independently_of_hq() {
         tick: 165,
         depth: 66,
         pictures: [25, 25, 25, 25, 25, 25, 25, 23],
+        hq_matches: None,
     };
     assert!(m.valid(&r, 548));
     assert!(!m.valid(&r, 547));
@@ -329,6 +351,14 @@ fn proxy_inventory_follows_sampler_gaps_and_clock_independently_of_hq() {
     let (label, colour) = m.summary(25);
     assert!(label.contains("198/200") && label.contains("H 2"));
     assert_eq!(colour, AMBER);
+    m.hq_matches = Some([0, 25, 25, 25, 25, 25, 25, 23]);
+    assert!(m.valid(&r, 548));
+    assert!(m.summary(25).0.contains("173 matched to HQ"));
+    m.hq_matches = Some(m.pictures);
+    assert!(!m.valid(&r, 548));
+    m.hq_matches = Some([0, 25, 25, 25, 25, 25, 24, 24]);
+    assert!(!m.valid(&r, 548));
+    m.hq_matches = None;
     m.tick = 163;
     assert!(!m.valid(&r, 548));
     m.tick = 165;

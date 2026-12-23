@@ -69,7 +69,14 @@ impl Checks {
         }
         let begin = publication_offset_us(release)?;
         let reference = &input.reference[source % input.reference.len()];
-        let found = verify_slot(&mut input.index, &input.camera, source, tick, reference)?;
+        let found = verify_slot(
+            &mut input.index,
+            &input.camera,
+            source,
+            tick,
+            reference,
+            |_| Ok(()),
+        )?;
         ensure!(found, "protected mark disappeared at {id}/{source}");
         let finish = publication_offset_us(release)?;
         ensure!(begin <= finish, "TAI moved backwards during mark audit");

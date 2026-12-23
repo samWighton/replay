@@ -144,6 +144,7 @@ pub(super) struct Samples {
     #[cfg(any(feature = "bridge", test))]
     rolling: Option<Rolling>,
     snapshot: Option<(usize, usize)>,
+    matched: Option<[usize; 8]>,
     edits: Option<(Rotation, Rotation)>,
     #[cfg(any(feature = "bridge", test))]
     preview: Option<Preview>,
@@ -500,7 +501,138 @@ fn proof_of_ordinary_play_and_replay_share_a_single_original_sample() {
     assert_eq!(p["cameras"]["samples"][0][2], "AQID");
 }
 
+#[cfg(all(feature = "bridge", test))]
+#[test]
+fn regenerated_proxy_checks_unused_angles_and_skips_absent_samples() {
+    let hq = vec![0; super::BYTES];
+    let mut small = vec![0; replay_mxl::PROXY_BYTES];
+    replay_processing::v210::small_frame(&hq, &mut small).unwrap();
+    let jpeg = replay_app::proxy::encode(&small, &mut Vec::new()).unwrap();
+    let mut samples = Samples {
+        snapshot: Some((165, 66)),
+        slots: vec![
+            Sample {
+                camera: 7,
+                source: 112,
+                jpeg: jpeg.clone(),
+            },
+            Sample {
+                camera: 3,
+                source: 112,
+                jpeg: jpeg.clone(),
+            },
+            Sample {
+                camera: 7,
+                source: 113,
+                jpeg: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    let mut check = samples.cross_check();
+    check.verify(113, 7, &hq).unwrap();
+    check.verify(700, 7, &hq).unwrap();
+    assert!(check.finish(128).is_err());
+    let mut check = samples.cross_check();
+    check.verify(112, 7, &hq).unwrap();
+    assert!(check.verify(112, 7, &hq).is_err());
+    check.finish(128).unwrap();
+    assert_eq!(samples.matched, Some([0, 0, 0, 0, 0, 0, 0, 1]));
+    samples.slots[1].jpeg[jpeg.len() / 2] ^= 1;
+    assert!(samples.cross_check().verify(112, 7, &hq).is_err());
+    samples.slots[1].jpeg = jpeg;
+    assert!(
+        samples
+            .cross_check()
+            .verify(112, 7, &vec![0xff; super::BYTES])
+            .is_err()
+    );
+}
+
+// After timing, regenerate the proxy from the very same resident bytes
+// being checked against the fixture. No work on the live capture path.
+pub(super) struct CrossCheck<'a> {
+    samples: &'a mut Samples,
+    counts: [usize; 8],
+    #[cfg(feature = "bridge")]
+    scratch: [Vec<u8>; 3],
+    #[cfg(feature = "bridge")]
+    last: [Option<usize>; 8],
+}
+
+impl CrossCheck<'_> {
+    pub fn verify(&mut self, source: usize, camera: usize, hq: &[u8]) -> Result<()> {
+        if self.samples.snapshot.is_none() {
+            return Ok(());
+        }
+        let Ok(i) = self
+            .samples
+            .slots
+            .binary_search_by_key(&(source, camera), |s| (s.source, s.camera))
+        else {
+            return Ok(());
+        };
+        let saved = &self.samples.slots[i].jpeg;
+        if saved.is_empty() {
+            return Ok(());
+        }
+        #[cfg(feature = "bridge")]
+        {
+            let [small, rgb, jpeg] = &mut self.scratch;
+            // The protected range is visited in source order. Rechecking
+            // one Grain twice must not hide an omitted neighbour.
+            ensure!(
+                self.last[camera].is_none_or(|prev| prev < source),
+                "duplicate or unordered proxy check"
+            );
+            small.resize(replay_mxl::PROXY_BYTES, 0);
+            replay_processing::v210::small_frame(hq, small)?;
+            replay_app::proxy::encode_into(small, rgb, jpeg)?;
+            ensure!(
+                jpeg == saved,
+                "camera proxy differs from retained HQ at {camera}/{source}"
+            );
+            self.last[camera] = Some(source);
+            self.counts[camera] += 1;
+            Ok(())
+        }
+        #[cfg(not(feature = "bridge"))]
+        {
+            let _ = hq;
+            anyhow::bail!("proxy verification requires bridge")
+        }
+    }
+
+    pub fn finish(self, held: u8) -> Result<()> {
+        if self.samples.snapshot.is_some() {
+            let mut expected = [0; 8];
+            for sample in &self.samples.slots {
+                if held & (1 << sample.camera) != 0 && !sample.jpeg.is_empty() {
+                    expected[sample.camera] += 1;
+                }
+            }
+            ensure!(
+                self.counts == expected,
+                "incomplete held proxy verification"
+            );
+            self.samples.matched = Some(self.counts);
+        }
+        Ok(())
+    }
+}
+
 impl Samples {
+    pub fn cross_check(&mut self) -> CrossCheck<'_> {
+        self.slots.sort_unstable_by_key(|r| (r.source, r.camera));
+        CrossCheck {
+            samples: self,
+            counts: [0; 8],
+            #[cfg(feature = "bridge")]
+            scratch: Default::default(),
+            #[cfg(feature = "bridge")]
+            last: Default::default(),
+        }
+    }
     #[cfg(any(feature = "bridge", test))]
     pub fn compare(&mut self, pair: &Arc<Comparison>, first: usize, width: usize) {
         let buffers = pair.cameras.map(|id| {
@@ -704,6 +836,9 @@ impl Samples {
                 counts[s.camera] += usize::from(!s.jpeg.is_empty());
             }
             proof["proxy_mark"] = serde_json::json!({"tick":tick,"depth":depth,"pictures":counts});
+            if let Some(counts) = self.matched {
+                proof["proxy_mark"]["hq_matches"] = serde_json::json!(counts);
+            }
         }
         Ok(())
     }
@@ -759,7 +894,9 @@ impl Samples {
         if self.slots.is_empty() {
             return Ok(());
         }
-        self.slots.sort_unstable_by_key(|r| (r.source, r.camera));
+        if self.matched.is_none() {
+            self.slots.sort_unstable_by_key(|r| (r.source, r.camera));
+        }
         let proof = &mut grade["programme"]["proof"];
         self.inventory(rows, proof)?;
         self.other_edit(rotation, epoch, proof)?;

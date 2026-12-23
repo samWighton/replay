@@ -3320,6 +3320,22 @@ runs had mean absolute RGB error under 0.012 levels against the
 decoded evidence. An earlier start was refused before selecting
 an epoch with 738,764 KiB of anonymous memory swapped.
 
+**Checking the sampled JPEGs against retained HQ.** After drain,
+regenerate each available marked camera JPEG directly from its
+verified resident HQ slot. Compare encoded bytes, including for the
+angles the operator never chose. The same resampler and encoder
+produce both sides, so this cannot detect a shared conversion bug.
+
+Four 800-turn native controller runs returned all 788 Programme
+pictures apiece. The clean Take matched 200/200 camera JPEGs. An
+H120–122 proxy stall matched 197/197 available samples. Omitting
+H100 or A100 preserved all 200 camera JPEGs but allowed only 175
+matches because the entire incomplete HQ angle was excluded.
+Both edits avoided black. Omitting A100 reduced 1,576 deliveries
+to 1,570: one ordinary read and five partner reads for B. All three
+injections failed aggregate acceptance. Selected, alternate and
+return images matched the preceding trials.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

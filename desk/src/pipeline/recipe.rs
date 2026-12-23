@@ -21,6 +21,11 @@ fn load_trace(path: &OsString) -> Result<Box<ArrivalTrace>> {
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
+    if let [flag, file] = args
+        && flag == "--paced"
+    {
+        return super::paced::open(file.as_ref());
+    }
     let (args, mode, frame) = match args {
         [rest @ .., mode, at] if mode == "--hq" => {
             let i = at.to_str().context("Expected HQ frame")?.parse::<usize>()?;

@@ -457,6 +457,23 @@ Inspect actual margins around the insert and return, for example:
 jq '{clean, misses_by_stage, insert_and_return: .finish_margin_us[100:104]}' trial.json
 ```
 
+### Inspect measured handoffs and proxies together
+
+```sh
+target/release/examples/paced look.clf A.v210 B.v210 6 12 12 --proxy-lanes 4 > trial.json
+replay-desk --pipeline --paced trial.json
+```
+
+This read-only view opens one `replay-paced-1` JSON report (32 KiB
+maximum). It begins at the first budget failure or, for a clean run,
+the insert. Both charts use the same wall-clock offsets, including
+proxy preroll before the first HQ handoff. **Click** either chart or
+use **← →** to inspect a release. **M** jumps to the start of the next
+incident, including a new HQ miss during a proxy slowdown. **E**, **I**
+and **O** jump to edit receipt, the B insert and the
+return to A. An empty HQ lane during preroll is expected. A missing
+proxy section means the run did not measure proxy work.
+
 ## Exercise one real picture
 
 The [recut example](../app/examples/recut.rs) runs the reference CLF

@@ -1,0 +1,422 @@
+//! Read-only measured trial. Align by release time, never by array length.
+use super::{AMBER, BLUE, MINT, MUTED, PANEL, row, text};
+use anyhow::{Result, ensure};
+use gpui::{
+    Application, Bounds, Context, MouseButton, Pixels, Window, WindowBounds, WindowOptions, canvas,
+    div, prelude::*, px, relative, rgb, size,
+};
+use serde::Deserialize;
+use std::{cell::Cell, io::Read, path::Path, rc::Rc};
+
+#[derive(Deserialize)]
+struct Trial {
+    schema: String,
+    offline: bool,
+    hz: usize,
+    frames: usize,
+    workers: usize,
+    lead: usize,
+    pause_ticks: usize,
+    pause_offsets: [usize; 2],
+    edit_offset: usize,
+    insert: [usize; 2],
+    finish_margin_us: Vec<Option<i64>>,
+    missed: Vec<usize>,
+    verified: usize,
+    verification_overran_presentation: Vec<usize>,
+    proxies: Option<Proxies>,
+    clean: bool,
+    hq_clean: bool,
+}
+
+#[derive(Deserialize)]
+struct Proxies {
+    cameras: usize,
+    lanes: usize,
+    sets: usize,
+    preroll: usize,
+    complete: usize,
+    over_period: usize,
+    last_proxy_us: Vec<Option<u64>>,
+    clean: bool,
+}
+
+impl Trial {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.schema == "replay-paced-1"
+                && self.offline
+                && self.hz == 50
+                && self.frames == 150
+                && (1..=8).contains(&self.workers)
+                && self.lead <= 24
+                && self.pause_ticks <= 20
+                && self.pause_offsets == [35, 60]
+                && self.edit_offset == 91
+                && self.insert == [100, 103],
+            "Expected a replay-paced-1 trial"
+        );
+        let overruns = &self.verification_overran_presentation;
+        let valid = |indices: &[usize]| {
+            indices.iter().all(|&i| i < self.frames) && indices.windows(2).all(|p| p[0] < p[1])
+        };
+        ensure!(
+            self.finish_margin_us.len() == self.frames
+                && valid(&self.missed)
+                && valid(overruns)
+                && overruns.iter().all(|i| !self.missed.contains(i))
+                && self.verified == self.frames - self.missed.len()
+                && self.hq_clean == (self.missed.is_empty() && overruns.is_empty())
+                && self
+                    .finish_margin_us
+                    .iter()
+                    .enumerate()
+                    .all(|(i, m)| m.is_some_and(|us| us >= 0) || self.missed.contains(&i)),
+            "Inconsistent HQ evidence"
+        );
+        if let Some(p) = &self.proxies {
+            let complete = p.last_proxy_us.iter().flatten().count();
+            let late = p
+                .last_proxy_us
+                .iter()
+                .flatten()
+                .filter(|&&n| n > 20_000)
+                .count();
+            ensure!(
+                p.cameras == 8
+                    && matches!(p.lanes, 2 | 4 | 8)
+                    && p.preroll == self.lead + 6
+                    && p.sets == self.frames + p.preroll
+                    && p.last_proxy_us.len() == p.sets
+                    && p.complete == complete
+                    && p.over_period == late
+                    && p.clean == (late == 0 && complete == p.sets),
+                "Inconsistent proxy evidence"
+            );
+        }
+        ensure!(
+            self.clean == (self.hq_clean && self.proxies.as_ref().is_none_or(|p| p.clean)),
+            "Inconsistent trial verdict"
+        );
+        Ok(())
+    }
+
+    fn preroll(&self) -> usize {
+        self.lead + 6
+    }
+    fn len(&self) -> usize {
+        self.preroll() + self.frames
+    }
+    fn hq_fault(&self, i: usize) -> bool {
+        self.missed.contains(&i) || self.verification_overran_presentation.contains(&i)
+    }
+    fn fault(&self, slot: usize) -> bool {
+        slot.checked_sub(self.preroll())
+            .is_some_and(|i| self.hq_fault(i))
+            || self
+                .proxies
+                .as_ref()
+                .is_some_and(|p| p.last_proxy_us[slot].is_none_or(|v| v > 20_000))
+    }
+    // Skip a sustained run of the same failure, but stop if the other
+    // path fails during it or delayed proxies turn into a missing set.
+    fn incident(&self, slot: usize) -> bool {
+        let state = |i: usize| {
+            let hq = i.checked_sub(self.preroll()).and_then(|f| {
+                self.hq_fault(f).then(|| match self.finish_margin_us[f] {
+                    None => "no start",
+                    Some(n) if n < 0 => "late",
+                    Some(_) if self.missed.contains(&f) => "unavailable",
+                    Some(_) => "overrun",
+                })
+            });
+            let proxy = self
+                .proxies
+                .as_ref()
+                .and_then(|p| match p.last_proxy_us[i] {
+                    None => Some("missing"),
+                    Some(n) if n > 20_000 => Some("late"),
+                    _ => None,
+                });
+            (hq, proxy)
+        };
+        let (hq, proxy) = state(slot);
+        let (old_hq, old_proxy) = slot.checked_sub(1).map_or((None, None), state);
+        (hq.is_some() && hq != old_hq) || (proxy.is_some() && proxy != old_proxy)
+    }
+    fn stage(&self, slot: usize) -> String {
+        let Some(i) = slot.checked_sub(self.preroll()) else {
+            return format!(
+                "Preroll   ·   {} ticks to first handoff",
+                self.preroll() - slot
+            );
+        };
+        let [cut, end] = self.insert;
+        let event = if i == self.edit_offset {
+            "Edit received"
+        } else if (cut..end).contains(&i) {
+            "B insert"
+        } else if i == end {
+            "Return to A"
+        } else if self
+            .pause_offsets
+            .iter()
+            .any(|&at| (at..at + self.pause_ticks).contains(&i))
+        {
+            "HQ starts paused"
+        } else {
+            "Camera A"
+        };
+        format!("Handoff {i}   ·   {event}")
+    }
+}
+
+struct View {
+    trial: Trial,
+    slot: usize,
+    focus: gpui::FocusHandle,
+}
+
+impl View {
+    fn chart(&self, proxy: bool, cx: &Context<Self>) -> gpui::Div {
+        let t = &self.trial;
+        let n = t.len();
+        let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let measured = bounds.clone();
+        let mut plot = div()
+            .w_full()
+            .h(px(92.))
+            .relative()
+            .flex()
+            .items_end()
+            .bg(rgb(0x09121c))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, e: &gpui::MouseDownEvent, _, cx| {
+                    let b = bounds.get();
+                    if b.size.width > px(0.) {
+                        let fraction = (e.position.x - b.origin.x) / b.size.width;
+                        view.slot = ((fraction.clamp(0., 1.) * n as f32) as usize).min(n - 1);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            );
+        for slot in 0..n {
+            let (height, color) = if proxy {
+                match t.proxies.as_ref().unwrap().last_proxy_us[slot] {
+                    None => (92., AMBER),
+                    Some(us) => (
+                        (us as f32 / 500.).clamp(3., 92.),
+                        if us > 20_000 { AMBER } else { BLUE },
+                    ),
+                }
+            } else if let Some(i) = slot.checked_sub(t.preroll()) {
+                if t.hq_fault(i) {
+                    (92., AMBER)
+                } else {
+                    (
+                        (t.finish_margin_us[i].unwrap() as f32 / 6000.).clamp(3., 92.),
+                        MINT,
+                    )
+                }
+            } else {
+                (0., PANEL)
+            };
+            plot = plot.child(
+                div()
+                    .flex_none()
+                    .w(relative(1. / n as f32))
+                    .h(px(height))
+                    .bg(rgb(color)),
+            );
+        }
+        if proxy {
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .bottom(px(40.))
+                    .h(px(1.))
+                    .w_full()
+                    .bg(rgb(MUTED)),
+            );
+        }
+        for at in [t.edit_offset, t.insert[0], t.insert[1]] {
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .left(relative((at + t.preroll()) as f32 / n as f32))
+                    .w(px(1.))
+                    .h_full()
+                    .bg(rgb(0x667689)),
+            );
+        }
+        plot.child(
+            div()
+                .absolute()
+                .left(relative((self.slot as f32 + 0.5) / n as f32))
+                .w(px(2.))
+                .h_full()
+                .bg(rgb(0xffffff)),
+        )
+    }
+
+    fn detail(&self) -> gpui::Div {
+        let t = &self.trial;
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .bg(rgb(PANEL))
+            .rounded_md()
+            .p_3()
+            .child(div().text_lg().child(t.stage(self.slot)));
+        if let Some(i) = self.slot.checked_sub(t.preroll()) {
+            let label = match t.finish_margin_us[i] {
+                None => "HQ job did not start".into(),
+                Some(us) if us < 0 => format!("HQ finished {} µs late", us.unsigned_abs()),
+                Some(_) if t.missed.contains(&i) => {
+                    "HQ finished but was unavailable at handoff".into()
+                }
+                Some(_) if t.hq_fault(i) => "HQ verification overran presentation".into(),
+                Some(us) => format!(
+                    "HQ verified   ·   {:.3} ms to spare at grade completion",
+                    us as f64 / 1000.
+                ),
+            };
+            card = card.child(text(label, if t.hq_fault(i) { AMBER } else { MINT }));
+        }
+        if let Some(p) = &t.proxies {
+            card = card.child(match p.last_proxy_us[self.slot] {
+                None => text("Proxy set incomplete", AMBER),
+                Some(us) => text(
+                    format!("Last of eight proxies   ·   {:.3} ms", us as f64 / 1000.),
+                    if us > 20_000 { AMBER } else { BLUE },
+                ),
+            });
+        }
+        card
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.trial;
+        let verdict = if t.clean {
+            text("Budgets met", MINT)
+        } else {
+            text("Budget exceeded", AMBER)
+        };
+        div().id("paced").size_full().overflow_y_scroll().track_focus(&self.focus)
+            .on_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, _, cx| {
+                let t = &view.trial;
+                let n = t.len();
+                view.slot = match e.keystroke.key.as_str() {
+                    "left" => view.slot.saturating_sub(1),
+                    "right" => (view.slot+1).min(n-1),
+                    "m" => (1..=n).map(|i| (view.slot+i)%n).find(|&i| t.incident(i)).unwrap_or(view.slot),
+                    "e" => t.preroll()+t.edit_offset,
+                    "i" => t.preroll()+t.insert[0],
+                    "o" => t.preroll()+t.insert[1],
+                    _ => return,
+                };
+                cx.notify();
+            }))
+            .bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
+            .child(div().flex().flex_col().gap_3().p_5()
+                .child(row().flex_wrap().child(div().text_2xl().child("Measured CPU trial")).child(verdict))
+                .child(text(format!("Offline   ·   50 Hz   ·   {} workers   ·   {} frames ahead   ·   2 × {} tick pause", t.workers,t.lead,t.pause_ticks),MUTED))
+                .child(format!("HQ margin   ·   Higher is better   ·   {} missed   ·   {} verification overruns",t.missed.len(), t.verification_overran_presentation.len()))
+                .child(self.chart(false,cx))
+                .when_some(t.proxies.as_ref(), |el,p| el
+                    .child(format!("Proxy time   ·   Lower is better   ·   {} lanes   ·   {} incomplete   ·   {} over 20 ms",p.lanes,p.sets-p.complete,p.over_period))
+                    .child(self.chart(true,cx)))
+                .when(t.proxies.is_none(), |el| el.child(text("Proxies not measured", MUTED)))
+                .child(text("Amber = missed budget   ·   Vertical marks = edit, insert, return", MUTED))
+                .child(self.detail())
+                .child(text("Click or ← → inspect   ·   M next incident   ·   E edit   ·   I insert   ·   O return", BLUE)))
+    }
+}
+
+pub(super) fn open(path: &Path) -> Result<()> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(32769)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 32768, "Trial exceeds 32 KiB");
+    let trial: Trial = serde_json::from_slice(&bytes)?;
+    trial.validate()?;
+    let slot = (0..trial.len())
+        .find(|&i| trial.fault(i))
+        .unwrap_or(trial.preroll() + trial.insert[0]);
+    Application::new().run(move |cx| {
+        let bounds = Bounds::centered(None, size(px(900.), px(648.)), cx);
+        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus);
+                cx.new(|_| View { trial, slot, focus })
+            },
+        )
+        .expect("open measured trial");
+        cx.activate(true);
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn align_preroll_and_reject_false_success_or_misaligned_evidence() {
+        let mut t: Trial = serde_json::from_value(serde_json::json!({
+            "schema":"replay-paced-1", "offline":true, "hz":50, "frames":150,
+            "workers":6,"lead":12,"pause_ticks":12,"pause_offsets":[35,60],
+            "edit_offset":91,"insert":[100,103],"missed":[74],"verified":149,
+            "verification_overran_presentation":[], "finish_margin_us":vec![1000;150],
+            "hq_clean":false,"clean":false,
+            "proxies":{"cameras":8,"lanes":4,"sets":168,"preroll":18,"complete":167,
+                "over_period":1,"last_proxy_us":vec![20_000;168],"clean":false}
+        }))
+        .unwrap();
+        t.finish_margin_us[74] = None;
+        let p = t.proxies.as_mut().unwrap();
+        p.last_proxy_us[0] = None;
+        p.last_proxy_us[118] = Some(20_001);
+        t.validate().unwrap();
+        assert_eq!(
+            (0..t.len()).filter(|&i| t.fault(i)).collect::<Vec<_>>(),
+            [0, 92, 118]
+        );
+        assert!(t.stage(118).contains("B insert"));
+        assert!(t.stage(121).contains("Return"));
+        let p = t.proxies.as_mut().unwrap();
+        p.last_proxy_us[90..94].fill(Some(24_000));
+        assert!(t.incident(90));
+        assert!(!t.incident(91));
+        assert!(t.incident(92)); // Concurrent HQ miss.
+        assert!(!t.incident(93));
+        t.proxies.as_mut().unwrap().last_proxy_us[90..94].fill(Some(20_000));
+        t.validate().unwrap();
+        t.clean = true;
+        assert!(t.validate().is_err());
+        t.clean = false;
+        t.proxies.as_mut().unwrap().preroll = 17;
+        assert!(t.validate().is_err());
+        t.proxies = None;
+        t.validate().unwrap();
+        t.finish_margin_us[73] = Some(-1);
+        assert!(t.validate().is_err());
+    }
+}

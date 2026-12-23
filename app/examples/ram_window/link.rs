@@ -1,0 +1,117 @@
+//! Offline payload model. A shard releases a reply only after encoding
+//! its entire camera group. Charge the actual size and retain backlog.
+use super::proxies::Desk;
+use serde_json::{Value, json};
+
+pub(super) struct Reply {
+    tick: usize,
+    release_us: u64,
+    bits: u64,
+}
+
+impl Reply {
+    pub fn new(tick: usize, row: &Desk) -> Self {
+        Self {
+            tick,
+            release_us: tick as u64 * 20_000 + row.finish,
+            bits: row.bytes as u64 * 8,
+        }
+    }
+}
+
+// Integer Mbit/s = bits per microsecond. Keep fractional service until
+// the end of a set; never round each camera up by a microsecond.
+fn simulate(replies: &[Reply], mbps: u64, finish: &mut [u64]) {
+    let mut tail = 0;
+    finish.fill(0);
+    for r in replies {
+        tail = tail.max(r.release_us * mbps) + r.bits;
+        finish[r.tick] = finish[r.tick].max(tail - r.tick as u64 * 20_000 * mbps);
+    }
+}
+
+fn minimum(replies: &[Reply], finish: &mut [u64], budget: u64) -> Option<u64> {
+    let mut passes = |rate| {
+        simulate(replies, rate, finish);
+        finish.iter().all(|&bits| bits < budget * rate)
+    };
+    let (mut low, mut high) = (0, 1000);
+    if !passes(high) {
+        return None;
+    }
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        if passes(mid) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    Some(high)
+}
+
+pub(super) fn estimate(mut replies: Vec<Reply>, rows: &[Desk]) -> Value {
+    if rows.iter().any(|r| r.gaps != 0) {
+        return Value::Null;
+    }
+    replies.sort_unstable_by_key(|r| (r.release_us, r.tick));
+    let mut finish = vec![0; rows.len()];
+    let rates = [50, 75, 100, 150, 250].map(|mbps| {
+        simulate(&replies, mbps, &mut finish);
+        finish.sort_unstable();
+        let n = finish.len();
+        let late = |budget: u64| n - finish.partition_point(|&v| v < budget * mbps);
+        json!({
+            "mbps": mbps,
+            "late_20ms": late(20_000),
+            "late_40ms": late(40_000),
+            "p95_us": finish[(95*n).div_ceil(100)-1].div_ceil(mbps),
+            "max_us": finish[n-1].div_ceil(mbps)
+        })
+    });
+    json!({"rates":rates,"minimum_20ms_mbps":minimum(&replies,&mut finish,20_000),
+           "minimum_40ms_mbps":minimum(&replies,&mut finish,40_000)})
+}
+
+#[test]
+fn missing_jpeg_suppresses_the_estimate_instead_of_lowering_the_rate() {
+    let mut rows = [Desk {
+        finish: 10_000,
+        bytes: 62_500,
+        gaps: 0,
+    }];
+    let estimate_one = |rows: &[Desk]| estimate(vec![Reply::new(0, &rows[0])], rows);
+    let report = estimate_one(&rows);
+    assert_eq!(report["rates"][0]["late_20ms"], 1);
+    assert_eq!(report["rates"][0]["late_40ms"], 0);
+    assert_eq!(report["minimum_20ms_mbps"], 51);
+    rows[0].gaps = 128;
+    assert!(estimate_one(&rows).is_null());
+}
+
+#[test]
+fn backlog_survives_a_tick_and_batches_may_interleave() {
+    let replies = [
+        Reply {
+            tick: 0,
+            release_us: 10_000,
+            bits: 500_000,
+        },
+        Reply {
+            tick: 1,
+            release_us: 20_000,
+            bits: 500_000,
+        },
+        Reply {
+            tick: 0,
+            release_us: 21_000,
+            bits: 1_000,
+        },
+    ];
+    let mut finish = [0; 2];
+    simulate(&replies, 25, &mut finish);
+    assert_eq!(finish, [50_040 * 25, 30_000 * 25]);
+    assert_eq!(minimum(&replies, &mut finish, 20_000), None);
+    // At 50 Mbit/s the first reply hits exactly 20 ms, not before.
+    assert_eq!(minimum(&replies[..1], &mut finish[..1], 20_000), Some(51));
+}

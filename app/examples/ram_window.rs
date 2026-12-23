@@ -72,7 +72,7 @@ impl Camera {
             self.reads += 1;
         }
     }
-    fn verify(&self, end: usize) {
+    fn verify<'a>(&self, end: usize, original: impl Fn(usize) -> &'a [u8]) {
         assert_eq!(self.invalid, 0);
         for tick in end - SLOTS..end {
             let at = tick % SLOTS * BYTES;
@@ -81,7 +81,7 @@ impl Camera {
             let got = &self.ring[at..at + BYTES];
             assert_eq!(&got[..n], &expected);
             assert_eq!(&got[BYTES - n..], &expected);
-            assert!(got[n..BYTES - n] == self.input[n..BYTES - n]);
+            assert!(got[n..BYTES - n] == original(tick)[n..BYTES - n]);
         }
     }
 }
@@ -124,7 +124,7 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
         }
     });
     for camera in cameras.iter() {
-        camera.verify(SLOTS + count);
+        camera.verify(SLOTS + count, |_| &camera.input);
     }
     let reads: usize = cameras.iter().map(|c| c.reads).sum();
     ensure!(reads == 2 * (count + SLOTS - DELAY), "incorrect read count");
@@ -156,9 +156,13 @@ fn main() -> Result<()> {
         [rest @ .., flag, n] if flag == "--hq-phase-us" => (rest, n.parse::<u64>()?),
         rest => (rest, 0),
     };
-    let (args, paired) = match args {
-        [rest @ .., flag] if flag == "--paired" => (rest, true),
-        rest => (rest, false),
+    let (args, mode) = match args {
+        [rest @ .., flag] if flag == "--paired" => (rest, mxl::Mode::Independent),
+        [rest @ .., flag] if flag == "--shared" => (rest, mxl::Mode::Shared),
+        [rest @ .., flag, dir] if flag == "--shared-clips" => {
+            (rest, mxl::Mode::Clips(std::path::Path::new(dir)))
+        }
+        rest => (rest, mxl::Mode::Hq),
     };
     let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
@@ -166,7 +170,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired] [--hq-phase-us N] [--desk-us START[:UNTIL]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]]]"
         )
     };
     let workers = workers.parse()?;
@@ -177,16 +181,19 @@ fn main() -> Result<()> {
     );
     if let Some((us, end)) = desk {
         ensure!(
-            cfg!(feature = "bridge") && paired && us <= end && end < 20_000,
-            "--desk-us requires bridge, --paired and 0 <= START <= UNTIL < 20000 us"
+            cfg!(feature = "bridge") && mode != mxl::Mode::Hq && us <= end && end < 20_000,
+            "--desk-us requires bridge, paired proxies (--paired, --shared or --shared-clips) and 0 <= START <= UNTIL < 20000 us"
         );
     }
     if let Some(lag) = lag {
         ensure!((1..=3).contains(&lag), "expected MXL lag 1–3");
         ensure!(phase <= 10_000, "expected HQ phase of 0–10000 us");
-        return mxl::trial(workers, count, lag, paired, phase, desk);
+        return mxl::trial(workers, count, lag, mode, phase, desk);
     }
-    ensure!(!paired && phase == 0, "timing options require --mxl LAG");
+    ensure!(
+        mode == mxl::Mode::Hq && phase == 0,
+        "timing options require --mxl LAG"
+    );
     let mut cameras = (0..CAMERAS).map(Camera::new).collect::<Vec<_>>();
     trial(&mut cameras, workers, count)
 }

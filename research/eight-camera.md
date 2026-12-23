@@ -390,3 +390,110 @@ every input and read. Last checked MXL proxy p95 fell from 9.537 to
 was 18.873 ms. Immediate sampling at +4 ms still dropped pictures:
 230/250 complete sets in a separate short test, versus 55/250 before.
 The bounded wait still matters even when p95 looks good.
+
+### Split a single source into both paths
+
+With the faster scaler and reader waiting from 2 to 12 ms, the
+independently generated `--paired` baseline still depends on when the HQ
+copies compete for memory. Four shards, 500 turns per setting:
+
+| HQ phase | Complete JPEG sets | Proxy verification p95 | Last JPEG p95 | HQ capture peak |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 ms | 184 | 13.544 ms | 14.801 ms | 17.179 ms |
+| 2 ms | 499 | 8.768 ms | 12.411 ms | 16.788 ms |
+| 4 ms | 500 | 3.840 ms | 9.222 ms | 18.322 ms |
+
+All HQ passes finished within the original period. Only the last
+configuration passed the combined check. A JPEG percentile can include
+partial sets.
+
+```sh
+target/release/examples/ram_window 4 1500 --mxl 1 --shared --hq-phase-us 4000 --desk-us 2000:12000
+```
+
+`--shared` replaces `--paired`. Each shard now stamps one bank of
+source pictures at the source boundary and passes an immutable reference
+to a separate scaler via a one-entry channel. The same memory feeds
+the HQ publisher at the selected phase. Both paths use the original
+absolute Grain index. Two fixed banks per shard total 88,473,600 bytes
+across eight inputs. The publisher never waits for a free queue slot
+or overwrites a borrowed bank: either failure stops the experiment.
+The proxy worker checks the source identity stamps before scaling;
+an independent reader checks the published v210 payload byte for byte.
+This exercises shared ownership before local MXL publication. The
+publisher still copies to MXL, and capture still copies out to private
+RAM.
+
+For 1,500 turns with shared bars, all 12,000 proxy and HQ pictures and
+2,976 delayed reads passed. JPEG p95 / peak was 9.090 / 18.771 ms,
+HQ capture 15.597 / 18.913 ms. The independently generated comparison
+missed one H sample (1,499 complete sets), JPEG p95 9.976 ms and HQ
+capture p95 15.639 ms. These isolated runs show that the shared
+handoff fits this workload, not that it eliminates late pictures.
+
+To substitute moving pictures, use `--shared-clips DIR` instead of
+`--shared`. Supply `A.v210` through `H.v210`, each exactly eight packed
+1080p pictures (44,236,800 bytes). The eight banks total 353,894,400
+bytes. Each picture is stamped on its first and last word at release,
+so this is still synthetic. Before claiming success the tool also
+compares the interior bytes of the final 16-slot history for each
+camera to the corresponding original bank.
+
+With the eight scaled rehearsal angles used in the paced CLF trials,
+all three 1,500-turn windows passed: 36,000 stamped HQ captures,
+36,000 checked proxy pictures, 36,000 JPEG encodes and 8,928 private
+reads. One 30-second window yielded 187,078,911 JPEG bytes, **49.89
+Mbit/s** excluding framing. This is a 160 ms loop of upscaled archive
+material, not a broadcast camera quality or bitrate forecast.
+
+| HQ phase | Proxy verification p95 | JPEG finish p95 / peak | HQ capture p95 / peak |
+| ---: | ---: | ---: | ---: |
+| 4 ms | 5.913 ms | 10.968 / 15.420 ms | 15.753 / 19.577 ms |
+| 3 ms | 5.947 ms | 10.935 / 14.862 ms | 14.560 / 17.542 ms |
+| 4 ms repeat | 5.777 ms | 10.658 / 14.983 ms | 15.660 / 18.070 ms |
+
+The extra millisecond of HQ time at 3 ms looks useful, but a second
+3 ms trial missed camera F on turn 978. All 12,000 HQ captures and
+2,976 delayed reads succeeded. Last proxy verification peaked at
+14.830 ms, JPEG at 15.988 ms with only 1,499 complete sets. Retain the
+4 ms comparison point and evaluate the proxy wait budget separately.
+
+### How much time remains to send those JPEGs?
+
+`desk.payload_model` uses the measured release time and bytes of each
+shard's complete JPEG reply. It orders replies by release across turns
+and retains FIFO backlog. The last bit of the last reply for a source
+tick must leave **before** the selected boundary. The two minimum-rate
+fields search whole Mbit/s through 1,000 and return null if none pass.
+An incomplete input set suppresses the entire estimate. `clean` still
+describes local work only. This estimate excludes network and protocol
+overhead, propagation, competing traffic, client decoding and display.
+
+For the shared motion fixture with 4 ms HQ phase and 2–12 ms proxy
+sampling, a further 1,500-turn local run passed every check. The last
+JPEG finished by 13.823 ms. Here is what the FIFO model predicts for
+the same run, measured from each original source boundary:
+
+| Payload Mbit/s | Last bit p95 / peak | ≥20 ms | ≥40 ms |
+| ---: | ---: | ---: | ---: |
+| 50 | 27.583 / 28.471 ms | 1,500 | 0 |
+| 75 | 20.287 / 21.796 ms | 133 | 0 |
+| 100 | 17.029 / 18.458 ms | 0 | 0 |
+| 150 | 14.038 / 15.846 ms | 0 | 0 |
+| 250 | 12.167 / 14.829 ms | 0 | 0 |
+
+The minimum whole rates for this trace were 87 Mbit/s for 20 ms and
+50 Mbit/s for 40 ms. At the latter rate the average payload alone uses
+99.8% of the link. Even at 100 Mbit/s just **1.542 ms** remains at the
+peak for everything after serialization to meet a 20 ms target. This
+is why the $/hour calculation uses bytes transferred but a link should
+not be provisioned at that average.
+
+With 3 ms HQ phase and the simulated sampler allowed to wait from 2
+to 15 ms, the next run delivered 1,500 complete sets. Verification
+peaked at only 10.583 ms, so it does not establish that the longer wait
+was needed. JPEG finish peaked at 17.514 ms. The same **187,078,911
+bytes** now required **147 Mbit/s** for all modelled sets to clear in
+20 ms. Three sets exceeded the budget even at 100 Mbit/s. The minimum
+for 40 ms remained 50 Mbit/s. Don't use the 87 Mbit/s result as a
+service guarantee, or the 40 ms case as permission to block edits.

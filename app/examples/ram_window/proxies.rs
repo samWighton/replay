@@ -1,5 +1,5 @@
-//! Independent proxy processing at source time. The fixture regenerates
-//! the same stamped source locally, so neither lane waits for the other.
+//! Independent proxy processing at source time. The fixture either
+//! regenerates the source or borrows the publisher's immutable bank.
 use super::{Camera, pair};
 use anyhow::{Result, ensure};
 use replay_mxl::{PROXY_BYTES, ProxyReader, ProxyWriter, publication_offset_us, until};
@@ -15,12 +15,16 @@ struct Angle {
 }
 
 impl Angle {
-    fn open(domain: &Path, id: usize) -> Result<Self> {
+    fn open(domain: &Path, id: usize, shared: bool) -> Result<Self> {
         let pair = pair(id)?;
         let writer = ProxyWriter::new(domain, pair)?;
         Ok(Self {
             id,
-            full: Camera::pattern(id),
+            full: if shared {
+                Vec::new()
+            } else {
+                Camera::pattern(id)
+            },
             small: vec![0; PROXY_BYTES],
             reader: ProxyReader::new(domain, pair)?,
             writer,
@@ -80,9 +84,10 @@ pub(super) fn run(
     count: usize,
     go: Receiver<u64>,
     desk: Option<(u64, u64)>,
+    source: Option<Receiver<(u64, super::Source)>>,
 ) -> Result<(Vec<u64>, Vec<Desk>)> {
     let mut angles = (first..first + width)
-        .map(|id| Angle::open(domain, id))
+        .map(|id| Angle::open(domain, id, source.is_some()))
         .collect::<Result<Vec<_>>>()?;
     let mut got = vec![0; PROXY_BYTES];
     let mut offsets = vec![0; count];
@@ -98,12 +103,33 @@ pub(super) fn run(
         let _ = (scope, &mut rows);
         for (tick, finish) in offsets.iter_mut().enumerate() {
             let index = base + tick as u64;
-            thread::sleep(until(index)?);
-            for angle in &mut angles {
-                Camera::stamp(&mut angle.full, tick, angle.id);
-                small_frame(&angle.full, &mut angle.small)?;
+            let frames = if let Some(rx) = &source {
+                let (grain, frames) = rx.recv()?;
+                ensure!(
+                    grain == index && frames.len() == width,
+                    "wrong shared source at {index}"
+                );
+                Some(frames)
+            } else {
+                thread::sleep(until(index)?);
+                None
+            };
+            for (i, angle) in angles.iter_mut().enumerate() {
+                let frame = if let Some(bank) = &frames {
+                    let stamp = Camera::tag(tick, angle.id);
+                    ensure!(
+                        bank[i].starts_with(&stamp) && bank[i].ends_with(&stamp),
+                        "wrong proxy source at {index}"
+                    );
+                    &bank[i]
+                } else {
+                    Camera::stamp(&mut angle.full, tick, angle.id);
+                    &angle.full
+                };
+                small_frame(frame, &mut angle.small)?;
                 angle.writer.publish(index, &angle.small)?;
             }
+            drop(frames);
             for angle in &mut angles {
                 ensure!(
                     angle.reader.try_read(index, &mut got)? && got == angle.small,

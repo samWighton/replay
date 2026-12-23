@@ -12,6 +12,8 @@ use std::{cell::Cell, io::Read, path::Path, rc::Rc};
 struct Trial {
     #[serde(default = "legacy_budget")]
     render_ticks: usize,
+    #[serde(default = "still")]
+    loop_frames: usize,
     #[serde(default)]
     refill: bool,
     #[serde(default)]
@@ -42,6 +44,10 @@ fn legacy_budget() -> usize {
     5
 }
 
+fn still() -> usize {
+    1
+}
+
 #[derive(Deserialize)]
 struct Stage {
     edge: usize,
@@ -56,6 +62,9 @@ struct Arrivals {
 
 #[derive(Deserialize)]
 struct Proxies {
+    input_files: Option<usize>,
+    per_camera: Option<[CameraCost; 8]>,
+    skipped_pictures: Option<usize>,
     cameras: usize,
     lanes: usize,
     sets: usize,
@@ -64,6 +73,71 @@ struct Proxies {
     over_period: usize,
     last_proxy_us: Vec<Option<u64>>,
     clean: bool,
+}
+
+#[derive(Deserialize)]
+struct CameraCost {
+    camera: String,
+    skipped: usize,
+    jpeg_bytes: u64,
+    p95_us: Option<u64>,
+    max_us: Option<u64>,
+    over_period: usize,
+}
+
+impl Proxies {
+    fn validate_cameras(&self) -> Result<()> {
+        let Some(cameras) = &self.per_camera else {
+            return Ok(());
+        };
+        ensure!(
+            matches!(self.input_files, Some(2 | 8)),
+            "Missing proxy fixture count"
+        );
+        for (c, label) in cameras.iter().zip(["A", "B", "C", "D", "E", "F", "G", "H"]) {
+            let n = self
+                .sets
+                .checked_sub(c.skipped)
+                .ok_or_else(|| anyhow::anyhow!("Invalid skipped count"))?;
+            ensure!(
+                c.camera == label
+                    && c.over_period <= n
+                    && c.skipped <= self.sets - self.complete
+                    && (c.jpeg_bytes > 0) == (n > 0)
+                    && c.p95_us.is_some() == (n > 0)
+                    && c.max_us.is_some() == (n > 0)
+                    && c.p95_us <= c.max_us
+                    && (c.over_period > 0) == c.max_us.is_some_and(|v| v > 20_000),
+                "Inconsistent proxy camera {label}"
+            );
+        }
+        ensure!(
+            self.skipped_pictures == Some(cameras.iter().map(|c| c.skipped).sum())
+                && cameras.iter().map(|c| c.over_period).sum::<usize>() >= self.over_period
+                && (!self.clean || cameras.iter().all(|c| c.over_period == 0)),
+            "Inconsistent proxy totals"
+        );
+        Ok(())
+    }
+
+    fn workload(&self) -> Option<String> {
+        let cameras = self.per_camera.as_ref()?;
+        let mbps = cameras.iter().map(|c| c.jpeg_bytes as f64).sum::<f64>() * 8. * 50.
+            / self.sets as f64
+            / 1e6;
+        let worst = cameras
+            .iter()
+            .filter_map(|c| Some((c.p95_us?, &c.camera)))
+            .max();
+        let timing = worst.map_or_else(
+            || "No images encoded".into(),
+            |(us, name)| format!("Highest p95: {name} · {:.3} ms", us as f64 / 1000.),
+        );
+        Some(format!(
+            "{} input files   ·   JPEG payload {mbps:.2} Mbit/s   ·   {timing}   ·   {} skipped",
+            self.input_files?, self.skipped_pictures?
+        ))
+    }
 }
 
 #[derive(Deserialize)]
@@ -95,6 +169,7 @@ impl Trial {
                 && self.offline
                 && self.hz == 50
                 && (150..=3000).contains(&self.frames)
+                && (1..=8).contains(&self.loop_frames)
                 && self.between_tick_starts <= self.frames + 3
                 && (self.refill || self.between_tick_starts == 0)
                 && (1..=8).contains(&self.workers)
@@ -148,6 +223,7 @@ impl Trial {
                     && p.clean == (late == 0 && complete == p.sets),
                 "Inconsistent proxy evidence"
             );
+            p.validate_cameras()?;
         }
         if let Some(trace) = &self.arrival_trace {
             ensure!(
@@ -322,7 +398,15 @@ impl Trial {
         } else {
             "Camera A"
         };
-        format!("Handoff {i}   ·   {event}")
+        if self.loop_frames > 1 {
+            format!(
+                "Handoff {i}   ·   {event}   ·   Loop frame {} of {}",
+                i % self.loop_frames + 1,
+                self.loop_frames
+            )
+        } else {
+            format!("Handoff {i}   ·   {event}")
+        }
     }
 }
 
@@ -578,11 +662,13 @@ impl Render for View {
                     .child(self.chart(Lane::Mxl,cx)))
                 .when_some(t.proxies.as_ref(), |el,p| el
                     .child(format!("Proxy time   ·   Lower is better   ·   {} lanes   ·   {} incomplete   ·   {} over 20 ms",p.lanes,p.sets-p.complete,p.over_period))
-                    .child(self.chart(Lane::Proxy,cx)))
+                    .child(self.chart(Lane::Proxy,cx))
+                    .when_some(p.workload(), |el,label|el.child(text(label,MUTED))))
                 .when(t.proxies.is_none(), |el| el.child(text("Proxies not measured", MUTED)))
                 .when(t.len()>PAGE, |el| el.child(self.overview(cx)))
                 .child(text(if t.len()>PAGE {
-                    format!("Page {}/{}   ·   PgUp / PgDn   ·   {} handoffs total   ·   Click amber to inspect first fault on page",self.slot/PAGE+1,t.len().div_ceil(PAGE),t.frames)
+                    let hint = if t.clean {"Home / End for first or last tick"} else {"Click amber to inspect first fault on page"};
+                    format!("Page {}/{}   ·   PgUp / PgDn   ·   {} handoffs total   ·   {hint}",self.slot/PAGE+1,t.len().div_ceil(PAGE),t.frames)
                 } else { "Amber = missed budget   ·   Vertical marks = edit, insert, return".into() }, MUTED))
                 .child(self.detail())
                 .child(text("Click or ← → inspect   ·   M next incident   ·   E edit   ·   I insert   ·   O return", BLUE)))
@@ -627,6 +713,36 @@ pub(super) fn open(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_camera_summary_counts_payload_over_all_releases() {
+        let mut p = Proxies {
+            cameras: 8,
+            lanes: 8,
+            sets: 100,
+            preroll: 0,
+            complete: 99,
+            over_period: 0,
+            skipped_pictures: Some(1),
+            clean: false,
+            input_files: Some(8),
+            last_proxy_us: vec![Some(9000); 100],
+            per_camera: Some(std::array::from_fn(|i| CameraCost {
+                camera: char::from(b'A' + i as u8).to_string(),
+                skipped: usize::from(i == 0),
+                jpeg_bytes: 1_000_000,
+                p95_us: Some(8000 + i as u64),
+                max_us: Some(9000),
+                over_period: 0,
+            })),
+        };
+        p.last_proxy_us[0] = None;
+        p.validate_cameras().unwrap();
+        let label = p.workload().unwrap();
+        assert!(label.contains("32.00 Mbit/s") && label.contains("H · 8.007 ms"));
+        p.skipped_pictures = Some(0);
+        assert!(p.validate_cameras().is_err());
+    }
 
     #[test]
     fn align_preroll_and_reject_false_success_or_misaligned_evidence() {

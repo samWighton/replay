@@ -1,6 +1,6 @@
 //! Independent latest-only lanes, starting with HQ preroll and continuing
 //! through the last scheduled handoff. Never block HQ on proxy completion.
-use super::{PERIOD, Pixels};
+use super::{Clip, PERIOD};
 use anyhow::{Result, ensure};
 use replay_app::proxy::encode;
 use serde_json::{Value, json};
@@ -8,9 +8,45 @@ use std::{sync::OnceLock, thread, time::Instant};
 
 const CAMERAS: usize = 8;
 
+pub(super) fn prepare(
+    inputs: &[Clip; 2],
+    directory: Option<&std::path::Path>,
+) -> Result<[Clip; CAMERAS]> {
+    let Some(dir) = directory else {
+        return Ok(std::array::from_fn(|i| inputs[i % 2].clone()));
+    };
+    let mut clips: [Clip; CAMERAS] = std::array::from_fn(|_| Vec::new());
+    clips[..2].clone_from_slice(inputs);
+    for (slot, name) in clips[2..].iter_mut().zip('C'..='H') {
+        *slot = super::clip(&dir.join(format!("{name}.v210")), inputs[0].len())
+            .map_err(|e| anyhow::anyhow!("ISO {name}: {e}"))?;
+    }
+    Ok(clips)
+}
+
+#[derive(Default)]
+struct Camera {
+    samples: Vec<u128>,
+    bytes: u64,
+}
+
+impl Camera {
+    fn report(mut self, index: usize, sets: usize) -> Value {
+        self.samples.sort_unstable();
+        let n = self.samples.len();
+        json!({
+            "camera": (["A","B","C","D","E","F","G","H"][index]),
+            "skipped":sets-n,"jpeg_bytes":self.bytes,
+            "p95_us":(n>0).then(||self.samples[(n*95).div_ceil(100)-1]),
+            "max_us":self.samples.last(),
+            "over_period":self.samples.iter().filter(|&&v|v>PERIOD.as_micros()).count(),
+        })
+    }
+}
+
 pub(super) fn run(
     lanes: usize,
-    inputs: &[Pixels; 2],
+    inputs: &[Clip; CAMERAS],
     frames: usize,
     preroll: u64,
     start: Option<Instant>,
@@ -19,15 +55,19 @@ pub(super) fn run(
     let epoch = OnceLock::<Instant>::new();
     let count = CAMERAS / lanes;
     let sets = frames + usize::try_from(preroll)?;
+    let first = usize::try_from(super::FIRST - preroll)?;
     thread::scope(|scope| {
         let mut tasks = Vec::new();
-        for lane in 0..lanes {
-            let pictures: Vec<_> = (0..count)
-                .map(|i| inputs[(lane * count + i) % 2].clone())
-                .collect();
+        for pictures in inputs.chunks_exact(count) {
             let epoch = &epoch;
-            tasks.push(scope.spawn(move || -> Result<Vec<Option<u128>>> {
+            tasks.push(scope.spawn(move || -> Result<_> {
                 let mut rgb = Vec::new();
+                let mut stats: Vec<_> = (0..count)
+                    .map(|_| Camera {
+                        samples: Vec::with_capacity(sets),
+                        ..Camera::default()
+                    })
+                    .collect();
                 let start = *epoch.wait();
                 let mut samples = Vec::with_capacity(sets);
                 for i in 0..sets {
@@ -37,13 +77,17 @@ pub(super) fn run(
                         samples.push(None);
                         continue;
                     }
-                    for picture in &pictures {
-                        let jpeg = encode(picture, &mut rgb)?;
+                    for (clip, camera) in pictures.iter().zip(&mut stats) {
+                        let jpeg = encode(&clip[(first + i) % clip.len()], &mut rgb)?;
                         ensure!(!jpeg.is_empty(), "empty JPEG");
+                        camera.bytes += jpeg.len() as u64;
+                        camera
+                            .samples
+                            .push(release.elapsed().as_nanos().div_ceil(1000));
                     }
-                    samples.push(Some(release.elapsed().as_nanos().div_ceil(1000)));
+                    samples.push(stats[count - 1].samples.last().copied());
                 }
-                Ok(samples)
+                Ok((samples, stats))
             }));
         }
         let start = start.unwrap_or_else(|| Instant::now() + PERIOD);
@@ -51,8 +95,13 @@ pub(super) fn run(
         let mut report = render(start)?;
         let mut last = vec![Some(0); sets];
         let mut skipped = 0;
+        let mut cameras = Vec::with_capacity(CAMERAS);
         for task in tasks {
-            for (slowest, sample) in last.iter_mut().zip(task.join().unwrap()?) {
+            let (samples, stats) = task.join().unwrap()?;
+            for camera in stats {
+                cameras.push(camera.report(cameras.len(), sets));
+            }
+            for (slowest, sample) in last.iter_mut().zip(samples) {
                 if sample.is_none() {
                     skipped += count;
                 }
@@ -64,6 +113,7 @@ pub(super) fn run(
         let n = complete.len();
         let over = complete.iter().filter(|&&v| v > PERIOD.as_micros()).count();
         report["proxies"] = json!({
+            "per_camera":cameras,
             "lanes": lanes, "cameras": CAMERAS, "sets": sets, "preroll":preroll, "complete": n,
             "skipped_pictures": skipped, "last_proxy_us": &last[..],
             "p95_us": (n > 0).then(|| complete[(n*95).div_ceil(100)-1]),

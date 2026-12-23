@@ -415,6 +415,16 @@ pictures and one CLF. The last three arguments are whole-frame worker
 count (1–8), extra lead (0–24 ticks) and duration of **each** of two
 dispatch interruptions (0–20 ticks).
 
+For a bounded motion fixture put `--loop N` after the pause argument
+and before any `--then`. Each file must contain exactly N tightly packed
+1080p v210 frames (1–8; default one). Choose different camera pictures
+at every position. Workers select by **source timestamp modulo N**;
+the desk displays the loop position starting at one. The B insert and
+return do not restart the loop. The proxy lanes use the current capture
+tick, not the timestamp of the intentionally delayed programme.
+Preloading input, serial references and eight independent proxy copies
+at N=8 uses 506.25 MiB before result buffers and scratch space.
+
 ```sh
 cargo build --offline --locked --release -p replay-app --example paced
 target/release/examples/paced look.clf A.v210 B.v210 6 0 12
@@ -526,8 +536,25 @@ cargo build --offline --locked --release -p replay-app --example paced --feature
 target/release/examples/paced look.clf A.v210 B.v210 6 20 12 --proxy-lanes 4
 ```
 
-The proxy workers use eight separate buffers filled alternately from
-A and B. They start on the same monotonic clock as the HQ preroll,
+By default the proxy workers use eight separate buffers filled
+alternately from A and B. For eight camera files supply the other six
+as `C.v210` through `H.v210` under `--iso-dir` after `--proxy-lanes`.
+All inputs must be time-aligned and have the same loop length.
+Only A and B participate in the HQ edit.
+
+```sh
+target/release/examples/paced cast.clf A.v210 B.v210 6 20 12 \
+  --loop 8 --refill --proxy-lanes 8 --iso-dir cameras --mxl-loopback
+```
+
+`proxies.per_camera` gives each camera's JPEG byte count, release-to-encode
+p95 and maximum microseconds, skips and completions over 20 ms. Each
+lane processes a contiguous group in letter order. A later camera's
+time includes earlier work on that lane. The desk reports the highest
+camera p95 and aggregate encoded payload over all scheduled periods.
+Skipped images contribute no bytes. This is not measured network traffic.
+
+The workers start on the same monotonic clock as the HQ preroll,
 and continue every 20 ms even during the two HQ dispatch interruptions.
 They skip unstarted batches a period behind. `proxies.last_proxy_us`
 is indexed from preroll; subtract `proxies.preroll` from the array index

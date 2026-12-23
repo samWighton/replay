@@ -418,3 +418,40 @@ recorded one tick too late produced exactly two black Grains. A124
 recorded at its latest read start still verified. With every input
 missing, no grade began, 200 black Grains read back and acceptance
 failed. Proxy sets met 20 ms throughout all three trials.
+
+### Eight different moving camera fixtures
+
+Used eight synchronised eight-frame loops (basketball rehearsal archive,
+506–513, tracking data © SkillCorner). Wide and isolation feed A and B;
+overhead, corner, baseline, backboard, right and tight feed C–H. These
+are **320×180 JPEGs scaled to 1080p v210 for compute testing**, not
+camera originals. All eight inputs change each period, but the same
+160 ms repeats. Only the A/B edit uses the HQ path.
+
+Six whole-frame workers, cast 33³, 20 extra ticks, two 12-tick pauses,
+refill and MXL loopback. All three trials verified 150/150 HQ handoffs
+and read back every scheduled Grain.
+
+| JPEG lanes | Complete sets | Complete >20 ms | Skipped images | Worst camera p95 | Last complete set peak |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 175/176 | 24 | 4 | H 31.78 ms | 41.21 ms |
+| 4 | 176/176 | 0 | 0 | F 13.93 ms | 17.40 ms |
+| 8 | 176/176 | 0 | 0 | A 11.78 ms | 13.97 ms |
+
+The two-lane case showed the cost of fixed camera order: E–H p95
+15.18, 20.53, 26.62 and 31.78 ms. Do not generalise from the first
+camera on a lane. With all pictures encoded, the eight JPEG payloads
+totalled **49.39 Mbit/s** at 50 Hz before framing and transport.
+
+One 30-second run with eight workers, cast then correction, no pauses,
+20 lead, ten render and 25 notice ticks, refill and eight proxy lanes
+passed all checks. 1,500 MXL readbacks (publication p95 +2.95 ms,
+peak +4.01 ms); 1,531 complete sets (12,248 JPEGs, peak +13.13 ms).
+This does not measure live eight-camera ingest, disk I/O or WAN latency.
+
+Reintroduced both 12-tick dispatch interruptions on the same long
+two-function workload. Eight proxy lanes missed HQ start 81 and two
+proxy sets exceeded 20 ms. Four lanes missed starts 80 and 81, overran
+verification at 1009 and had eleven slow proxy sets. Readback confirmed
+black at exactly the missed starts in each run. Neither passed. The
+clean no-interruption case does not establish recovery capacity.

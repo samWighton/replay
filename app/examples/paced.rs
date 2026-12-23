@@ -25,6 +25,7 @@ const FIRST: u64 = 499;
 const PAUSES: [u64; 2] = [35, 60];
 const INSERT: std::ops::Range<usize> = 100..103;
 type Pixels = Vec<u8>;
+type Clip = Vec<Pixels>;
 
 struct Grade {
     first: clf::Transform,
@@ -83,7 +84,7 @@ struct Worker {
 fn worker<'a>(
     scope: &'a thread::Scope<'a, '_>,
     transform: &'a Grade,
-    inputs: &'a [Pixels; 2],
+    inputs: &'a [Clip; 2],
     wake: Option<SyncSender<()>>,
 ) -> Worker {
     let (send, jobs) = sync_channel::<Job>(1);
@@ -91,7 +92,11 @@ fn worker<'a>(
     scope.spawn(move || {
         while let Ok(mut job) = jobs.recv() {
             let camera = usize::from(job.plan.production.flow == B.production);
-            let result = transform.frame(&inputs[camera], job.lease.pixels_mut());
+            let clip = &inputs[camera];
+            let at = usize::try_from(job.plan.production.timestamp)
+                .expect("bounded fixture timestamp")
+                % clip.len();
+            let result = transform.frame(&clip[at], job.lease.pixels_mut());
             let finished = Instant::now();
             if reply
                 .send(Completion {
@@ -304,7 +309,7 @@ impl Trial {
     fn run(
         &mut self,
         workers: &mut [Worker],
-        reference: &[Pixels; 2],
+        reference: &[Clip; 2],
         start: Instant,
         wake: Option<&Receiver<()>>,
     ) -> Result<serde_json::Value> {
@@ -402,7 +407,7 @@ impl Trial {
         }))
     }
 
-    fn verify(&mut self, i: usize, due: Instant, reference: &[Pixels; 2]) -> Result<()> {
+    fn verify(&mut self, i: usize, due: Instant, reference: &[Clip; 2]) -> Result<()> {
         let plan = self.plans[i];
         let Some(pixels) = self.pool.handoff(plan) else {
             self.missed.push(i);
@@ -415,7 +420,7 @@ impl Trial {
         ensure!(
             plan.production.timestamp == i as u64
                 && plan.decision.revision == u64::from(revised)
-                && pixels == &reference[usize::from(revised)],
+                && pixels == &reference[usize::from(revised)][i % reference[0].len()],
             "wrong picture at {i}"
         );
         if let Some(output) = &mut self.output {
@@ -430,15 +435,20 @@ impl Trial {
     }
 }
 
-fn picture(path: &Path) -> Result<Pixels> {
+fn clip(path: &Path, count: usize) -> Result<Clip> {
+    ensure!((1..=8).contains(&count), "loop length must be 1–8 frames");
     let mut input = std::fs::File::open(path)?;
     ensure!(
-        input.metadata()?.len() == FRAME_BYTES as u64,
-        "expected one 1080p v210 frame"
+        input.metadata()?.len() == (count * FRAME_BYTES) as u64,
+        "expected exactly {count} 1080p v210 frames"
     );
-    let mut pixels = vec![0; FRAME_BYTES];
-    input.read_exact(&mut pixels)?;
-    Ok(pixels)
+    (0..count)
+        .map(|_| {
+            let mut pixels = vec![0; FRAME_BYTES];
+            input.read_exact(&mut pixels)?;
+            Ok(pixels)
+        })
+        .collect()
 }
 
 fn main() -> Result<()> {
@@ -460,13 +470,29 @@ fn load_trace(file: &Path) -> Result<TraceInputs> {
     Ok(TraceInputs::new(trace))
 }
 
-fn proxy_lanes(extra: &[std::ffi::OsString]) -> Result<usize> {
+struct ProxyLoad<'a> {
+    lanes: usize,
+    directory: Option<&'a Path>,
+}
+
+fn proxy_lanes(extra: &[std::ffi::OsString]) -> Result<ProxyLoad<'_>> {
     match extra {
-        [] => Ok(0),
-        [mode, n] if mode == "--proxy-lanes" && cfg!(feature = "bridge") => {
+        [] => Ok(ProxyLoad {
+            lanes: 0,
+            directory: None,
+        }),
+        [mode, n, rest @ ..] if mode == "--proxy-lanes" && cfg!(feature = "bridge") => {
             let n = n.to_str().context("expected lane count")?.parse()?;
             ensure!(matches!(n, 2 | 4 | 8), "choose 2, 4 or 8 proxy lanes");
-            Ok(n)
+            let directory = match rest {
+                [] => None,
+                [flag, path] if flag == "--iso-dir" => Some(Path::new(path)),
+                _ => anyhow::bail!("expected --iso-dir DIRECTORY"),
+            };
+            Ok(ProxyLoad {
+                lanes: n,
+                directory,
+            })
         }
         _ => anyhow::bail!("expected --proxy-lanes 2|4|8 with --features bridge"),
     }
@@ -483,7 +509,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--refill] [--proxy-lanes 2|4|8] [--mxl-loopback] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--loop 1..8] [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--refill] [--proxy-lanes 2|4|8 [--iso-dir DIR]] [--mxl-loopback] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -491,6 +517,10 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     };
     let workers = usize::try_from(parse(workers)?)?;
     let (lead, pause) = (parse(lead)?, parse(pause)?);
+    let (extra, count) = match extra {
+        [flag, n, rest @ ..] if flag == "--loop" => (rest, usize::try_from(parse(n)?)?),
+        _ => (extra, 1),
+    };
     let (extra, then) = match extra {
         [flag, file, rest @ ..] if flag == "--then" => (rest, Some(Path::new(file))),
         _ => (extra, None),
@@ -520,7 +550,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         "workers 1–8, lead 0–24, pause 0–20"
     );
     let transform = Grade::load(clf.as_ref(), then)?;
-    let inputs = [picture(a.as_ref())?, picture(b.as_ref())?];
+    let inputs = [clip(a.as_ref(), count)?, clip(b.as_ref(), count)?];
     let mut trial = Trial::new(lead, pause, render, notice, frames)?;
     trial.trace = trace;
     let report = measure(&mut trial, &transform, &inputs, workers, lanes, refill, mxl)?;
@@ -535,21 +565,28 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
 fn measure(
     trial: &mut Trial,
     transform: &Grade,
-    inputs: &[Pixels; 2],
+    inputs: &[Clip; 2],
     workers: usize,
-    lanes: usize,
+    load: ProxyLoad<'_>,
     refill: bool,
     mxl: bool,
 ) -> Result<serde_json::Value> {
-    let reference = [
-        transform.reference(&inputs[0])?,
-        transform.reference(&inputs[1])?,
-    ];
+    let grade = |clip: &Clip| {
+        clip.iter()
+            .map(|frame| transform.reference(frame))
+            .collect::<Result<Clip>>()
+    };
+    let reference = [grade(&inputs[0])?, grade(&inputs[1])?];
     ensure!(
-        reference[0] != reference[1],
-        "choose distinct graded pictures"
+        reference[0].iter().zip(&reference[1]).all(|(a, b)| a != b),
+        "choose distinct graded pictures at each timestamp"
     );
     let preroll = FIRST - trial.plans[0].earliest;
+    #[cfg(feature = "bridge")]
+    let cameras = (load.lanes > 0)
+        .then(|| proxies::prepare(inputs, load.directory))
+        .transpose()?;
+    let lanes = load.lanes;
     if mxl {
         trial.output = Some(loopback::Loopback::new(preroll, trial.plans.len())?);
     }
@@ -562,9 +599,14 @@ fn measure(
             .collect::<Vec<_>>();
         if lanes > 0 {
             #[cfg(feature = "bridge")]
-            return proxies::run(lanes, inputs, trial.plans.len(), preroll, start, |start| {
-                trial.run(&mut team, &reference, start, events)
-            });
+            return proxies::run(
+                lanes,
+                cameras.as_ref().unwrap(),
+                trial.plans.len(),
+                preroll,
+                start,
+                |start| trial.run(&mut team, &reference, start, events),
+            );
             #[cfg(not(feature = "bridge"))]
             unreachable!();
         }
@@ -583,6 +625,10 @@ fn measure(
         && (!mxl || report["mxl"]["clean"] == true);
     report["clean"] = json!(clean);
     report["refill"] = json!(refill);
+    report["loop_frames"] = json!(inputs[0].len());
+    if lanes > 0 {
+        report["proxies"]["input_files"] = json!(if load.directory.is_some() { 8 } else { 2 });
+    }
     report["process_list"] = json!(transform.second.is_none().then_some(&transform.first.id));
     report["stages"] = json!(
         std::iter::once(&transform.first)

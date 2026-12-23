@@ -143,24 +143,48 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let (args, programme) = match args.as_slice() {
+fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
+    let (args, programme) = match args {
         [rest @ .., flag] if flag == "--programme" => (rest, true),
         rest => (rest, false),
+    };
+    let (args, quiet_us) = match args {
+        [rest @ .., flag, n] if flag == "--quiet-us" => {
+            let us = n.parse::<u64>()?;
+            ensure!(
+                (1..=6000).contains(&us),
+                "expected 1–6000 us for grade quiet time"
+            );
+            (rest, us)
+        }
+        rest => (rest, 0),
     };
     let (args, grading) = match args {
         [rest @ .., flag, n, path] if flag == "--grade" => {
             let lanes = n.parse::<usize>()?;
             ensure!((1..=12).contains(&lanes), "expected 1–12 grade workers");
-            (rest, Some((lanes, std::path::Path::new(path), programme)))
+            (
+                rest,
+                Some(mxl::GradeConfig {
+                    lanes,
+                    path: std::path::Path::new(path),
+                    programme,
+                    quiet_us,
+                }),
+            )
         }
         rest => (rest, None),
     };
     ensure!(
-        !programme || grading.is_some(),
-        "--programme requires --grade WORKERS FILE.clf"
+        (!programme && quiet_us == 0) || grading.is_some(),
+        "--quiet-us and --programme require --grade WORKERS FILE.clf"
     );
+    Ok((args, grading))
+}
+
+fn main() -> Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let (args, grading) = grade_options(&args)?;
     let (args, desk) = match args {
         [rest @ .., flag, n] if flag == "--desk-us" => {
             let (start, end) = n.split_once(':').unwrap_or((n, n));
@@ -186,7 +210,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--programme]]]"
         )
     };
     let workers = workers.parse()?;

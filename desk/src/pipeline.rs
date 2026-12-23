@@ -5,6 +5,7 @@ use gpui::{
     rgb, size,
 };
 use replay_pipeline::rehearsal::{ArrivalTrace, Change, FRAMES, Miss, Report, Scenario};
+mod combined;
 mod paced;
 mod preflight;
 mod recipe;

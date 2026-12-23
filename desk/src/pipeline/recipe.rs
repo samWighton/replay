@@ -100,6 +100,11 @@ impl Test {
 
 pub fn run(args: &[OsString]) -> Result<()> {
     if let [flag, file] = args
+        && flag == "--window"
+    {
+        return super::combined::open(file.as_ref());
+    }
+    if let [flag, file] = args
         && flag == "--inputs"
     {
         return super::preflight::open(file.as_ref());

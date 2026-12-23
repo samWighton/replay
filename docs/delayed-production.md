@@ -697,6 +697,13 @@ the last output follows the last handoff and has no further proxy set.
 
 ### Check proxy and HQ budgets together
 
+For an [eight-input shared MXL trial](../research/eight-camera.md#inspect-an-eight-input-trial)
+use `replay-desk --pipeline --window trial.json`. This view requires
+the separate `ram_window` example's clocked programme, paired proxy
+and desk lanes. It shows local processing and publication, with an
+explicit fault for black even when readback succeeded. The two-input
+`--paced` inspector below instead includes timed edits and returns.
+
 To compete with eight proxy inputs on the same CPU, build the example
 with the bridge encoder. `--proxy-lanes` accepts 2, 4 or 8 independent
 workers; the number of inputs stays at eight.

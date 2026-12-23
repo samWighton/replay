@@ -267,15 +267,16 @@ fn shard(
     })
 }
 
-fn timing(mut values: Vec<u64>) -> serde_json::Value {
+fn timing(values: Vec<u64>) -> serde_json::Value {
     let late = values
         .iter()
         .enumerate()
         .filter_map(|(i, &t)| (t >= 20_000).then_some(i))
         .collect::<Vec<_>>();
-    values.sort_unstable();
+    let mut ordered = values.clone();
+    ordered.sort_unstable();
     let n = values.len();
-    serde_json::json!({"late":late,"median":values[n/2],"p95":values[(95*n).div_ceil(100)-1],"max":values[n-1]})
+    serde_json::json!({"late":late,"median":ordered[n/2],"p95":ordered[(95*n).div_ceil(100)-1],"max":ordered[n-1],"samples":values})
 }
 
 fn start_clock() -> Result<u64> {
@@ -324,6 +325,13 @@ fn fixture() -> Result<tempfile::TempDir> {
     Ok(tmp)
 }
 
+pub(super) struct GradeConfig<'a> {
+    pub lanes: usize,
+    pub path: &'a Path,
+    pub programme: bool,
+    pub quiet_us: u64,
+}
+
 pub(super) fn trial(
     workers: usize,
     count: usize,
@@ -331,7 +339,7 @@ pub(super) fn trial(
     mode: Mode,
     phase: u64,
     desk: Option<(u64, u64)>,
-    grading: Option<(usize, &Path, bool)>,
+    grading: Option<GradeConfig<'_>>,
 ) -> Result<()> {
     let tmp = fixture()?;
     let domain = tmp.path();
@@ -340,7 +348,7 @@ pub(super) fn trial(
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, workers);
     let mut pool = grading
-        .map(|(lanes, path, programme)| grade::Pool::new(mode, lanes, path, count, programme))
+        .map(|config| grade::Pool::new(mode, count, config))
         .transpose()?;
     thread::scope(|scope| -> Result<()> {
         let mut tasks = Vec::new();
@@ -455,7 +463,7 @@ fn report(
     });
     println!(
         "{}",
-        serde_json::json!({"synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase,"shards":workers,"frames":count,"missing_masks":missing,
+        serde_json::json!({"schema":"replay-window-1","synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase,"shards":workers,"frames":count,"missing_masks":missing,
         "delayed_reads":reads,"publisher_finish_us":timing(published),"capture_finish_us":timing(captured),"proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean})
     );
     ensure!(clean, "MXL window missed media or timing");

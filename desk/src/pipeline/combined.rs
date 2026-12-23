@@ -1,0 +1,591 @@
+//! Eight-input fixture review. Align lanes by original picture, not by
+//! completion time; the trailing twelve inputs never enter the read window.
+use super::{AMBER, BLUE, MINT, MUTED, PANEL, row, text};
+use anyhow::{Result, ensure};
+use gpui::{
+    Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    size,
+};
+use serde::Deserialize;
+use std::{io::Read, path::Path};
+
+const READ: usize = 12;
+const PAGE: usize = 150;
+const PERIOD: u64 = 20_000;
+
+#[derive(Deserialize)]
+struct Report {
+    schema: String,
+    synthetic: bool,
+    shared_source: bool,
+    clip_frames: usize,
+    frames: usize,
+    shards: usize,
+    mxl_lag: u64,
+    hq_phase_us: u64,
+    delayed_reads: usize,
+    missing_masks: Vec<(usize, u8)>,
+    proxy_finish_us: Timing,
+    publisher_finish_us: Timing,
+    capture_finish_us: Timing,
+    desk: Desk,
+    grade: Grade,
+    clean: bool,
+}
+
+#[derive(Deserialize)]
+struct Timing {
+    samples: Vec<u64>,
+    late: Vec<usize>,
+}
+#[derive(Deserialize)]
+struct Desk {
+    finish_us: Timing,
+    missing_masks: Vec<(usize, u8)>,
+    complete_sets: usize,
+}
+#[derive(Deserialize)]
+struct Grades {
+    samples: Vec<Option<u64>>,
+}
+#[derive(Deserialize)]
+struct Grade {
+    verified: usize,
+    workers: usize,
+    quiet_us: u64,
+    budget_us: u64,
+    missing: Vec<usize>,
+    late: Vec<usize>,
+    finish_us: Grades,
+    programme: Programme,
+}
+#[derive(Deserialize)]
+struct Programme {
+    first: u64,
+    offset_us: Vec<Option<u64>>,
+    black_staged: Vec<usize>,
+    read_back: usize,
+    skipped: usize,
+    late: usize,
+    clean: bool,
+}
+
+fn ordered(indices: &[usize], n: usize) -> bool {
+    indices.windows(2).all(|p| p[0] < p[1]) && indices.last().is_none_or(|&i| i < n)
+}
+fn mask(items: &[(usize, u8)], i: usize) -> u8 {
+    items
+        .binary_search_by_key(&i, |p| p.0)
+        .map_or(0, |at| items[at].1)
+}
+fn pair(i: usize) -> usize {
+    ((i + READ) / 25 % 4) * 2
+}
+
+const NAMES: [&str; 6] = [
+    "Proxy MXL",
+    "Desk JPEG",
+    "HQ publish",
+    "HQ capture",
+    "Private grade",
+    "Programme MXL",
+];
+struct Point {
+    us: Option<u64>,
+    budget: u64,
+    missing: u8,
+    black: bool,
+}
+impl Point {
+    fn fault(&self) -> bool {
+        self.missing != 0 || self.black || self.us.is_none_or(|v| v >= self.budget)
+    }
+    fn label(&self) -> String {
+        let mut s = self.us.map_or_else(
+            || {
+                if self.budget == PERIOD {
+                    "Skipped"
+                } else {
+                    "Not submitted"
+                }
+                .to_owned()
+            },
+            |v| {
+                format!(
+                    "{:.3} ms{}",
+                    v as f64 / 1000.,
+                    if v >= self.budget { " late" } else { "" }
+                )
+            },
+        );
+        if self.missing != 0 {
+            let cameras: String = ('A'..='H')
+                .enumerate()
+                .filter_map(|(i, c)| (self.missing & (1 << i) != 0).then_some(c))
+                .collect();
+            s.push_str(&format!(" · Missing {cameras}"));
+        }
+        if self.black {
+            s.push_str(" · Black staged");
+        }
+        s
+    }
+}
+
+impl Report {
+    fn peak(&self, lane: usize) -> Option<(usize, u64)> {
+        (0..self.frames)
+            .filter_map(|i| {
+                let p = self.point(lane, i)?;
+                Some((i, p.us?))
+            })
+            .max_by_key(|&(i, t)| (t, std::cmp::Reverse(i)))
+    }
+    fn closest(&self) -> usize {
+        (0..6)
+            .filter_map(|lane| {
+                let (i, us) = self.peak(lane)?;
+                Some((self.point(lane, i)?.budget.saturating_sub(us), i))
+            })
+            .min()
+            .unwrap()
+            .1
+    }
+    fn point(&self, lane: usize, i: usize) -> Option<Point> {
+        let g = &self.grade;
+        let p = &g.programme;
+        let us = match lane {
+            0 => Some(self.proxy_finish_us.samples[i]),
+            1 => Some(self.desk.finish_us.samples[i]),
+            2 => Some(self.publisher_finish_us.samples[i]),
+            3 => Some(self.capture_finish_us.samples[i]),
+            4 => *g.finish_us.samples.get(i)?,
+            _ => *p.offset_us.get(i)?,
+        };
+        let missing = match lane {
+            1 => mask(&self.desk.missing_masks, i),
+            3 => mask(&self.missing_masks, i),
+            _ => 0,
+        };
+        Some(Point {
+            us,
+            missing,
+            budget: if lane == 4 { g.budget_us } else { PERIOD },
+            black: lane == 5 && p.black_staged.binary_search(&i).is_ok(),
+        })
+    }
+    fn next(&self, from: usize) -> Option<usize> {
+        (from..self.frames)
+            .chain(0..from)
+            .find(|&i| (0..6).any(|l| self.point(l, i).is_some_and(|p| p.fault())))
+    }
+
+    fn next_run(&self, lane: usize, i: usize) -> usize {
+        let fault = |n| self.point(lane, n).is_some_and(|p| p.fault());
+        (i + 1..self.frames)
+            .chain(0..=i)
+            .find(|&n| fault(n) && (n == 0 || !fault(n - 1)))
+            .unwrap_or(i)
+    }
+    fn validate(&self) -> Result<()> {
+        let n = self.frames;
+        ensure!(
+            self.schema == "replay-window-1"
+                && self.synthetic
+                && self.shared_source
+                && matches!(self.clip_frames, 0 | 8)
+                && (100..=3000).contains(&n)
+                && matches!(self.shards, 1 | 2 | 4 | 8)
+                && (1..=3).contains(&self.mxl_lag)
+                && self.hq_phase_us <= 10000,
+            "Expected a shared eight-input rehearsal"
+        );
+        for list in [&self.missing_masks, &self.desk.missing_masks] {
+            ensure!(
+                list.windows(2).all(|p| p[0].0 < p[1].0)
+                    && list.iter().all(|&(i, m)| i < n && m != 0),
+                "Invalid camera gaps"
+            );
+        }
+        let reads = (0..n - READ)
+            .map(|i| 2 - (mask(&self.missing_masks, i) & (3 << pair(i))).count_ones() as usize)
+            .sum::<usize>();
+        ensure!(
+            self.delayed_reads == reads
+                && self.desk.complete_sets == n - self.desk.missing_masks.len(),
+            "Inconsistent delivery counts"
+        );
+        for t in [
+            &self.proxy_finish_us,
+            &self.desk.finish_us,
+            &self.publisher_finish_us,
+            &self.capture_finish_us,
+        ] {
+            ensure!(
+                t.samples.len() == n
+                    && t.late
+                        .iter()
+                        .copied()
+                        .eq((0..n).filter(|&i| t.samples[i] >= PERIOD)),
+                "Invalid input timing"
+            );
+        }
+        self.validate_output(n - READ)?;
+        ensure!(
+            self.clean == self.next(0).is_none(),
+            "Contradictory combined verdict"
+        );
+        Ok(())
+    }
+
+    fn validate_output(&self, n: usize) -> Result<()> {
+        let g = &self.grade;
+        let p = &g.programme;
+        let samples = &g.finish_us.samples;
+        ensure!(
+            g.budget_us == 240000
+                && (1..=12).contains(&g.workers)
+                && g.quiet_us <= 6000
+                && samples.len() == n
+                && p.offset_us.len() == n
+                && ordered(&p.black_staged, n)
+                && p.first > 25 + self.mxl_lag
+                && p.first.checked_add(self.frames as u64).is_some(),
+            "Invalid output window"
+        );
+        ensure!(
+            g.missing
+                .iter()
+                .copied()
+                .eq((0..n).filter(|&i| samples[i].is_none()))
+                && g.verified == n - g.missing.len()
+                && g.late
+                    .iter()
+                    .copied()
+                    .eq((0..n).filter(|&i| samples[i].is_some_and(|v| v >= g.budget_us))),
+            "Invalid grade counts"
+        );
+        ensure!(
+            (0..n).all(|i| (mask(&self.missing_masks, i) & (1 << pair(i)) == 0
+                || samples[i].is_none())
+                && (samples[i].is_some_and(|t| t < g.budget_us)
+                    || p.black_staged.binary_search(&i).is_ok())),
+            "Invalid substitution evidence"
+        );
+        let skipped = p.offset_us.iter().filter(|x| x.is_none()).count();
+        let late = p
+            .offset_us
+            .iter()
+            .flatten()
+            .filter(|&&t| t >= PERIOD)
+            .count();
+        ensure!(
+            p.skipped == skipped
+                && p.read_back == n - skipped
+                && p.late == late
+                && p.clean == (late == 0 && skipped == 0 && p.black_staged.is_empty()),
+            "Invalid MXL evidence"
+        );
+        Ok(())
+    }
+}
+
+struct View {
+    report: Report,
+    focus: gpui::FocusHandle,
+    slot: usize,
+    totals: [usize; 6],
+    peaks: [Option<(usize, u64)>; 6],
+    closest: usize,
+}
+
+impl View {
+    fn strip(&self, lane: usize, height: f32, cx: &Context<Self>) -> gpui::Div {
+        let r = &self.report;
+        let start = self.slot / PAGE * PAGE;
+        let mut plot = div().flex().w_full().h(px(height)).bg(rgb(PANEL));
+        for i in start..(start + PAGE).min(r.frames) {
+            let point = r.point(lane, i);
+            let (color, h) = match point {
+                None => (0x364557, 0.1),
+                Some(p) if p.fault() => (AMBER, 1.),
+                Some(p) => (0x409b91, (p.us.unwrap() as f32 / p.budget as f32).max(0.12)),
+            };
+            plot = plot.child(
+                div()
+                    .id((NAMES[lane], i))
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .h_full()
+                    .cursor_pointer()
+                    .when(i == self.slot, |el| el.bg(rgb(0xffffff)))
+                    .hover(|el| el.bg(rgb(0x87caff)))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(h * (height - 2.)))
+                            .bg(rgb(if i == self.slot { 0xffffff } else { color })),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.slot = i;
+                        cx.notify();
+                    })),
+            );
+        }
+        let p = r.point(lane, self.slot);
+        let color = if p.as_ref().is_some_and(Point::fault) {
+            AMBER
+        } else {
+            MUTED
+        };
+        let label = p.map_or_else(|| "Outside read window".into(), |p| p.label());
+        let total = self.totals[lane];
+        let count = if total == 0 {
+            let (_, us) = self.peaks[lane].unwrap();
+            format!("Peak {:.3} ms", us as f64 / 1000.)
+        } else if total == 1 {
+            "1 fault".to_string()
+        } else {
+            format!("{total} faults")
+        };
+        let badge = text(count, if total == 0 { MINT } else { AMBER })
+            .id(("lane-fault", lane))
+            .map(|el| {
+                el.cursor_pointer()
+                    .hover(|el| el.bg(rgb(PANEL)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.slot = if total == 0 {
+                            v.peaks[lane].unwrap().0
+                        } else {
+                            v.report.next_run(lane, v.slot)
+                        };
+                        cx.notify();
+                    }))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(NAMES[lane])
+                    .child(text(label, color))
+                    .child(badge),
+            )
+            .child(plot)
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().height < px(625.);
+        let r = &self.report;
+        let p = &r.grade.programme;
+        let i = self.slot;
+        let start = i / PAGE * PAGE;
+        let n = r.frames;
+        let verdict = if r.clean {
+            text("Local checks passed", MINT)
+        } else {
+            text("Local checks failed", AMBER)
+        };
+        let source = p.first - 25 - r.mxl_lag + i as u64;
+        let cut = if i < n - READ {
+            format!(
+                "Grade {}   →   Programme Grain {}",
+                char::from(b'A' + pair(i) as u8),
+                p.first + i as u64
+            )
+        } else {
+            "No scheduled output".into()
+        };
+        let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
+            .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
+            .child(text(format!("SYNTHETIC   /   {} frames   ·   {} shards   ·   HQ phase {:.2} ms   ·   {} grade workers   ·   Quiet {:.2} ms",r.frames,r.shards,r.hq_phase_us as f64/1000.,r.grade.workers,r.grade.quiet_us as f64/1000.),MUTED))
+            .child(row().flex_wrap().child(format!("Desk: {} / {n} complete",r.desk.complete_sets))
+                .child(format!("Programme: {} read back   ·   {} black staged   ·   {} skipped",p.read_back,p.black_staged.len(),p.skipped)))
+            .child(row().flex_wrap().child(text(format!("Frame {i}   ·   Grain {source}"),BLUE)).child(text(cut,BLUE)));
+        for lane in 0..6 {
+            body = body.child(self.strip(lane, if compact { 19. } else { 28. }, cx));
+        }
+        div().id("combined").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
+                v.slot=match e.keystroke.key.as_str(){
+                    "left"=>v.slot.saturating_sub(1),"right"=>(v.slot+1).min(n-1),
+                    "pageup"=>v.slot.saturating_sub(PAGE),"pagedown"=>(v.slot+PAGE).min(n-1),
+                    "home"=>0,"end"=>n-1,"m"=>v.report.next(v.slot+1).unwrap_or(v.closest),_=>return
+                };cx.notify();
+            }))
+            .child(body.child(text("Height: share of each deadline   ·   Grade 240 ms, others 20 ms   ·   Amber: fault   ·   Grey: no output",MUTED))
+                .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   M least spare time   ·   Click peak   ·   Page Up / Down"} else {"← → inspect   ·   M next fault   ·   Click peak or fault count   ·   Page Up / Down"},BLUE))
+                    .child(format!("{}–{}",start,(start+PAGE).min(n)-1))))
+    }
+}
+
+pub(super) fn open(path: &Path) -> Result<()> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(524289)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 524288, "Window report exceeds 512 KiB");
+    let report: Report = serde_json::from_slice(&bytes)?;
+    report.validate()?;
+    let closest = report.closest();
+    let peaks = std::array::from_fn(|l| report.peak(l));
+    let slot = report.next(0).unwrap_or(closest);
+    let totals = std::array::from_fn(|l| {
+        (0..report.frames)
+            .filter(|&i| report.point(l, i).is_some_and(|p| p.fault()))
+            .count()
+    });
+    Application::new().run(move |cx| {
+        let bounds = Bounds::centered(None, size(px(900.), px(640.)), cx);
+        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus);
+                cx.new(|_| View {
+                    report,
+                    focus,
+                    slot,
+                    totals,
+                    peaks,
+                    closest,
+                })
+            },
+        )
+        .expect("open eight-camera report");
+        cx.activate(true);
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Report {
+        let timing = || Timing {
+            samples: vec![2000; 200],
+            late: vec![],
+        };
+        Report {
+            schema: "replay-window-1".into(),
+            synthetic: true,
+            shared_source: true,
+            clip_frames: 8,
+            frames: 200,
+            shards: 4,
+            mxl_lag: 1,
+            hq_phase_us: 4000,
+            delayed_reads: 376,
+            missing_masks: vec![],
+            proxy_finish_us: timing(),
+            publisher_finish_us: timing(),
+            capture_finish_us: timing(),
+            desk: Desk {
+                finish_us: timing(),
+                missing_masks: vec![],
+                complete_sets: 200,
+            },
+            grade: Grade {
+                verified: 188,
+                workers: 6,
+                quiet_us: 0,
+                budget_us: 240000,
+                missing: vec![],
+                late: vec![],
+                finish_us: Grades {
+                    samples: vec![Some(98000); 188],
+                },
+                programme: Programme {
+                    first: 1026,
+                    offset_us: vec![Some(2000); 188],
+                    black_staged: vec![],
+                    read_back: 188,
+                    skipped: 0,
+                    late: 0,
+                    clean: true,
+                },
+            },
+            clean: true,
+        }
+    }
+
+    #[test]
+    fn passing_run_selects_least_spare_time_not_longest_grade() {
+        let mut r = fixture();
+        r.grade.finish_us.samples[4] = Some(239900);
+        r.desk.finish_us.samples[6] = 19999;
+        r.validate().unwrap();
+        assert_eq!(r.closest(), 6);
+        assert_eq!(r.peak(4), Some((4, 239900)));
+        assert_eq!(r.point(1, 6).unwrap().label(), "19.999 ms");
+    }
+
+    #[test]
+    fn late_grade_requires_black_even_when_every_mxl_read_succeeded() {
+        let mut r = fixture();
+        r.validate().unwrap();
+        r.grade.finish_us.samples[13] = Some(240000);
+        r.grade.late.push(13);
+        r.clean = false;
+        assert!(r.validate().is_err());
+        r.grade.programme.black_staged.push(13);
+        r.grade.programme.clean = false;
+        r.validate().unwrap();
+        assert_eq!(r.next(0), Some(13));
+        assert!(r.point(5, 13).unwrap().label().contains("Black"));
+        r.grade.programme.offset_us[13] = None;
+        assert!(r.validate().is_err());
+        r.grade.programme.read_back -= 1;
+        r.grade.programme.skipped = 1;
+        r.validate().unwrap();
+        assert!(r.point(5, 13).unwrap().label().contains("Skipped"));
+    }
+
+    #[test]
+    fn camera_misses_cross_pages_without_inventing_a_programme_fault() {
+        let mut r = fixture();
+        r.desk.missing_masks = vec![(149, 0x82), (150, 0x80), (199, 1)];
+        r.desk.complete_sets -= 3;
+        assert!(r.validate().is_err());
+        r.clean = false;
+        r.validate().unwrap();
+        assert_eq!(r.next(150), Some(150));
+        assert_eq!(r.next_run(1, 149), 199);
+        assert_eq!(r.next_run(1, 199), 149);
+        assert!(r.point(1, 149).unwrap().label().contains("BH"));
+        assert!(!r.point(5, 149).unwrap().fault());
+        assert!(r.point(5, 199).is_none());
+        r.desk.missing_masks.reverse();
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn unavailable_selected_camera_cannot_generate_a_verified_grade() {
+        let mut r = fixture();
+        r.clean = false;
+        // At source 13 the read turn is 25 and the selected pair is C/D.
+        r.missing_masks = vec![(13, 8)];
+        r.delayed_reads -= 1;
+        r.validate().unwrap();
+        r.missing_masks = vec![(13, 4)];
+        assert!(r.validate().is_err());
+        r.grade.finish_us.samples[13] = None;
+        r.grade.missing.push(13);
+        r.grade.verified -= 1;
+        r.grade.programme.black_staged.push(13);
+        r.grade.programme.clean = false;
+        r.validate().unwrap();
+    }
+}

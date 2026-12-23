@@ -531,6 +531,63 @@ sets and two slow capture turns** still failed the combined test. In a
 to eight shards increased black substitutions from 0 to 37 and incomplete
 desk sets from 2 to 5. Keep four shards as the comparison point.
 
+### Give source-time work an earlier CPU window
+
+Insert `--quiet-us 2000` after the CLF path and before `--programme`.
+Each grade worker checks elapsed TAI phase every eight complete
+scanlines. In the first 2 ms of a tick it sleeps for the balance of
+that interval. Work already running can spill over. This does not
+reserve cores, delay the source or move any deadlines. `total_sleep_us`
+sums elapsed sleep over workers, not wall time. Omitting the option
+uses the ordinary whole-frame transform.
+
+The first experiment failed before producing usable measurements.
+The SDK's nearest-index conversion sometimes returned a future
+boundary, so the worker's elapsed-time check failed. The worker now
+measures phase relative to its known release tick. A disconnected
+queue no longer hides the worker's error with a capture panic.
+
+With six workers, four shards, 4 ms HQ phase and clocked MXL, 500-turn
+trials at 0 / 2 / 3.5 / 5 ms quiet time yielded JPEG p95 of 11.191 /
+9.113 / 8.944 / 9.375 ms and grade p95 of 104.637 / 115.833 /
+128.824 / 154.232 ms. All 1,952 grades reached programme. Only
+2 and 5 ms passed all local checks. The zero and 3.5 ms trials each
+had an incomplete desk set and three late capture turns. This uses
+processing slack to make the early pictures more predictable; it
+does not make the grade itself faster.
+
+Repeated at 1,500 turns after correcting the elapsed clock. All three
+trials verified 1,488 programme Grains without black, skips or late
+publication. Only the **5 ms quiet** trial passed all local checks:
+12,000 HQ captures, 2,976 delayed reads and 1,500 complete eight-camera
+JPEG sets. Peak JPEG / HQ capture / grade / MXL publish: 16.236 /
+19.335 / 219.520 / 3.502 ms. Only 665 µs remained on the worst
+capture. At 2 ms, turns 401–403 lost HQ inputs and one delayed read
+was absent. None of those losses hit the selected grade. Seven JPEG
+sets were incomplete and 15 capture turns late. Without quiet time,
+four JPEG sets were incomplete and five capture turns late. One clean
+30-second run is not evidence of sustained continuity.
+
+### Inspect an eight-input trial
+
+Save `ram_window` stdout, including on a failed run. Open a complete
+`replay-window-1` report with `replay-desk --pipeline --window trial.json`.
+Use shared sources, `--desk-us`, `--grade` and `--programme` together.
+The six strips align by **source frame**. For each source the desk shows
+the worst shard's elapsed time for proxy verification, JPEG completion,
+HQ publication and capture, then the private grade and clocked output.
+Each lane uses its own release boundary. Do not sum the heights.
+Amber marks misses or late work. Grey at the end is the last twelve
+inputs, for which the trial ended before the scheduled reads.
+
+Click a frame or step with ←/→. **M** advances to the next affected
+source across pages or the least spare time in a passing run.
+Click a lane's fault count to jump to its next run of faults, or its
+peak value to locate that picture. Page Up/Down move 150 pictures. Check the input
+letter and original Grain before diagnosing the grade. Black staged
+and skipped are distinct: a skipped output never reached the receiver.
+The report checks local deadlines, not a physical desk link.
+
 ### How much time remains to send those JPEGs?
 
 `desk.payload_model` uses the measured release time and bytes of each

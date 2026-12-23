@@ -16,6 +16,8 @@ use std::{
 const INPUTS: usize = 12;
 #[path = "../common/loopback.rs"]
 mod loopback;
+#[path = "quiet.rs"]
+mod quiet;
 const LEAD: usize = 12;
 const BUDGET_US: u64 = LEAD as u64 * 20_000;
 
@@ -101,14 +103,20 @@ impl SendGrade {
             return;
         };
         std::mem::swap(&mut pixels, &mut camera.output);
-        self.jobs
-            .try_send(Job {
-                source: tick - DELAY,
-                released,
-                angle: camera.id,
-                pixels,
-            })
-            .expect("one queued job per borrowed input");
+        // A failed worker reports its original error at join. Do not
+        // panic in the capture shard and hide that evidence.
+        if let Err(e) = self.jobs.try_send(Job {
+            source: tick - DELAY,
+            released,
+            angle: camera.id,
+            pixels,
+        }) {
+            let job = match e {
+                std::sync::mpsc::TrySendError::Disconnected(j)
+                | std::sync::mpsc::TrySendError::Full(j) => j,
+            };
+            camera.output = job.pixels;
+        }
     }
 }
 
@@ -157,20 +165,21 @@ impl Reference {
 type Completions = Vec<(usize, u64)>;
 pub(super) struct Pool {
     pub submit: SendGrade,
-    workers: Vec<JoinHandle<Result<Completions>>>,
+    workers: Vec<JoinHandle<Result<(Completions, quiet::Quiet)>>>,
+    quiet_us: u64,
     reference: Arc<Reference>,
     results: Option<Arc<Results>>,
     programme: Option<serde_json::Value>,
 }
 
 impl Pool {
-    pub fn new(
-        mode: Mode<'_>,
-        lanes: usize,
-        path: &Path,
-        count: usize,
-        programme: bool,
-    ) -> Result<Self> {
+    pub fn new(mode: Mode<'_>, count: usize, config: super::GradeConfig<'_>) -> Result<Self> {
+        let super::GradeConfig {
+            lanes,
+            path,
+            programme,
+            quiet_us,
+        } = config;
         let results = programme.then(|| Arc::new(Results::new()));
         let reference = Arc::new(Reference::new(mode, path)?);
         let (jobs, rx) = sync_channel::<Job>(INPUTS);
@@ -188,10 +197,17 @@ impl Pool {
             workers.push(thread::spawn(move || -> Result<_> {
                 let mut output = vec![0xff; BYTES];
                 let mut completed = Vec::with_capacity(count);
+                let mut quiet = quiet::Quiet::default();
                 loop {
                     let job = rx.lock().unwrap().recv();
                     let Ok(job) = job else { break };
-                    reference.transform.frame(&job.pixels, &mut output)?;
+                    quiet.render(
+                        &reference.transform,
+                        &job.pixels,
+                        &mut output,
+                        quiet_us,
+                        job.released,
+                    )?;
                     reference.check(&job, &output)?;
                     let us = match &results {
                         Some(slots) => slots.offer(&job, &mut output)?,
@@ -200,7 +216,7 @@ impl Pool {
                     completed.push((job.source, us));
                     recycle.send(job.pixels)?;
                 }
-                Ok(completed)
+                Ok((completed, quiet))
             }));
         }
         Ok(Self {
@@ -209,6 +225,7 @@ impl Pool {
                 free: Arc::new(Mutex::new(free)),
             },
             workers,
+            quiet_us,
             reference,
             results,
             programme: None,
@@ -228,11 +245,15 @@ impl Pool {
         drop(self.submit.jobs);
         let mut results = vec![None; count - DELAY];
         let lanes = self.workers.len();
+        let mut sleeps = 0;
+        let mut paused_us = 0;
         for worker in self.workers {
-            for (source, us) in worker
+            let (completed, quiet) = worker
                 .join()
-                .map_err(|_| anyhow::anyhow!("grade panicked"))??
-            {
+                .map_err(|_| anyhow::anyhow!("grade panicked"))??;
+            sleeps += quiet.sleeps;
+            paused_us += quiet.elapsed.as_micros();
+            for (source, us) in completed {
                 ensure!(results[source].replace(us).is_none(), "duplicate grade");
             }
         }
@@ -246,7 +267,7 @@ impl Pool {
             .enumerate()
             .filter_map(|(i, t)| t.is_some_and(|v| v >= BUDGET_US).then_some(i))
             .collect();
-        let mut times: Vec<_> = results.into_iter().flatten().collect();
+        let mut times: Vec<_> = results.iter().flatten().copied().collect();
         times.sort_unstable();
         let n = times.len();
         Ok((
@@ -255,8 +276,9 @@ impl Pool {
                 && self.programme.as_ref().is_none_or(|r| r["clean"] == true),
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":INPUTS,
+                "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "verified":n,"budget_us":BUDGET_US,"missing":missing,"late":late,"programme":self.programme,
-                "finish_us":{"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last()}
+                "finish_us":{"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last(),"samples":results}
             }),
         ))
     }

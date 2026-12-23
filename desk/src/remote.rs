@@ -2,6 +2,7 @@
 //! request. Discard a failed stream; never resend a control operation.
 mod check;
 mod delivery;
+pub(crate) use delivery::ReturnTiming;
 pub const PICTURE_INTERVAL: Duration = Duration::from_millis(40);
 use crate::{Snapshot, compare, decode};
 use anyhow::{Context, Result, ensure};

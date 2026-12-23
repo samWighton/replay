@@ -32,6 +32,7 @@ use std::{
 
 #[derive(Deserialize)]
 struct Snapshot {
+    return_timing: Option<remote::ReturnTiming>,
     inspection: Inspection,
     programme_output: Option<output::Report>,
     preview_output: Option<output::Report>,

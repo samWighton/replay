@@ -97,13 +97,26 @@ can report a stopped clock or a missing bus image; inspect the counts.
 An exchange failure, epoch change, backwards clock or changed camera
 identity ends the measurement rather than combining unrelated samples.
 
+`picture_requests.output_age` estimates an upper bound from the **scheduled
+output boundary** to desk receipt after decode. The bridge samples the
+MXL clock after JPEG encoding and reports time since that boundary. Add
+the desk request duration minus bridge service time, plus 2 µs for
+rounding. This charges both directions of transport to the response.
+It assumes stable clock rates, but needs no clock synchronisation between
+hosts. Only fully decoded replies with usable timings count toward
+`samples`, `p95_upper_us` and `max_upper_us`. No usable samples gives
+`null`, including with an older bridge. The timing extension is optional
+when the monitor report is near its packet limit.
+
 **Engineering** shows the latest 100 accepted remote picture replies,
 including attachment. Amber indicates a missing decode, p95 over the
 request interval or a gap of at least 500 ms. A repeated tick counts as
 another response but cannot refresh the safety clock. The window resets
 on link failure, backwards clock or a new run. Durations include bridge
 work, transport and JPEG decoding, plus UI scheduling in the windowed
-desk. They exclude time before the request and actual screen presentation:
+desk. Request durations exclude time before the request. The separate
+output-age estimate includes pre-request age when applicable. Neither
+includes the intentional programme delay or actual screen presentation:
 these are not camera-to-display measurements. Sampled tick gaps are
 expected at 25 requests/s and do not count as recorder drops.
 

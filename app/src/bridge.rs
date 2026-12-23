@@ -54,8 +54,9 @@ impl Pictures {
     }
 
     fn sample(&mut self, path: &Path) -> Result<Packet> {
+        let start = std::time::Instant::now();
         let report = control::send(path, "monitor")?.into_bytes();
-        let h = snapshot::header(&report)?;
+        let mut h = snapshot::header(&report)?;
         if self.epoch != Some(h.epoch) {
             self.readers.clear();
             self.frames.resize_with(h.count, || vec![0; BYTES]);
@@ -79,6 +80,19 @@ impl Pictures {
             present[i] = reader.try_read(h.index, &mut self.frames[i])?;
         }
         packet.images = self.encoder.images(&mut self.frames, present)?;
+        // Measure inside the desk's request. Sample elapsed first so the
+        // desk never subtracts time after the output-clock measurement.
+        let service_us = start.elapsed().as_micros();
+        if let Ok(offset) = replay_mxl::publication_offset_us(h.index) {
+            h.data["return_timing"] = serde_json::json!({
+                "service_us": service_us,
+                "boundary_us": offset,
+            });
+            let timed = serde_json::to_vec(&h.data)?;
+            if timed.len() <= replay_processing::proxy::MAX_REPORT {
+                packet.report = timed;
+            }
+        }
         Ok(packet)
     }
 }

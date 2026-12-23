@@ -59,6 +59,21 @@ fn only_a_timely_take_can_apply_a_prepared_local_recut() {
 }
 
 #[test]
+fn a_confirmation_during_the_operator_wait_cannot_expand_the_offer() {
+    for (reply, expected) in [(Reply::Take, "unheld"), (Reply::Keep, "kept")] {
+        let p = example();
+        let g = Gate::new(p);
+        g.confirm(1);
+        let offered = g.confirmed();
+        g.confirm(5);
+        let (held, outcome) = g.resolve_at(offered, Some(reply), 100, || Ok(101)).unwrap();
+        assert_eq!(held, 1 << 1);
+        assert_eq!(outcome, expected);
+        assert_eq!(g.freeze(), p.previous);
+    }
+}
+
+#[test]
 fn admission_rechecks_the_clock_without_exposing_a_tentative_recut() {
     let p = example();
     for (now, dispatch, accepted) in [
@@ -70,7 +85,7 @@ fn admission_rechecks_the_clock_without_exposing_a_tentative_recut() {
         g.confirm(1);
         g.confirm(5);
         let (_, outcome) = g
-            .resolve_at(Some(Reply::Take), 100, || {
+            .resolve_at(g.confirmed(), Some(Reply::Take), 100, || {
                 assert_eq!(g.rotation(), p.previous);
                 if dispatch {
                     assert_eq!(g.freeze(), p.previous);
@@ -92,7 +107,10 @@ fn clock_failure_closes_the_gate_on_the_original_edit() {
         let g = Gate::new(p);
         g.confirm(1);
         g.confirm(5);
-        assert!(g.resolve_at(Some(Reply::Take), 100, || reading).is_err());
+        assert!(
+            g.resolve_at(g.confirmed(), Some(Reply::Take), 100, || reading)
+                .is_err()
+        );
         assert_eq!(g.state.load(Ordering::Acquire), ORIGINAL);
         assert_eq!(g.choose(101).1, Err(RecutRefusal::DispatchStarted));
         assert_eq!(g.rotation(), p.previous);
@@ -310,17 +328,21 @@ impl Gate {
         let output = output_base + p.first_change;
         let tick = read_base + p.first_change - p.notice;
         super::wake(tick, 0)?;
+        // Confirmations only accumulate. Keep the operator's exact offer
+        // through validation and reporting, even if a late audit completes.
+        let offered = self.confirmed();
         let controller = self.controller.as_ref().map(|peer| {
             peer.ask(
                 p,
                 tick,
-                self.held.load(Ordering::Acquire),
+                offered,
                 self.comparison.as_deref().map(|pair| (pair, output)),
             )
         });
         let start_us = super::publication_offset_us(tick)?;
-        let (held, outcome) =
-            self.resolve_at(controller, start_us, || super::publication_offset_us(tick))?;
+        let (held, outcome) = self.resolve_at(offered, controller, start_us, || {
+            super::publication_offset_us(tick)
+        })?;
         let finish_us = super::publication_offset_us(tick)?;
         ensure!(finish_us >= start_us, "TAI moved backwards during recut");
         if let Some(peer) = &self.controller {
@@ -365,20 +387,21 @@ impl Gate {
         controller: Option<Reply>,
         start_us: u64,
     ) -> anyhow::Result<(u8, &'static str)> {
-        self.resolve_at(controller, start_us, || Ok(start_us))
+        self.resolve_at(self.confirmed(), controller, start_us, || Ok(start_us))
     }
 
     fn resolve_at(
         &self,
+        offered: u8,
         controller: Option<Reply>,
         start_us: u64,
         clock: impl FnOnce() -> anyhow::Result<u64>,
     ) -> anyhow::Result<(u8, &'static str)> {
         if !matches!(controller, None | Some(Reply::Take)) {
             self.freeze();
-            return Ok((self.held.load(Ordering::Acquire), "kept"));
+            return Ok((offered, "kept"));
         }
-        let (held, result) = self.choose_at(start_us, clock)?;
+        let (held, result) = self.choose_at(offered, start_us, clock)?;
         let outcome = match result {
             Ok(()) => "accepted",
             Err(RecutRefusal::Incomplete(_)) => "unheld",
@@ -403,6 +426,10 @@ impl Gate {
         self.held.fetch_or(1 << id, Ordering::Release);
     }
 
+    fn confirmed(&self) -> u8 {
+        self.held.load(Ordering::Acquire)
+    }
+
     pub fn rotation(&self) -> Rotation {
         if self.state.load(Ordering::Acquire) == REVISED {
             self.proposal.replacement
@@ -421,15 +448,16 @@ impl Gate {
 
     #[cfg(test)]
     fn choose(&self, offset_us: u64) -> (u8, Result<(), RecutRefusal<usize>>) {
-        self.choose_at(offset_us, || Ok(offset_us)).unwrap()
+        self.choose_at(self.confirmed(), offset_us, || Ok(offset_us))
+            .unwrap()
     }
 
     fn choose_at(
         &self,
+        held: u8,
         offset_us: u64,
         clock: impl FnOnce() -> anyhow::Result<u64>,
     ) -> anyhow::Result<(u8, Result<(), RecutRefusal<usize>>)> {
-        let held = self.held.load(Ordering::Acquire);
         let p = self.proposal;
         let deadline = p.notice * 20_000;
         let protected = |id: usize, _| held & (1 << id) != 0;

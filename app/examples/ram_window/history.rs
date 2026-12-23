@@ -90,18 +90,25 @@ impl Index {
             },
         }])
         .map_err(anyhow::Error::msg)?;
-        let req = flow.prefetch().context("missing protected read")?;
-        ensure!(req.source == source, "wrong retained request");
-        let result = consume(req.disk);
-        flow.complete(req.buffer, result.is_ok());
-        result?;
-        ensure!(
-            flow.ready(source) == Some(req.buffer),
-            "read did not complete"
-        );
-        // A loan or copy has independent ownership after handoff.
+        let request = flow.prefetch().context("missing protected read");
+        let result = request.and_then(|req| {
+            let result = if req.source == source {
+                consume(req.disk)
+            } else {
+                Err(anyhow::anyhow!("wrong retained request"))
+            };
+            flow.complete(req.buffer, result.is_ok());
+            result?;
+            ensure!(
+                flow.ready(source) == Some(req.buffer),
+                "read did not complete"
+            );
+            Ok(true)
+        });
+        // A successful loan or copy has independent ownership. A failed
+        // delivery must also release its window before a same-turn retry.
         flow.replace(&[]).map_err(anyhow::Error::msg)?;
-        Ok(true)
+        result
     }
 
     pub fn marked(&self) -> bool {
@@ -162,6 +169,36 @@ fn protected_pair_survives_wrap_and_a_failed_replacement_cannot_resurrect_bytes(
     assert!(!index.read(93, 100, |_| panic!("stale cell")).unwrap());
     index.finish().unwrap();
     assert!(!index.marked());
+}
+
+#[test]
+fn failed_consumer_releases_the_read_without_releasing_the_mark() {
+    let mut index = Index::new(8, 0..MARK, 0);
+    let mut original = None;
+    for tick in 0..24 {
+        index
+            .capture(tick, |slot| {
+                if tick == 0 {
+                    original = Some(slot);
+                }
+                Ok(true)
+            })
+            .unwrap();
+    }
+    let err = index
+        .read(0, 24, |_| anyhow::bail!("handoff failed"))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "handoff failed");
+    assert!(index.marked());
+    assert!(
+        index
+            .read(0, 24, |slot| {
+                assert_eq!(Some(slot), original);
+                Ok(())
+            })
+            .unwrap()
+    );
+    index.finish().unwrap();
 }
 
 #[test]

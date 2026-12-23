@@ -865,6 +865,9 @@ indices, A–H). When one required angle lacks HQ the desk identifies
 the first observed gap in that mark. The comparison still can show
 a later proxy from the same camera. A null gap entry alone does
 not prove a hold: eligibility always uses the recorder's held mask.
+The recorder snapshots this mask before sending the offer and uses
+the same snapshot for admission and the recut receipt. A later
+confirmation cannot enable a camera while the operator is deciding.
 
 With the comparison enabled, `output_grain` identifies the first
 affected Programme presentation. During a decision the header

@@ -890,6 +890,13 @@ The serial 31–33% saving is still insufficient for one 20 ms slot.
 Eight-band tails varied; for example wide p95 reached 10.47 ms in one
 new run versus 9.68 ms in the slower of the two baseline runs.
 
+Extending the contiguous pass to precompute the four vertex indices
+and sorted fractions cost another 1,024 bytes per batch. All twelve
+outputs still matched. In a paired repeat, serial means regressed
+30.33 → 31.77 ms wide and 29.66 → 31.19 ms isolation. Four bands
+also regressed and eight bands disagreed across fixtures. Keep the
+vertex selection and blend together.
+
 `frame_cost` means in ms for 40 pictures per case, repeated in reverse
 order. The release reference used the original sorted axes and the
 same proxy optimisations. All twelve complete MXL `grade` outputs

@@ -1,4 +1,6 @@
-//! Offline, paced private rendering. No recorder, public MXL writer or disk ring.
+//! Offline, paced private rendering. Optional isolated MXL programme loopback.
+#[path = "paced/loopback.rs"]
+mod loopback;
 #[cfg(feature = "bridge")]
 #[path = "paced/proxies.rs"]
 mod proxies;
@@ -29,6 +31,16 @@ struct Grade {
 }
 
 impl Grade {
+    fn load(first: &Path, then: Option<&Path>) -> Result<Self> {
+        let first = clf::load(first)?;
+        let second = then.map(clf::load).transpose()?;
+        ensure!(
+            second.as_ref().is_none_or(|t| t.id != first.id),
+            "choose distinct ProcessList IDs"
+        );
+        Ok(Self { first, second })
+    }
+
     fn frame(&self, src: &[u8], dst: &mut [u8]) -> Result<()> {
         match &self.second {
             Some(next) => self.first.frame_then(next, src, dst),
@@ -104,6 +116,7 @@ fn worker<'a>(
 }
 
 struct Trial {
+    output: Option<loopback::Loopback>,
     refills: usize,
     edit: u64,
     budget: Budget,
@@ -159,6 +172,7 @@ impl Trial {
         };
         let slots = usize::try_from(eager + process)?;
         Ok(Self {
+            output: None,
             refills: 0,
             edit: FIRST + INSERT.start as u64 + 1 - notice,
             budget,
@@ -302,6 +316,11 @@ impl Trial {
             self.collect(workers, &clock, false)?;
             if tick >= FIRST {
                 let i = usize::try_from(tick - FIRST)?;
+                if i > 0
+                    && let Some(output) = &mut self.output
+                {
+                    output.publish(i - 1)?;
+                }
                 self.verify(i, due, reference)?;
             }
             self.peak = self.peak.max(self.pool.ready());
@@ -320,6 +339,12 @@ impl Trial {
                     }
                 }
             }
+        }
+        if let Some(output) = &mut self.output {
+            thread::sleep(
+                clock(FIRST + self.plans.len() as u64).saturating_duration_since(Instant::now()),
+            );
+            output.publish(self.plans.len() - 1)?;
         }
         self.collect(workers, &clock, true)?;
         self.report(workers.len())
@@ -361,6 +386,9 @@ impl Trial {
         let plan = self.plans[i];
         let Some(pixels) = self.pool.handoff(plan) else {
             self.missed.push(i);
+            if let Some(output) = &mut self.output {
+                output.stage(i, None)?;
+            }
             return Ok(());
         };
         let revised = INSERT.contains(&i);
@@ -370,6 +398,9 @@ impl Trial {
                 && pixels == &reference[usize::from(revised)],
             "wrong picture at {i}"
         );
+        if let Some(output) = &mut self.output {
+            output.stage(i, Some(pixels))?;
+        }
         let elapsed = due.elapsed();
         self.handoff_us = self.handoff_us.max(elapsed.as_micros());
         if elapsed >= PERIOD {
@@ -392,13 +423,21 @@ fn picture(path: &Path) -> Result<Pixels> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (args, require_clean) = match args.as_slice() {
+    run(&args)
+}
+
+fn run(args: &[std::ffi::OsString]) -> Result<()> {
+    let (args, require_clean) = match args {
         [rest @ .., flag] if flag == "--require-clean" => (rest, true),
+        args => (args, false),
+    };
+    let (args, mxl) = match args {
+        [rest @ .., flag] if flag == "--mxl-loopback" => (rest, true),
         args => (args, false),
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000] [--refill] [--proxy-lanes 2|4|8] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000] [--refill] [--proxy-lanes 2|4|8] [--mxl-loopback] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -439,20 +478,10 @@ fn main() -> Result<()> {
         (1..=8).contains(&workers) && lead <= 24 && pause <= 20,
         "workers 1–8, lead 0–24, pause 0–20"
     );
-    let transform = Grade {
-        first: clf::load(clf.as_ref())?,
-        second: then.map(clf::load).transpose()?,
-    };
-    ensure!(
-        transform
-            .second
-            .as_ref()
-            .is_none_or(|t| t.id != transform.first.id),
-        "choose distinct ProcessList IDs"
-    );
+    let transform = Grade::load(clf.as_ref(), then)?;
     let inputs = [picture(a.as_ref())?, picture(b.as_ref())?];
     let mut trial = Trial::new(lead, pause, render, notice, frames)?;
-    let report = measure(&mut trial, &transform, &inputs, workers, lanes, refill)?;
+    let report = measure(&mut trial, &transform, &inputs, workers, lanes, refill, mxl)?;
     println!("{report}");
     ensure!(
         !require_clean || report["clean"] == true,
@@ -468,6 +497,7 @@ fn measure(
     workers: usize,
     lanes: usize,
     refill: bool,
+    mxl: bool,
 ) -> Result<serde_json::Value> {
     let reference = [
         transform.reference(&inputs[0])?,
@@ -477,6 +507,11 @@ fn measure(
         reference[0] != reference[1],
         "choose distinct graded pictures"
     );
+    let preroll = FIRST - trial.plans[0].earliest;
+    if mxl {
+        trial.output = Some(loopback::Loopback::new(preroll, trial.plans.len())?);
+    }
+    let start = trial.output.as_ref().map(|o| o.start);
     let mut report = thread::scope(|scope| {
         let (wake, events) = sync_channel(1);
         let events = refill.then_some(&events);
@@ -485,19 +520,25 @@ fn measure(
             .collect::<Vec<_>>();
         if lanes > 0 {
             #[cfg(feature = "bridge")]
-            return proxies::run(
-                lanes,
-                inputs,
-                trial.plans.len(),
-                FIRST - trial.plans[0].earliest,
-                |start| trial.run(&mut team, &reference, start, events),
-            );
+            return proxies::run(lanes, inputs, trial.plans.len(), preroll, start, |start| {
+                trial.run(&mut team, &reference, start, events)
+            });
             #[cfg(not(feature = "bridge"))]
             unreachable!();
         }
-        trial.run(&mut team, &reference, Instant::now(), events)
+        trial.run(
+            &mut team,
+            &reference,
+            start.unwrap_or_else(Instant::now),
+            events,
+        )
     })?;
-    let clean = report["hq_clean"] == true && (lanes == 0 || report["proxies"]["clean"] == true);
+    if let Some(o) = &trial.output {
+        report["mxl"] = o.report();
+    }
+    let clean = report["hq_clean"] == true
+        && (lanes == 0 || report["proxies"]["clean"] == true)
+        && (!mxl || report["mxl"]["clean"] == true);
     report["clean"] = json!(clean);
     report["refill"] = json!(refill);
     report["process_list"] = json!(transform.second.is_none().then_some(&transform.first.id));

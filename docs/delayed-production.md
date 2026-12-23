@@ -474,7 +474,33 @@ discarded worker returns, not already completed results. Every delivered
 picture is checked against its serial reference and revision. Verification
 runs inside the one-tick publication allowance. Check
 `verification_overran_presentation` separately from missing results.
-These are in-memory measurements; nothing is published or recorded.
+By default the handoffs are in memory only.
+
+### Exercise a real MXL output clock
+
+```sh
+target/release/examples/paced cast.clf A.v210 B.v210 6 20 12 \
+  --refill --proxy-lanes 8 --mxl-loopback --require-clean > trial.json
+replay-desk --pipeline --paced trial.json
+```
+
+`--mxl-loopback` creates one temporary programme Flow with a four-Grain
+history under `/dev/shm`. It uses a fresh UUID, the SDK TAI clock and
+a second endpoint for immediate byte-for-byte readback. The domain
+is removed on normal exit. Inputs, read eligibility and edits are still
+fixtures. No recorder, physical disk reads or external receiver is involved.
+
+At handoff the coordinator copies the verified result to one staging
+frame. If no valid result was ready it stages narrow-range black. At
+the **next** tick it publishes only for the current TAI index. Expired
+indices are skipped rather than backfilled. `mxl.first + i` identifies
+the intended Grain for frame `i`. Each `mxl.offset_us[i]` measures TAI
+time since that boundary immediately after publish, before readback.
+Null means skipped, ≥20,000 means late. `mxl.black_staged` identifies
+substitutions even when the reader got exactly the staged bytes.
+`--require-clean` fails on any of these three faults. A readback
+mismatch aborts the trial. The measured desk aligns MXL by wall time:
+the last output follows the last handoff and has no further proxy set.
 
 To compete with eight proxy inputs on the same CPU, build the example
 with the bridge encoder. `--proxy-lanes` accepts 2, 4 or 8 independent

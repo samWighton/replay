@@ -385,3 +385,20 @@ passed both budgets (13.13 and 18.97 ms peaks), with just 38 and 66
 between-tick starts. No skipped pictures. These few outliers cannot
 establish whether dispatch mode affects proxy timing. This is still
 warm repeated footage, no interruptions, no live I/O or transport.
+
+### Clock the prepared pictures through MXL
+
+Added an isolated MXL output and synchronous readback to the timed
+loop. With six HQ workers, a single 33³ cast, eight proxy lanes,
+refill and two 12-tick pauses, 20 ticks of eager lead verified and
+published all 150 pictures. Publication finished at p95 +2.308 ms,
+peak +4.212 ms relative to the scheduled TAI boundary. At zero lead
+all 150 Grains still read back but **24 were black substitutions**,
+exactly the missed handoffs. Transport continuity alone is insufficient.
+
+Repeated the 30-second two-stage refill case with no interruptions.
+All 1,500 scheduled Grains read back correctly with no black, skips,
+late publications or verification overruns. Publication p95 +1.270 ms,
+peak +3.803 ms. One of 1,531 proxy sets took 21.595 ms, so the joint
+check failed. These offsets exclude readback, distribution and display.
+Input capture and storage were not exercised.

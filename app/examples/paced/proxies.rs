@@ -13,6 +13,7 @@ pub(super) fn run(
     inputs: &[Pixels; 2],
     frames: usize,
     preroll: u64,
+    start: Option<Instant>,
     render: impl FnOnce(Instant) -> Result<Value>,
 ) -> Result<Value> {
     let epoch = OnceLock::<Instant>::new();
@@ -45,7 +46,7 @@ pub(super) fn run(
                 Ok(samples)
             }));
         }
-        let start = Instant::now() + PERIOD;
+        let start = start.unwrap_or_else(|| Instant::now() + PERIOD);
         epoch.set(start).unwrap();
         let mut report = render(start)?;
         let mut last = vec![Some(0); sets];

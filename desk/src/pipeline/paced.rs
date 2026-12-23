@@ -32,6 +32,7 @@ struct Trial {
     verified: usize,
     verification_overran_presentation: Vec<usize>,
     proxies: Option<Proxies>,
+    mxl: Option<Output>,
     clean: bool,
     hq_clean: bool,
 }
@@ -55,6 +56,28 @@ struct Proxies {
     over_period: usize,
     last_proxy_us: Vec<Option<u64>>,
     clean: bool,
+}
+
+#[derive(Deserialize)]
+struct Output {
+    first: u64,
+    offset_us: Vec<Option<u64>>,
+    black_staged: Vec<usize>,
+    read_back: usize,
+    skipped: usize,
+    late: usize,
+    clean: bool,
+}
+
+impl Output {
+    fn problem(&self, i: usize) -> Option<&'static str> {
+        match self.offset_us[i] {
+            None => Some("Skipped"),
+            Some(us) if us >= 20_000 => Some("Late"),
+            _ if self.black_staged.binary_search(&i).is_ok() => Some("Black"),
+            _ => None,
+        }
+    }
 }
 
 impl Trial {
@@ -118,8 +141,31 @@ impl Trial {
                 "Inconsistent proxy evidence"
             );
         }
+        if let Some(o) = &self.mxl {
+            let read = o.offset_us.iter().flatten().count();
+            let late = o
+                .offset_us
+                .iter()
+                .flatten()
+                .filter(|&&us| us >= 20_000)
+                .count();
+            ensure!(
+                o.offset_us.len() == self.frames
+                    && o.first > 0
+                    && o.first.checked_add(self.frames as u64).is_some()
+                    && o.black_staged == self.missed
+                    && o.read_back == read
+                    && o.skipped == self.frames - read
+                    && o.late == late
+                    && o.clean == (read == self.frames && late == 0 && self.missed.is_empty()),
+                "Inconsistent MXL evidence"
+            );
+        }
         ensure!(
-            self.clean == (self.hq_clean && self.proxies.as_ref().is_none_or(|p| p.clean)),
+            self.clean
+                == (self.hq_clean
+                    && self.proxies.as_ref().is_none_or(|p| p.clean)
+                    && self.mxl.as_ref().is_none_or(|o| o.clean)),
             "Inconsistent trial verdict"
         );
         Ok(())
@@ -129,7 +175,16 @@ impl Trial {
         self.lead + self.render_ticks + 1
     }
     fn len(&self) -> usize {
-        self.preroll() + self.frames
+        self.preroll() + self.frames + usize::from(self.mxl.is_some())
+    }
+
+    fn handoff(&self, slot: usize) -> Option<usize> {
+        slot.checked_sub(self.preroll())
+            .filter(|&i| i < self.frames)
+    }
+
+    fn publication(&self, slot: usize) -> Option<(&Output, usize)> {
+        Some((self.mxl.as_ref()?, self.handoff(slot.checked_sub(1)?)?))
     }
 
     fn page_target(&self, start: usize) -> Option<usize> {
@@ -160,18 +215,21 @@ impl Trial {
                 .is_ok()
     }
     fn fault(&self, slot: usize) -> bool {
-        slot.checked_sub(self.preroll())
-            .is_some_and(|i| self.hq_fault(i))
+        self.handoff(slot).is_some_and(|i| self.hq_fault(i))
             || self
-                .proxies
-                .as_ref()
-                .is_some_and(|p| p.last_proxy_us[slot].is_none_or(|v| v > 20_000))
+                .publication(slot)
+                .is_some_and(|(o, i)| o.problem(i).is_some())
+            || self.proxies.as_ref().is_some_and(|p| {
+                p.last_proxy_us
+                    .get(slot)
+                    .is_some_and(|x| x.is_none_or(|v| v > 20_000))
+            })
     }
     // Skip a sustained run of the same failure, but stop if the other
     // path fails during it or delayed proxies turn into a missing set.
     fn incident(&self, slot: usize) -> bool {
         let state = |i: usize| {
-            let hq = i.checked_sub(self.preroll()).and_then(|f| {
+            let hq = self.handoff(i).and_then(|f| {
                 self.hq_fault(f).then(|| match self.finish_margin_us[f] {
                     None => "no start",
                     Some(n) if n < 0 => "late",
@@ -182,16 +240,22 @@ impl Trial {
             let proxy = self
                 .proxies
                 .as_ref()
-                .and_then(|p| match p.last_proxy_us[i] {
+                .and_then(|p| match *p.last_proxy_us.get(i)? {
                     None => Some("missing"),
                     Some(n) if n > 20_000 => Some("late"),
                     _ => None,
                 });
-            (hq, proxy)
+            (
+                hq,
+                proxy,
+                self.publication(i).and_then(|(o, i)| o.problem(i)),
+            )
         };
-        let (hq, proxy) = state(slot);
-        let (old_hq, old_proxy) = slot.checked_sub(1).map_or((None, None), state);
-        (hq.is_some() && hq != old_hq) || (proxy.is_some() && proxy != old_proxy)
+        let (hq, proxy, output) = state(slot);
+        let (old_hq, old_proxy, old_output) = slot.checked_sub(1).map_or((None, None, None), state);
+        (hq.is_some() && hq != old_hq)
+            || (proxy.is_some() && proxy != old_proxy)
+            || (output.is_some() && output != old_output)
     }
     fn stage(&self, slot: usize) -> String {
         let Some(i) = slot.checked_sub(self.preroll()) else {
@@ -201,6 +265,9 @@ impl Trial {
             );
         };
         let [cut, end] = self.insert;
+        if i == self.frames {
+            return "Final MXL publication".into();
+        }
         let event = if i == self.edit_offset {
             "Edit received"
         } else if (cut..end).contains(&i) {
@@ -227,6 +294,13 @@ struct View {
 }
 
 const PAGE: usize = 200;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    Hq,
+    Proxy,
+    Mxl,
+}
 
 impl View {
     // Keep the whole run visible while each chart retains one bar per release.
@@ -260,7 +334,7 @@ impl View {
         strip
     }
 
-    fn chart(&self, proxy: bool, cx: &Context<Self>) -> gpui::Div {
+    fn chart(&self, lane: Lane, cx: &Context<Self>) -> gpui::Div {
         let t = &self.trial;
         let start = self.slot / PAGE * PAGE;
         let n = t.len().min(PAGE);
@@ -293,15 +367,22 @@ impl View {
                     .size_full(),
             );
         for slot in start..end {
-            let (height, color) = if proxy {
-                match t.proxies.as_ref().unwrap().last_proxy_us[slot] {
-                    None => (92., AMBER),
-                    Some(us) => (
+            let (height, color) = if lane == Lane::Mxl {
+                match t.publication(slot) {
+                    None => (0., PANEL),
+                    Some((o, i)) if o.problem(i).is_some() => (92., AMBER),
+                    Some((o, i)) => ((o.offset_us[i].unwrap() as f32 / 500.).max(3.), MINT),
+                }
+            } else if lane == Lane::Proxy {
+                match t.proxies.as_ref().unwrap().last_proxy_us.get(slot).copied() {
+                    None => (0., PANEL),
+                    Some(None) => (92., AMBER),
+                    Some(Some(us)) => (
                         (us as f32 / 500.).clamp(3., 92.),
                         if us > 20_000 { AMBER } else { BLUE },
                     ),
                 }
-            } else if let Some(i) = slot.checked_sub(t.preroll()) {
+            } else if let Some(i) = t.handoff(slot) {
                 if t.hq_fault(i) {
                     (92., AMBER)
                 } else {
@@ -321,7 +402,7 @@ impl View {
                     .bg(rgb(color)),
             );
         }
-        if proxy {
+        if lane != Lane::Hq {
             plot = plot.child(
                 div()
                     .absolute()
@@ -331,7 +412,8 @@ impl View {
                     .bg(rgb(MUTED)),
             );
         }
-        for at in [t.edit_offset, t.insert[0], t.insert[1]] {
+        let shift = usize::from(lane == Lane::Mxl);
+        for at in [t.edit_offset, t.insert[0] + shift, t.insert[1] + shift] {
             if !(start..end).contains(&(at + t.preroll())) {
                 continue;
             }
@@ -364,7 +446,7 @@ impl View {
             .rounded_md()
             .p_3()
             .child(div().text_lg().child(t.stage(self.slot)));
-        if let Some(i) = self.slot.checked_sub(t.preroll()) {
+        if let Some(i) = t.handoff(self.slot) {
             let label = match t.finish_margin_us[i] {
                 None => "HQ job did not start".into(),
                 Some(us) if us < 0 => format!("HQ finished {} µs late", us.unsigned_abs()),
@@ -379,8 +461,30 @@ impl View {
             };
             card = card.child(text(label, if t.hq_fault(i) { AMBER } else { MINT }));
         }
-        if let Some(p) = &t.proxies {
-            card = card.child(match p.last_proxy_us[self.slot] {
+        if let Some((o, i)) = t.publication(self.slot) {
+            let label = match o.offset_us[i] {
+                None => "Skipped expired tick".into(),
+                Some(us) => format!(
+                    "{}   ·   +{:.3} ms",
+                    if o.black_staged.binary_search(&i).is_ok() {
+                        "Black substitution"
+                    } else {
+                        "Picture read back"
+                    },
+                    us as f64 / 1000.
+                ),
+            };
+            card = card.child(text(
+                format!("MXL {}   ·   Frame {i}   ·   {label}", o.first + i as u64),
+                if o.problem(i).is_some() { AMBER } else { MINT },
+            ));
+        }
+        if let Some(&sample) = t
+            .proxies
+            .as_ref()
+            .and_then(|p| p.last_proxy_us.get(self.slot))
+        {
+            card = card.child(match sample {
                 None => text("Proxy set incomplete", AMBER),
                 Some(us) => text(
                     format!("Last of eight proxies   ·   {:.3} ms", us as f64 / 1000.),
@@ -428,10 +532,13 @@ impl Render for View {
                     stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "), t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20
                 ),MUTED)))
                 .child(format!("HQ margin   ·   Higher is better   ·   {} missed   ·   {} verification overruns",t.missed.len(), t.verification_overran_presentation.len()))
-                .child(self.chart(false,cx))
+                .child(self.chart(Lane::Hq,cx))
+                .when_some(t.mxl.as_ref(), |el,o| el
+                    .child(format!("MXL loopback   ·   {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",o.read_back,o.black_staged.len(),o.skipped,o.late))
+                    .child(self.chart(Lane::Mxl,cx)))
                 .when_some(t.proxies.as_ref(), |el,p| el
                     .child(format!("Proxy time   ·   Lower is better   ·   {} lanes   ·   {} incomplete   ·   {} over 20 ms",p.lanes,p.sets-p.complete,p.over_period))
-                    .child(self.chart(true,cx)))
+                    .child(self.chart(Lane::Proxy,cx)))
                 .when(t.proxies.is_none(), |el| el.child(text("Proxies not measured", MUTED)))
                 .when(t.len()>PAGE, |el| el.child(self.overview(cx)))
                 .child(text(if t.len()>PAGE {
@@ -454,7 +561,11 @@ pub(super) fn open(path: &Path) -> Result<()> {
         .find(|&i| trial.fault(i))
         .unwrap_or(trial.preroll() + trial.insert[0]);
     Application::new().run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(900.), px(682.)), cx);
+        let bounds = Bounds::centered(
+            None,
+            size(px(900.), px(if trial.mxl.is_some() { 848. } else { 682. })),
+            cx,
+        );
         cx.on_window_closed(|cx| cx.quit()).detach();
         cx.open_window(
             WindowOptions {
@@ -530,6 +641,27 @@ mod tests {
         assert_eq!(t.page_target(0), Some(97));
         assert_eq!(t.page_target(200), None);
         assert_eq!(t.page_target(400), Some(400));
+        let mut offsets = vec![Some(1200); t.frames];
+        offsets[400] = None;
+        offsets[399] = Some(20000);
+        t.mxl = Some(Output {
+            first: 900,
+            offset_us: offsets,
+            black_staged: vec![74, 377],
+            read_back: 400,
+            skipped: 1,
+            late: 1,
+            clean: false,
+        });
+        t.validate().unwrap();
+        assert_eq!(t.publication(400).unwrap().1, 376);
+        assert!(t.incident(401)); // Black follows the failed handoff.
+        assert!(t.incident(t.len() - 2));
+        assert!(t.incident(t.len() - 1)); // Final release has no new HQ handoff.
+        assert_eq!(t.handoff(t.len() - 1), None);
+        t.mxl.as_mut().unwrap().late = 0;
+        assert!(t.validate().is_err());
+        t.mxl = None;
         t.finish_margin_us[73] = Some(-1);
         assert!(t.validate().is_err());
     }

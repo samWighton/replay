@@ -326,9 +326,6 @@ impl Coverage {
                 self.endpoints()
             ));
         }
-        if cursor.is_none() {
-            evidence.push_str("   ·   Viewing outside selection");
-        }
         div()
             .flex()
             .flex_col()
@@ -383,7 +380,10 @@ impl Review {
     }
 
     pub(crate) fn can_cue(&self) -> bool {
-        self.parked.is_none() && self.warning.is_none()
+        self.parked.is_none()
+            && self.warning.is_none()
+            && self.displayed == Some(self.tick())
+            && (self.range[0]..self.range[1]).contains(&self.tick())
     }
 
     pub(crate) fn present(&mut self) {
@@ -500,10 +500,18 @@ impl Review {
                 self.len()
             )))
             .child(pair)
-            .child(div().text_color(rgb(MINT)).child(selection))
+            .child(
+                div()
+                    .text_color(rgb(if cursor.is_none() || self.warning.is_some() {
+                        AMBER
+                    } else {
+                        MINT
+                    }))
+                    .child(selection),
+            )
             .child(coverage.view(cursor, start, ticket, cx))
             .child(self.trim_tools(ticket, s.cue_range, cx))
-            .when_some(self.warning, |row, msg| {
+            .when_some(self.warning.or_else(|| self.outside_hint()), |row, msg| {
                 row.child(div().text_color(rgb(AMBER)).child(msg))
             })
             .child(div().text_sm().text_color(rgb(MUTED)).child(evidence))
@@ -532,13 +540,79 @@ impl Review {
             )
     }
 
+    fn outside_hint(&self) -> Option<&'static str> {
+        if self.tick() < self.range[0] {
+            Some("Before In · Home to return to selection or I to extend it")
+        } else if self.tick() >= self.range[1] {
+            Some("After Out · End to return to selection or O to extend it")
+        } else {
+            None
+        }
+    }
+
+    fn neighbour(&self, forward: bool) -> Option<usize> {
+        let index = if forward {
+            self.index + 1
+        } else {
+            self.index.checked_sub(1)?
+        };
+        (index < self.len()).then_some(index)
+    }
+
+    // Jogging may cross a trim boundary. Show the actual source-time
+    // jump so a sparse sample is never mistaken for the adjacent frame.
+    fn jog(
+        &self,
+        forward: bool,
+        ticket: Option<u64>,
+        cx: &Context<Desk>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let key = if forward { "right" } else { "left" };
+        let tick = self.tick();
+        let mark = self.mark;
+        let target = self.neighbour(forward).map(|i| self.pairs[i].tick);
+        let label = match (forward, target) {
+            (true, Some(t)) => format!("+{} ms →", (t - tick) * 20),
+            (false, Some(t)) => format!("← −{} ms", (tick - t) * 20),
+            (true, None) => "Last sample".into(),
+            (false, None) => "First sample".into(),
+        };
+        div()
+            .id(key)
+            .min_w(px(108.))
+            .text_center()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .text_color(rgb(if target.is_some() { MINT } else { MUTED }))
+            .child(label)
+            .when(target.is_some(), |el| {
+                el.cursor_pointer()
+                    .bg(rgb(0x1b2937))
+                    .hover(|el| el.bg(rgb(0x26444b)))
+                    .on_click(cx.listener(move |desk, _, _, cx| {
+                        if desk.role == crate::Role::Replay
+                            && ticket.is_some()
+                            && ticket == desk.controls.as_ref().map(|c| c.interaction)
+                            && desk.remote.as_ref().is_some_and(|p| !p.stale())
+                            && desk.reviewing.as_ref().is_some_and(|r| {
+                                r.mark == mark && r.tick() == tick && r.displayed == Some(tick)
+                            })
+                        {
+                            desk.sample_key(key, cx);
+                        }
+                    }))
+            })
+    }
+
     fn trim_tools(&self, ticket: Option<u64>, enabled: bool, cx: &Context<Desk>) -> gpui::Div {
         let row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child("← / →   Browse samples");
+            .child(self.jog(false, ticket, cx))
+            .child(self.jog(true, ticket, cx));
         if self.parked.is_some() {
             return row.child("·   Return to live controls to roll or cancel");
         }
@@ -626,13 +700,10 @@ impl Review {
     }
 
     pub(crate) fn step(&mut self, forward: bool) -> bool {
-        if forward && self.index + 1 < self.len() {
-            self.index += 1;
-        } else if !forward && self.index > 0 {
-            self.index -= 1;
-        } else {
+        let Some(index) = self.neighbour(forward) else {
             return false;
-        }
+        };
+        self.index = index;
         true
     }
 
@@ -920,6 +991,35 @@ mod tests {
     }
 
     #[test]
+    fn jogging_beyond_the_trim_requires_a_displayed_return_or_extension_before_cue() {
+        let mut s = Samples::default();
+        for tick in [2, 5, 9] {
+            s.observe(Some(&snapshot(tick)));
+        }
+        let mut r = s.review([1, 10, 40]).unwrap();
+        assert!(r.step(false));
+        r.present();
+        r.edit("i");
+        r.edit("o");
+        assert!(r.can_cue());
+        for forward in [true, false] {
+            assert!(r.step(forward));
+            r.present();
+            assert!(!r.can_cue());
+            assert!(r.outside_hint().is_some());
+            assert!(r.step(!forward));
+            assert!(!r.can_cue());
+            r.present();
+            assert!(r.can_cue());
+        }
+        r.step(false);
+        r.present();
+        r.edit("i");
+        assert_eq!(r.selection(), [2, 6]);
+        assert!(r.can_cue());
+    }
+
+    #[test]
     fn in_and_out_use_only_displayed_samples_and_leave_parent_intact() {
         let mut samples = Samples::default();
         for tick in [2, 5, 7] {
@@ -946,6 +1046,8 @@ mod tests {
         review.step(true);
         assert!(!review.can_cue());
         review.edit("r");
+        assert!(!review.can_cue());
+        review.present();
         assert!(review.can_cue());
         assert_eq!(review.selection(), [1, 10]);
         assert_eq!(review.mark, [1, 10, 40]);

@@ -329,7 +329,12 @@ two angles. Opening a comparison pins the displayed mark on this desk,
 even when another operator created it. A newer shared mark won't displace
 your draft while the original hold is still confirmed. Leaving comparison
 keeps the pin; reselect **Cue mark** to follow the latest shared mark.
-**←/→** steps through received samples, not every frame.
+**←/→** steps through received samples, not every frame. The two
+jog controls show the jump in source milliseconds. At a trim boundary
+you can browse beyond the selection to extend it. Cueing pauses while
+the displayed picture lies outside the selection. Return with **Home**
+or **End**, click a sampled segment, or extend the appropriate endpoint
+with **I** or **O** before cueing.
 Click a coloured segment to inspect that exact pair. Dark gaps cannot
 be selected. **Home** and **End** jump to the first and last available
 samples inside the current selection. In comparison these keys only

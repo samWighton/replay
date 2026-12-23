@@ -456,6 +456,24 @@ had probe overruns or reported missing processor input, but the
 processor skipped 24 and 49 indices respectively. Extra receiver
 time alone cannot compensate for sustained throughput below 50 Hz.
 
+### Compare two receiver lags on the very same pictures
+
+Two simultaneous local receivers sampled at lags 55 and 58 with HQ
+offset 50, processor input lag 54 and the same paired preflight.
+That gives 20 versus 80 ms after the scheduled HQ check. The second
+reader adds real MXL copies. Restrict all counts to the intersection
+of the three windows and count any missed first sample against that
+Grain, including the current proxy check. `--later … --json` reports
+absolute indices so shifted starting positions cannot look like gains.
+
+With eight workers, 1,402 of 1,447 common sets passed at lag 55 and
+1,444 passed at 58. The later reader saw all 29 missed relays and
+all 42 missed grades. That gained **42 complete sets**, not 71:
+some checks concern the same source pictures. Three sets still failed
+because of current proxy misses. The +20 ms proxy baseline passed
+throughout. The processor published 1,460 pairs without skipping,
+peak finish 72.063 ms. Neither receiver nor the paired probe overran.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

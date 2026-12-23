@@ -446,6 +446,23 @@ the source to warm up before starting the processor and receiver.
 Use lags 1454 and 1458 respectively. Starting both probes together at
 that offset leaves only about a second in common for 1,500-frame probes.
 
+To test whether extra receiver time helps, start two receiver probes
+against the **same running processor** at different lags, e.g. 55 and
+58 for the one-second example. Include the paired input probe as above.
+
+```sh
+replay-desk --pipeline --inputs inputs.json --graded near.json --later far.json
+```
+
+Press **L** or click the comparison line to switch receiver lag while
+keeping the same absolute Grain selected. **M** follows the active
+receiver's incomplete sets. The comparison includes only the three-way
+intersection and checks the full ProcessList ID and grade Flow, not the
+abbreviated label. It counts complete sets gained, lost and incomplete
+at both lags. A proxy miss counts at both lags even when the grade
+arrives. Append `--json` to export these three lists of absolute Grains
+and the two complete-set counts without opening a window.
+
 ### Parallel grading and bounded catch-up
 
 Use `--bands 8 --catch-up 3` after the input lag to test faster

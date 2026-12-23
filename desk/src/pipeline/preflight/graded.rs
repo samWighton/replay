@@ -38,6 +38,8 @@ struct Sample {
 }
 
 pub(super) struct Comparison {
+    flow: String,
+    process_id: String,
     pub start: usize,
     pub end: usize,
     pub lag: usize,
@@ -134,11 +136,61 @@ impl Receiver {
                 name.to_owned()
             },
             lanes: s.angles,
+            flow: child,
+            process_id: grade.process_list,
         })
     }
 }
 
 impl Comparison {
+    fn available(&self, input: &Report, i: usize) -> bool {
+        !input.sample.missing(i)
+            && !self
+                .lanes
+                .iter()
+                .any(|l| l.missing(i - self.start + self.offset))
+    }
+    fn restrict(&mut self, input: &Report, start: usize, end: usize) {
+        self.offset += start - self.start;
+        self.start = start;
+        self.end = end;
+        self.complete = (start..end).filter(|&i| self.available(input, i)).count();
+    }
+    pub fn compare(&mut self, input: &Report, later: &mut Self) -> Result<Delta> {
+        ensure!(
+            self.camera == later.camera
+                && self.flow == later.flow
+                && self.process_id == later.process_id,
+            "Expected identical camera, grade Flow and ProcessList"
+        );
+        ensure!(self.lag < later.lag, "Second receiver must sample later");
+        let start = self.start.max(later.start);
+        let end = self.end.min(later.end);
+        ensure!(start < end, "No Grains in common across all three probes");
+        self.restrict(input, start, end);
+        later.restrict(input, start, end);
+        let mut delta = Delta {
+            first_grain: input.sample.first_grain + start as u64,
+            frames: end - start,
+            early_lag: self.lag,
+            later_lag: later.lag,
+            early_complete: self.complete,
+            later_complete: later.complete,
+            gained: vec![],
+            lost: vec![],
+            failed_both: vec![],
+        };
+        for i in start..end {
+            let grain = input.sample.first_grain + i as u64;
+            match (self.available(input, i), later.available(input, i)) {
+                (false, true) => delta.gained.push(grain),
+                (true, false) => delta.lost.push(grain),
+                (false, false) => delta.failed_both.push(grain),
+                (true, true) => {}
+            }
+        }
+        Ok(delta)
+    }
     pub fn diagnosis(&self, report: &Report, i: usize) -> (&'static str, u32) {
         use super::{AMBER, BLUE, MINT};
         let j = i - self.start + self.offset;
@@ -178,12 +230,37 @@ impl Comparison {
         (&self.lanes[lane], i - self.start + self.offset)
     }
     pub fn next(&self, input: &Report, from: usize) -> Option<usize> {
-        (from..self.end).chain(self.start..from).find(|&i| {
-            input.sample.missing(i)
-                || self
-                    .lanes
-                    .iter()
-                    .any(|l| l.missing(i - self.start + self.offset))
-        })
+        (from..self.end)
+            .chain(self.start..from)
+            .find(|&i| !self.available(input, i))
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct Delta {
+    first_grain: u64,
+    frames: usize,
+    early_lag: usize,
+    later_lag: usize,
+    early_complete: usize,
+    later_complete: usize,
+    pub gained: Vec<u64>,
+    pub lost: Vec<u64>,
+    pub failed_both: Vec<u64>,
+}
+impl Delta {
+    pub fn label(&self, lag: usize) -> String {
+        let target = if lag == self.early_lag {
+            self.later_lag
+        } else {
+            self.early_lag
+        };
+        format!(
+            "Later +{} ms: {} gained · {} lost · {} failed both     L  Switch to lag {target} ›",
+            (self.later_lag - self.early_lag) * 20,
+            self.gained.len(),
+            self.lost.len(),
+            self.failed_both.len()
+        )
     }
 }

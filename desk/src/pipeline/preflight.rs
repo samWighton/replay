@@ -306,6 +306,8 @@ impl Report {
 
 const PAGE: usize = 200;
 struct View {
+    alternate: Option<graded::Comparison>,
+    delta: Option<graded::Delta>,
     comparison: Option<graded::Comparison>,
     report: Report,
     slot: usize,
@@ -314,6 +316,12 @@ struct View {
 }
 
 impl View {
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        if self.alternate.is_some() {
+            std::mem::swap(&mut self.comparison, &mut self.alternate);
+            cx.notify();
+        }
+    }
     fn range(&self) -> std::ops::Range<usize> {
         self.comparison
             .as_ref()
@@ -556,11 +564,21 @@ impl Render for View {
         if let Some(c) = &self.comparison {
             let (message, color) = c.diagnosis(r, slot);
             body = body.child(text(message, color));
+            if let Some(delta) = &self.delta {
+                body = body.child(
+                    text(delta.label(c.lag), BLUE)
+                        .id("compare-lag")
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(PANEL)))
+                        .on_click(cx.listener(|v, _, _, cx| v.toggle(cx))),
+                );
+            }
         }
         div().id("preflight").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|v,e:&gpui::KeyDownEvent,_,cx|{
                 if e.keystroke.key=="r" && !e.is_held && v.comparison.is_none() {v.rehearse(cx);return;}
+                if e.keystroke.key=="l" && !e.is_held {v.toggle(cx);return;}
                 v.navigate(&e.keystroke.key);cx.notify();
             }))
             .child(body.child(row().flex_wrap().child(text("Green · available",MINT)).child(text("Blue · seen later",BLUE)).child(text("Amber · unavailable",AMBER)))
@@ -586,11 +604,28 @@ pub(super) fn rehearsal(path: &Path, slot: usize) -> Result<super::Setup> {
     load(path)?.rehearsal(slot)
 }
 
-pub(super) fn open(path: &Path, receiver: Option<&Path>) -> Result<()> {
+pub(super) fn open(
+    path: &Path,
+    receiver: Option<&Path>,
+    later: Option<&Path>,
+    json: bool,
+) -> Result<()> {
     let report = load(path)?;
-    let comparison = receiver
+    let mut comparison = receiver
         .map(|path| read::<graded::Receiver>(path)?.join(&report))
         .transpose()?;
+    let mut alternate = later
+        .map(|path| read::<graded::Receiver>(path)?.join(&report))
+        .transpose()?;
+    let delta = match (&mut comparison, &mut alternate) {
+        (Some(a), Some(b)) => Some(a.compare(&report, b)?),
+        _ => None,
+    };
+    if json {
+        ensure!(delta.is_some(), "Expected two receiver probes");
+        println!("{}", serde_json::to_string(&delta)?);
+        return Ok(());
+    }
     let slot = match &comparison {
         Some(c) => c.next(&report, c.start).unwrap_or(c.start),
         None => report.sample.next(0).unwrap_or(0),
@@ -598,7 +633,9 @@ pub(super) fn open(path: &Path, receiver: Option<&Path>) -> Result<()> {
     Application::new().run(move |cx| {
         let bounds = Bounds::centered(
             None,
-            if comparison.is_some() {
+            if alternate.is_some() {
+                size(px(880.), px(650.))
+            } else if comparison.is_some() {
                 size(px(880.), px(610.))
             } else {
                 size(px(820.), px(574.))
@@ -620,6 +657,8 @@ pub(super) fn open(path: &Path, receiver: Option<&Path>) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    alternate,
+                    delta,
                     comparison,
                     report,
                     failed: false,
@@ -663,6 +702,36 @@ mod tests {
                 clean: false,
             },
         }
+    }
+
+    #[test]
+    fn later_probe_preserves_new_misses_and_never_rescues_an_input_gap() {
+        let mut input = paired();
+        input.sample.proxies[1].unavailable = vec![26];
+        input.validate().unwrap();
+        let early = receiver(&input);
+        let mut late = early.clone();
+        late["capture_lag"] = 59.into();
+        late["sample"]["first_grain"] = 1025.into();
+        late["sample"]["first_probe_tick"] = 1084.into();
+        let join = |doc| {
+            serde_json::from_value::<graded::Receiver>(doc)
+                .unwrap()
+                .join(&input)
+                .unwrap()
+        };
+        let mut a = join(early.clone());
+        let mut b = join(late.clone());
+        let delta = a.compare(&input, &mut b).unwrap();
+        assert_eq!((a.start, a.end, b.start, b.end), (25, 120, 25, 120));
+        assert_eq!(delta.gained, vec![1027]);
+        assert_eq!(delta.lost, vec![1032]);
+        assert_eq!(delta.failed_both, vec![1026]);
+        assert_eq!(a.next(&input, 27), Some(27));
+        assert_eq!(b.next(&input, 27), Some(32));
+        assert!(b.compare(&input, &mut a).is_err());
+        late["grades"][0]["process_list"] = "different".into();
+        assert!(join(early).compare(&input, &mut join(late)).is_err());
     }
 
     #[test]

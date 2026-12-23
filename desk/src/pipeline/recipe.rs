@@ -99,11 +99,17 @@ impl Test {
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
-    if let [flag, file, grade, receiver] = args
+    if let [flag, file, grade, receiver, tail @ ..] = args
         && flag == "--inputs"
         && grade == "--graded"
     {
-        return super::preflight::open(file.as_ref(), Some(receiver.as_ref()));
+        let (later, json) = match tail {
+            [] => (None, false),
+            [f, path] if f == "--later" => (Some(path.as_ref()), false),
+            [f, path, j] if f == "--later" && j == "--json" => (Some(path.as_ref()), true),
+            _ => anyhow::bail!("Expected --graded RECEIVER.json [--later SECOND.json [--json]]"),
+        };
+        return super::preflight::open(file.as_ref(), Some(receiver.as_ref()), later, json);
     }
     if let [flag, file] = args
         && flag == "--window"
@@ -113,7 +119,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if let [flag, file] = args
         && flag == "--inputs"
     {
-        return super::preflight::open(file.as_ref(), None);
+        return super::preflight::open(file.as_ref(), None, None, false);
     }
     if let [flag, file] = args
         && flag == "--paced"

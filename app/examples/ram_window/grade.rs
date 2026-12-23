@@ -201,7 +201,18 @@ struct Completions {
     declined: Vec<usize>,
 }
 impl Completions {
-    fn start(count: usize, inherited: i32, nice: i32) -> Result<Self> {
+    fn start(count: usize, inherited: i32, nice: i32, cpu: Option<usize>) -> Result<Self> {
+        if let Some(cpu) = cpu {
+            use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
+            let mut mask = CpuSet::new();
+            mask.set(cpu);
+            sched_setaffinity(None, &mask)?;
+            let effective = sched_getaffinity(None)?;
+            ensure!(
+                effective.count() == 1 && effective.is_set(cpu),
+                "unexpected worker affinity"
+            );
+        }
         // Linux nice is per thread. Only reduce priority here, never
         // in the thread that creates capture and publication workers.
         if nice != 0 {
@@ -218,6 +229,7 @@ impl Completions {
     }
 }
 pub(super) struct Pool {
+    cpus: Option<Vec<usize>>,
     lead: usize,
     nice: i32,
     pub submit: SendGrade,
@@ -229,27 +241,42 @@ pub(super) struct Pool {
     programme: Option<serde_json::Value>,
 }
 
+impl super::GradeConfig<'_> {
+    fn inherited_priority(&self) -> Result<i32> {
+        let inherited = rustix::process::getpriority_process(None)?;
+        if let Some(cpus) = &self.cpus {
+            let allowed = rustix::thread::sched_getaffinity(None)?;
+            ensure!(
+                cpus.iter().all(|&id| allowed.is_set(id)),
+                "grade CPU outside inherited affinity"
+            );
+        }
+        ensure!(
+            inherited + self.nice <= 19,
+            "grade nice increment exceeds Linux limit"
+        );
+        Ok(inherited)
+    }
+}
+
 impl Pool {
     pub fn new(mode: Mode<'_>, count: usize, config: super::GradeConfig<'_>) -> Result<Self> {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
-        let inherited = rustix::process::getpriority_process(None)?;
-        ensure!(
-            inherited + nice <= 19,
-            "grade nice increment exceeds Linux limit"
-        );
+        let inherited = config.inherited_priority()?;
         let results = config.programme.then(|| Arc::new(Results::new(lead)));
         let reference = Arc::new(Reference::new(mode, config.path)?);
         let (jobs, rx) = sync_channel::<Job>(lead);
         let rx = Arc::new(Mutex::new(rx));
         let free = (0..lead).map(|_| Arc::new(vec![0xff; BYTES])).collect();
         let mut workers = Vec::new();
-        for _ in 0..config.lanes {
+        for lane in 0..config.lanes {
+            let cpu = config.cpus.as_ref().map(|ids| ids[lane]);
             let rx = rx.clone();
             let reference = reference.clone();
             let results = results.clone();
             workers.push(thread::spawn(move || -> Result<_> {
-                let mut completed = Completions::start(count, inherited, nice)?;
+                let mut completed = Completions::start(count, inherited, nice, cpu)?;
                 let mut output = vec![0xff; BYTES];
                 let mut quiet = quiet::Quiet::default();
                 loop {
@@ -281,6 +308,7 @@ impl Pool {
             }));
         }
         Ok(Self {
+            cpus: config.cpus,
             lead,
             nice,
             submit: SendGrade {
@@ -345,6 +373,7 @@ impl Pool {
                 && self.programme.as_ref().is_none_or(|r| r["clean"] == true),
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":self.lead,
+                "worker_cpus":self.cpus,
                 "loan":self.submit.loan,"loaned":if self.submit.loan{n+declined.len()}else{0},
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,

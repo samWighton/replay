@@ -467,6 +467,9 @@ fn combine(times: &mut [u64], desk: &mut Delivery, result: (Vec<u64>, Vec<proxie
 fn fixture() -> Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir_in("/dev/shm")?;
     let domain = tmp.path();
+    // Eight paired four-Grain rings fit within the practice allowance
+    // for two paired 17-Grain rings. Programme uses its session allowance.
+    const { assert!(CAMERAS * 4 <= 2 * 17) };
     replay_app::shm::Budget::practice(&File::open(domain)?)?.check()?;
     std::fs::write(
         domain.join("options.json"),
@@ -476,6 +479,7 @@ fn fixture() -> Result<tempfile::TempDir> {
 }
 
 pub(super) struct GradeConfig<'a> {
+    pub cpus: Option<Vec<usize>>,
     pub loan: bool,
     pub lead: usize,
     pub nice: i32,

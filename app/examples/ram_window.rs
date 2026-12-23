@@ -241,6 +241,31 @@ fn grade_deadline(args: &[String]) -> Result<(&[String], Option<usize>, u64)> {
     Ok((args, lead, reserve_us))
 }
 
+fn grade_cpus(list: &str, lanes: usize) -> Result<Vec<usize>> {
+    let mut cpus = Vec::with_capacity(lanes);
+    for id in list.split(':') {
+        let cpu = id.parse::<usize>()?;
+        ensure!(
+            cpu < rustix::thread::CpuSet::MAX_CPU && !cpus.contains(&cpu) && cpus.len() < lanes,
+            "expected one distinct logical CPU per grade worker"
+        );
+        cpus.push(cpu);
+    }
+    ensure!(
+        cpus.len() == lanes,
+        "expected one logical CPU per grade worker"
+    );
+    Ok(cpus)
+}
+
+#[test]
+fn affinity_is_an_explicit_one_to_one_worker_mapping() {
+    assert_eq!(grade_cpus("5:0:2", 3).unwrap(), [5, 0, 2]);
+    for invalid in ["2:2", "2", "0:1:2", "0:", "-1:0", "0:999999"] {
+        assert!(grade_cpus(invalid, 2).is_err());
+    }
+}
+
 fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
     let (args, programme) = match args {
         [rest @ .., flag] if flag == "--programme" => (rest, true),
@@ -273,6 +298,10 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         }
         rest => (rest, 0),
     };
+    let (args, cpus) = match args {
+        [rest @ .., flag, list] if flag == "--grade-cpus" => (rest, Some(list)),
+        rest => (rest, None),
+    };
     let (args, grading) = match args {
         [rest @ .., flag, n, path] if flag == "--grade" => {
             let lanes = n.parse::<usize>()?;
@@ -280,6 +309,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
+                    cpus: cpus.map(|list| grade_cpus(list, lanes)).transpose()?,
                     loan,
                     lead: lead.unwrap_or(12),
                     lanes,
@@ -294,7 +324,13 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         rest => (rest, None),
     };
     ensure!(
-        (!programme && !loan && lead.is_none() && quiet_us == 0 && reserve_us == 0 && nice == 0)
+        (!programme
+            && !loan
+            && cpus.is_none()
+            && lead.is_none()
+            && quiet_us == 0
+            && reserve_us == 0
+            && nice == 0)
             || grading.is_some(),
         "grade timing and --programme require --grade WORKERS FILE.clf"
     );
@@ -338,7 +374,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
         )
     };
     let workers = workers.parse()?;

@@ -27,7 +27,7 @@ bridge = ["dep:image", "dep:replay-processing"]
 native-jpeg = ["bridge"]
 
 [dev-dependencies]
-rustix = { version = "1", features = ["time"] }
+rustix = { version = "1", features = ["time", "thread"] }
 replay-pipeline = { path = "../pipeline" }
 replay-processing = { path = "../processing" }
 tempfile = "3"

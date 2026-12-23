@@ -276,7 +276,7 @@ give four times the throughput. The slowest shard also owns both reads.
 eight full-size 50 Hz Flows. Four publisher threads write independently
 of four capture threads. Each capture shard copies its two inputs into
 the volatile windows one period after their source boundary. `--mxl`
-accepts 1–3 ticks within a four-Grain history. The output reports
+accepts 1–3 ticks within a five-Grain history. The output reports
 worst-shard finish per tick separately for publishers and capture;
 `missing_masks` pairs a zero-based source index with missing camera bits.
 Missed captures cannot be selected from a previous ring generation.
@@ -771,7 +771,7 @@ target/release/examples/ram_window 4 3000 --mxl 1471 --offset 1470 \
 ```
 
 `--mxl N` stays relative to the source. Require `1 ≤ N − D ≤ 3`
-for the four-Grain HQ histories. D is at most 1,500 ticks. For overlap,
+for the five-Grain HQ histories. D is at most 1,500 ticks. For overlap,
 allow more than N + 63 turns (12 for read selection, up to 50 for
 processing and one for publication). The HQ writer declares the local
 publication offset and the receiver checks it before the trial. Both
@@ -860,6 +860,33 @@ nominal HQ publication tick; `capture_us` is relative to the capture
 tick. The inspector adds `(N − D) × 20 ms` to the latter to compare
 both on the publication clock. A check ending before publication
 starts cannot see the Grain. Overlap alone cannot prove availability.
+
+The first three 800-turn trials exposed a history boundary problem.
+They used **four** physical slots. All had 31 injected cuts and all
+800 JPEG sets arrived. At one tick of sampling lag, the incoming
+angle was unavailable on all 31 cuts. At two ticks every cut passed,
+with all 788 programme pictures graded and on time. At three ticks
+there were 2,649 missing HQ pictures and 352 black substitutions
+including 16 cuts, even though every incoming cut check began after
+publication ended.
+
+The pinned SDK's `PosixDiscreteFlowReader` hides the tail because
+it aliases the next writer slot. A head three indices ahead of the
+requested picture already excludes it with four slots. This is
+phase-sensitive when publication and sampling run concurrently.
+Recorder and processor admission now leave two slots for the head
+and writer. The rehearsal uses five physical slots to test up to
+three ticks of slack. Old reports without `mxl_history` used four.
+
+With five slots the matched 30 ms fault injection still lost all
+31 cuts at one tick. At **both two and three ticks**, each trial
+captured 6,400/6,400 HQ pictures and delivered 788/788 timely grades
+including every cut, with no black. The smallest observed gap from
+the end of publication to the start of the incoming camera check was
+9.448 and 29.466 ms respectively. The third tick cost another 20 ms
+of private processing time without recovering any more cuts here.
+All three runs failed the combined test because the 31 deliberately
+late publisher turns count even when programme recovers.
 
 ### Inspect an eight-input trial
 
@@ -991,6 +1018,34 @@ passed the combined check with 1,488 graded programme outputs and
 Four workers still overloaded: 166 missing grades and 959 late,
 1,125 staged black and 44 missed cuts despite 1,488 successful MXL
 readbacks. A short pass is not a sustained operating margin.
+
+`--proxy-cpus 0:8:4:12` after the HQ phase and before `--hq-cpus`
+assigns one distinct Linux logical CPU to each proxy shard, in camera
+order. The JPEG sampler shares its shard's CPU. The launcher removes
+these CPUs from its inherited mask before starting HQ, programme and
+grading. Explicit HQ or grade mappings must fit the remainder. This
+only partitions work within this process; other software, interrupts,
+SMT siblings and memory traffic can still compete. Inspect processor
+topology before choosing IDs. Without this option all threads retain
+their usual placement rules.
+
+An initial comparison used 2,000 paired input turns per run, four
+physical history slots, 10 s presentation delay and one tick of
+sampling lag. The 1,500 concurrent turns had the following p95s:
+
+| Proxy CPU list | Proxy MXL | JPEG | Capture | Grade | Whole run |
+|---|---:|---:|---:|---:|---|
+| Inherited | 5.226 ms | 8.920 ms | 11.004 ms | 91.249 ms | HQ publish late once |
+| 0:8:4:12 | 8.169 ms | 8.759 ms | 11.078 ms | 95.034 ms | H unavailable once |
+| 0:1:4:5 | 7.627 ms | 9.023 ms | 11.032 ms | 91.827 ms | Pass |
+| 8:9:12:13 | 7.587 ms | 8.942 ms | 11.047 ms | 91.679 ms | Pass |
+
+All 7,952 programme pictures passed. H at source 1,567 spent
+10.156 ms rendering with 1.461 ms of thread CPU; the read ended
+at 12.084 ms before publication started at 13.920 ms. Spreading
+the four proxy threads across different physical cores passed once
+per layout but increased typical proxy finish time. Keep inherited
+placement as the default pending sustained comparisons.
 
 To test HQ placement separately, put `--hq-cpus 0:1:2:3:4:5:6:7`
 after `--hq-phase-us 4000` and before `--desk-us`. Each consecutive

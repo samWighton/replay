@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub(super) struct Receiver {
+    history: Option<[usize; 2]>,
     capture_lag: usize,
     maximum_lag: usize,
     #[serde(default)]
@@ -45,6 +46,7 @@ pub(super) struct Comparison {
     pub start: usize,
     pub end: usize,
     pub lag: usize,
+    pub limit: usize,
     pub camera: char,
     pub process: String,
     pub complete: usize,
@@ -141,6 +143,7 @@ impl Receiver {
             offset,
             complete,
             lag: self.capture_lag,
+            limit: super::lag_limit(self.history, self.publication_offset, self.maximum_lag),
             camera: if angle == 0 { 'A' } else { 'B' },
             process: if name.chars().count() > 20 {
                 format!("{}…", name.chars().take(16).collect::<String>())

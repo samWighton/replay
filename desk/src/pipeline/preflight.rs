@@ -13,6 +13,7 @@ mod graded;
 
 #[derive(Deserialize)]
 struct Report {
+    history: Option<[usize; 2]>,
     capture_lag: usize,
     #[serde(default)]
     publication_offset: usize,
@@ -21,6 +22,14 @@ struct Report {
     input_flows: [String; 2],
     input_sources: Option<[Option<String>; 2]>,
     sample: Sample,
+}
+
+// Saved probes can predate the SDK tail-slot correction. Keep the
+// original observations but never advise using the writer's slot.
+fn lag_limit(history: Option<[usize; 2]>, offset: usize, reported: usize) -> usize {
+    history.map_or(reported, |[a, b]| {
+        reported.min(offset.saturating_add(a.min(b).saturating_sub(2)))
+    })
 }
 
 /// A preflight tests availability, not recording. A simulated write
@@ -218,6 +227,9 @@ impl Sample {
 }
 
 impl Report {
+    fn limit(&self) -> usize {
+        lag_limit(self.history, self.publication_offset, self.maximum_lag)
+    }
     fn rehearsal(&self, slot: usize) -> Result<super::Setup> {
         let s = &self.sample;
         ensure!(
@@ -344,13 +356,25 @@ impl Report {
         {
             "Current proxies missed, but +20 ms passed. Try the default one-tick camera lookback."
                 .into()
+        } else if self.limit() <= self.publication_offset {
+            "Legacy history cannot fit one tick of sampling slack. Increase producer history."
+                .into()
+        } else if self.capture_lag > self.limit() {
+            format!(
+                "Legacy HQ lag reaches the writer slot. Retest at ≤{} ticks or increase history.",
+                self.limit()
+            )
         } else if s.clean {
             "All windows passed. This checks local availability, not desk delivery or recording."
                 .into()
-        } else if self.capture_lag < self.maximum_lag && late > 0 {
+        } else if self.capture_lag < self.limit() && late > 0 {
             format!(
                 "{late} HQ seen next tick, {absent} absent twice. Test more lag within history and recheck output delay."
             )
+        } else if late > 0 && self.capture_lag == 1800 {
+            "At maximum lag. Check producer timing before retesting.".into()
+        } else if late > 0 {
+            format!("{late} HQ seen next tick. Increase producer history before testing more lag.")
         } else {
             "Check HQ publication and history. Two failed reads do not prove loss.".into()
         }
@@ -521,13 +545,16 @@ impl Render for View {
         let start = range.start + (slot - range.start) / PAGE * PAGE;
         let grain = s.first_grain + slot as u64;
         let complete = (0..n).filter(|&i| !s.missing(i)).count();
-        let verdict = if s.clean {
+        let verdict = if r.capture_lag > r.limit() {
+            text("Legacy lag · Retest", AMBER)
+        } else if s.clean {
             text("Sample passed", MINT)
         } else {
             text("Sample failed", AMBER)
         };
         let mut body = if let Some(c) = &self.comparison {
-            let passed = c.complete == range.len();
+            let legacy = c.lag > c.limit || r.capture_lag > r.limit();
+            let passed = c.complete == range.len() && !legacy;
             div()
                 .flex()
                 .flex_col()
@@ -561,6 +588,12 @@ impl Render for View {
                             }),
                         ),
                 )
+                .when(legacy, |el| {
+                    el.child(text(
+                        "Legacy lag reaches a writer slot · Increase history and repeat before use",
+                        AMBER,
+                    ))
+                })
                 .child(text(
                     format!(
                         "Frames {}–{} of {}   ·   Availability only   ·   Process {}",
@@ -583,9 +616,9 @@ impl Render for View {
         } else {
             div().flex().flex_col().gap_2().p_4()
             .child(row().flex_wrap().child(div().text_2xl().child("Paired input preflight")).child(verdict.text_xl()).child(self.action(cx)))
-            .child(text(format!("HQ lag {} ticks   ·   History limit {}   ·   Earliest output +{} ms",r.capture_lag,r.maximum_lag,(r.capture_lag+2)*20),MUTED))
+            .child(text(format!("HQ lag {} ticks   ·   History limit {}   ·   Earliest output +{} ms",r.capture_lag,r.limit(),(r.capture_lag+2)*20),if r.capture_lag>r.limit(){AMBER}else{MUTED}))
             .child(format!("{complete} / {n} complete sets   ·   {} probe overruns   ·   Baseline peak {:.2} ms",s.overruns(),s.peak_finish_us as f64/1000.))
-            .child(text(r.advice(),if s.clean{MUTED}else{AMBER}))
+            .child(text(r.advice(),if s.clean && r.capture_lag<=r.limit(){MUTED}else{AMBER}))
             .child(row().flex_wrap().child(format!("Source frame {slot}   ·   Grain {grain}"))
                 .child(text(format!("Showing {start}–{}",(start+PAGE).min(n)-1),MUTED)))
         };
@@ -751,6 +784,7 @@ mod tests {
         };
         let id = |i| format!("d3586f72-e702-40da-9a38-20462854410{i}");
         Report {
+            history: Some([10, 10]),
             capture_lag: 54,
             publication_offset: 50,
             maximum_lag: 59,
@@ -852,6 +886,26 @@ mod tests {
         assert!(b.compare(&input, &mut a).is_err());
         late["grades"][0]["process_list"] = "different".into();
         assert!(join(early).compare(&input, &mut join(late)).is_err());
+    }
+
+    #[test]
+    fn historical_history_limit_does_not_recommend_the_reserved_tail() {
+        let mut r = paired();
+        r.history = Some([10, 6]);
+        assert_eq!(r.limit(), 54);
+        r.sample.angles[0].unavailable = vec![0];
+        r.sample.angles[0].seen_one_tick_later = vec![0];
+        r.validate().unwrap();
+        assert!(r.advice().contains("Increase producer history"));
+        r.capture_lag = 55;
+        assert!(r.advice().contains("writer slot"));
+        let mut doc = receiver(&r);
+        doc["history"] = serde_json::json!([9, 10]);
+        let c = serde_json::from_value::<graded::Receiver>(doc)
+            .unwrap()
+            .join(&r)
+            .unwrap();
+        assert_eq!((c.lag, c.limit), (58, 57));
     }
 
     #[test]

@@ -152,7 +152,7 @@ struct Input {
 impl Input {
     fn open(domain: &Path, i: usize, offset: u64) -> Result<Self> {
         let reader = Reader::new(domain, &id(i))?;
-        ensure!(reader.history() == 4, "expected four-Grain history");
+        ensure!(reader.history() == 5, "expected five-Grain history");
         ensure!(
             replay_mxl::publication_offset(reader.definition())? == offset,
             "wrong HQ publication offset"
@@ -380,6 +380,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub proxy_cpus: Option<&'a [usize]>,
     pub cut_slip_us: u64,
     pub offset: u64,
     pub cpus: Option<&'a [usize]>,
@@ -661,18 +662,47 @@ fn combine(
 }
 
 fn fixture(phase: Phase<'_>) -> Result<tempfile::TempDir> {
+    if let Some(cpus) = phase.proxy_cpus {
+        partition(cpus)?;
+    }
     check_cpus(phase.cpus)?;
     let tmp = tempfile::tempdir_in("/dev/shm")?;
     let domain = tmp.path();
-    // Eight paired four-Grain rings fit within the practice allowance
-    // for two paired 17-Grain rings. Programme uses its session allowance.
-    const { assert!(CAMERAS * 4 <= 2 * 17) };
+    // Five slots allow three ticks behind head plus the writer's slot.
+    // Programme uses the separate session allowance.
+    const { assert!(CAMERAS * 5 * (BYTES + replay_mxl::PROXY_BYTES) < 240 * 1024 * 1024) };
     replay_app::shm::Budget::practice(&File::open(domain)?)?.check()?;
     std::fs::write(
         domain.join("options.json"),
-        r#"{"urn:x-mxl:option:history_duration/v1.0":80000000}"#,
+        r#"{"urn:x-mxl:option:history_duration/v1.0":100000000}"#,
     )?;
     Ok(tmp)
+}
+
+// This example runs one trial per process. Narrow the launcher before
+// creating HQ and grade threads. Each proxy shard moves to one of the
+// removed logical CPUs before it opens MXL and spawns its JPEG reader.
+fn partition(cpus: &[usize]) -> Result<()> {
+    use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
+    check_cpus(Some(cpus))?;
+    let inherited = sched_getaffinity(None)?;
+    let mut remaining = CpuSet::new();
+    for i in 0..CpuSet::MAX_CPU {
+        if inherited.is_set(i) && !cpus.contains(&i) {
+            remaining.set(i);
+        }
+    }
+    ensure!(
+        remaining.count() > 0,
+        "leave CPU capacity for HQ and programme"
+    );
+    sched_setaffinity(None, &remaining)?;
+    let effective = sched_getaffinity(None)?;
+    ensure!(
+        (0..CpuSet::MAX_CPU).all(|i| effective.is_set(i) == remaining.is_set(i)),
+        "unexpected non-proxy affinity"
+    );
+    Ok(())
 }
 
 pub(super) struct GradeConfig<'a> {
@@ -717,6 +747,7 @@ pub(super) fn trial(
                 let (tx, rx) = sync_channel(1);
                 starts.push(tx);
                 proxy_tasks.push(scope.spawn(move || {
+                    pin(phase.proxy_cpus.map(|ids| ids[i]))?;
                     proxies::run(domain, i * width, width, count, rx, desk, source)
                 }));
             }
@@ -812,6 +843,8 @@ fn report(
             "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,
             "cut_slip_us":phase.cut_slip_us,
             "cut_checks":cuts,
+            "mxl_history":5,
+            "proxy_cpus":phase.proxy_cpus,
             "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
             "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
             "publisher_finish_us":transfers(published,CAMERAS/workers),

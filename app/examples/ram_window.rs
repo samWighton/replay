@@ -351,11 +351,9 @@ fn hq_phase(args: &[String]) -> Result<(&[String], mxl::Phase<'static>)> {
             (
                 rest,
                 mxl::Phase {
-                    offset: 0,
-                    cut_slip_us: 0,
-                    cpus: None,
                     publish: publish.parse()?,
                     capture: capture.parse()?,
+                    ..Default::default()
                 },
             )
         }
@@ -433,20 +431,25 @@ fn fixture_mode(args: &[String]) -> Result<(&[String], mxl::Mode<'_>, mxl::Phase
     Ok((args, mode, phase))
 }
 
+fn option<'a>(args: &'a [String], key: &str) -> (&'a [String], Option<&'a str>) {
+    match args {
+        [rest @ .., flag, value] if flag == key => (rest, Some(value)),
+        rest => (rest, None),
+    }
+}
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let (args, grading) = grade_options(&args)?;
-    let (args, desk) = match args {
-        [rest @ .., flag, n] if flag == "--desk-us" => {
+    let (args, desk) = option(args, "--desk-us");
+    let desk = desk
+        .map(|n| -> Result<_> {
             let (start, end) = n.split_once(':').unwrap_or((n, n));
-            (rest, Some((start.parse::<u64>()?, end.parse::<u64>()?)))
-        }
-        rest => (rest, None),
-    };
-    let (args, hq_cpus) = match args {
-        [rest @ .., flag, list] if flag == "--hq-cpus" => (rest, Some(list)),
-        rest => (rest, None),
-    };
+            Ok((start.parse::<u64>()?, end.parse::<u64>()?))
+        })
+        .transpose()?;
+    let (args, hq_cpus) = option(args, "--hq-cpus");
+    let (args, proxy_cpus) = option(args, "--proxy-cpus");
     let (args, mode, mut phase) = fixture_mode(args)?;
     let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
@@ -454,7 +457,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
         )
     };
     let workers = workers.parse()?;
@@ -467,6 +470,14 @@ fn main() -> Result<()> {
         .map(|list| worker_cpus(list, 2 * workers))
         .transpose()?;
     phase.cpus = cpus.as_deref();
+    let proxies = proxy_cpus
+        .map(|list| worker_cpus(list, workers))
+        .transpose()?;
+    ensure!(
+        proxies.is_none() || mode != mxl::Mode::Hq,
+        "--proxy-cpus requires proxy inputs"
+    );
+    phase.proxy_cpus = proxies.as_deref();
     if let Some((us, end)) = desk {
         ensure!(
             cfg!(feature = "bridge") && mode != mxl::Mode::Hq && us <= end && end < 20_000,

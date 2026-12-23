@@ -29,7 +29,9 @@ struct Report {
     frames: usize,
     shards: usize,
     hq_cpus: Option<Vec<usize>>,
+    proxy_cpus: Option<Vec<usize>>,
     mxl_lag: u64,
+    mxl_history: Option<u64>,
     first_grain: Option<u64>,
     #[serde(default)]
     hq_offset: u64,
@@ -774,10 +776,19 @@ impl Report {
                 && (100..=MAX_FRAMES).contains(&n)
                 && matches!(self.shards, 1 | 2 | 4 | 8)
                 && valid_placement(self.hq_cpus.as_deref(), 2 * self.shards)
+                && valid_placement(self.proxy_cpus.as_deref(), self.shards)
+                && self.proxy_cpus.as_ref().is_none_or(|reserved| {
+                    [&self.hq_cpus, &self.grade.worker_cpus]
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .all(|cpu| !reserved.contains(cpu))
+                })
                 && self.hq_offset <= 1500
                 && self.cut_slip_us <= 40_000
                 && (!self.shared_source || self.cut_slip_us == 0)
                 && (self.hq_offset + 1..=self.hq_offset + 3).contains(&self.mxl_lag)
+                && self.mxl_history.is_none_or(|h| h == 5)
                 && self.mxl_lag + READ as u64 + 51 < n as u64
                 && self.hq_phase_us <= 10000
                 && self.capture_phase_us.is_none_or(|us| us <= 10000),
@@ -1516,6 +1527,7 @@ impl View {
                     .flex_wrap()
                     .child(text(
                         match lane {
+                            0 if r.proxy_cpus.is_some() => "Proxy MXL · Split CPUs".to_owned(),
                             1 => format!(
                                 "Desk JPEG  {}–{} µs",
                                 r.desk.phase_us, r.desk.wait_until_us
@@ -1598,6 +1610,7 @@ impl Render for View {
         if !r.shared_source {
             phase = format!("Paired · {phase} · Delay {} ms", r.programme_delay() * 20);
         }
+        let history_warning = r.mxl_lag - r.hq_offset > r.mxl_history.unwrap_or(4) - 2;
         // Validation proves that every late or absent grade staged black.
         // Timely results can also miss the handoff. Staging does not
         // establish publication when transport skipped a tick.
@@ -1627,6 +1640,7 @@ impl Render for View {
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
             .child(self.continuity(cx))
+            .when(history_warning,|el| el.child(text("Legacy 4-slot ring · 3 ticks can reach the writer’s reserved slot · Retest with 5 slots", AMBER)))
             .when(r.cut_slip_us>0, |el|el.child(text(r.slip_label(follow,self.output.missed_cuts.len()),BLUE)
                 .id("next-injection").cursor_pointer().bg(rgb(PANEL)).px_2()
                 .hover(|el|el.bg(rgb(0x25435b)))
@@ -1747,7 +1761,9 @@ mod tests {
             frames: 200,
             shards: 4,
             hq_cpus: None,
+            proxy_cpus: None,
             mxl_lag: 1,
+            mxl_history: None,
             first_grain: None,
             hq_offset: 0,
             cut_slip_us: 0,
@@ -2252,7 +2268,11 @@ mod tests {
     fn a_report_cannot_assign_multiple_workers_to_one_pinned_cpu() {
         let mut r = fixture();
         r.hq_cpus = Some(vec![0, 8, 1, 9, 4, 12, 5, 13]);
+        r.proxy_cpus = Some(vec![2, 3, 6, 7]);
         r.validate().unwrap();
+        r.proxy_cpus = Some(vec![1, 3, 6, 7]);
+        assert!(r.validate().is_err());
+        r.proxy_cpus = None;
         r.hq_cpus.as_mut().unwrap()[7] = 0;
         assert!(r.validate().is_err());
         r.hq_cpus = None;

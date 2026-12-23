@@ -470,6 +470,13 @@ arrives. When a current proxy missed but both proxies passed the
 and grade also passed. Append `--json` to export these three lists of absolute Grains
 and the two complete-set counts without opening a window.
 
+Saved probes can include the previous, larger `maximum_lag`.
+When the physical `history` counts are present, the inspector limits
+its advice to the shortest count minus two, plus the publication
+offset. A legacy sample beyond that limit keeps its measured results
+but needs retesting before use. A later receiver cannot repair an
+earlier camera miss.
+
 ### Parallel grading and bounded catch-up
 
 Use `--bands 8 --catch-up 3` after the input lag to test faster

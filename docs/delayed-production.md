@@ -118,8 +118,12 @@ in the background. It keeps the arrival trace, edit, return and worker
 settings fixed. A candidate must preserve every picture delivered by the
 current recipe, even when moving a miss elsewhere would reduce the total.
 Among those candidates the desk chooses the fewest misses, then the
-smallest lead. Press **L** again to apply the suggested lead. Changing
-the recipe discards an obsolete result.
+smallest lead. Press **L** again to apply that minimum. When every
+picture can succeed, **H · Headroom** offers the smallest lead that
+maximises the *worst* render margin across all 200 pictures, if different.
+Compare the additional prepared frames against the spare milliseconds.
+The margin is time before handoff, not extra edit notice. Changing the
+recipe discards an obsolete result.
 
 ```sh
 replay-desk --pipeline --sweep | jq '.lead_sweep'
@@ -128,9 +132,14 @@ replay-desk --pipeline DMFP1:10:50:1:20:84:12:cut:100:10 --sweep | jq '.lead_swe
 
 `--sweep` extends the original recipe's JSON with `misses_by_lead` and
 `new_misses_by_lead` indexed by lead, plus `best_lead` and `best_misses`.
+`minimum_margin_ms_by_lead` uses `null` for any run with a miss. If no
+lead delivers the full sequence, `margin_lead` is also `null`.
 The default pair of 12-tick interruptions needs 12 frames at 100 fps
-and 16 at 84 fps to avoid misses in these 200 simulated pictures. These
-are finite rehearsal minima, not operating margins. A declared input
+and 16 at 84 fps to avoid misses in these 200 simulated pictures. Both
+minima leave at least one frame with **zero** spare time. At 19 and 23
+frames respectively, the minimum margin reaches 140 ms. Each alternative
+costs seven additional output slots (38.7 MB at 1080p v210). No further
+lead improves the minimum in either rehearsal. A declared input
 loss remains lost at every lead.
 
 More lead can also hurt. In `DMFP3:10:50:8:20:57:9:grade:73:15:5:101`,

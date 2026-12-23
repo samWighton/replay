@@ -265,6 +265,10 @@ impl Lab {
                 }
                 return;
             }
+            "h" if !event.is_held => {
+                self.margin_action(cx);
+                return;
+            }
             "l" if !event.is_held => {
                 self.lead_action(cx);
                 return;

@@ -9,6 +9,8 @@ pub(super) struct Sweep {
     new_misses_by_lead: Vec<usize>,
     best_lead: u8,
     best_misses: usize,
+    minimum_margin_ms_by_lead: Vec<Option<u64>>,
+    margin_lead: Option<u8>,
 }
 
 pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep> {
@@ -16,6 +18,8 @@ pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep
     let mut misses_by_lead = Vec::with_capacity(51);
     let mut new_misses_by_lead = Vec::with_capacity(51);
     let mut best = (baseline.misses, s.ahead);
+    let mut margins = Vec::with_capacity(51);
+    let mut strongest = None;
     for ahead in 0..=50 {
         let candidate = Scenario { ahead, ..s }.run_with(trace).ok()?;
         // A smaller count alone can hide a newly missed cut or return.
@@ -28,6 +32,21 @@ pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep
         if new_misses == 0 {
             best = best.min((candidate.misses, ahead));
         }
+        // A single hole disqualifies the whole run from a margin claim.
+        let margin = (candidate.misses == 0).then(|| {
+            candidate
+                .frames
+                .iter()
+                .map(|f| (f.plan.render_by - f.finished.unwrap()) * 20)
+                .min()
+                .unwrap()
+        });
+        if let Some(ms) = margin
+            && strongest.is_none_or(|(old, _)| ms > old)
+        {
+            strongest = Some((ms, ahead));
+        }
+        margins.push(margin);
         misses_by_lead.push(candidate.misses);
         new_misses_by_lead.push(new_misses);
     }
@@ -36,6 +55,8 @@ pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep
         best_misses: best.0,
         misses_by_lead,
         new_misses_by_lead,
+        minimum_margin_ms_by_lead: margins,
+        margin_lead: strongest.map(|(_, ahead)| ahead),
     })
 }
 
@@ -57,6 +78,21 @@ impl Search {
 }
 
 impl Lab {
+    pub(super) fn margin_action(&mut self, cx: &mut Context<Self>) {
+        if let Search::Ready(result) = &self.sweep
+            && let Some(ahead) = result.margin_lead
+            && ahead != result.best_lead
+            && ahead != self.draft.ahead
+        {
+            self.field = 2;
+            self.replace(Scenario {
+                ahead,
+                ..self.draft
+            });
+            cx.notify();
+        }
+    }
+
     pub(super) fn lead_action(&mut self, cx: &mut Context<Self>) {
         if self.model.is_none() {
             return;
@@ -105,6 +141,41 @@ impl Lab {
                 let n = result.best_lead;
                 let misses = result.best_misses;
                 let colour = if misses == 0 { MINT } else { AMBER };
+                if let Some(h) = result.margin_lead {
+                    let choice = |lead: u8, key: &'static str, heading: &str| {
+                        let ms = result.minimum_margin_ms_by_lead[usize::from(lead)].unwrap();
+                        let active = lead == s.ahead;
+                        let prefix = if active { "Current" } else { key };
+                        let label = format!("{prefix} · {heading} {lead} fr · {ms} ms spare");
+                        text(label, if active { MINT } else { BLUE })
+                            .id(key)
+                            .rounded_md()
+                            .p_1()
+                            .when(!active, |el| {
+                                el.cursor_pointer()
+                                    .hover(|el| el.bg(rgb(0x25435b)))
+                                    .on_click(cx.listener(move |lab, _, _, cx| {
+                                        let Search::Ready(r) = &lab.sweep else { return };
+                                        if lab.draft == s
+                                            && r.best_lead == n
+                                            && r.margin_lead == Some(h)
+                                        {
+                                            if lead == n {
+                                                lab.lead_action(cx);
+                                            } else {
+                                                lab.margin_action(cx);
+                                            }
+                                        }
+                                    }))
+                            })
+                    };
+                    return Some(
+                        super::row()
+                            .flex_wrap()
+                            .child(choice(n, "L", "Minimum"))
+                            .when(h != n, |el| el.child(choice(h, "H", "Headroom"))),
+                    );
+                }
                 let label = format!("Lead {n} fr · {misses} missed");
                 if n == s.ahead {
                     return Some(text(label, colour));
@@ -154,11 +225,20 @@ mod tests {
         let clean = compare(s, None).unwrap();
         assert!(clean.best_lead > 0);
         assert_eq!(clean.best_misses, 0);
+        let high = clean.margin_lead.unwrap();
+        assert!(high > clean.best_lead);
+        let strongest = clean.minimum_margin_ms_by_lead[usize::from(high)];
+        assert!(strongest > clean.minimum_margin_ms_by_lead[usize::from(clean.best_lead)]);
+        assert_eq!(
+            clean.minimum_margin_ms_by_lead.iter().max(),
+            Some(&strongest)
+        );
         assert_eq!(clean.new_misses_by_lead[0], clean.misses_by_lead[0]);
         let mut trace = [[Some(0); 2]; FRAMES];
         trace[s.at][1] = None;
         let loss = compare(s, Some(&trace)).unwrap();
         assert_eq!(loss.best_misses, 1);
+        assert!(loss.margin_lead.is_none());
         assert_eq!(loss.misses_by_lead.len(), 51);
         assert!(
             loss.misses_by_lead[..usize::from(loss.best_lead)]

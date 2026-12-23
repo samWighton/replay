@@ -777,6 +777,15 @@ Down move by 50 outputs inside the comparison. J and N search the
 whole insert, including other pages. A full second of recorded
 material lasts four seconds at quarter speed.
 
+For longer inserts, the row above the strip shows each second's
+output numbers and camera. Cut times are relative to replay entry.
+An amber count includes each affected output once, even if several
+checks failed there. A single missing camera sample can affect
+several repeats. Click a section to visit its first affected output,
+otherwise its cut or first picture. **J** always finds the cut.
+Restarting a scan at the end stops on the first picture if that
+picture has a fault.
+
 When the three-picture proof overlaps the longer comparison, the
 desk checks the decoded pictures against one another. A missing
 independent return stays missing even if the immediate readback

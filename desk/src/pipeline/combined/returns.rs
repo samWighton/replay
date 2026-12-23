@@ -2,6 +2,8 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::sync::Arc;
+#[path = "overview.rs"]
+mod overview;
 
 #[derive(Default)]
 pub(super) struct Scan {
@@ -247,6 +249,11 @@ impl View {
                 .is_none()
             {
                 self.slot = self.report.replay_start.unwrap() + delay;
+                if self.report.new_issue(self.slot - delay).is_some() {
+                    self.stop_scan();
+                    cx.notify();
+                    return;
+                }
             }
             self.scan.running = true;
         }
@@ -417,6 +424,7 @@ impl View {
                     .child(text(format!("Programme: {}",fault.unwrap_or("On time")),if fault.is_some(){AMBER}else{MINT}))
                     .child(text(status,if received.is_none_or(|us|us>=PERIOD){AMBER}else{BLUE})))
                 .child(pictures)
+                .when(frames.len()>50,|el|el.child(self.replay_overview(i,cx)))
                 .child(self.retention_row(String::new(),MUTED,cx))
                 .child(p.monitor_detail(i))
                 .child(row().justify_between()

@@ -172,6 +172,17 @@ checks passed. Repeating the alternating test above, `small_rgb`
 went from 0.303 to 0.308 ms wide and 0.299 to 0.309 ms isolation.
 The arithmetic implementation stays in use.
 
+Converting doubled display codes to signed 32-bit integers,
+clamping to 0–510 and then rounding with an integer shift passed
+the half-code checks. It raised the median of four call medians
+for `small_rgb` from 0.304 to 0.344 ms wide and 0.299 to 0.344 ms
+isolation. Direct RGB thumbnails also took about 8% longer. Keep
+the unsigned 16-bit conversion.
+
+Separating the two luma positions into six contiguous colour planes
+before quantisation also passed but slowed `small_rgb` by 17% on
+both pictures (0.298/0.300 to 0.350/0.350 ms).
+
 ### Accumulate vertically before separating luma and chroma
 
 For each six-pixel group take the same four words from six successive
@@ -238,6 +249,13 @@ averaged (ms):
 | RGB thumbnail | 0.675 → 0.583 | 0.672 → 0.578 |
 | Small v210 | 0.421 → 0.327 | 0.418 → 0.325 |
 | Small v210 to RGB (unchanged) | 0.301 → 0.303 | 0.301 → 0.299 |
+
+Shifting the high field down one bit within each 32-bit half
+allowed all six rows to use the same accumulator. The extra
+mask and shift per pair cost more than the final split. Small
+v210 rose from 0.326 to 0.410 ms wide and 0.324 to 0.412 ms
+isolation (median of four alternating call medians). The paired
+three-row sums remain faster.
 
 Moving the division by 1,023 from RGB conversion to the contiguous
 display quantisation loop preserved the rounding tests but cost time.

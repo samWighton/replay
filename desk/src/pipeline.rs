@@ -236,9 +236,15 @@ impl Lab {
         cx.notify();
     }
 
-    fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn inspector(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let draft = self.draft;
-        let mut list = div().w(px(302.)).flex_shrink_0().flex().flex_col().gap_1();
+        let mut list = div()
+            .w(px(302.))
+            .when(compact, |el| el.w_full())
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_1();
         for (i, label) in FIELDS.iter().enumerate() {
             let mut next = draft;
             adjust(&mut next, i, true);
@@ -456,7 +462,7 @@ fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>
             MUTED,
         ))
         .child(text(
-            "Click to edit   ·   [ ] nudge   ·   Shift-click inspect   ·   M misses   ·   , . step",
+            "Click to edit   ·   [ ] nudge   ·   Shift-click to inspect\nM next miss   ·   , . step",
             BLUE,
         ));
     if let Some(i) = inspect {
@@ -528,8 +534,10 @@ fn inspection(panel: gpui::Div, report: &Report, i: usize, cx: &Context<Lab>) ->
 }
 
 impl Render for Lab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.draft;
+        let width = window.viewport_size().width;
+        let compact = width < px(780.);
         let report = match &self.model {
             Some(model) => results(s, model, self.inspect, cx),
             None if s.notice >= s.minimum_notice() => {
@@ -574,12 +582,16 @@ impl Render for Lab {
                 .child(self.header(cx))
                 .when(self.trace.is_some(), |el| el.child(text("A/B arrival trace added to HQ arrival   ·   Copy recipe excludes trace", BLUE)))
                 .child(if let Some(sample) = &mut self.sample {
-                    sample.panel(s, self.model.as_ref(), self.inspect, cx)
+                    sample.panel(s, self.model.as_ref(), self.inspect, width, cx)
                 } else { div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
                     .child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
                     .child(format!("HQ    →    Store    →    {} at frame {}    →    Render    →    Programme +{} s", value(s, 5), s.at, s.delay_seconds)) })
-                .child(div().flex().gap_5().child(self.inspector(cx)).child(report))
-                .child(row().child(text("↑ ↓  Select      ← →  Adjust      Recalculates on change", MUTED))
+                .child(if compact {
+                    div().flex().flex_col().gap_3().child(report.flex_none()).child(self.inspector(true, cx))
+                } else {
+                    div().flex().gap_5().child(self.inspector(false, cx)).child(report)
+                })
+                .child(row().flex_wrap().child(text("↑ ↓  Select      ← →  Adjust      Recalculates on change", MUTED))
                     .child(text("R   Reset", BLUE).id("reset").cursor_pointer()
                         .on_click(cx.listener(|lab, _, _, cx| { lab.replace(Scenario::default()); cx.notify(); })))))
     }

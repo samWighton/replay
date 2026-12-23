@@ -2,7 +2,7 @@
 use super::{AMBER, BLUE, FRAMES, Lab, MINT, MUTED, Model, PANEL, Scenario, row, text};
 use crate::compare::image_from_bgra;
 use anyhow::{Context as _, Result, ensure};
-use gpui::{RenderImage, div, img, prelude::*, px, rgb};
+use gpui::{Pixels, RenderImage, div, img, prelude::*, px, rgb};
 use replay_pipeline::rehearsal::{Change, Picture};
 use replay_processing::{clf, v210};
 use serde_json::{Value, json};
@@ -157,15 +157,19 @@ impl Monitor {
         s: Scenario,
         model: Option<&Model>,
         inspect: Option<usize>,
+        width: Pixels,
         cx: &mut gpui::Context<Lab>,
     ) -> gpui::Div {
         let at = inspect.unwrap_or(s.at);
         let index = if self.source.clips { at } else { 0 };
+        let compact = width < px(840.);
+        let monitor_width = ((width - px(68.)) / 3.).clamp(px(88.), px(192.));
+        let height = monitor_width * (9. / 16.) + px(if compact { 68. } else { 40. });
         let placeholder = |label, color| {
             text(label, color)
                 .bg(rgb(PANEL))
                 .rounded_md()
-                .h(px(148.))
+                .h(height)
                 .p_3()
         };
         if let Some((i, result)) = &self.shown
@@ -203,7 +207,7 @@ impl Monitor {
                         })
                         .detach();
                     }
-                    pictures.panel(s, model, inspect)
+                    pictures.panel(s, model, inspect, compact, monitor_width)
                 }
                 Err(error) => placeholder(format!("Frame {at} unavailable: {error:#}"), AMBER),
             };
@@ -260,17 +264,24 @@ fn grade_camera(picture: Picture) -> Option<usize> {
 }
 
 impl Pictures {
-    pub fn panel(&self, s: Scenario, model: Option<&Model>, inspect: Option<usize>) -> gpui::Div {
+    fn panel(
+        &self,
+        s: Scenario,
+        model: Option<&Model>,
+        inspect: Option<usize>,
+        compact: bool,
+        width: Pixels,
+    ) -> gpui::Div {
         let monitor = |label: &str, picture: Option<&Arc<RenderImage>>, color| {
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(text(label, color))
+                .child(text(label, color).when(compact, |el| el.text_xs()))
                 .child(
                     div()
-                        .w(px(192.))
-                        .h(px(108.))
+                        .w(width)
+                        .h(width * (9. / 16.))
                         .bg(rgb(0x0b1420))
                         .when_some(picture, |el, p| el.child(img(p.clone()).size_full())),
                 )
@@ -284,6 +295,11 @@ impl Pictures {
             Picture::Revised(Change::Grade) => format!("Grade A · {}³ CLF", self.edge),
             Picture::Revised(Change::GradedCut) => format!("Cut → Grade B · {}³ CLF", self.edge),
         };
+        let result_label = if compact {
+            "HQ · scaled"
+        } else {
+            "HQ result · scaled"
+        };
         let (label, image, color) = match model {
             None => ("Edit refused", None, AMBER),
             Some(m) if m.report.frames[at].picture() != Some(expected(s, at)) => {
@@ -291,12 +307,12 @@ impl Pictures {
             }
             Some(_) => match grade_camera(picture) {
                 Some(camera) => match &self.grades[camera] {
-                    Some(Ok(image)) => ("HQ result · scaled", Some(image), MINT),
+                    Some(Ok(image)) => (result_label, Some(image), MINT),
                     Some(Err(_)) => ("Grade failed", None, AMBER),
                     None => ("Grading…", None, MUTED),
                 },
                 None => (
-                    "HQ result · scaled",
+                    result_label,
                     Some(if picture == Picture::Original {
                         &self.a
                     } else {
@@ -306,29 +322,31 @@ impl Pictures {
                 ),
             },
         };
-        row()
-            .flex_wrap()
-            .rounded_md()
-            .bg(rgb(PANEL))
-            .p_2()
+        let kind = if self.clips {
+            "PAIRED CLIPS"
+        } else {
+            "REPEATED STILLS"
+        };
+        let details = row()
+            .when(compact, |el| el.w_full().text_xs().flex_wrap())
+            .when(!compact, |el| el.flex_col().items_start().gap_1())
+            .child(text(kind, MUTED))
+            .child(stage)
+            .child(format!("Frame {at} → +{} s", s.delay_seconds));
+        let monitors = row()
             .child(monitor("A · proxy", Some(&self.a), BLUE))
-            .child(monitor("B · proxy", Some(&self.b), BLUE))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(text(
-                        if self.clips {
-                            "PAIRED CLIPS"
-                        } else {
-                            "REPEATED STILLS"
-                        },
-                        MUTED,
-                    ))
-                    .child(stage)
-                    .child(format!("Frame {at} → +{} s", s.delay_seconds)),
-            )
-            .child(monitor(label, image, color))
+            .child(monitor("B · proxy", Some(&self.b), BLUE));
+        let output = monitor(label, image, color);
+        let panel = if compact {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(monitors.child(output))
+                .child(details)
+        } else {
+            monitors.child(details).child(output)
+        };
+        panel.rounded_md().bg(rgb(PANEL)).p_2()
     }
 }

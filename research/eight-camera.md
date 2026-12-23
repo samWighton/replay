@@ -1901,15 +1901,43 @@ holds 12 pictures per camera. It schedules 48 separate Programme
 Grains. B131 appears on output 17, then F131 on outputs 18–20
 (counting from one). The original timestamp remains the same across
 that cut. `--replay-speed half` presents each timestamp twice.
-Both speeds require a cut and allow up to 50 output ticks. The
+Both speeds require a cut and allow up to 50 original pictures. The
 10–30 s age constraint applies at entry; age grows during playback.
-`replay-window-9` reports `grade.replay_len` in recorded pictures
+`replay-window-9` and `replay-window-10` report `grade.replay_len` in recorded pictures
 and `grade.replay_repeats` as 2 or 4. Cut and recut offsets, look
 changes and proof positions count output ticks. Sampling reuses the
 original camera JPEG for each identical camera and timestamp. Each
-presentation still requests both held HQ reads, grades independently
+presentation still requests both held HQ reads, grades independently by default
 and verifies the return against its selected camera, timestamp and
 look. This rehearsal uses frame repetition without interpolation.
+
+For more than 50 presentations the writer uses `replay-window-10`.
+Fifty originals occupy the same retained space at every speed. They
+produce up to 100 half-speed or 200 quarter-speed output Grains.
+Allow room for the return to the running feed after the last repeat.
+In the camera and return sequences only, `=` means the immediately
+preceding nonempty JPEG is repeated. A camera reference requires the
+same camera and timestamp. A Programme reference requires byte
+equality after independently reading and encoding both Grains. A gap
+is always null and breaks the chain. The three-picture proof remains
+self-contained. These references only reduce saved report size;
+link calculations still include every measured JPEG.
+
+With 50 originals at 10 seconds of age, half speed passed with
+100 presentations. At quarter speed, changing B:199:A to B:197:F
+with one tick of notice passed at 10 and 30 seconds. The last
+original was seen once on B and three times on F. In the two
+927-turn trials at 10 seconds, the 200 camera samples and 200
+independent return JPEGs matched across sharing off and on. The
+shared run reused 145 grades; final render and transfer CPU fell
+from 8.161 to 3.626 seconds. Both delivered 1,830 checked HQ reads
+and 915 outputs and returns. Moving the cut to 50 and the revised
+look to 46 also passed.
+
+Withholding F127 HQ refused the F recut and retained the B to A
+edit. A one-tick proxy stall on F176 instead left three camera
+positions empty. Both failed combined acceptance while delivering
+all 915 Programme outputs and independent returns on time.
 
 With B:17:F at half speed, the cut landed on the second presentation
 of picture 135. The 727-turn trial delivered all 715 outputs and

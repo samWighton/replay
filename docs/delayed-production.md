@@ -771,6 +771,18 @@ J lands on the exact angle change, even between repeats of the same
 timestamp. A single missing camera sample can affect several outputs;
 each Programme return has its own deadline and receipt.
 
+For a longer insert, the strip shows one second at a time. The
+numbers to its left identify the visible outputs. Page Up and Page
+Down move by 50 outputs inside the comparison. J and N search the
+whole insert, including other pages. A full second of recorded
+material lasts four seconds at quarter speed.
+
+When the three-picture proof overlaps the longer comparison, the
+desk checks the decoded pictures against one another. A missing
+independent return stays missing even if the immediate readback
+shows the correct picture. These checks catch conflicting evidence
+within the report. They cannot authenticate its origin.
+
 **Scan the comparison.** In the Space viewer, L starts or pauses a
 slow scan. It advances one output at a time, up to 10 per second,
 and stops at the next new issue or the last picture. Press L there

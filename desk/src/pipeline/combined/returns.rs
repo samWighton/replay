@@ -28,6 +28,19 @@ pub(super) struct Frame {
     image: Option<Arc<gpui::RenderImage>>,
 }
 
+impl Frame {
+    pub(super) fn agrees(&self, proof: &Option<Arc<gpui::RenderImage>>) -> bool {
+        match (&self.image, proof) {
+            (Some(sample), Some(expected)) => sample
+                .as_bytes(0)
+                .is_some_and(|pixels| expected.as_bytes(0) == Some(pixels)),
+            // Absence is checked against the corresponding receipt.
+            // In particular the monitor can miss a published picture.
+            _ => true,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Cameras {
@@ -62,7 +75,7 @@ fn camera_frames<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Vec<(usize, u64, Frame)>, D::Error> {
     use serde::de::Error;
     let rows = Vec::<(usize, u64, Option<String>)>::deserialize(d)?;
-    if !(2..=50).contains(&rows.len()) {
+    if !(2..=200).contains(&rows.len()) {
         return Err(D::Error::custom("Invalid original proxy count"));
     }
     let mut frames: Vec<(usize, u64, Frame)> = Vec::with_capacity(rows.len());
@@ -72,7 +85,9 @@ fn camera_frames<'de, D: serde::Deserializer<'de>>(
         let sample = if let Some((last_id, last_grain, decoded)) = frames.last()
             && (last_id, last_grain) == (id, grain)
         {
-            if &rows[i - 1].2 != entry {
+            let repeated =
+                rows.len() > 50 && entry.as_deref() == Some("=") && decoded.image.is_some();
+            if !repeated && &rows[i - 1].2 != entry {
                 return Err(D::Error::custom("Conflicting camera samples for one Grain"));
             }
             decoded.clone()
@@ -87,10 +102,23 @@ fn camera_frames<'de, D: serde::Deserializer<'de>>(
 fn decode<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Frame>, D::Error> {
     use serde::de::Error;
     let data = Vec::<Option<String>>::deserialize(d)?;
-    if !(2..=50).contains(&data.len()) {
+    if !(2..=200).contains(&data.len()) {
         return Err(D::Error::custom("Invalid replay JPEG count"));
     }
-    data.iter().map(|s| frame(s.as_deref())).collect()
+    let mut frames: Vec<Frame> = Vec::with_capacity(data.len());
+    for entry in &data {
+        let next = if data.len() > 50 && entry.as_deref() == Some("=") {
+            frames
+                .last()
+                .filter(|f| f.image.is_some())
+                .ok_or_else(|| D::Error::custom("No preceding JPEG"))?
+                .clone()
+        } else {
+            frame(entry.as_deref())?
+        };
+        frames.push(next);
+    }
+    Ok(frames)
 }
 
 fn frame<E: serde::de::Error>(entry: Option<&str>) -> std::result::Result<Frame, E> {
@@ -146,24 +174,36 @@ impl Report {
         let end = first + self.grade.replay_ticks();
         (i + 1..end)
             .chain(first..i)
-            .find(|&at| self.starts_issue(at))
+            .find(|&at| self.new_issue(at).is_some())
     }
 
-    fn starts_issue(&self, at: usize) -> bool {
+    fn new_issue(&self, at: usize) -> Option<&'static str> {
         let (programme, proxy, monitor) = self.replay_faults(at);
-        let (old, missed, returned) = if Some(at) == self.replay_start {
+        // An input gap on the outgoing camera cannot explain a gap
+        // on the incoming camera, even at the same original timestamp.
+        let (old, missed, returned) = if Some(at) == self.replay_start || self.angle_change(at) {
             (None, false, None)
         } else {
             self.replay_faults(at - 1)
         };
-        programme.is_some() && programme != old
-            || proxy && !missed
-            || monitor.is_some() && monitor != returned
+        if programme.is_some() && programme != old {
+            programme
+        } else if proxy && !missed {
+            Some("Proxy gap")
+        } else if monitor.is_some() && monitor != returned {
+            Some(if monitor == Some("late") {
+                "Late return"
+            } else {
+                "Return gap"
+            })
+        } else {
+            None
+        }
     }
 
     fn scan_step(&self, i: usize) -> Option<(usize, bool)> {
         let next = self.return_step(i, "right")?;
-        let stop = self.return_step(next, "right").is_none() || self.starts_issue(next);
+        let stop = self.return_step(next, "right").is_none() || self.new_issue(next).is_some();
         Some((next, stop))
     }
 
@@ -173,6 +213,8 @@ impl Report {
         match key {
             "home" => Some(first),
             "end" => Some(last),
+            "pageup" if last - first >= 50 => Some(i.saturating_sub(50).max(first)),
+            "pagedown" if last - first >= 50 => Some((i + 50).min(last)),
             "left" if i > first => Some(i - 1),
             "right" if i < last => Some(i + 1),
             "up" => i
@@ -383,11 +425,13 @@ impl View {
                     }else{format!("Output {}   ·   Flow {}",p.first+i as u64,p.flow.as_deref().unwrap())},MUTED))
                     .children(self.trace_button(cx)))
                 .child(row().flex_wrap()
-                    .child(text(if r.grade.replay_repeats.is_some(){
+                    .child(text(if frames.len()>50{
+                        "← →  Output    ↑ ↓  Original    PgUp / PgDn  1 s    J  Cut    Space  Back"
+                    }else if r.grade.replay_repeats.is_some(){
                         "← →  Output     ↑ ↓  Original     Home / End  Bounds     J  Cut     Space  Back"
                     }else{"← →  Picture     Home / End  Bounds     J  Angle change     Space  Back to timing"},BLUE))
                     .when_some(r.next_replay_issue(i),|el,next|el.child(
-                        text(format!("N  Issue at {} ›",r.replay_position(next)),AMBER)
+                        text(format!("N  {} · {} {} ›",r.new_issue(next).unwrap(),r.grade.angle(next),r.replay_position(next)),AMBER)
                         .id("return-issue").cursor_pointer().on_click(cx.listener(move|v,_,_,cx|{
                             v.stop_scan();
                             v.slot=next+v.report.delay(v.anchor);
@@ -395,6 +439,23 @@ impl View {
                         }))
                     ))))
     }
+}
+
+#[test]
+fn scan_stops_for_a_second_camera_gap_between_repeats() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(50);
+    r.replay_source = Some(8);
+    r.grade.replay_len = Some(12);
+    r.grade.replay_repeats = Some(4);
+    r.grade.replay_cut = Some((50, 1, 55, 5));
+    r.desk.missing_masks = vec![(9, 34)];
+    assert_eq!(r.next_replay_issue(50), Some(54));
+    assert_eq!(r.new_issue(54), Some("Proxy gap"));
+    assert_eq!(r.scan_step(54), Some((55, true)));
+    assert_eq!(r.next_replay_issue(54), Some(55));
+    assert_eq!(r.next_replay_issue(55), Some(54));
+    assert_eq!(r.scan_step(55), Some((56, false)));
 }
 
 #[test]
@@ -449,13 +510,68 @@ fn repeated_proxy_positions_must_agree_on_the_one_sample() {
 }
 
 #[test]
+fn compact_sequences_share_decodes_but_cannot_bridge_a_gap_or_an_angle_cut() {
+    use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+    use serde_json::json;
+    let mut bytes = Vec::new();
+    JpegEncoder::new(&mut bytes)
+        .encode(&vec![60; 320 * 180 * 3], 320, 180, ExtendedColorType::Rgb8)
+        .unwrap();
+    let mut rows = vec![json!(null); 200];
+    rows[0] = json!(STANDARD.encode(&bytes));
+    rows[1] = json!("=");
+    rows[2] = json!("=");
+    let read =
+        |rows: &[serde_json::Value]| serde_json::from_value::<Images>(json!({"jpeg_base64":rows}));
+    let Images::JpegBase64(images) = read(&rows).unwrap() else {
+        panic!()
+    };
+    assert_eq!(images[2].bytes, bytes.len());
+    assert!(Arc::ptr_eq(
+        images[0].image.as_ref().unwrap(),
+        images[2].image.as_ref().unwrap()
+    ));
+    rows[3] = json!("=");
+    let samples = |angle| {
+        serde_json::from_value::<Cameras>(
+            json!({"samples":rows.iter().enumerate().map(|(j,entry)|json!([if j==2{angle}else{1},127+j/4,entry])).collect::<Vec<_>>()}),
+        )
+    };
+    assert!(samples(1).is_ok());
+    assert!(samples(5).is_err());
+    rows[1] = json!(null);
+    assert!(read(&rows).is_err());
+}
+
+#[test]
 fn returns_keep_empty_positions_and_bound_decoding() {
     use serde_json::json;
     let read = |rows| serde_json::from_value::<Images>(json!({"jpeg_base64":rows}));
     assert!(read(json!([null, null])).is_ok());
     assert!(read(json!([null, "YWJj"])).is_err());
-    assert!(read(json!(vec![None::<String>; 51])).is_err());
+    assert!(read(json!(vec![None::<String>; 201])).is_err());
+    let mut rows = vec![None::<String>; 200];
+    assert!(read(json!(rows)).is_ok());
+    rows[199] = Some("=".into());
+    assert!(read(json!(rows)).is_err());
     assert!(serde_json::from_value::<Images>(json!({"omitted":"other"})).is_err());
+}
+
+#[test]
+fn extended_comparison_pages_follow_outputs_even_between_repeats() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(574);
+    r.replay_source = Some(127);
+    r.grade.replay_len = Some(50);
+    r.grade.replay_repeats = Some(4);
+    assert_eq!(r.replay_page(623), 574..624);
+    assert_eq!(r.replay_page(624), 624..674);
+    assert_eq!(r.replayed(623), r.replayed(624));
+    assert_eq!(r.return_step(624, "pageup"), Some(574));
+    assert_eq!(r.return_step(723, "pagedown"), Some(773));
+    assert_eq!(r.return_step(765, "pagedown"), Some(773));
+    r.grade.replay_len = Some(39);
+    assert_eq!(r.replay_page(729), 724..730);
 }
 
 #[test]

@@ -1202,14 +1202,20 @@ impl Report {
             });
             let len = self.grade.replay_ticks();
             let speed = self.speed_label();
+            let age = start + self.programme_delay() - self.mark().start;
+            let drain = if peak >= PERIOD {
+                format!(" · Drain late {:.2} ms", peak as f64 / 1000.)
+            } else {
+                String::new()
+            };
             let passed = (start..start + len)
                 .filter(|&i| self.grade.programme.fault_at(i).is_none())
                 .count();
             return Some((
                 format!(
-                    "I  Replay {speed}{:.2} s · {passed}/{len} on time · {reads} · {checks} · Drain {:.2} ms ›",
-                    (start + self.programme_delay()) as f64 / 50.,
-                    peak as f64 / 1000.
+                    "I  Replay {speed}{:.2} s · {:.2} s old at entry · {passed}/{len} on time · {reads} · {checks}{drain} ›",
+                    len as f64 / 50.,
+                    age as f64 / 50.
                 ),
                 if passed < len || peak >= PERIOD || self.held_camera_mask != Some(255) {
                     AMBER
@@ -1238,15 +1244,24 @@ impl Report {
         i > 0 && self.grade.camera(i) != self.grade.camera(i - 1)
     }
     fn cuts(&self) -> impl Iterator<Item = usize> {
-        // Keep the regular cadence outside the edit. At most 51
-        // comparisons cover both boundaries and the inserted pictures.
+        // The insert has exactly one internal cut. Either boundary
+        // can match the adjacent camera on the running feed.
         let end = self.frames - READ;
-        let (first, after) = self.grade.replay_cut.map_or((end, end), |(s, _, _, _)| {
-            (s, s + self.grade.replay_ticks() + 1)
-        });
+        let (first, after, candidates) =
+            self.grade
+                .replay_cut
+                .map_or((end, end, None), |(s, _, change, _)| {
+                    let exit = s + self.grade.replay_ticks();
+                    (s, exit + 1, Some([s, change, exit]))
+                });
         (25 - READ..first)
             .step_by(25)
-            .chain((first..after).filter(|&i| self.angle_change(i)))
+            .chain(
+                candidates
+                    .into_iter()
+                    .flatten()
+                    .filter(|&i| self.angle_change(i)),
+            )
             .chain(((after + READ).div_ceil(25) * 25 - READ..end).step_by(25))
     }
 
@@ -1432,7 +1447,8 @@ impl Report {
             (match self.schema.as_str() {
                 "replay-window-1" => self.grade.camera_cycle.is_none(),
                 "replay-window-2" | "replay-window-3" | "replay-window-4" | "replay-window-5"
-                | "replay-window-6" | "replay-window-7" | "replay-window-8" | "replay-window-9" =>
+                | "replay-window-6" | "replay-window-7" | "replay-window-8" | "replay-window-9"
+                | "replay-window-10" =>
                     self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
                 _ => false,
             }) && self.valid_retention()
@@ -1634,6 +1650,7 @@ impl Report {
                 | "replay-window-7"
                 | "replay-window-8"
                 | "replay-window-9"
+                | "replay-window-10"
         ) != self.replay_start.is_some()
             || (self.grade.replay_cut.is_none()
                 && (self.schema == "replay-window-6") != (first > 0))
@@ -1666,6 +1683,7 @@ impl Report {
                 | "replay-window-7"
                 | "replay-window-8"
                 | "replay-window-9"
+                | "replay-window-10"
         ) {
             if self.held_camera_mask.is_none()
                 || self.verified_read_bytes.is_none()
@@ -1693,6 +1711,7 @@ impl Report {
                 | "replay-window-7"
                 | "replay-window-8"
                 | "replay-window-9"
+                | "replay-window-10"
         ) {
             return extra == 0
                 && self.read_drain_us.is_empty()
@@ -4007,6 +4026,35 @@ mod tests {
         assert_eq!(r.replayed(472), None);
         assert_eq!(r.read_mask(472), 8);
         assert!(!r.valid_retention());
+    }
+
+    #[test]
+    fn long_replay_cut_navigation_skips_the_replaced_rotation() {
+        let mut r = retained_fixture();
+        r.frames = 927;
+        r.grade
+            .programme
+            .offset_us
+            .resize(r.frames - READ, Some(2000));
+        r.replay_source = Some(127);
+        r.grade.replay_len = Some(50);
+        r.grade.replay_repeats = Some(4);
+        r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+        for start in 550..600 {
+            r.replay_start = Some(start);
+            for (a, b) in [(1, 5), (7, 0), (3, 7), (2, 4)] {
+                for change in [1, 50, 197, 199] {
+                    r.grade.replay_cut = Some((start, a, start + change, b));
+                    assert!(
+                        r.cuts()
+                            .eq((1..r.frames - READ).filter(|&i| r.angle_change(i)))
+                    );
+                }
+            }
+        }
+        let label = r.retention_label().unwrap().0;
+        assert!(label.contains("¼× 4.00 s"));
+        assert!(label.contains("s old at entry"));
     }
 
     #[test]

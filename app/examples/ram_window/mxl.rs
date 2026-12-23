@@ -799,10 +799,6 @@ fn insert_at_speed(
     };
     ensure!((2..=MAX_CLIP).contains(&length), "expected 2–50 pictures");
     let duration = length as u64 * speed.repeats();
-    ensure!(
-        duration <= MAX_CLIP as u64,
-        "replay exceeds 50 output ticks at this speed"
-    );
     let at = at.parse::<u64>()?;
     let first = first.parse::<u64>()?;
     ensure!(
@@ -853,18 +849,25 @@ fn capture_first_has_two_capture_steps_before_either_delivery() {
 #[test]
 fn slow_motion_bounds_output_duration_without_extending_the_hold() {
     use replay_pipeline::ReplaySpeed::{Half, Quarter};
-    for (speed, n) in [(Half, 25), (Quarter, 12)] {
+    for (speed, n) in [(Half, 25), (Quarter, 12), (Half, 50), (Quarter, 50)] {
         let timing = format!("627:127:{n}");
         let end = 627 + n * speed.repeats() as usize;
         assert!(insert_at_speed(&timing, end, 53, speed).is_err());
-        assert!(insert_at_speed(&format!("627:127:{}", n + 1), 727, 53, speed).is_err());
+        assert!(insert_at_speed("627:127:51", 900, 53, speed).is_err());
         let r = insert_at_speed(&timing, end + 1, 53, speed).unwrap();
         let phase = Phase {
             extra: 23,
             replay: Some(r),
             ..Default::default()
         };
-        assert_eq!(phase.schema(), "replay-window-9");
+        assert_eq!(
+            phase.schema(),
+            if end > 677 {
+                "replay-window-10"
+            } else {
+                "replay-window-9"
+            }
+        );
         assert_eq!(phase.slots(), 39 + n);
         assert_eq!(phase.mark(), 127..127 + n);
         assert_eq!(r.timestamp((end - 54) as u64), Some(126 + n as u64));
@@ -912,7 +915,12 @@ impl Phase<'_> {
     }
 
     fn schema(self) -> &'static str {
-        if self.replay.is_some_and(|r| r.speed().repeats() > 1) {
+        if self
+            .replay
+            .is_some_and(|r| r.presentation().count() > MAX_CLIP)
+        {
+            "replay-window-10"
+        } else if self.replay.is_some_and(|r| r.speed().repeats() > 1) {
             "replay-window-9"
         } else if self.replay.is_some() && self.mark_len() != history::CLIP {
             "replay-window-8"

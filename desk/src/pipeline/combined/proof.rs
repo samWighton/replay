@@ -27,6 +27,17 @@ impl Report {
         let Some(p) = &self.grade.programme.proof else {
             return true;
         };
+        if let Some(start) = self.replay_start {
+            let monitor = self
+                .grade
+                .programme
+                .monitor
+                .as_ref()
+                .and_then(|m| m.images.as_ref());
+            if !p.agrees_with_sequences(start, monitor) {
+                return false;
+            }
+        }
         let Some(inputs) = &p.inputs else {
             return p.cameras.is_none();
         };
@@ -49,6 +60,33 @@ impl Report {
                         && inputs.jpeg[j].is_none()
                             == (mask(&self.desk.missing_masks, source) & (1 << id) != 0)
                 })
+    }
+}
+
+impl Proof {
+    // The readback triplet can straddle either boundary. Compare only
+    // overlapping outputs and always use the original camera's JPEG
+    // for the input side, including when Programme substituted black.
+    fn agrees_with_sequences(&self, start: usize, monitor: Option<&returns::Images>) -> bool {
+        for (j, image) in self.jpeg.iter().enumerate() {
+            let Some(offset) = (self.source - 1 + j).checked_sub(start) else {
+                continue;
+            };
+            if let Some(returns::Images::JpegBase64(frames)) = monitor
+                && let Some(frame) = frames.get(offset)
+                && !frame.agrees(image)
+            {
+                return false;
+            }
+            if let (Some(inputs), Some(returns::Cameras::Samples(samples))) =
+                (&self.inputs, &self.cameras)
+                && let Some((_, _, frame)) = samples.get(offset)
+                && !frame.agrees(&inputs.jpeg[j])
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -128,6 +166,42 @@ impl Programme {
                     .all(|(j, image)| image.is_some() == self.offset_us[p.source - 1 + j].is_some())
         })
     }
+}
+
+#[test]
+fn matching_grain_numbers_cannot_hide_a_different_picture() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+    use serde_json::json;
+    let jpeg = |level| {
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .encode(
+                &vec![level; 320 * 180 * 3],
+                320,
+                180,
+                ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        bytes
+    };
+    let a = jpeg(0);
+    let b = jpeg(200);
+    let returns: returns::Images =
+        serde_json::from_value(json!({"jpeg_base64":[STANDARD.encode(&a),null]})).unwrap();
+    let mut proof:Proof=serde_json::from_value(json!({
+        "source":50,"grain":1050,"flow":"test",
+        "jpeg":[b,a,b],
+        "inputs":{"labels":[[0,4,["a","b","c"]],[0,5,["a","b","c"]],[0,6,["a","b","c"]]],"jpeg":[a,b,a]},
+        "cameras":{"samples":[[0,5,STANDARD.encode(&b)],[0,6,STANDARD.encode(&a)]]}
+    })).unwrap();
+    assert!(proof.agrees_with_sequences(50, Some(&returns)));
+    proof.jpeg.swap(0, 1);
+    assert!(!proof.agrees_with_sequences(50, Some(&returns)));
+    proof.jpeg.swap(0, 1);
+    proof.inputs.as_mut().unwrap().jpeg.swap(1, 2);
+    assert!(!proof.agrees_with_sequences(50, Some(&returns)));
+    assert!(proof.agrees_with_sequences(52, Some(&returns)));
 }
 
 #[test]

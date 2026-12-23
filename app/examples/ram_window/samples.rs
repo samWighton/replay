@@ -94,6 +94,33 @@ fn recut_keeps_both_candidate_jpegs_until_the_decision_is_known() {
 }
 
 #[test]
+fn compact_camera_sequence_changes_flows_during_one_original() {
+    use replay_pipeline::{AngleCut, Insert, ReplaySpeed};
+    let replay = Insert::at_speed(127..177, 574, ReplaySpeed::Quarter).unwrap();
+    let rotation = Rotation::Edited(AngleCut::new(replay, [1, 5], 197).unwrap());
+    let phase = Phase {
+        rotation,
+        replay: Some(replay),
+        ..Default::default()
+    };
+    let mut samples = Samples::prepare(phase, Some(771), 0, 8);
+    assert_eq!(samples.slots.len(), 51);
+    for sample in &mut samples.slots {
+        sample.jpeg.push(u8::try_from(sample.camera).unwrap());
+    }
+    let mut grade = serde_json::json!({"programme":{"proof":{"source":771}}});
+    let rows = vec![super::proxies::Desk::default(); 177];
+    samples.attach(rotation, 1000, &rows, &mut grade).unwrap();
+    let proof = &grade["programme"]["proof"];
+    let sequence = proof["cameras"]["samples"].as_array().unwrap();
+    assert_eq!(sequence.len(), 200);
+    assert_eq!(sequence[196], serde_json::json!([1, 1176, "AQ=="]));
+    assert_eq!(sequence[197], serde_json::json!([5, 1176, "BQ=="]));
+    assert_eq!(sequence[198], serde_json::json!([5, 1176, "="]));
+    assert_eq!(proof["inputs"]["jpeg"], serde_json::json!([[1], [5], [5]]));
+}
+
+#[test]
 fn proof_of_ordinary_play_and_replay_share_a_single_original_sample() {
     let replay = replay_pipeline::Insert::new(127..177, 574).unwrap();
     let original = Rotation::All.camera(127 + DELAY);
@@ -228,12 +255,23 @@ impl Samples {
         };
         if let Some(replay) = self.replay {
             let mut cameras = Vec::new();
+            let compact = replay.presentation().count() > super::MAX_CLIP;
+            let mut previous = None;
             for ordinal in replay.presentation() {
                 let r = sample(usize::try_from(ordinal)?)?;
+                let key = (r.camera, r.source);
+                let repeat = compact && previous == Some(key);
+                previous = Some(key);
                 cameras.push((
                     r.camera,
                     epoch + r.source as u64,
-                    (!r.jpeg.is_empty()).then(|| STANDARD.encode(&r.jpeg)),
+                    (!r.jpeg.is_empty()).then(|| {
+                        if repeat {
+                            "=".to_owned()
+                        } else {
+                            STANDARD.encode(&r.jpeg)
+                        }
+                    }),
                 ));
             }
             proof["cameras"] = serde_json::json!({"samples":cameras});

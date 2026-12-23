@@ -11,6 +11,13 @@ pub(super) struct Trace {
 }
 
 impl Report {
+    // Keep each pointer target at least as wide as the original
+    // one-second strip. The last page may contain a partial second.
+    pub(super) fn replay_page(&self, selected: usize) -> std::ops::Range<usize> {
+        let start = self.replay_start.unwrap();
+        let first = start + (selected - start) / 50 * 50;
+        first..(first + 50).min(start + self.grade.replay_ticks())
+    }
     pub(super) fn speed_label(&self) -> &'static str {
         match self.grade.replay_repeats {
             Some(2) => "½× ",
@@ -28,11 +35,17 @@ impl Report {
         }
     }
     pub(super) fn valid_length(&self) -> bool {
-        if self.schema == "replay-window-9" || self.grade.replay_repeats.is_some() {
-            return self.schema == "replay-window-9"
-                && matches!(self.grade.replay_repeats, Some(2 | 4))
-                && matches!(self.grade.replay_len, Some(2..=25))
-                && self.grade.replay_ticks() <= 50;
+        if matches!(self.schema.as_str(), "replay-window-9" | "replay-window-10")
+            || self.grade.replay_repeats.is_some()
+        {
+            return matches!(self.grade.replay_repeats, Some(2 | 4))
+                && matches!(self.grade.replay_len, Some(2..=50))
+                && self.schema
+                    == if self.grade.replay_ticks() <= 50 {
+                        "replay-window-9"
+                    } else {
+                        "replay-window-10"
+                    };
         }
         match self.grade.replay_len {
             Some(n) if n != 25 => self.schema == "replay-window-8" && (2..=50).contains(&n),
@@ -72,12 +85,12 @@ impl Report {
         let Some((start, a, change, b)) = self.grade.replay_cut else {
             return !matches!(
                 self.schema.as_str(),
-                "replay-window-7" | "replay-window-8" | "replay-window-9"
+                "replay-window-7" | "replay-window-8" | "replay-window-9" | "replay-window-10"
             );
         };
         matches!(
             self.schema.as_str(),
-            "replay-window-7" | "replay-window-8" | "replay-window-9"
+            "replay-window-7" | "replay-window-8" | "replay-window-9" | "replay-window-10"
         ) && self.replay_start == Some(start)
             && self.replay_source.is_some()
             && self.grade.camera_cycle == Some([0, 2, 4, 6, 1, 3, 5, 7])
@@ -224,7 +237,8 @@ impl View {
         if active && let Some(start) = r.replay_start {
             let mut strip = div().flex().flex_1().h(px(18.));
             let len = r.grade.replay_ticks();
-            for output in start..start + len {
+            let page = r.replay_page(selected);
+            for output in page.clone() {
                 let Some(cell) = r.replay_cell(output) else {
                     continue;
                 };
@@ -276,12 +290,21 @@ impl View {
                         })),
                 );
             }
-            let angle = r.grade.angle(start);
-            let end = r.grade.angle(start + len - 1);
+            let angle = r.grade.angle(page.start);
+            let end = r.grade.angle(page.end - 1);
+            if len > 50 {
+                bar = bar.child(text(
+                    format!("{}–{}", page.start - start + 1, page.end - start),
+                    MUTED,
+                ));
+            }
             bar = bar
                 .child(text(format!("{angle}"), MUTED))
                 .child(strip)
-                .child(text(format!("{end}   {}/{len}", selected - start + 1), BLUE).w(px(65.)));
+                .child(
+                    text(format!("{end}   {}/{len}", selected - start + 1), BLUE)
+                        .w(px(if len >= 100 { 90. } else { 65. })),
+                );
         }
         if self.showing_return {
             return bar;
@@ -400,6 +423,14 @@ fn slow_motion_retains_original_mark_and_distinguishes_repeat_cuts() {
         assert_eq!(r.replayed(574 + n * repeat), None);
         r.grade.replay_len = Some(n + 1);
         assert!(!r.valid_length());
+        r.schema = "replay-window-10".into();
+        assert!(r.valid_length());
+        r.grade.replay_len = Some(50);
+        assert!(r.valid_length() && r.valid_replay_cut());
+        assert_eq!(r.replayed(573 + 50 * repeat), Some(176));
+        r.grade.replay_len = Some(51);
+        assert!(!r.valid_length());
+        r.schema = "replay-window-9".into();
     }
     r.grade.replay_len = Some(10);
     for invalid in [None, Some(0), Some(1), Some(3), Some(usize::MAX)] {

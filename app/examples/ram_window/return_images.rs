@@ -35,10 +35,17 @@ impl Images {
     pub fn report(self) -> Value {
         let images = self
             .slots
-            .into_iter()
-            .map(|jpeg| {
+            .iter()
+            .enumerate()
+            .map(|(i, jpeg)| {
                 if jpeg.is_empty() {
                     Value::Null
+                } else if self.slots.len() > crate::mxl::MAX_CLIP
+                    && i > 0
+                    && jpeg == &self.slots[i - 1]
+                {
+                    // Compare actual independent returns, never the edit schedule.
+                    Value::String("=".into())
                 } else {
                     Value::String(STANDARD.encode(jpeg))
                 }
@@ -46,6 +53,28 @@ impl Images {
             .collect::<Vec<_>>();
         json!({"jpeg_base64":images})
     }
+}
+
+#[test]
+fn compact_only_consecutive_identical_received_bytes() {
+    let mut s = Images::new(
+        replay_pipeline::Insert::at_speed(0..50, 100, replay_pipeline::ReplaySpeed::Quarter)
+            .unwrap(),
+    );
+    for (j, byte) in [1, 1, 1, 2, 0, 2, 2].into_iter().enumerate() {
+        if byte != 0 {
+            s.keep(100 + j, &mut vec![byte]);
+        }
+    }
+    let report = s.report();
+    let rows = report["jpeg_base64"].as_array().unwrap();
+    assert_eq!(rows.len(), 200);
+    assert_eq!(
+        &rows[..7],
+        json!(["AQ==", "=", "=", "Ag==", null, "Ag==", "="])
+            .as_array()
+            .unwrap()
+    );
 }
 
 #[test]

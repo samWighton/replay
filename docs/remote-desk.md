@@ -260,7 +260,9 @@ The archive viewer (`--review`) has its own camera-selection shortcuts.
 
 Schedule times are sampled from Linux at 50 ticks per second, not
 extrapolated on the laptop. A stale clock hides the operator and director
-countdowns. A saved snapshot shows the timing as it was when captured.
+countdowns. A **LAST RECEIVED · Not live** overlay dims the returned
+pictures themselves until the clock is confirmed again. A saved
+snapshot shows the timing as it was when captured.
 No view receives production switcher tally; replay programme may be off air.
 
 ## Mark, cue and roll

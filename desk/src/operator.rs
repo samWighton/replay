@@ -242,10 +242,7 @@ impl Snapshot {
                     ),
             );
             if let Some(report) = report {
-                card = card.child(report.screen(layout.director).min_h(px(96.)));
-            }
-            if stale {
-                card = card.child(stale_banner());
+                card = card.child(return_screen(report, layout.director, stale));
             }
             card = card.child(
                 self.bus_timing(index, picture.as_ref(), next.as_ref(), stale)
@@ -521,7 +518,7 @@ impl Snapshot {
             let mut image = cell().flex().flex_col();
             if let Some(report) = report {
                 header = header.child(report.publication());
-                image = image.child(report.screen(layout.replay).min_h(px(96.)));
+                image = image.child(return_screen(report, layout.replay, stale));
             }
             headers = headers.child(header);
             pictures = pictures.child(image);
@@ -533,7 +530,6 @@ impl Snapshot {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .when(stale, |cell| cell.child(stale_banner()))
                     .child(
                         self.bus_timing(index, picture.as_ref(), queued.as_ref(), stale)
                             .view(false, layout.compact),
@@ -592,13 +588,34 @@ impl Snapshot {
     }
 }
 
-fn stale_banner() -> gpui::Div {
-    div()
-        .bg(rgb(AMBER))
-        .text_color(rgb(0x0e151e))
-        .px_2()
-        .py_1()
-        .child("LAST RECEIVED   ·   Clock unconfirmed")
+fn return_screen(report: &crate::output::Report, height: f32, stale: bool) -> gpui::Div {
+    // The schedule can scroll out of sight while the picture remains.
+    // Keep the warning attached to the pixels, including on a stall.
+    report.screen(height).min_h(px(96.)).relative().when(
+        stale && (report.proxy.is_some() || report.still.is_some()),
+        |screen| {
+            screen.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(gpui::rgba(0x070b1199))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .bg(rgb(AMBER))
+                            .text_color(rgb(0x0e151e))
+                            .text_sm()
+                            .px_2()
+                            .py_1()
+                            .child("LAST RECEIVED · Not live"),
+                    ),
+            )
+        },
+    )
 }
 
 #[cfg(test)]

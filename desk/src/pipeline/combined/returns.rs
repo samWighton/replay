@@ -136,9 +136,7 @@ fn frame<E: serde::de::Error>(entry: Option<&str>) -> std::result::Result<Frame,
     if bytes.len() > replay_processing::proxy::MAX_JPEG {
         return Err(E::custom("Oversized return JPEG"));
     }
-    let image = crate::jpeg::live(&bytes)
-        .and_then(crate::compare::image_from_bgra)
-        .map_err(E::custom)?;
+    let image = proof::decode(&bytes).map_err(E::custom)?;
     Ok(Frame {
         bytes: bytes.len(),
         image: Some(image),

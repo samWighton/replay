@@ -1,6 +1,9 @@
 //! A fixed three-Grain readback, independent of the optional local bank.
 use super::*;
 use std::sync::Arc;
+#[path = "preview_image.rs"]
+mod preview_image;
+pub(super) use preview_image::decode;
 
 type Pictures = [Option<Arc<gpui::RenderImage>>; 3];
 
@@ -103,11 +106,7 @@ pub(super) fn picture(
         .justify_center()
         .bg(rgb(0x253547));
     match image {
-        Some(img) => frame.child(
-            gpui::img(img.clone())
-                .size_full()
-                .object_fit(gpui::ObjectFit::Contain),
-        ),
+        Some(img) => frame.child(preview_image::paint(img.clone())),
         None => frame.child(text(absent, AMBER)),
     }
 }
@@ -132,11 +131,7 @@ fn images<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Picture
             if data.len() > replay_processing::proxy::MAX_JPEG {
                 return Err(D::Error::custom("Oversized readback JPEG"));
             }
-            *frame = Some(
-                crate::jpeg::live(&data)
-                    .and_then(crate::compare::image_from_bgra)
-                    .map_err(D::Error::custom)?,
-            );
+            *frame = Some(decode(&data).map_err(D::Error::custom)?);
         }
     }
     Ok(frames)

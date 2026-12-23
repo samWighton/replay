@@ -1470,6 +1470,7 @@ fn main() -> Result<()> {
                         Desk::connect_preview(session.clone(), cx);
                     }
                     cx.spawn(async move |this, cx| {
+                        let mut due = std::time::Instant::now();
                         loop {
                             let Ok(generation) = this.read_with(cx, |desk, _| {
                                 desk.controls.as_ref().map(|c| c.generation)
@@ -1477,11 +1478,22 @@ fn main() -> Result<()> {
                                 break;
                             };
                             let path = session.clone();
-                            let start = std::time::Instant::now();
-                            let state = cx
+                            // Arm one request before GPUI paints the current
+                            // picture. A slow redraw must not also postpone
+                            // the timer. Never queue a second unconsumed reply.
+                            let (start, reply) = cx
                                 .background_executor()
-                                .spawn(async move { path.sample() })
-                                .await
+                                .spawn(async move {
+                                    let wait =
+                                        due.saturating_duration_since(std::time::Instant::now());
+                                    if !wait.is_zero() {
+                                        Timer::after(wait).await;
+                                    }
+                                    let start = std::time::Instant::now();
+                                    (start, path.sample())
+                                })
+                                .await;
+                            let state = reply
                                 .and_then(|s| {
                                     s.check_epoch(expected)?;
                                     Ok(s)
@@ -1518,7 +1530,7 @@ fn main() -> Result<()> {
                             {
                                 break;
                             }
-                            Timer::after(interval.saturating_sub(start.elapsed())).await;
+                            due = start + interval;
                         }
                     })
                     .detach();

@@ -104,6 +104,13 @@ time. `phase_adjustments` counts non-nominal interval targets between
 measured requests, excluding setup. Freshness and edit guards are
 identical at every cadence.
 
+The interactive monitor arms the next request timer on a background
+worker so repainting the current picture need not delay that timer.
+It still consumes one reply before scheduling another. Time waiting
+to display a completed reply counts against freshness. A successful
+sample scheduled before a Preview edit or its receipt cannot replace
+newer state; link failures are still reported.
+
 To bind the desk to one recorder run, set `REPLAY_EXPECT_EPOCH` in
 the laptop shell to the decimal epoch from Linux `replay status`.
 This guards both `--check-remote` links, live PNG export and all live

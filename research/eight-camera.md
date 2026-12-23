@@ -3520,6 +3520,26 @@ yielded 5,317,616 bytes before packing and 3,957,508 afterwards.
 This combines unrelated clocks for sizing only. A run with many
 missing samples can still exceed the limit and lose optional images.
 
+### Ten minutes with a triggered mark and local Take
+
+The second 30,000-turn RAM rehearsal passed with the native Linux
+desk driving the mark and Take through scripted keys. All 240,000
+HQ pictures arrived, 59,976 deliveries passed full comparison
+(331,643,289,600 bytes), and all 30,000 camera JPEG sets and 29,988
+Programme pictures and independent returns were on time. No black
+or skipped presentations. Peak publisher, capture, camera JPEG,
+Programme and return offsets were 16.428, 18.403, 15.293, 2.869
+and 13.403 ms respectively.
+
+The command selected capture 12136, twelve ticks after original
+12124. All eight holds were confirmed at +20.069 ms from that
+capture boundary. The B→F→H edit was accepted with 2,740.928 ms
+to spare. All 70 camera and return positions, five alternatives and
+eight centre stills matched the reference outside the stamp blocks.
+The 4,088,799-byte report retained normal timing arrays. This
+exercised the repeating archive-derived fixture and protected RAM
+mark; no mixed SSD workload or continuous 30-second ring was tested.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

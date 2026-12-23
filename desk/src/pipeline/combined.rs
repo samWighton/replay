@@ -86,6 +86,8 @@ pub(super) struct Report {
 
 #[derive(Deserialize)]
 struct Timing {
+    #[serde(default)]
+    capture_first: bool,
     samples: Vec<u64>,
     late: Vec<usize>,
     slowest_shards: Option<Vec<Transfer>>,
@@ -174,6 +176,7 @@ impl Transfer {
         gaps: Option<&[(usize, u8)]>,
         extra: usize,
         grade: Option<&Grade>,
+        width: usize,
     ) -> bool {
         let Some((source, gaps)) = self.source.checked_sub(READ + extra).zip(gaps) else {
             return self.read_start_us == [None, None];
@@ -184,12 +187,12 @@ impl Transfer {
             .all(|(member, &start)| {
                 let camera = grade.map_or_else(|| pair(source), |g| g.camera(source) & !1) + member;
                 if camera < self.first_camera
-                    || camera >= self.first_camera + self.through_us.len()
+                    || camera >= self.first_camera + width
                     || mask(gaps, source) & (1 << camera) != 0
                 {
                     return start.is_none();
                 }
-                let local = camera - self.first_camera;
+                let local = self.through_us.len() - width + camera - self.first_camera;
                 let before = if local == 0 {
                     self.start_us
                 } else {
@@ -219,6 +222,11 @@ impl Timing {
         extra: usize,
         grade: Option<&Grade>,
     ) -> Result<()> {
+        ensure!(
+            !self.capture_first || (width == 2 && gaps.is_some() && self.slowest_shards.is_some()),
+            "Invalid capture order"
+        );
+        let steps = if self.capture_first { width * 2 } else { width };
         let Some(slow) = &self.slowest_shards else {
             return Ok(());
         };
@@ -228,12 +236,12 @@ impl Timing {
                     t.source == i
                         && t.first_camera < 8
                         && t.first_camera.is_multiple_of(width)
-                        && t.through_us.len() == width
+                        && t.through_us.len() == steps
                         && t.through_us.is_sorted()
                         && t.start_us <= t.through_us[0]
                         && t.through_us.last() == Some(&self.samples[i])
                         && t.valid_cpu()
-                        && t.reads_match(gaps, extra, grade)
+                        && t.reads_match(gaps, extra, grade, width)
                 }),
             "Invalid HQ transfer breakdown"
         );
@@ -263,23 +271,34 @@ impl Timing {
             }
             prev = end;
         }
-        let camera = |i| char::from(b'A' + (t.first_camera + i) as u8);
+        let width = if self.capture_first {
+            2
+        } else {
+            t.through_us.len()
+        };
+        let camera = |i| char::from(b'A' + (t.first_camera + i % width) as u8);
         let mut shard = camera(0).to_string();
-        if t.through_us.len() > 1 {
+        if width > 1 {
             shard.push('–');
-            shard.push(camera(t.through_us.len() - 1));
+            shard.push(camera(width - 1));
         }
+        let step = match (self.capture_first, longest.0 >= width) {
+            (false, _) => "",
+            (true, false) => "capture ",
+            (true, true) => "dispatch ",
+        };
         let mut line = format!(
-            "{name} {shard} · Start +{:.3} ms · Longest {} {:.3} ms",
+            "{name} {shard} · Start +{:.3} ms · Longest {step}{} {:.3} ms",
             t.start_us as f64 / 1000.,
             camera(longest.0),
             longest.1 as f64 / 1000.
         );
-        let id = t.first_camera + longest.0;
+        let id = t.first_camera + longest.0 % width;
         if let Some(cpu) = &t.step_cpu_us {
             line.push_str(&format!(" ({:.3} ms CPU)", cpu[longest.0] as f64 / 1000.));
         }
-        if t.source >= READ + extra
+        if (!self.capture_first || longest.0 >= width)
+            && t.source >= READ + extra
             && grade.map_or_else(
                 || pair(t.source - READ - extra),
                 |g| g.camera(t.source - READ - extra) & !1,
@@ -911,8 +930,13 @@ impl Report {
         } else {
             "8 HQ on time"
         };
+        let order = if self.capture_finish_us.capture_first {
+            " · Capture pair first"
+        } else {
+            ""
+        };
         Some(format!(
-            "{result} · Last capture check +{:.3} ms · Turn end +{:.3} ms",
+            "{result}{order} · Last capture check +{:.3} ms · Turn end +{:.3} ms",
             ingest as f64 / 1000.,
             turn as f64 / 1000.
         ))
@@ -1487,7 +1511,10 @@ impl Report {
             self.retained_extra_ticks,
             Some(&self.grade),
         )?;
-        ensure!(self.valid_distribution(), "Invalid per-shard HQ timing");
+        ensure!(
+            self.valid_distribution() && self.valid_capture_order(),
+            "Invalid per-shard HQ timing"
+        );
         self.validate_output(n - READ)?;
         ensure!(
             self.valid_joint_link(),
@@ -3010,6 +3037,7 @@ mod tests {
 
     pub(super) fn fixture() -> Report {
         let timing = || Timing {
+            capture_first: false,
             slowest_shards: None,
             samples: vec![2000; 200],
             late: vec![],
@@ -3302,6 +3330,46 @@ mod tests {
         peak.through_us[1] += 1;
         peak.first_camera = 5;
         assert!(t.check_transfers(2, Some(&[])).is_err());
+    }
+
+    #[test]
+    fn capture_first_times_both_ingests_before_either_partner_read() {
+        let mut r = fixture();
+        let n = r.frames;
+        r.ingest_finish_us = Some(vec![1800; n]);
+        let t = &mut r.capture_finish_us;
+        t.capture_first = true;
+        t.samples.fill(3000);
+        t.samples[51] = 19000;
+        t.slowest_shards = Some(
+            t.slowest()
+                .into_iter()
+                .map(|i| Transfer {
+                    source: i,
+                    first_camera: 4,
+                    start_us: 500,
+                    through_us: vec![1200, 1800, 2500, t.samples[i]],
+                    read_start_us: if i == 51 {
+                        [Some(1850), Some(2600)]
+                    } else {
+                        [None, None]
+                    },
+                    step_cpu_us: Some(vec![400, 400, 200, 200]),
+                    step_runqueue_us: None,
+                })
+                .collect(),
+        );
+        t.check_transfers(2, Some(&[])).unwrap();
+        assert!(t.check_transfers(4, Some(&[])).is_err());
+        assert!(t.check_transfers(2, None).is_err());
+        let detail = t.detail(51, "Capture").unwrap();
+        assert!(detail.contains("dispatch F 16.500 ms") && detail.contains("read 16.400 ms"));
+        t.slowest_shards.as_mut().unwrap()[0].read_start_us[0] = Some(1000);
+        assert!(t.check_transfers(2, Some(&[])).is_err());
+        t.slowest_shards.as_mut().unwrap()[0].read_start_us[0] = Some(1850);
+        assert!(r.valid_capture_order());
+        r.ingest_finish_us.as_mut().unwrap()[51] = 1799;
+        assert!(!r.valid_capture_order());
     }
 
     #[test]

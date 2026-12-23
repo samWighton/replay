@@ -6,6 +6,10 @@ use anyhow::{Result, ensure};
 impl Phase<'_> {
     pub(crate) fn validate(self, workers: usize) -> Result<()> {
         ensure!(
+            !self.capture_first || workers == 4,
+            "--capture-first needs four two-camera shards"
+        );
+        ensure!(
             self.spread == 0 || workers > 1,
             "HQ spread needs at least two shards"
         );

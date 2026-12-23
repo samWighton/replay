@@ -505,14 +505,31 @@ impl Shard {
                         input.camera.rotation = gate.freeze();
                     }
                 }
-                if local + 1 == width {
+                if local + 1 == width && !phase.capture_first {
                     self.ingest[tick] = publication_offset_us(release)?;
                 }
             }
-            if let Some(read) = tick.checked_sub(phase.extra) {
+            if !phase.capture_first
+                && let Some(read) = tick.checked_sub(phase.extra)
+            {
                 input.dispatch(read, tick, release, grade, &mut transfer)?;
             }
             transfer.mark(local, release, cpu_start, queue, start)?;
+        }
+        if phase.capture_first {
+            // Two capture steps followed by two delivery steps. Keep a
+            // step even for a gap or unselected camera to preserve order.
+            if let Some(attempt) = self.ingest.get_mut(tick) {
+                *attempt = transfer.through[width - 1];
+            }
+            for (local, input) in inputs.iter_mut().enumerate() {
+                let start = queue.sample();
+                let cpu_start = thread_us();
+                if let Some(read) = tick.checked_sub(phase.extra) {
+                    input.dispatch(read, tick, release, grade, &mut transfer)?;
+                }
+                transfer.mark(width + local, release, cpu_start, queue, start)?;
+            }
         }
         if let Some(row) = self.captured.get_mut(tick) {
             *row = transfer;
@@ -737,6 +754,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub capture_first: bool,
     pub proposal: Option<recut::Proposal>,
     pub omit_hq: Option<(usize, usize)>,
     pub proxy_slip: Option<Slip>,
@@ -784,6 +802,32 @@ fn insert(value: &str, count: usize, delay: u64) -> Result<replay_pipeline::Inse
 }
 
 #[test]
+fn capture_first_has_two_capture_steps_before_either_delivery() {
+    let phase = Phase {
+        capture_first: true,
+        ..Default::default()
+    };
+    for width in [1, 2, 4, 8] {
+        assert_eq!(phase.validate(width).is_ok(), width == 4);
+    }
+    let mut t = Transfer {
+        first: 2,
+        start: 4000,
+        ..Default::default()
+    };
+    t.through[..4].copy_from_slice(&[5500, 7300, 8000, 20123]);
+    t.read_start = [Some(7350), Some(8100)];
+    let report = phase.capture_times(vec![t], 2);
+    assert_eq!(report["samples"][0], 20123);
+    assert_eq!(report["late"][0], 0);
+    assert_eq!(
+        report["slowest_shards"][0]["through_us"],
+        serde_json::json!([5500, 7300, 8000, 20123])
+    );
+    assert_eq!(t.interval(1), [5500, 7300]);
+}
+
+#[test]
 fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
     assert_eq!(
         insert("500", 600, 53).unwrap(),
@@ -815,6 +859,13 @@ fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
 }
 
 impl Phase<'_> {
+    fn capture_times(self, rows: Vec<Transfer>, width: usize) -> serde_json::Value {
+        let steps = if self.capture_first { 2 * width } else { width };
+        let mut times = transfers(rows, steps);
+        times["capture_first"] = self.capture_first.into();
+        times
+    }
+
     fn schema(self) -> &'static str {
         if self.replay.is_some() && self.mark_len() != history::CLIP {
             "replay-window-8"
@@ -1503,7 +1554,7 @@ fn report(
             "verified_read_bytes":if phase.check_reads {Some(reads as u64 * BYTES as u64)} else {None},
             "publisher_finish_us":transfers(published,CAMERAS/workers),
             "ingest_finish_us":ingest,
-            "capture_finish_us":transfers(captured,CAMERAS/workers),
+            "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
             "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
         })
     );

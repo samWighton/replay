@@ -1865,6 +1865,16 @@ schedules matched the corresponding pre-scripted proof JPEGs and
 all return lengths. The two omissions still failed combined capture
 acceptance. These are individual observations on the local host.
 
+With 50 pictures, changing only the last camera from F to A was
+accepted 640.063 ms after scheduled entry with 19.937 ms left to
+dispatch. Moving the same B→F cut from picture 176 to 144 took
+effect with 19.937 ms spare. Moving the cut later kept all 49
+opening B pictures. A deliberately late request and one that needed
+an unheld F mark both preserved B:49:A. All six trials returned
+715 Programme pictures; F176's omission failed capture as expected.
+The first 17 return lengths matched across all variants, and each
+complete sequence matched the corresponding effective edit.
+
 #### Mark selection
 
 `--replay-at TURN:SOURCE` selects 25 consecutive pictures starting
@@ -1916,6 +1926,40 @@ a wider +2 to +14 ms window; Programme sampling stayed at +2 to
 +12 ms. Peak JPEG completion was +12.944 ms for cameras and
 +12.933 ms for Programme. This single pass cannot attribute the
 improvement to the extra sampling budget.
+
+`--capture-first` after the HQ phase options is a separate experiment
+for four two-camera shards. Each owner finishes both capture attempts
+before starting either retained read. The default interleaves the
+capture and read of each camera. Both modes use the same two reads,
+clock, slots and deadlines. With `capture_finish_us.capture_first`
+set, `through_us`, `step_cpu_us` and `step_runqueue_us` each have
+four entries in order: capture left, capture right, dispatch left,
+dispatch right. An unselected angle still has a dispatch check but
+no `read_start_us`. Ingest is measured at the second capture and
+the turn ends after the second dispatch. Publication is unchanged.
+
+Ten 1,627-turn trials held 1027–1051 and presented B:7:F at 1527,
+with camera sampling at +2 to +14 ms and independent Programme
+sampling at +2 to +12 ms. Each passed 3,230 checked reads, 1,627
+camera sets, 1,615 outputs and 1,615 returns. The three camera and
+Programme JPEGs and all return sizes matched within each comparison.
+
+With HQ publication at +4 ms, the capture wake order was 4, 3, 2,
+2, 3, 4 ms. Each pair contributed 3,148 concurrent turns:
+
+| Capture wake | Capture turn p95 | Camera JPEG p95 | Return JPEG p95 |
+|---|---:|---:|---:|
+| +4 ms | 12.315 ms | 5.132 ms | 8.606 ms |
+| +3 ms | 11.976 ms | 6.422 ms | 10.228 ms |
+| +2 ms | 11.805 ms | 8.433 ms | 10.933 ms |
+
+Keep +4 ms aligned. The modest capture improvement at +2 ms cost
+3.301 ms at the camera JPEG p95 and 2.327 ms on the return.
+At +4 ms, interleaved / capture-first / capture-first / interleaved
+reduced the median last capture check from 11.223 to 10.638 ms
+with capture-first, but its peak rose from 13.967 to 15.341 ms.
+Full-turn p95 was 12.232 versus 12.260 ms. Keep interleaving as the
+default; this host showed no repeatable overall timing benefit.
 
 The combined FIFO model needed 72 Mbit/s to finish within 20 ms,
 82 with a 24 Mbit/s outgoing burst and 83 with paced output.

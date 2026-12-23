@@ -712,8 +712,13 @@ fn sampling_is_relative_to_publication_and_must_overlap_the_proxy_window() {
 }
 
 fn fixture_mode(args: &[String]) -> Result<(&[String], mxl::Mode<'_>, mxl::Phase<'static>)> {
+    let (args, capture_first) = match args {
+        [rest @ .., flag] if flag == "--capture-first" => (rest, true),
+        rest => (rest, false),
+    };
     let (args, span) = option(args, "--hq-spread-us");
     let (args, mut phase) = hq_phase(args)?;
+    phase.capture_first = capture_first;
     if let Some(span) = span {
         phase.spread = span.parse()?;
         ensure!(phase.spread > 0, "expected positive HQ spread");
@@ -895,7 +900,7 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     [--recut FROM:AFTER:TO:NOTICE] [--omit-hq CAMERA:SOURCE]]] \
     --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] \
     (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] \
-    [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] \
+    [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--capture-first] \
     [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] \
     [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] \
     [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS \

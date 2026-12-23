@@ -64,6 +64,20 @@ impl Stats {
 }
 
 impl Report {
+    pub(super) fn valid_capture_order(&self) -> bool {
+        if self.desk.finish_us.capture_first || self.proxy_finish_us.capture_first {
+            return false;
+        }
+        let timing = &self.capture_finish_us;
+        !timing.capture_first
+            || self.ingest_finish_us.as_ref().is_some_and(|attempts| {
+                timing
+                    .slowest_shards
+                    .iter()
+                    .flatten()
+                    .all(|t| t.through_us[1] <= attempts[t.source])
+            })
+    }
     pub(super) fn shard_tip(&self, lane: usize) -> Option<String> {
         let phase = match lane {
             2 => self.hq_phase_us,

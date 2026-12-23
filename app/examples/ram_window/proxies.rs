@@ -157,6 +157,43 @@ fn sample(
     Ok(())
 }
 
+pub(super) enum Feed {
+    Shared(Receiver<(u64, super::Source)>),
+    Clips(Vec<super::Source>),
+    Bars,
+}
+
+impl Feed {
+    fn receive(
+        &mut self,
+        first: usize,
+        width: usize,
+        tick: usize,
+        index: u64,
+    ) -> Result<Option<super::Source>> {
+        if let Self::Shared(rx) = self {
+            let (grain, frames) = rx.recv()?;
+            ensure!(
+                grain == index && frames.len() == width,
+                "wrong shared source at {index}"
+            );
+            return Ok(Some(frames));
+        }
+        thread::sleep(until(index)?);
+        let Self::Clips(banks) = self else {
+            return Ok(None);
+        };
+        let n = banks.len();
+        let bank = &mut banks[tick % n];
+        let frames = std::sync::Arc::get_mut(bank)
+            .ok_or_else(|| anyhow::anyhow!("proxy fixture still borrowed"))?;
+        for (i, frame) in frames.iter_mut().enumerate() {
+            Camera::stamp(frame, tick, first + i);
+        }
+        Ok(Some(bank.clone()))
+    }
+}
+
 pub(super) fn run(
     domain: &Path,
     first: usize,
@@ -164,10 +201,10 @@ pub(super) fn run(
     count: usize,
     go: Receiver<u64>,
     desk: Option<(u64, u64)>,
-    source: Option<Receiver<(u64, super::Source)>>,
+    mut source: Feed,
 ) -> Result<Evidence> {
     let mut angles = (first..first + width)
-        .map(|id| Angle::open(domain, id, source.is_some()))
+        .map(|id| Angle::open(domain, id, !matches!(source, Feed::Bars)))
         .collect::<Result<Vec<_>>>()?;
     let mut got = vec![0; PROXY_BYTES];
     let mut offsets = vec![0; count];
@@ -187,17 +224,7 @@ pub(super) fn run(
         let _ = (scope, &mut rows);
         for (tick, finish) in offsets.iter_mut().enumerate() {
             let index = base + tick as u64;
-            let frames = if let Some(rx) = &source {
-                let (grain, frames) = rx.recv()?;
-                ensure!(
-                    grain == index && frames.len() == width,
-                    "wrong shared source at {index}"
-                );
-                Some(frames)
-            } else {
-                thread::sleep(until(index)?);
-                None
-            };
+            let frames = source.receive(first, width, tick, index)?;
             for (i, angle) in angles.iter_mut().enumerate() {
                 let observation = production.get_mut(tick * width + i);
                 angle.produce(

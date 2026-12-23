@@ -753,6 +753,62 @@ still missed five cuts at 120 ms. All four runs failed. Do not treat
 this experiment as a production fallback or use the same reserve for
 other transforms without measuring them.
 
+### Separate proxy and HQ publication clocks
+
+`--paired-clips DIR` makes two copies of each eight-picture fixture
+loop before starting. Each side stamps the same picture at the same
+source index, but HQ publication can wait for `--offset D` ticks.
+This costs an extra 353,894,400 fixture bytes for eight inputs,
+independent of D. It simulates a delayed producer by regenerating the
+same input. It does not buffer 30 seconds of live pictures. The default
+`--shared-clips` experiment still shares a single stamped bank.
+
+```sh
+target/release/examples/ram_window 4 3000 --mxl 1471 --offset 1470 \
+  --paired-clips "$clips" --hq-phase-us 4000 --desk-us 2000:12000 \
+  --grade 6 "$lut" --quiet-us 5000 --grade-lead 16 --loan --programme \
+  > paired-window.json
+```
+
+`--mxl N` stays relative to the source. Require `1 ≤ N − D ≤ 3`
+for the four-Grain HQ histories. D is at most 1,500 ticks. For overlap,
+allow more than N + 63 turns (12 for read selection, up to 50 for
+processing and one for publication). The HQ writer declares the local
+publication offset and the receiver checks it before the trial. Both
+MXL inputs retain the source Grain. Timings are relative to each lane's
+scheduled release, so a 29.4 s offset does not grant a 29.4 s copy budget.
+
+Here the first proxy, HQ publication, capture, grade release and
+programme are scheduled at turns 0, 1470, 1471, 1483 and 1500.
+`first_grain` is the first **input** index. The desk checks it against
+the first programme index and the selected lead. The programme runs
+30 seconds behind the source, but all six measured lanes run together
+for only 30 seconds of the 60-second input window. In the inspector,
+**F** or **All lanes** jumps to the first then last overlapping turn
+on the release clock. Its count groups faults on the same release
+turn once and excludes the lead-in and tail. The overall verdict
+still includes both. Clean overview segments wholly outside that
+interval are grey on the release clock. **T** follows the selected
+source across clocks.
+For 10 seconds of programme delay use N=471, D=470 with the same lead.
+
+Both initial runs passed with the process-local 1 MiB glibc threshold
+and the +12 ms sampler cutoff. The 10 s trial used 1,000 input turns;
+the 30 s trial used 3,000. Each programme began exactly 500 or 1,500
+Grains after the recorded first source index. All 988 and 2,988 outputs
+respectively were graded, on time and read back without substitutions.
+
+| Programme delay | Six-lane overlap | Peak JPEG | Peak HQ publish / capture | Peak grade | Peak programme |
+|---|---:|---:|---:|---:|---:|
+| 10 s | 10 s | 14.085 ms | 13.860 / 15.471 ms | 118.223 ms | 3.614 ms |
+| 30 s | 30 s | 12.332 ms | 13.562 / 12.038 ms | 139.631 ms | 2.902 ms |
+
+Peaks cover the entire trial including lead-in and tail. The 30 s
+trial's grade peak during overlap alone was 110.853 ms. The extra
+20 seconds went to simulated upstream delay, **not** to the renderer:
+its budget stayed at 320 ms in both. These short runs do not establish
+an advantage for either delay.
+
 ### Inspect an eight-input trial
 
 For an uninterrupted five-minute rehearsal set the turn count to
@@ -997,6 +1053,15 @@ unavailable at +2.113 ms despite almost 10 ms left. Its read interval
 timestamps alone do not identify the SDK status. The later phase
 improved typical proxy times but left only 1.012 ms of capture margin
 at the worst turn. Keep 4 ms for comparison.
+
+One uninterrupted five-minute run at 4 ms with the +12 ms cutoff and
+the whole-row finite check **failed on one camera**. B at source
+13,780 returned `pending` at 12.122 ms. Downsampling began at 2.206 ms
+and the publish call ran from 12.397 to 12.427 ms. In that turn D's
+HQ publication took 7.656 ms elapsed and 0.675 ms on CPU. That is a
+different thread; it does not establish why B was late. All 120,000
+HQ pictures, 29,976 reads, 128 surviving cells and 14,988 graded
+outputs passed. The other 14,999 JPEG sets were complete.
 
 ### Following a picture in the inspector
 

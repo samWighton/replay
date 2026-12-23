@@ -30,6 +30,9 @@ struct Report {
     shards: usize,
     hq_cpus: Option<Vec<usize>>,
     mxl_lag: u64,
+    first_grain: Option<u64>,
+    #[serde(default)]
+    hq_offset: u64,
     hq_phase_us: u64,
     capture_phase_us: Option<u64>,
     delayed_reads: usize,
@@ -471,7 +474,9 @@ impl Report {
             return text(job.detail(), BLUE);
         }
         let transfer = match lane {
-            2 => self.publisher_finish_us.detail(slot, "Publish"),
+            2 => self
+                .publisher_finish_us
+                .detail(slot - self.delay(2), "Publish"),
             3 => slot
                 .checked_sub(self.delay(3))
                 .and_then(|i| self.capture_finish_us.detail(i, "Capture")),
@@ -550,6 +555,11 @@ impl Report {
     fn programme_delay(&self) -> usize {
         self.mxl_lag as usize + READ + self.grade.input_slots + 1
     }
+    // All six lanes have a scheduled observation from the first
+    // programme picture until the last live proxy, inclusive.
+    fn overlap(&self) -> std::ops::Range<usize> {
+        self.programme_delay()..self.frames
+    }
     /// Follow the same picture, not the adjacent work at the current turn.
     fn counterpart(&self, slot: usize, lane: usize) -> Option<(usize, usize)> {
         let source = slot.checked_sub(self.delay(lane))?;
@@ -563,6 +573,7 @@ impl Report {
         }
         let lag = self.mxl_lag as usize;
         match lane {
+            2 => self.hq_offset as usize,
             3 => lag,
             4 => lag + READ,
             5 => self.programme_delay(),
@@ -571,6 +582,19 @@ impl Report {
     }
     fn width(&self) -> usize {
         self.frames + self.delay(5).saturating_sub(READ)
+    }
+
+    fn unscheduled(&self, lane: usize, slot: usize) -> String {
+        if !self.release || self.hq_offset == 0 {
+            return "Not scheduled".into();
+        }
+        let start = self.delay(lane);
+        if slot < start {
+            format!("Starts in {:.2} s", (start - slot) as f64 / 50.)
+        } else {
+            let end = start + self.frames - if lane >= 4 { READ } else { 0 };
+            format!("Ended at turn {}", end - 1)
+        }
     }
     fn change_axis(&mut self, slot: usize, preferred: usize) -> (usize, usize) {
         let lane = std::iter::once(preferred)
@@ -652,15 +676,21 @@ impl Report {
         ensure!(
             self.schema == "replay-window-1"
                 && self.synthetic
-                && self.shared_source
+                && (if self.shared_source {
+                    self.hq_offset == 0
+                } else {
+                    self.clip_frames == 8
+                })
                 && matches!(self.clip_frames, 0 | 8)
                 && (100..=MAX_FRAMES).contains(&n)
                 && matches!(self.shards, 1 | 2 | 4 | 8)
                 && valid_placement(self.hq_cpus.as_deref(), 2 * self.shards)
-                && (1..=3).contains(&self.mxl_lag)
+                && self.hq_offset <= 1500
+                && (self.hq_offset + 1..=self.hq_offset + 3).contains(&self.mxl_lag)
+                && self.mxl_lag + READ as u64 + 51 < n as u64
                 && self.hq_phase_us <= 10000
                 && self.capture_phase_us.is_none_or(|us| us <= 10000),
-            "Expected a shared eight-input rehearsal"
+            "Expected a shared or paired-clip eight-input rehearsal"
         );
         for list in [&self.missing_masks, &self.desk.missing_masks] {
             ensure!(
@@ -748,6 +778,8 @@ impl Report {
                 && p.offset_us.len() == n
                 && ordered(&p.black_staged, n)
                 && p.first > self.programme_delay() as u64
+                && self.first_grain.map_or(self.shared_source, |base| base
+                    == p.first - self.programme_delay() as u64)
                 && p.first.checked_add(self.frames as u64).is_some(),
             "Invalid output window"
         );
@@ -850,6 +882,7 @@ impl Incidents {
 }
 
 struct Axis {
+    overlap_faults: usize,
     incidents: [Incidents; 6],
     pages: Vec<Page>,
     closest: usize,
@@ -920,7 +953,18 @@ impl Axis {
             .map_or(self.closest, |p| p.jump)
     }
     fn new(report: &Report) -> Self {
+        let overlap_faults = if report.release && report.hq_offset > 0 {
+            report
+                .overlap()
+                .filter(|&turn| {
+                    (0..6).any(|lane| report.point(lane, turn).is_some_and(|p| p.fault()))
+                })
+                .count()
+        } else {
+            0
+        };
         Self {
+            overlap_faults,
             incidents: std::array::from_fn(|lane| Incidents::new(report, lane)),
             pages: report.pages(),
             closest: report.closest(),
@@ -938,7 +982,7 @@ struct Page {
 
 impl Report {
     fn pages(&self) -> Vec<Page> {
-        if self.frames <= MINUTE {
+        if self.frames <= MINUTE && self.hq_offset == 0 {
             return Vec::new();
         }
         (0..self.width())
@@ -1098,6 +1142,10 @@ impl View {
             let jump = page.jump;
             let last = ((index + 1) * PAGE).min(self.report.width()) - 1;
             let affected = page.affected;
+            let overlap = self.report.overlap();
+            let outside = release
+                && self.report.hq_offset > 0
+                && (last < overlap.start || index * PAGE >= overlap.end);
             strip = strip.child(
                 div()
                     .id(("jump-page", index))
@@ -1113,7 +1161,13 @@ impl View {
                     })
                     .flex_1()
                     .h_full()
-                    .bg(rgb(if page.affected == 0 { 0x286b69 } else { AMBER }))
+                    .bg(rgb(if affected > 0 {
+                        AMBER
+                    } else if outside {
+                        0x364557
+                    } else {
+                        0x286b69
+                    }))
                     .cursor_pointer()
                     .when(current == index, |el| {
                         el.border_b_4().border_color(rgb(0xffffff))
@@ -1140,7 +1194,55 @@ impl View {
                 MUTED,
             ))
             .child(strip)
-            .child(text("Jump by 3 s", BLUE))
+            .when(self.report.hq_offset == 0, |el| {
+                el.child(text("Jump by 3 s", BLUE))
+            })
+            .when(self.report.hq_offset > 0, |el| {
+                let span = self.report.overlap();
+                let faults = if release {
+                    self.axis.overlap_faults
+                } else {
+                    self.other_axis.overlap_faults
+                };
+                let result = match faults {
+                    0 => "clear".into(),
+                    1 => "1 affected turn".into(),
+                    n => format!("{n} affected turns"),
+                };
+                let edge = if release && self.slot == span.start {
+                    "end"
+                } else {
+                    "start"
+                };
+                el.child(
+                    text(
+                        format!(
+                            "F   All lanes {:.2} s · {result} · {edge} ›",
+                            span.len() as f64 / 50.
+                        ),
+                        if faults == 0 { BLUE } else { AMBER },
+                    )
+                    .id("overlap")
+                    .cursor_pointer()
+                    .bg(rgb(PANEL))
+                    .px_2()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(|v, _, _, cx| v.jump_overlap(cx))),
+                )
+            })
+    }
+    fn jump_overlap(&mut self, cx: &mut Context<Self>) {
+        if self.report.hq_offset == 0 {
+            return;
+        }
+        let span = self.report.overlap();
+        let end = self.report.release && self.slot == span.start;
+        if !self.report.release {
+            self.toggle(cx);
+        }
+        self.slot = if end { span.end - 1 } else { span.start };
+        self.anchor = 5;
+        cx.notify();
     }
     fn toggle(&mut self, cx: &mut Context<Self>) {
         // Keep the 15k-turn scans off the operator's key path.
@@ -1257,7 +1359,7 @@ impl View {
             MUTED
         };
         let label = p.map_or_else(
-            || "Not scheduled".into(),
+            || r.unscheduled(lane, self.slot),
             |p| {
                 if r.release {
                     format!("Source {}   ·   {}", self.slot - r.delay(lane), p.label())
@@ -1303,6 +1405,12 @@ impl View {
                                 "Desk JPEG  {}–{} µs",
                                 r.desk.phase_us, r.desk.wait_until_us
                             ),
+                            2 if r.hq_offset > 0 => {
+                                format!("HQ publish  +{:.2} s", r.hq_offset as f64 / 50.)
+                            }
+                            3 if r.hq_offset > 0 => {
+                                format!("HQ capture  +{:.2} s", r.mxl_lag as f64 / 50.)
+                            }
                             4 if r.grade.loan || r.grade.nice_increment != 0 => {
                                 let mut s = String::from("Private grade");
                                 if r.grade.loan {
@@ -1367,11 +1475,14 @@ impl Render for View {
         } else {
             "HQ"
         };
-        let phase = if capture == r.hq_phase_us {
+        let mut phase = if capture == r.hq_phase_us {
             format!("{hq} +{} µs", r.hq_phase_us)
         } else {
             format!("{hq} pub +{} / cap +{capture} µs", r.hq_phase_us)
         };
+        if !r.shared_source {
+            phase = format!("Paired · {phase} · Delay {} ms", r.programme_delay() * 20);
+        }
         // Validation proves that every late or absent grade staged black.
         // Timely results can also miss the handoff. Staging does not
         // establish publication when transport skipped a tick.
@@ -1427,6 +1538,7 @@ impl Render for View {
                 if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
                 if e.keystroke.key=="l" && !e.is_held {v.cycle_link(cx);return;}
                 if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
+                if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
                 if e.keystroke.key=="o" && e.is_held {return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
@@ -1435,7 +1547,7 @@ impl Render for View {
                     v.slot=slot;v.anchor=lane;cx.notify();
                 }
             }))
-            .child(body.child(text(format!("Height: share of each deadline   ·   Grade {} ms, others 20 ms   ·   Amber: fault   ·   Grey: no output",r.grade.budget_us/1000),MUTED))
+            .child(body.child(text(format!("Height: share of deadline   ·   Grade {} ms, others 20 ms   ·   Amber: fault   ·   Grey: unscheduled",r.grade.budget_us/1000),MUTED))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   ↑ ↓ lane   ·   W lane peak   ·   M least spare time   ·   PgUp / PgDn"} else {"← → inspect   ·   ↑ ↓ lane   ·   W peak   ·   N next lane fault run   ·   M next fault"},BLUE))
                     .child(format!("{}–{}",start,(start+PAGE).min(n)-1))))
     }
@@ -1513,6 +1625,8 @@ mod tests {
             shards: 4,
             hq_cpus: None,
             mxl_lag: 1,
+            first_grain: None,
+            hq_offset: 0,
             hq_phase_us: 4000,
             capture_phase_us: None,
             delayed_reads: 376,
@@ -1560,6 +1674,59 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn delayed_hq_keeps_original_source_across_publish_capture_grade_and_output() {
+        let mut r = fixture();
+        r.hq_offset = 100;
+        r.mxl_lag = 101;
+        assert!(r.validate().is_err());
+        r.shared_source = false;
+        r.first_grain = Some(1000);
+        assert!(r.validate().is_err());
+        r.first_grain = Some(900);
+        r.validate().unwrap();
+        r.publisher_finish_us.samples[50] = 15000;
+        assert_eq!(r.change_axis(50, 2), (150, 2));
+        assert!(r.point(2, 99).is_none());
+        assert_eq!(r.unscheduled(2, 99), "Starts in 0.02 s");
+        assert_eq!(r.unscheduled(3, 301), "Ended at turn 300");
+        assert_eq!(r.unscheduled(4, 301), "Ended at turn 300");
+        assert_eq!(r.peak(2), Some((150, 15000)));
+        assert_eq!(r.counterpart(150, 2), Some((176, 5)));
+        assert_eq!(r.overlap(), 126..200);
+        assert_eq!(
+            r.overlap().collect::<Vec<_>>(),
+            (0..r.width())
+                .filter(|&i| (0..6).all(|l| r.point(l, i).is_some()))
+                .collect::<Vec<_>>()
+        );
+        for (lane, turn) in [(0, 50), (1, 50), (2, 150), (3, 151), (4, 163), (5, 176)] {
+            assert_eq!(r.change_axis(turn, lane), (50, lane));
+            assert_eq!(r.change_axis(50, lane), (turn, lane));
+        }
+        for i in 0..r.width() {
+            assert!(r.point(r.anchor(i), i).is_some());
+        }
+        r.mxl_lag = 100;
+        assert!(r.validate().is_err());
+        r.hq_offset = u64::MAX;
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn simultaneous_faults_count_once_excluding_lead_in_and_tail() {
+        let mut r = fixture();
+        r.hq_offset = 100;
+        r.mxl_lag = 101;
+        r.release = true;
+        r.proxy_finish_us.samples[125] = 20000;
+        r.proxy_finish_us.samples[126] = 20000;
+        r.publisher_finish_us.samples[26] = 20000;
+        r.publisher_finish_us.samples[99] = 20000;
+        r.publisher_finish_us.samples[100] = 20000;
+        assert_eq!(Axis::new(&r).overlap_faults, 2);
     }
 
     #[test]

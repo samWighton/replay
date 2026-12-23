@@ -17,6 +17,8 @@ const DELAY: usize = 12;
 // Five minutes at 50 Hz. The high field of the 10-bit stamp remains
 // <=570, and the sixteen history slots do not scale with trial length.
 const MAX_TURNS: usize = 15_000;
+const MAX_OFFSET: u64 = 1500;
+const MAX_GRADE_LEAD: usize = 50;
 const PERIOD: Duration = Duration::from_millis(20);
 
 struct Camera {
@@ -221,7 +223,10 @@ fn grade_deadline(args: &[String]) -> Result<(&[String], Option<usize>, u64)> {
     let (args, lead) = match args {
         [rest @ .., flag, n] if flag == "--grade-lead" => {
             let ticks = n.parse::<usize>()?;
-            ensure!((12..=50).contains(&ticks), "expected 12–50 grade ticks");
+            ensure!(
+                (12..=MAX_GRADE_LEAD).contains(&ticks),
+                "expected 12–50 grade ticks"
+            );
             (rest, Some(ticks))
         }
         rest => (rest, None),
@@ -341,6 +346,7 @@ fn hq_phase(args: &[String]) -> Result<(&[String], mxl::Phase<'static>)> {
             (
                 rest,
                 mxl::Phase {
+                    offset: 0,
                     cpus: None,
                     publish: publish.parse()?,
                     capture: capture.parse()?,
@@ -349,6 +355,61 @@ fn hq_phase(args: &[String]) -> Result<(&[String], mxl::Phase<'static>)> {
         }
         rest => (rest, mxl::Phase::default()),
     })
+}
+
+fn validate_lag(lag: u64, offset: u64, paired_clips: bool, count: usize) -> Result<()> {
+    ensure!(
+        offset <= MAX_OFFSET && (offset == 0 || paired_clips),
+        "HQ offset requires --paired-clips and at most 1500 ticks"
+    );
+    ensure!(
+        (offset + 1..=offset + 3).contains(&lag),
+        "expected MXL lag 1–3 ticks after publication"
+    );
+    ensure!(
+        lag + ((DELAY + MAX_GRADE_LEAD + 1) as u64) < count as u64,
+        "increase turn count for overlap with delayed output"
+    );
+    Ok(())
+}
+
+#[test]
+fn sampling_is_relative_to_publication_and_must_overlap_the_proxy_window() {
+    assert!(validate_lag(1451, 1450, true, 3000).is_ok());
+    for (lag, offset, paired, n) in [
+        (1, 1450, true, 3000),
+        (1450, 1450, true, 3000),
+        (1454, 1450, true, 3000),
+        (1451, 1450, false, 3000),
+        (1451, 1450, true, 1500),
+        (u64::MAX, u64::MAX, true, 3000),
+    ] {
+        assert!(validate_lag(lag, offset, paired, n).is_err());
+    }
+}
+
+fn fixture_mode(args: &[String]) -> Result<(&[String], mxl::Mode<'_>, mxl::Phase<'static>)> {
+    let (args, mut phase) = hq_phase(args)?;
+    let (args, mode) = match args {
+        [rest @ .., flag] if flag == "--paired" => (rest, mxl::Mode::Independent),
+        [rest @ .., flag] if flag == "--shared" => (rest, mxl::Mode::Shared),
+        [rest @ .., flag, dir] if flag == "--shared-clips" => {
+            (rest, mxl::Mode::Clips(std::path::Path::new(dir)))
+        }
+        [rest @ .., flag, dir] if flag == "--paired-clips" => {
+            (rest, mxl::Mode::PairedClips(std::path::Path::new(dir)))
+        }
+        rest => (rest, mxl::Mode::Hq),
+    };
+    let args = match args {
+        [rest @ .., flag, value] if flag == "--offset" => {
+            phase.offset = value.parse()?;
+            ensure!(phase.offset > 0, "expected positive HQ offset");
+            rest
+        }
+        rest => rest,
+    };
+    Ok((args, mode, phase))
 }
 
 fn main() -> Result<()> {
@@ -365,22 +426,14 @@ fn main() -> Result<()> {
         [rest @ .., flag, list] if flag == "--hq-cpus" => (rest, Some(list)),
         rest => (rest, None),
     };
-    let (args, mut phase) = hq_phase(args)?;
-    let (args, mode) = match args {
-        [rest @ .., flag] if flag == "--paired" => (rest, mxl::Mode::Independent),
-        [rest @ .., flag] if flag == "--shared" => (rest, mxl::Mode::Shared),
-        [rest @ .., flag, dir] if flag == "--shared-clips" => {
-            (rest, mxl::Mode::Clips(std::path::Path::new(dir)))
-        }
-        rest => (rest, mxl::Mode::Hq),
-    };
+    let (args, mode, mut phase) = fixture_mode(args)?;
     let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
         rest => (rest, None),
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
         )
     };
     let workers = workers.parse()?;
@@ -396,11 +449,16 @@ fn main() -> Result<()> {
     if let Some((us, end)) = desk {
         ensure!(
             cfg!(feature = "bridge") && mode != mxl::Mode::Hq && us <= end && end < 20_000,
-            "--desk-us requires bridge, paired proxies (--paired, --shared or --shared-clips) and 0 <= START <= UNTIL < 20000 us"
+            "--desk-us requires bridge, paired proxies and 0 <= START <= UNTIL < 20000 us"
         );
     }
     if let Some(lag) = lag {
-        ensure!((1..=3).contains(&lag), "expected MXL lag 1–3");
+        validate_lag(
+            lag,
+            phase.offset,
+            matches!(mode, mxl::Mode::PairedClips(_)),
+            count,
+        )?;
         ensure!(
             phase.publish.max(phase.capture) <= 10_000,
             "expected HQ phases of 0–10000 us"

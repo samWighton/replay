@@ -25,15 +25,31 @@ pub(super) enum Mode<'a> {
     Independent,
     Shared,
     Clips(&'a Path),
+    PairedClips(&'a Path),
 }
 type Source = Arc<Vec<Vec<u8>>>;
+type Split = SyncSender<(u64, Source)>;
 
 impl Mode<'_> {
+    fn feed(self, sources: &[Source]) -> (Option<Split>, proxies::Feed) {
+        if self.shared() {
+            let (tx, rx) = sync_channel(1);
+            (Some(tx), proxies::Feed::Shared(rx))
+        } else if matches!(self, Self::PairedClips(_)) {
+            // The delayed partner must not pin the live bank for
+            // seconds. Clone the eight fixture frames before start,
+            // then stamp identical pictures on independent clocks.
+            let banks = sources.iter().map(|s| Arc::new((**s).clone())).collect();
+            (None, proxies::Feed::Clips(banks))
+        } else {
+            (None, proxies::Feed::Bars)
+        }
+    }
     fn shared(self) -> bool {
         matches!(self, Self::Shared | Self::Clips(_))
     }
     fn sources(self, first: usize, width: usize) -> Result<Vec<Source>> {
-        let Self::Clips(dir) = self else {
+        let (Self::Clips(dir) | Self::PairedClips(dir)) = self else {
             let n = if self.shared() { 2 } else { 1 };
             return Ok((0..n)
                 .map(|_| Arc::new((first..first + width).map(Camera::pattern).collect()))
@@ -65,7 +81,7 @@ struct Publisher {
     grade: Option<grade::SendGrade>,
     sources: Vec<Source>,
     go: Receiver<u64>,
-    split: Option<SyncSender<(u64, Source)>>,
+    split: Option<Split>,
 }
 
 impl Publisher {
@@ -110,9 +126,13 @@ struct Input {
 }
 
 impl Input {
-    fn open(domain: &Path, i: usize) -> Result<Self> {
+    fn open(domain: &Path, i: usize, offset: u64) -> Result<Self> {
         let reader = Reader::new(domain, &id(i))?;
         ensure!(reader.history() == 4, "expected four-Grain history");
+        ensure!(
+            replay_mxl::publication_offset(reader.definition())? == offset,
+            "wrong HQ publication offset"
+        );
         Ok(Self {
             camera: Camera::new(i),
             reader,
@@ -299,6 +319,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub offset: u64,
     pub cpus: Option<&'a [usize]>,
     pub publish: u64,
     pub capture: u64,
@@ -377,7 +398,7 @@ fn shard(
 ) -> Result<(Shard, History)> {
     let mut outputs = Vec::new();
     for i in first..first + width {
-        outputs.push(pair(i)?.production_writer(domain)?);
+        outputs.push(pair(i)?.delayed_writer(domain, phase.offset)?);
     }
     thread::scope(|scope| -> Result<_> {
         let (ready, wait) = sync_channel(1);
@@ -387,7 +408,7 @@ fn shard(
         let consumer = scope.spawn(move || -> Result<_> {
             pin(phase.cpus.map(|ids| ids[pair_start + 1]))?;
             let mut inputs = (first..first + width)
-                .map(|i| Input::open(domain, i))
+                .map(|i| Input::open(domain, i, phase.offset))
                 .collect::<Result<Vec<_>>>()?;
             let mut captured = vec![Transfer::default(); count];
             let mut gaps = vec![0; count];
@@ -420,12 +441,13 @@ fn shard(
         start.send(base)?;
         for (tick, finish) in published.iter_mut().enumerate() {
             let index = base + tick as u64;
-            let source = publisher.prepare(first, tick, index, phase.publish)?;
-            *finish = Transfer::begin(first, index)?;
+            let release = index + phase.offset;
+            let source = publisher.prepare(first, tick, release, phase.publish)?;
+            *finish = Transfer::begin(first, release)?;
             for (local, (frame, writer)) in source.iter().zip(&mut outputs).enumerate() {
                 let cpu_start = thread_us();
                 writer.publish(index, frame)?;
-                finish.mark(local, index, cpu_start)?;
+                finish.mark(local, release, cpu_start)?;
             }
         }
         let (captured, gaps, histories) = consumer
@@ -461,7 +483,8 @@ fn timing(values: Vec<u64>) -> serde_json::Value {
 
 fn start_clock() -> Result<u64> {
     // Leave room for startup, every source and the programme tail.
-    const REQUIRED: u64 = 75 + super::MAX_TURNS as u64 + 3 + DELAY as u64 + 50 + 2;
+    const REQUIRED: u64 =
+        75 + super::MAX_OFFSET + 3 + (super::MAX_TURNS + DELAY + super::MAX_GRADE_LEAD) as u64 + 2;
     let clock = now();
     ensure!(
         (1..=replay_mxl::MAX_CLOCK_INDEX - REQUIRED).contains(&clock),
@@ -513,7 +536,14 @@ impl Delivery {
         }
     }
 }
-fn combine(times: &mut [u64], desk: &mut Delivery, result: proxies::Evidence) {
+fn combine(
+    times: &mut [u64],
+    desk: &mut Delivery,
+    task: thread::ScopedJoinHandle<'_, Result<proxies::Evidence>>,
+) -> Result<()> {
+    let result = task
+        .join()
+        .map_err(|_| anyhow::anyhow!("proxy worker panicked"))??;
     desk.misses.extend(result.misses);
     for (t, offset) in times.iter_mut().zip(result.offsets) {
         *t = (*t).max(offset);
@@ -525,6 +555,7 @@ fn combine(times: &mut [u64], desk: &mut Delivery, result: proxies::Evidence) {
         t.gaps |= row.gaps;
         t.bytes += row.bytes;
     }
+    Ok(())
 }
 
 fn fixture(phase: Phase<'_>) -> Result<tempfile::TempDir> {
@@ -573,12 +604,13 @@ pub(super) fn trial(
     let mut pool = grading
         .map(|config| grade::Pool::new(mode, count, config))
         .transpose()?;
-    thread::scope(|scope| -> Result<()> {
+    let first_grain = thread::scope(|scope| -> Result<u64> {
         let mut tasks = Vec::new();
         let mut proxy_tasks = Vec::new();
         let mut starts = Vec::with_capacity(workers * 2);
         for i in 0..workers {
-            let (split, source) = mode.shared().then(|| sync_channel(1)).unzip();
+            let sources = mode.sources(i * width, width)?;
+            let (split, source) = mode.feed(&sources);
             if mode != Mode::Hq {
                 let (tx, rx) = sync_channel(1);
                 starts.push(tx);
@@ -589,7 +621,7 @@ pub(super) fn trial(
             let (tx, rx) = sync_channel(1);
             let publisher = Publisher {
                 grade: pool.as_ref().map(|p| p.submit.clone()),
-                sources: mode.sources(i * width, width)?,
+                sources,
                 go: rx,
                 split,
             };
@@ -607,10 +639,7 @@ pub(super) fn trial(
         }
         if let Some(times) = &mut proxy_finish {
             for task in proxy_tasks {
-                let result = task
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("proxy worker panicked"))??;
-                combine(times, &mut desk_rows, result);
+                combine(times, &mut desk_rows, task)?;
             }
         }
         for task in tasks {
@@ -620,7 +649,7 @@ pub(super) fn trial(
             all.merge(s);
             histories.push(history);
         }
-        Ok(())
+        Ok(base)
     })?;
     all.grade = pool.map(|p| p.finish(count)).transpose()?;
     all.verify_tail(histories)?;
@@ -629,7 +658,7 @@ pub(super) fn trial(
         workers,
         lag,
         phase,
-        all,
+        (first_grain, all),
         proxy_finish,
         desk.map(|us| (us, desk_rows)),
     )
@@ -640,7 +669,7 @@ fn report(
     workers: usize,
     lag: u64,
     phase: Phase<'_>,
-    combined: Shard,
+    (first_grain, combined): (u64, Shard),
     proxy_finish: Option<Vec<u64>>,
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
@@ -672,8 +701,17 @@ fn report(
     let delivery = desk.map(|(phase, d)| d.report(phase));
     println!(
         "{}",
-        serde_json::json!({"schema":"replay-window-1","verified_tail_slots":checked,"synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,"shards":workers,"frames":count,"missing_masks":missing,
-        "delayed_reads":reads,"publisher_finish_us":transfers(published,CAMERAS/workers),"capture_finish_us":transfers(captured,CAMERAS/workers),"proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean})
+        serde_json::json!({
+            "schema":"replay-window-1","verified_tail_slots":checked,"synthetic":true,
+            "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
+            "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
+            "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,
+            "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
+            "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
+            "publisher_finish_us":transfers(published,CAMERAS/workers),
+            "capture_finish_us":transfers(captured,CAMERAS/workers),
+            "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
+        })
     );
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

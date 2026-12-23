@@ -20,10 +20,13 @@ const MAX_TURNS: usize = 15_000;
 const MAX_OFFSET: u64 = 1500;
 const MAX_GRADE_LEAD: usize = 50;
 const CUT_INTERVAL: usize = 25;
+// Keep rotating the same read pairs, alternating the member that
+// supplies programme on each visit. Camera IDs are zero based.
+const PROGRAMME_CYCLE: [usize; CAMERAS] = [0, 2, 4, 6, 1, 3, 5, 7];
 const PERIOD: Duration = Duration::from_millis(20);
 
 fn programme_camera(read: usize) -> usize {
-    2 * ((read / CUT_INTERVAL) % (CAMERAS / 2))
+    PROGRAMME_CYCLE[(read / CUT_INTERVAL) % CAMERAS]
 }
 
 struct Camera {

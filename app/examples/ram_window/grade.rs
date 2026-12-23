@@ -94,11 +94,11 @@ pub(super) struct SendGrade {
 
 impl SendGrade {
     pub fn submit(&self, camera: &mut Camera, tick: usize, released: u64) -> Result<()> {
-        if !camera.id.is_multiple_of(2) {
+        if camera.id != super::programme_camera(tick) {
             return Ok(());
         }
         // A missed submission is a missing result, never a licence to
-        // hold up capture. One even camera is selected on each turn.
+        // hold up capture. One camera is selected on each turn.
         let Ok(mut pool) = self.free.try_lock() else {
             return Ok(());
         };
@@ -166,7 +166,7 @@ impl Reference {
     fn new(mode: Mode<'_>, path: &Path) -> Result<Self> {
         let transform = clf::load(path)?;
         let mut outputs = Vec::new();
-        for id in (0..CAMERAS).step_by(2) {
+        for id in 0..CAMERAS {
             let mut angle = Vec::new();
             for bank in mode.sources(id, 1)? {
                 let mut graded = vec![0; BYTES];
@@ -179,9 +179,10 @@ impl Reference {
     }
 
     fn check(&self, j: &Job, output: &[u8]) -> Result<()> {
-        let expected_pair = ((j.source + DELAY) / 25) % (CAMERAS / 2);
-        ensure!(j.angle == expected_pair * 2, "wrong camera at cut");
-        let angle = &self.outputs[expected_pair];
+        let visit = (j.source + DELAY) / super::CUT_INTERVAL;
+        let expected_camera = (visit % 4) * 2 + (visit / 4) % 2;
+        ensure!(j.angle == expected_camera, "wrong camera at cut");
+        let angle = &self.outputs[expected_camera];
         let expected = &angle[j.source % angle.len()];
         let middle = ROW_BYTES..BYTES - ROW_BYTES;
         ensure!(
@@ -204,6 +205,7 @@ impl Reference {
 #[derive(serde::Serialize)]
 struct Completion {
     source: usize,
+    camera: usize,
     worker: usize,
     submitted_us: u64,
     started_us: u64,
@@ -253,6 +255,7 @@ impl Completions {
         );
         self.graded.push(Completion {
             source: job.source,
+            camera: job.angle,
             worker: worker.lane,
             submitted_us: job.submitted_us,
             started_us,
@@ -385,6 +388,7 @@ impl Pool {
         let mut paused_us = 0;
         let mut declined = Vec::new();
         let mut slowest = Vec::with_capacity(results.len());
+        let mut verified_by_camera = [0usize; CAMERAS];
         for worker in self.workers {
             let (completed, quiet) = worker
                 .join()
@@ -393,6 +397,7 @@ impl Pool {
             paused_us += quiet.elapsed.as_micros();
             declined.extend(completed.declined);
             for row in completed.graded {
+                verified_by_camera[row.camera] += 1;
                 ensure!(
                     results[row.source].replace(row.finish_us).is_none(),
                     "duplicate grade"
@@ -423,6 +428,8 @@ impl Pool {
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":self.lead,
                 "worker_cpus":self.cpus,
+                "camera_cycle":super::super::PROGRAMME_CYCLE,
+                "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
                 "loan":self.submit.loan,"loaned":if self.submit.loan{n+declined.len()}else{0},
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,

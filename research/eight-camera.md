@@ -467,12 +467,24 @@ target/release/examples/ram_window 4 1500 --mxl 1 --shared-clips "$dir" \
 ```
 
 This adds **one** private programme grade, not eight. Every 25 turns
-the two rotating reads move to another pair. The first picture of
-each pair (A, C, E, G) goes to a pool of 1–12 persistent whole-frame
+the two rotating reads move to another pair. On the second visit
+the other member supplies programme: **A C E G B D F H**, repeating
+every 200 read turns. The first 12 turns warm the read window, so
+the first shot lasts 13 frames. The selected picture goes to a
+pool of 1–12 persistent whole-frame
 workers. The capture shard swaps its independent read buffer for an
 empty one, with twelve additional buffers total. A full pool drops the
 grade, never delays capture for an available worker, and fails the run.
 Late and missing grades use zero-based original source indices.
+
+`replay-window-2` records the zero-based `grade.camera_cycle`, actual
+`verified_by_camera` counts (including late grades), and the angle on
+each retained slow job. The worker checks the expected angle and exact
+graded bytes independently. For eight-frame clips this needs 64 full
+reference pictures (353,894,400 bytes) before the timed experiment.
+Earlier `replay-window-1` runs selected only A, C, E and G for grading
+even though they read all eight angles. Their reference cost was half
+as large. Use the matching schedule when comparing measurements.
 
 ### Can a processor borrow an immutable history picture?
 
@@ -486,7 +498,7 @@ phases of 3, 3.5 and 4 ms, the selected pair accounted for 30, 27 and
 30 of the slowest 32 respectively. All three failed combined acceptance.
 
 Add `--loan` immediately before `--programme` to give the worker an
-immutable reference to the first selected history picture. The second
+immutable reference to the programme history picture. The other
 angle still copies to independent storage. The test still checks both
 stamps and verifies each graded picture against the serial reference.
 At 50 successful loans per second this avoids 276,480,000 bytes/s of
@@ -946,7 +958,12 @@ the 150-turn overload check, even a full second of private lead left
 latency, not insufficient throughput or the 20 ms camera deadlines.
 
 Save `ram_window` stdout, including on a failed run. Open a complete
-`replay-window-1` report with `replay-desk --pipeline --window trial.json`.
+`replay-window-2` or older `replay-window-1` report with
+`replay-desk --pipeline --window trial.json`. On ordinary runs **J**
+visits the next cut on programme, even if it passed. On injected runs
+it visits the incoming angle's publication instead. **C** is limited to
+failed cuts. In release view, grade and output name their own camera
+and source; the same turn can contain two different shots.
 Use shared sources, `--desk-us`, `--grade` and `--programme` together.
 The six strips align by **source frame**. For each source the desk shows
 the worst shard's elapsed time for proxy verification, JPEG completion,

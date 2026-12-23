@@ -190,7 +190,7 @@ impl Input {
             transfer.read_start[c.id % 2] = Some(publication_offset_us(index + lag)?);
             c.select(
                 tick,
-                c.id.is_multiple_of(2) && grade.is_some_and(|g| g.loan),
+                c.id == programme_camera(tick) && grade.is_some_and(|g| g.loan),
             );
             if let Some(tx) = grade {
                 tx.submit(c, tick, index + lag)?;
@@ -413,16 +413,20 @@ fn only_incoming_shard_slips_at_scheduled_cuts() {
         ..Phase::default()
     };
     for width in [1, 2, 4, 8] {
-        for i in 0..113 {
+        for i in 0..213 {
             let affected = (0..8)
                 .step_by(width)
-                .filter(|&c| p.publish_at(c, width, i, 113) == 34000)
+                .filter(|&c| p.publish_at(c, width, i, 213) == 34000)
                 .collect::<Vec<_>>();
             let camera = match i {
                 13 => Some(2),
                 38 => Some(4),
                 63 => Some(6),
-                88 => Some(0),
+                88 => Some(1),
+                113 => Some(3),
+                138 => Some(5),
+                163 => Some(7),
+                188 => Some(0),
                 _ => None,
             };
             assert_eq!(
@@ -837,7 +841,7 @@ fn report(
     println!(
         "{}",
         serde_json::json!({
-            "schema":"replay-window-1","verified_tail_slots":checked,"synthetic":true,
+            "schema":"replay-window-2","verified_tail_slots":checked,"synthetic":true,
             "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
             "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
             "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,

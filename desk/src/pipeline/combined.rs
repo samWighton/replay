@@ -86,7 +86,7 @@ impl CutCheck {
     fn valid(&self, r: &Report) -> bool {
         let [a, b] = self.publish_us;
         let [c, d] = self.capture_us;
-        self.camera == pair(self.source)
+        self.camera == r.grade.camera(self.source)
             && a >= r.hq_phase_us + r.cut_slip_us
             && a <= b
             && b <= r.publisher_finish_us.samples[self.source]
@@ -293,6 +293,8 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    camera_cycle: Option<[usize; 8]>,
+    verified_by_camera: Option<[usize; 8]>,
     slowest_jobs: Option<Vec<GradeJob>>,
     worker_cpus: Option<Vec<usize>>,
     #[serde(default)]
@@ -318,6 +320,7 @@ struct Grade {
 #[derive(Deserialize)]
 struct GradeJob {
     source: usize,
+    camera: Option<usize>,
     worker: usize,
     submitted_us: u64,
     started_us: u64,
@@ -358,6 +361,33 @@ impl GradeJob {
     }
 }
 impl Grade {
+    // Older rehearsals always graded the first member of each pair.
+    // Both schedules switch pairs on the same delayed read boundaries.
+    fn camera(&self, source: usize) -> usize {
+        self.camera_cycle
+            .map_or_else(|| pair(source), |cycle| cycle[(source + READ) / 25 % 8])
+    }
+
+    fn angle(&self, source: usize) -> char {
+        char::from(b'A' + self.camera(source) as u8)
+    }
+
+    fn valid_rotation(&self) -> bool {
+        match (self.camera_cycle, self.verified_by_camera) {
+            (None, None) => true,
+            (Some([0, 2, 4, 6, 1, 3, 5, 7]), Some(counts)) => {
+                let mut verified = [0; 8];
+                for (i, time) in self.finish_us.samples.iter().enumerate() {
+                    if time.is_some() {
+                        verified[self.camera(i)] += 1;
+                    }
+                }
+                counts == verified
+            }
+            _ => false,
+        }
+    }
+
     fn job(&self, source: usize) -> Option<&GradeJob> {
         self.slowest_jobs
             .as_ref()?
@@ -387,6 +417,7 @@ impl Grade {
                     };
                     let allowance = clock_allowance(wall);
                     j.source == source
+                        && j.camera == self.camera_cycle.map(|_| self.camera(source))
                         && j.worker < self.workers
                         && j.submitted_us <= j.started_us
                         && j.rendered_us <= finish
@@ -582,7 +613,7 @@ impl Report {
             return None;
         }
         let i = slot - self.delay(5);
-        let camera = |s| char::from(b'A' + pair(s) as u8);
+        let camera = |s| self.grade.angle(s);
         let target = if i > 0 && pair(i) != pair(i - 1) {
             format!("Cut {} → {}", camera(i - 1), camera(i))
         } else {
@@ -598,7 +629,9 @@ impl Report {
         if point.black {
             let g = &self.grade;
             let detail = match g.finish_us.samples[i] {
-                None if mask(&self.missing_masks, i) & (1 << pair(i)) != 0 => "HQ missing".into(),
+                None if mask(&self.missing_masks, i) & (1 << g.camera(i)) != 0 => {
+                    "HQ missing".into()
+                }
                 None if g.declined.binary_search(&i).is_ok() => "Grade declined".into(),
                 None => "Grade not submitted".into(),
                 Some(us) if us >= g.budget_us => format!(
@@ -626,7 +659,7 @@ impl Report {
     fn slip_label(&self, source: usize, missed: usize) -> String {
         let n = self.cuts().count();
         let status = if self.cuts().any(|i| i == source) {
-            let angle = pair(source);
+            let angle = self.grade.camera(source);
             let captured = mask(&self.missing_masks, source) & (1 << angle) == 0;
             let outcome = if !captured {
                 "HQ missing"
@@ -765,8 +798,13 @@ impl Report {
     fn validate(&self) -> Result<()> {
         let n = self.frames;
         ensure!(
-            self.schema == "replay-window-1"
-                && self.synthetic
+            (match self.schema.as_str() {
+                "replay-window-1" => self.grade.camera_cycle.is_none(),
+                "replay-window-2" =>
+                    self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
+                _ => false,
+            }) && self.synthetic
+                && self.grade.valid_rotation()
                 && (if self.shared_source {
                     self.hq_offset == 0
                 } else {
@@ -883,7 +921,7 @@ impl Report {
                 && g.declined
                     .iter()
                     .all(|&i| g.missing.binary_search(&i).is_ok()
-                        && mask(&self.missing_masks, i) & (1 << pair(i)) == 0)
+                        && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)
                 && samples.len() == n
                 && g.valid_jobs()
                 && p.offset_us.len() == n
@@ -913,7 +951,7 @@ impl Report {
             "Invalid grade counts"
         );
         ensure!(
-            (0..n).all(|i| (mask(&self.missing_masks, i) & (1 << pair(i)) == 0
+            (0..n).all(|i| (mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0
                 || samples[i].is_none())
                 && (samples[i].is_some_and(|t| t < g.budget_us)
                     || p.black_staged.binary_search(&i).is_ok())),
@@ -1021,13 +1059,14 @@ impl Axis {
             }
             "w" => return self.peaks[lane].map(|(i, _)| (i, lane)),
             "o" => return report.counterpart(slot, lane),
-            "j" if report.cut_slip_us > 0 => {
+            "j" => {
                 let source = slot - report.delay(lane);
                 let next = report
                     .cuts()
                     .find(|&i| i > source)
                     .or_else(|| report.cuts().next())?;
-                return Some((next + report.delay(2), 2));
+                let target = if report.cut_slip_us > 0 { 2 } else { 5 };
+                return Some((next + report.delay(target), target));
             }
             "n" => return self.incidents[lane].next(slot).map(|i| (i, lane)),
             "up" => {
@@ -1396,6 +1435,24 @@ impl View {
         row()
             .flex_wrap()
             .child(text(label, if c.longest == 0 { MINT } else { AMBER }))
+            .when(self.report.cut_slip_us == 0 && cuts == 0, |el| {
+                let r = &self.report;
+                let (next, _) = self.axis.navigate(r, self.slot, self.anchor, "j").unwrap();
+                let camera = r.grade.angle(next - r.delay(5));
+                let count = r.cuts().count();
+                el.child(
+                    text(
+                        format!("{count} cuts on time   ·   J   Next cut to {camera} ›"),
+                        BLUE,
+                    )
+                    .id("next-cut")
+                    .cursor_pointer()
+                    .bg(rgb(PANEL))
+                    .px_2()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(|v, _, _, cx| v.jump_cut(cx))),
+                )
+            })
             .when(c.longest > 0, |el| {
                 el.child(
                     text(format!("G   Longest gap {} ms   ›", 20 * c.longest), AMBER)
@@ -1425,6 +1482,16 @@ impl View {
                 )
             })
     }
+    fn jump_cut(&mut self, cx: &mut Context<Self>) {
+        if let Some((slot, lane)) = self
+            .axis
+            .navigate(&self.report, self.slot, self.anchor, "j")
+        {
+            self.slot = slot;
+            self.anchor = lane;
+            cx.notify();
+        }
+    }
     fn strip(&self, lane: usize, height: f32, cx: &Context<Self>) -> gpui::Div {
         let r = &self.report;
         let start = self.slot / PAGE * PAGE;
@@ -1433,6 +1500,7 @@ impl View {
         for i in start..(start + PAGE).min(r.width()) {
             let point = r.point(lane, i);
             let source = point.as_ref().map(|_| i - r.delay(lane));
+            let angle = source.filter(|_| lane >= 4).map(|s| r.grade.angle(s));
             let base = r.grade.programme.first - r.programme_delay() as u64;
             let (color, h) = match point {
                 None => (0x364557, 0.1),
@@ -1444,10 +1512,18 @@ impl View {
                     .id((NAMES[lane], i))
                     .tooltip(move |_, cx| {
                         cx.new(|_| {
-                            super::TimelineTip(match source {
-                                Some(s) if release => format!("Turn {i} · Source {s}"),
-                                Some(s) => format!("Source {s} · Grain {}", base + s as u64),
-                                None => "Not scheduled".into(),
+                            super::TimelineTip(match (source, angle) {
+                                (Some(s), Some(a)) if release => {
+                                    format!("Turn {i} · {a} source {s}")
+                                }
+                                (Some(s), Some(a)) => {
+                                    format!("{a} source {s} · Grain {}", base + s as u64)
+                                }
+                                (Some(s), None) if release => format!("Turn {i} · Source {s}"),
+                                (Some(s), None) => {
+                                    format!("Source {s} · Grain {}", base + s as u64)
+                                }
+                                (None, _) => "Not scheduled".into(),
                             })
                         })
                         .into()
@@ -1487,7 +1563,14 @@ impl View {
         let label = p.map_or_else(
             || r.unscheduled(lane, self.slot),
             |p| {
-                if r.release {
+                if lane >= 4 && r.release {
+                    let source = self.slot - r.delay(lane);
+                    format!(
+                        "{} source {source}   ·   {}",
+                        r.grade.angle(source),
+                        p.label()
+                    )
+                } else if r.release {
                     format!("Source {}   ·   {}", self.slot - r.delay(lane), p.label())
                 } else {
                     p.label()
@@ -1579,11 +1662,7 @@ impl Render for View {
         let cut = if r.release {
             format!("Turn {i}   ·   TAI tick {source}")
         } else if i < n - READ {
-            format!(
-                "{} → Programme {}",
-                char::from(b'A' + pair(i) as u8),
-                p.first + i as u64
-            )
+            format!("{} → Programme {}", r.grade.angle(i), p.first + i as u64)
         } else {
             "No scheduled output".into()
         };
@@ -1644,11 +1723,7 @@ impl Render for View {
             .when(r.cut_slip_us>0, |el|el.child(text(r.slip_label(follow,self.output.missed_cuts.len()),BLUE)
                 .id("next-injection").cursor_pointer().bg(rgb(PANEL)).px_2()
                 .hover(|el|el.bg(rgb(0x25435b)))
-                .on_click(cx.listener(|v,_,_,cx|{
-                    if let Some((slot,lane))=v.axis.navigate(&v.report,v.slot,v.anchor,"j"){
-                        v.slot=slot;v.anchor=lane;cx.notify();
-                    }
-                }))))
+                .on_click(cx.listener(|v,_,_,cx|v.jump_cut(cx)))))
             .child(self.diagnosis(cx))
             .when(black>0,|el|el.child(text(substitutions,AMBER)))
             .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
@@ -1786,6 +1861,8 @@ mod tests {
                 complete_sets: 200,
             },
             grade: Grade {
+                camera_cycle: None,
+                verified_by_camera: None,
                 slowest_jobs: None,
                 loan: false,
                 loaned: 0,
@@ -2097,6 +2174,7 @@ mod tests {
         r.grade.slowest_jobs = Some(
             (0..32)
                 .map(|source| GradeJob {
+                    camera: None,
                     source,
                     worker: 3,
                     submitted_us: 8000,
@@ -2187,6 +2265,7 @@ mod tests {
         assert_eq!(r.next_cut(&c.missed_cuts, 39), Some(64));
         assert_eq!(r.output_fault(64), Some(label));
         r.grade.slowest_jobs = Some(vec![GradeJob {
+            camera: None,
             source: 38,
             worker: 0,
             submitted_us: 8000,
@@ -2333,6 +2412,47 @@ mod tests {
         assert!(!r.point(5, 149).unwrap().fault());
         assert!(r.point(5, 199).is_none());
         r.desk.missing_masks.reverse();
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn second_visit_uses_the_other_angle_without_changing_the_pair_read() {
+        let mut r = fixture();
+        assert_eq!(r.grade.angle(88), 'A');
+        r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+        r.grade.verified_by_camera = Some([13, 25, 25, 25, 25, 25, 25, 25]);
+        assert!(r.validate().is_err());
+        r.schema = "replay-window-2".into();
+        r.mxl_history = Some(5);
+        r.validate().unwrap();
+        assert_eq!(
+            r.cuts().map(|i| r.grade.angle(i)).collect::<String>(),
+            "CEGBDFH"
+        );
+        let axis = Axis::new(&r);
+        assert_eq!(axis.navigate(&r, 63, 5, "j"), Some((88, 5)));
+        r.release = true;
+        assert_eq!(
+            axis.navigate(&r, 63 + r.delay(4), 4, "j"),
+            Some((88 + r.delay(5), 5))
+        );
+        r.clean = false;
+        r.delayed_reads -= 1;
+        r.missing_masks = vec![(88, 1)];
+        r.validate().unwrap();
+        r.missing_masks = vec![(88, 2)];
+        assert!(r.validate().is_err());
+        r.grade.verified_by_camera.as_mut().unwrap()[1] -= 1;
+        r.grade.finish_us.samples[88] = None;
+        r.grade.verified -= 1;
+        r.grade.missing.push(88);
+        r.grade.programme.black_staged.push(88);
+        r.grade.programme.clean = false;
+        r.validate().unwrap();
+        assert!(r.output_fault(88 + r.delay(5)).unwrap().contains("G → B"));
+        r.grade.verified_by_camera.as_mut().unwrap().swap(0, 1);
+        assert!(r.validate().is_err());
+        r.grade.camera_cycle.as_mut().unwrap()[4] = usize::MAX;
         assert!(r.validate().is_err());
     }
 

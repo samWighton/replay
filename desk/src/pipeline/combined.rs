@@ -56,6 +56,11 @@ pub(super) struct Report {
     capture_phase_us: Option<u64>,
     delayed_reads: usize,
     verified_tail_slots: Option<usize>,
+    #[serde(default)]
+    retained_extra_ticks: usize,
+    slots_per_input: Option<usize>,
+    #[serde(default)]
+    read_drain_us: Vec<u64>,
     missing_masks: Vec<(usize, u8)>,
     proxy_finish_us: Timing,
     publisher_finish_us: Timing,
@@ -150,8 +155,8 @@ impl Transfer {
             )
     }
 
-    fn reads_match(&self, gaps: Option<&[(usize, u8)]>) -> bool {
-        let Some((source, gaps)) = self.source.checked_sub(READ).zip(gaps) else {
+    fn reads_match(&self, gaps: Option<&[(usize, u8)]>, extra: usize) -> bool {
+        let Some((source, gaps)) = self.source.checked_sub(READ + extra).zip(gaps) else {
             return self.read_start_us == [None, None];
         };
         self.read_start_us
@@ -184,7 +189,16 @@ impl Timing {
         order
     }
 
+    #[cfg(test)]
     fn check_transfers(&self, width: usize, gaps: Option<&[(usize, u8)]>) -> Result<()> {
+        self.check_history(width, gaps, 0)
+    }
+    fn check_history(
+        &self,
+        width: usize,
+        gaps: Option<&[(usize, u8)]>,
+        extra: usize,
+    ) -> Result<()> {
         let Some(slow) = &self.slowest_shards else {
             return Ok(());
         };
@@ -199,13 +213,17 @@ impl Timing {
                         && t.start_us <= t.through_us[0]
                         && t.through_us.last() == Some(&self.samples[i])
                         && t.valid_cpu()
-                        && t.reads_match(gaps)
+                        && t.reads_match(gaps, extra)
                 }),
             "Invalid HQ transfer breakdown"
         );
         Ok(())
     }
+    #[cfg(test)]
     fn detail(&self, source: usize, name: &str) -> Option<String> {
+        self.transfer_detail(source, name, 0)
+    }
+    fn transfer_detail(&self, source: usize, name: &str, extra: usize) -> Option<String> {
         let t = self
             .slowest_shards
             .as_ref()?
@@ -235,8 +253,8 @@ impl Timing {
         if let Some(cpu) = &t.step_cpu_us {
             line.push_str(&format!(" ({:.3} ms CPU)", cpu[longest.0] as f64 / 1000.));
         }
-        if t.source >= READ
-            && pair(t.source - READ) == id / 2 * 2
+        if t.source >= READ + extra
+            && pair(t.source - READ - extra) == id / 2 * 2
             && let Some(start) = t.read_start_us[id % 2]
         {
             line.push_str(&format!(
@@ -738,6 +756,7 @@ const NAMES: [&str; LANES] = [
     "Return JPEG",
 ];
 struct Point {
+    drain: Option<u64>,
     monitor: bool,
     declined: bool,
     us: Option<u64>,
@@ -750,7 +769,9 @@ impl Point {
         if self.missing != 0 || self.black {
             return 0;
         }
-        self.budget.saturating_sub(self.us.unwrap_or(self.budget))
+        let spare = self.budget.saturating_sub(self.us.unwrap_or(self.budget));
+        self.drain
+            .map_or(spare, |us| spare.min(PERIOD.saturating_sub(us)))
     }
     fn fault(&self) -> bool {
         self.spare() == 0
@@ -789,6 +810,13 @@ impl Point {
         if self.black {
             s.push_str(" · Black staged");
         }
+        if let Some(us) = self.drain {
+            s.push_str(&format!(
+                " · Read {:.3} ms{}",
+                us as f64 / 1000.,
+                if us >= PERIOD { " late" } else { "" }
+            ));
+        }
         s
     }
 }
@@ -813,6 +841,18 @@ impl Report {
     }
 
     fn detail(&self, lane: usize, slot: usize) -> gpui::Div {
+        if lane == 4
+            && let Some(us) = self.point(lane, slot).and_then(|p| p.drain)
+            && us >= PERIOD
+        {
+            return text(
+                format!(
+                    "Final read dispatch {:.3} ms · 20 ms deadline missed · Grade timed separately",
+                    us as f64 / 1000.
+                ),
+                AMBER,
+            );
+        }
         if lane == 6 {
             return self.grade.programme.monitor_detail(slot - self.delay(6));
         }
@@ -839,10 +879,11 @@ impl Report {
         let transfer = match lane {
             2 => self
                 .publisher_finish_us
-                .detail(slot - self.delay(2), "Publish"),
-            3 => slot
-                .checked_sub(self.delay(3))
-                .and_then(|i| self.capture_finish_us.detail(i, "Capture")),
+                .transfer_detail(slot - self.delay(2), "Publish", 0),
+            3 => slot.checked_sub(self.delay(3)).and_then(|i| {
+                self.capture_finish_us
+                    .transfer_detail(i, "Capture", self.retained_extra_ticks)
+            }),
             _ => None,
         };
         if let Some(s) = transfer {
@@ -924,7 +965,28 @@ impl Report {
         Some(label)
     }
     fn programme_delay(&self) -> usize {
-        self.mxl_lag as usize + READ + self.grade.input_slots + 1
+        self.release_delay(4) + self.grade.input_slots + 1
+    }
+    fn has_delay(&self) -> bool {
+        self.hq_offset > 0 || self.retained_extra_ticks > 0
+    }
+    fn retention_label(&self) -> Option<(String, u32)> {
+        let (i, &peak) = self
+            .read_drain_us
+            .iter()
+            .enumerate()
+            .max_by_key(|&(_, us)| us)?;
+        let source = self.frames - READ - self.retained_extra_ticks + i;
+        Some((
+            format!(
+                "RAM · Read after {} ms · {} slots/camera · Last {} turns · Read peak {:.3} ms at source {source}",
+                (READ + self.retained_extra_ticks) * 20,
+                16 + self.retained_extra_ticks,
+                self.retained_extra_ticks,
+                peak as f64 / 1000.
+            ),
+            if peak >= PERIOD { AMBER } else { BLUE },
+        ))
     }
 
     fn cuts(&self) -> impl Iterator<Item = usize> {
@@ -977,7 +1039,7 @@ impl Report {
         match lane {
             2 => self.hq_offset as usize,
             3 => lag,
-            4 => lag + READ,
+            4 => lag + READ + self.retained_extra_ticks,
             5 | 6 => self.programme_delay(),
             _ => 0,
         }
@@ -996,7 +1058,7 @@ impl Report {
     }
 
     fn unscheduled(&self, lane: usize, slot: usize) -> String {
-        if !self.release || self.hq_offset == 0 {
+        if !self.release || !self.has_delay() {
             return "Not scheduled".into();
         }
         let start = self.delay(lane);
@@ -1023,7 +1085,7 @@ impl Report {
                 (0..LANES)
                     .filter_map(|l| {
                         let p = self.point(l, i)?;
-                        Some((p.budget.saturating_sub(p.us?), l))
+                        Some((p.spare(), l))
                     })
                     .min()
                     .unwrap()
@@ -1044,6 +1106,12 @@ impl Report {
                 let (i, us) = self.peak(lane)?;
                 Some((self.point(lane, i)?.budget.saturating_sub(us), i))
             })
+            .chain(self.read_drain_us.iter().enumerate().map(|(i, &us)| {
+                (
+                    PERIOD.saturating_sub(us),
+                    self.frames - READ - self.retained_extra_ticks + i + self.delay(4),
+                )
+            }))
             .min()
             .unwrap()
             .1
@@ -1070,6 +1138,13 @@ impl Report {
             _ => 0,
         };
         Some(Point {
+            drain: if lane == 4 {
+                i.checked_sub(self.frames - READ - self.retained_extra_ticks)
+                    .and_then(|j| self.read_drain_us.get(j))
+                    .copied()
+            } else {
+                None
+            },
             monitor: lane == 6,
             declined: lane == 4 && g.declined.binary_search(&i).is_ok(),
             us,
@@ -1089,10 +1164,11 @@ impl Report {
         ensure!(
             (match self.schema.as_str() {
                 "replay-window-1" => self.grade.camera_cycle.is_none(),
-                "replay-window-2" =>
+                "replay-window-2" | "replay-window-3" =>
                     self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
                 _ => false,
-            }) && self.synthetic
+            }) && self.valid_retention()
+                && self.synthetic
                 && self.grade.valid_rotation()
                 && (if self.shared_source {
                     self.hq_offset == 0
@@ -1122,7 +1198,7 @@ impl Report {
                 && (!self.shared_source || self.cut_slip_us == 0)
                 && (self.hq_offset + 1..=self.hq_offset + 3).contains(&self.mxl_lag)
                 && self.mxl_history.is_none_or(|h| h == 5)
-                && self.mxl_lag + READ as u64 + 51 < n as u64
+                && self.mxl_lag + (READ + self.retained_extra_ticks) as u64 + 51 < n as u64
                 && self.valid_phasing(),
             "Expected a shared or paired-clip eight-input rehearsal"
         );
@@ -1136,7 +1212,7 @@ impl Report {
         let reads = (0..n - READ)
             .map(|i| 2 - (mask(&self.missing_masks, i) & (3 << pair(i))).count_ones() as usize)
             .sum::<usize>();
-        let surviving = (n - 16..n)
+        let surviving = (n - 16 - self.retained_extra_ticks..n)
             .map(|i| mask(&self.missing_masks, i).count_zeros() as usize)
             .sum::<usize>();
         ensure!(
@@ -1183,7 +1259,7 @@ impl Report {
             "Inconsistent injected cut evidence"
         );
         self.publisher_finish_us
-            .check_transfers(8 / self.shards, None)?;
+            .check_history(8 / self.shards, None, 0)?;
         ensure!(
             self.desk.valid_misses(&self.proxy_finish_us)
                 && self.desk.valid_rechecks(n)
@@ -1192,8 +1268,11 @@ impl Report {
                     .valid_batches(8 / self.proxy_shards.unwrap_or(self.shards)),
             "Invalid proxy sampling or JPEG batch evidence"
         );
-        self.capture_finish_us
-            .check_transfers(8 / self.shards, Some(&self.missing_masks))?;
+        self.capture_finish_us.check_history(
+            8 / self.shards,
+            Some(&self.missing_masks),
+            self.retained_extra_ticks,
+        )?;
         ensure!(self.valid_distribution(), "Invalid per-shard HQ timing");
         self.validate_output(n - READ)?;
         ensure!(
@@ -1205,6 +1284,21 @@ impl Report {
             "Contradictory combined verdict"
         );
         Ok(())
+    }
+
+    fn valid_retention(&self) -> bool {
+        let extra = self.retained_extra_ticks;
+        if self.schema != "replay-window-3" {
+            return extra == 0
+                && self.read_drain_us.is_empty()
+                && self.slots_per_input.is_none_or(|n| n == 16);
+        }
+        (1..=48).contains(&extra)
+            && self.slots_per_input == Some(extra + 16)
+            && self.verified_tail_slots.is_some()
+            && self.read_drain_us.len() == extra
+            && !self.shared_source
+            && self.hq_offset == 0
     }
 
     fn validate_output(&self, n: usize) -> Result<()> {
@@ -1257,7 +1351,7 @@ impl Report {
                             && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)))
                 && g.loaned
                     == if g.loan {
-                        g.verified + g.declined.len() + g.refused_revisions()
+                        g.loan_count(n - self.retained_extra_ticks)
                     } else {
                         0
                     }
@@ -1362,7 +1456,7 @@ struct Overlap {
 impl Overlap {
     fn measure(report: &Report) -> Self {
         let mut result = Self::default();
-        if report.release && report.hq_offset > 0 {
+        if report.release && report.has_delay() {
             for turn in report.overlap() {
                 // Collapse simultaneous faults and near misses on the
                 // release clock. Each lane has its own deadline.
@@ -1501,7 +1595,7 @@ impl Page {
         let lane = report.anchor(self.jump);
         let target = if self.affected == 0 {
             let point = report.point(lane, self.jump).unwrap();
-            let left = point.budget - point.us.unwrap();
+            let left = point.spare();
             format!("Least spare {:.3} ms", left as f64 / 1000.)
         } else {
             "First fault".into()
@@ -1515,7 +1609,7 @@ impl Page {
 
 impl Report {
     fn pages(&self) -> Vec<Page> {
-        if self.frames <= MINUTE && self.hq_offset == 0 {
+        if self.frames <= MINUTE && !self.has_delay() {
             return Vec::new();
         }
         (0..self.width())
@@ -1537,7 +1631,7 @@ impl Report {
                             }
                             break;
                         }
-                        let margin = p.budget - p.us.unwrap();
+                        let margin = p.spare();
                         if affected == 0 && margin < best {
                             jump = i;
                             best = margin;
@@ -1710,7 +1804,7 @@ impl View {
             let fraction = page.affected as f32 / (last + 1 - index * PAGE) as f32;
             let overlap = self.report.overlap();
             let outside = release
-                && self.report.hq_offset > 0
+                && self.report.has_delay()
                 && (last < overlap.start || index * PAGE >= overlap.end);
             strip = strip.child(
                 div()
@@ -1759,10 +1853,10 @@ impl View {
                 MUTED,
             ))
             .child(strip)
-            .when(self.report.hq_offset == 0, |el| {
+            .when(!self.report.has_delay(), |el| {
                 el.child(text("Jump by 3 s", BLUE))
             })
-            .when(self.report.hq_offset > 0, |el| {
+            .when(self.report.has_delay(), |el| {
                 let span = self.report.overlap();
                 let overlap = if release {
                     &self.axis.overlap
@@ -1803,7 +1897,7 @@ impl View {
             })
     }
     fn jump_overlap(&mut self, cx: &mut Context<Self>) {
-        if self.report.hq_offset == 0 {
+        if !self.report.has_delay() {
             return;
         }
         let span = self.report.overlap();
@@ -2240,6 +2334,7 @@ impl Render for View {
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child(title)).child(verdict.text_xl()))
             .child(self.continuity(cx))
+            .when_some(r.retention_label(),|el,(line,color)|el.child(text(line,color)))
             .when(history_warning,|el| el.child(text("Legacy 4-slot ring · 3 ticks can reach the writer’s reserved slot · Retest with 5 slots", AMBER)))
             .when(r.cut_slip_us>0, |el|el.child(text(r.slip_label(follow,self.output.missed_cuts.len()),BLUE)
                 .id("next-injection").cursor_pointer().bg(rgb(PANEL)).px_2()
@@ -2462,6 +2557,9 @@ mod tests {
             capture_phase_us: None,
             delayed_reads: 376,
             verified_tail_slots: None,
+            retained_extra_ticks: 0,
+            slots_per_input: None,
+            read_drain_us: vec![],
             missing_masks: vec![],
             proxy_finish_us: timing(),
             publisher_finish_us: timing(),
@@ -3194,6 +3292,50 @@ mod tests {
         assert!(!r.point(5, 149).unwrap().fault());
         assert!(r.point(5, 199).is_none());
         r.desk.missing_masks.reverse();
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn retained_history_moves_grade_and_checks_dispatch_after_capture_ends() {
+        let mut r = fixture();
+        r.shared_source = false;
+        r.schema = "replay-window-3".into();
+        r.mxl_history = Some(5);
+        r.first_grain = Some(1000);
+        r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+        r.grade.verified_by_camera = Some([13, 25, 25, 25, 25, 25, 25, 25]);
+        r.retained_extra_ticks = 48;
+        r.slots_per_input = Some(64);
+        r.verified_tail_slots = Some(512);
+        r.read_drain_us = vec![5000; 48];
+        r.grade.loan = true;
+        r.grade.loaned = 140;
+        assert!(r.validate().is_err());
+        r.grade.programme.first += 48;
+        r.validate().unwrap();
+        assert_eq!(r.release_delay(3), 1);
+        assert_eq!(r.release_delay(4), 61);
+        assert_eq!(r.release_delay(5), 74);
+        assert_eq!(r.point(4, 139).unwrap().drain, None);
+        assert_eq!(r.point(4, 140).unwrap().drain, Some(5000));
+        r.read_drain_us[47] = 19999;
+        assert_eq!(r.closest(), 187);
+        assert_eq!(r.anchor(187), 4);
+        r.read_drain_us[47] = 20000;
+        assert!(r.validate().is_err());
+        r.clean = false;
+        r.validate().unwrap();
+        assert_eq!(r.next(0), Some(187));
+        r.release = true;
+        assert_eq!(r.next(0), Some(248));
+        assert!(!r.point(5, 261).unwrap().fault());
+        r.grade.loaned = 188;
+        assert!(r.validate().is_err());
+        r.grade.loaned = 140;
+        r.verified_tail_slots = Some(128);
+        assert!(r.validate().is_err());
+        r.verified_tail_slots = Some(512);
+        r.read_drain_us.pop();
         assert!(r.validate().is_err());
     }
 

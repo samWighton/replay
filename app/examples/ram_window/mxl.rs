@@ -186,34 +186,27 @@ fn pair(i: usize) -> Result<ProxyPair> {
 struct Input {
     camera: Camera,
     reader: Reader,
-    valid: [bool; SLOTS],
+    valid: Vec<bool>,
 }
 
 impl Input {
-    fn open(domain: &Path, i: usize, offset: u64) -> Result<Self> {
+    fn open(domain: &Path, i: usize, phase: Phase<'_>) -> Result<Self> {
         let reader = Reader::new(domain, &id(i))?;
         ensure!(reader.history() == 5, "expected five-Grain history");
         ensure!(
-            replay_mxl::publication_offset(reader.definition())? == offset,
+            replay_mxl::publication_offset(reader.definition())? == phase.offset,
             "wrong HQ publication offset"
         );
         Ok(Self {
-            camera: Camera::new(i),
+            camera: Camera::with_history(i, phase.extra),
             reader,
-            valid: [false; SLOTS],
+            valid: vec![false; SLOTS + phase.extra],
         })
     }
 
-    fn receive(
-        &mut self,
-        tick: usize,
-        index: u64,
-        lag: u64,
-        grade: Option<&grade::SendGrade>,
-        transfer: &mut Transfer,
-    ) -> Result<bool> {
+    fn receive(&mut self, tick: usize, index: u64) -> Result<bool> {
         let c = &mut self.camera;
-        let slot = tick % SLOTS;
+        let slot = tick % self.valid.len();
         let id = c.id;
         let frame = c.destination(slot);
         let ok = self.reader.try_read(index, frame)?;
@@ -226,17 +219,30 @@ impl Input {
                 "wrong MXL input stamp"
             );
         }
-        if c.selected(tick) && self.valid[(tick - DELAY) % SLOTS] {
-            transfer.read_start[c.id % 2] = Some(publication_offset_us(index + lag)?);
+        Ok(ok)
+    }
+
+    // The editorial clock always starts at source + DELAY. Extra
+    // residency moves its release, never the requested source.
+    fn dispatch(
+        &mut self,
+        tick: usize,
+        release: u64,
+        grade: Option<&grade::SendGrade>,
+        transfer: &mut Transfer,
+    ) -> Result<()> {
+        let c = &mut self.camera;
+        if c.selected(tick) && self.valid[(tick - DELAY) % self.valid.len()] {
+            transfer.read_start[c.id % 2] = Some(publication_offset_us(release)?);
             c.select(
                 tick,
-                c.id == programme_camera(tick) && grade.is_some_and(|g| g.loan),
+                c.id == programme_camera(tick) && grade.is_some_and(|g| g.lends(tick - DELAY)),
             );
             if let Some(tx) = grade {
-                tx.submit(c, tick, index + lag)?;
+                tx.submit(c, tick, release)?;
             }
         }
-        Ok(ok)
+        Ok(())
     }
 }
 
@@ -363,6 +369,7 @@ struct Shard {
     grade: Option<(bool, serde_json::Value)>,
     published: Vec<Transfer>,
     captured: Vec<Transfer>,
+    drain: Vec<u64>,
     gaps: Vec<u8>,
     reads: usize,
 }
@@ -376,6 +383,7 @@ impl Shard {
             grade: None,
             published: vec![Transfer::default(); count],
             captured: vec![Transfer::default(); count],
+            drain: Vec::new(),
             gaps: vec![0; count],
             reads: 0,
         }
@@ -400,6 +408,10 @@ impl Shard {
             }
         }
         self.reads += s.reads;
+        self.drain.resize(s.drain.len(), 0);
+        for (worst, us) in self.drain.iter_mut().zip(s.drain) {
+            *worst = (*worst).max(us);
+        }
         for i in 0..self.gaps.len() {
             if s.published[i].finish() > self.published[i].finish() {
                 self.published[i] = s.published[i];
@@ -410,15 +422,15 @@ impl Shard {
             self.gaps[i] |= s.gaps[i];
         }
     }
-    fn verify_tail(&mut self, histories: Vec<History>) -> Result<()> {
+    fn verify_tail(&mut self, histories: Vec<History>, slots: usize) -> Result<()> {
         let count = self.gaps.len();
         self.checked = histories.into_iter().map(|h| h.verify(count)).sum();
-        let absent: usize = self.gaps[count - SLOTS..]
+        let absent: usize = self.gaps[count - slots..]
             .iter()
             .map(|m| m.count_ones() as usize)
             .sum();
         ensure!(
-            self.checked + absent == CAMERAS * SLOTS,
+            self.checked + absent == CAMERAS * slots,
             "incorrect surviving history count"
         );
         Ok(())
@@ -435,6 +447,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub extra: usize,
     pub spread: u64,
     pub proxy_shards: Option<usize>,
     pub proxy_cpus: Option<&'a [usize]>,
@@ -529,14 +542,14 @@ fn pin(cpu: Option<usize>) -> Result<()> {
 struct History {
     first: usize,
     sources: Vec<Source>,
-    rings: Vec<(Camera, [bool; SLOTS])>,
+    rings: Vec<(Camera, Vec<bool>)>,
 }
 
 impl History {
     fn checked(
         first: usize,
         sources: Vec<Source>,
-        rings: Vec<(Camera, [bool; SLOTS])>,
+        rings: Vec<(Camera, Vec<bool>)>,
     ) -> Result<Self> {
         ensure!(
             rings.iter().all(|(camera, _)| camera.invalid == 0),
@@ -582,32 +595,36 @@ fn shard(
         let consumer = scope.spawn(move || -> Result<_> {
             pin(phase.cpus.map(|ids| ids[pair_start + 1]))?;
             let mut inputs = (first..first + width)
-                .map(|i| Input::open(domain, i, phase.offset))
+                .map(|i| Input::open(domain, i, phase))
                 .collect::<Result<Vec<_>>>()?;
-            let mut captured = vec![Transfer::default(); count];
+            let mut captured = vec![Transfer::default(); count + phase.extra];
             let queue = RunQueue::open();
             let mut gaps = vec![0; count];
             ready.send(())?;
             let base: u64 = epoch.recv()?;
-            for tick in 0..count {
+            for (tick, row) in captured.iter_mut().enumerate() {
                 let index = base + tick as u64;
                 wake(index + lag, phase.capture)?;
                 let mut transfer = Transfer::begin(first, index + lag)?;
                 for (local, input) in inputs.iter_mut().enumerate() {
                     let start = queue.sample();
                     let cpu_start = thread_us();
-                    if !input.receive(tick, index, lag, grade.as_ref(), &mut transfer)? {
+                    if tick < count && !input.receive(tick, index)? {
                         gaps[tick] |= 1 << input.camera.id;
+                    }
+                    if let Some(read) = tick.checked_sub(phase.extra) {
+                        input.dispatch(read, index + lag, grade.as_ref(), &mut transfer)?;
                     }
                     transfer.mark(local, index + lag, cpu_start, &queue, start)?;
                 }
-                captured[tick] = transfer;
+                *row = transfer;
             }
+            let drain = captured.drain(count..).map(|t| t.finish()).collect();
             let histories = inputs
                 .into_iter()
                 .map(|i| (i.camera, i.valid))
                 .collect::<Vec<_>>();
-            Ok((captured, gaps, histories))
+            Ok((captured, gaps, histories, drain))
         });
         // Spawn first so that the consumer inherits the original mask.
         pin(phase.cpus.map(|ids| ids[pair_start]))?;
@@ -616,7 +633,7 @@ fn shard(
         let base = publisher.go.recv()?;
         start.send(base)?;
         publisher.publish(first, base, phase, &mut outputs, &mut published)?;
-        let (captured, gaps, histories) = consumer
+        let (captured, gaps, histories, drain) = consumer
             .join()
             .map_err(|_| anyhow::anyhow!("capture shard panicked"))??;
         let reads = histories.iter().map(|(camera, _)| camera.reads).sum();
@@ -629,6 +646,7 @@ fn shard(
                 grade: None,
                 published,
                 captured,
+                drain,
                 gaps,
                 reads,
             },
@@ -823,7 +841,7 @@ pub(super) fn trial(
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, proxy_count);
     let mut pool = grading
-        .map(|config| grade::Pool::new(mode, count, config))
+        .map(|config| grade::Pool::new(mode, count, config, phase.extra))
         .transpose()?;
     let first_grain = thread::scope(|scope| -> Result<u64> {
         let mut tasks = Vec::new();
@@ -856,7 +874,7 @@ pub(super) fn trial(
         }
         let base = start_clock(starts)?;
         if let Some(p) = &mut pool {
-            p.play(base, lag, count)?;
+            p.play(base, lag + phase.extra as u64, count)?;
         }
         if let Some(times) = &mut proxy_finish {
             for task in proxy_tasks {
@@ -873,7 +891,7 @@ pub(super) fn trial(
         Ok(base)
     })?;
     all.grade = pool.map(|p| p.finish(count)).transpose()?;
-    all.verify_tail(histories)?;
+    all.verify_tail(histories, SLOTS + phase.extra)?;
     report(
         mode,
         workers,
@@ -901,6 +919,7 @@ fn report(
         grade,
         published,
         captured,
+        drain,
         gaps,
         reads,
     } = combined;
@@ -912,6 +931,7 @@ fn report(
         .filter(|(_, g)| **g != 0)
         .collect::<Vec<_>>();
     let clean = missing.is_empty()
+        && drain.iter().all(|&us| us < 20_000)
         && grade.as_ref().is_none_or(|(ok, _)| *ok)
         && desk
             .as_ref()
@@ -926,7 +946,8 @@ fn report(
     println!(
         "{}",
         serde_json::json!({
-            "schema":"replay-window-2","verified_tail_slots":checked,"synthetic":true,
+            "schema":if phase.extra==0 {"replay-window-2"}else{"replay-window-3"},"verified_tail_slots":checked,"synthetic":true,
+            "retained_extra_ticks":phase.extra,"slots_per_input":SLOTS+phase.extra,"read_drain_us":drain,
             "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
             "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
             "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,

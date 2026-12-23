@@ -1548,6 +1548,46 @@ look boundaries the smallest cut grade margin was 211.092 ms.
 The largest Programme and confidence offsets at cuts were +2.961 ms
 and +9.799 ms respectively, on different pictures.
 
+### Reading retained camera pictures after capture
+
+For a shorter delay this host can retain every incoming HQ picture
+between capture and selection. Replace `--mxl 1472 --offset 1470`
+in the seven-lane command with `--mxl 2 --retain-extra 48`. To run
+1,500 turns, also change `--look 2488:12488` to `--look 213:313`
+and `--proof 2488` to `--proof 213`. Keep the paired clips, two
+looks, revision, loan and both JPEG paths enabled.
+
+`--retain-extra E` takes 1–48 ticks. HQ publication stays on the
+source clock. Only the capture ring grows, from 16 to `16 + E` slots
+per camera. At 48 that is **2,831,155,200 bytes** of picture storage
+alone, in addition to the two fixture banks, MXL mappings, reference
+pictures, grade pool and results. Check available physical memory
+before running. This is a volatile rehearsal using stamped loops.
+There is no disk persistence or guarantee that RAM is locked.
+
+At lag 2, read source `s` at turn `s + 2 + 12 + E`; retain the same
+camera cycle, look, proof and source indices. With 15 grade ticks,
+Programme is due at `s + 30 + E`. At E=48 this gives **1.20 s in
+history, 1.56 s to presentation**. Both reads check the first and
+last stamps. Grade output is checked against the reference, and
+every surviving ring cell is checked byte for byte after the trial.
+
+The last E dispatch turns occur after capture ends. In the initial
+350-turn E=16 test, loaning until the end exhausted all grade spares:
+sources 333–337 staged black even though every input was present.
+History never wrapped again to release them. Copy the selected angle
+during those last E turns, keeping both the final history and the
+fixed grade pool intact. `replay-window-3` records `retained_extra_ticks`,
+`slots_per_input` and `read_drain_us` (slowest shard per final turn).
+Each dispatch has a 20 ms limit independent of the grade budget.
+
+After that change, both 350-turn E=16 and E=48 runs passed. E=48
+also passed 1,500 turns: 12,000 HQ captures, 2,976 pair-member reads,
+512 surviving cells, 1,440 Programme input loans and 48 final copies.
+All 1,488 graded outputs and returns arrived on time. The first
+replacement had 83.427 ms left, peak dispatch during drain was
+5.922 ms and peak publication was 4.614 ms.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),

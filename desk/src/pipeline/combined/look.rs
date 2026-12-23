@@ -80,15 +80,19 @@ impl Grade {
         }
     }
 
-    pub(super) fn refused_revisions(&self) -> usize {
-        self.revision.as_ref().map_or(0, |rev| {
-            rev.reused
-                .iter()
-                .filter(|(i, _, _)| {
-                    self.finish_us.samples[*i].is_none() && self.declined.binary_search(i).is_err()
-                })
-                .count()
-        })
+    pub(super) fn loan_count(&self, end: usize) -> usize {
+        self.finish_us.samples[..end].iter().flatten().count()
+            + self.declined.partition_point(|&i| i < end)
+            + self.revision.as_ref().map_or(0, |rev| {
+                rev.reused
+                    .iter()
+                    .filter(|(i, _, _)| {
+                        *i < end
+                            && self.finish_us.samples[*i].is_none()
+                            && self.declined.binary_search(i).is_err()
+                    })
+                    .count()
+            })
     }
 
     pub(super) fn valid_revision(&self) -> bool {
@@ -239,7 +243,7 @@ fn a_replacement_cannot_be_dispatched_before_the_decision_or_finish_before_dispa
     assert!(!g.valid_revision());
     g.declined_at_us = Some(vec![140_080]);
     assert!(g.valid_revision());
-    assert_eq!(g.refused_revisions(), 0);
+    assert_eq!(g.loan_count(14), 14);
     g.revision.as_mut().unwrap().reused[0].1 = 140_069;
     assert!(!g.valid_revision());
     g.revision.as_mut().unwrap().reused[0].1 = 157_000;

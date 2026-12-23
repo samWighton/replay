@@ -13,6 +13,7 @@ use std::{
 
 const CAMERAS: usize = 8;
 const SLOTS: usize = 16;
+const MAX_EXTRA: usize = 48;
 const DELAY: usize = 12;
 // Five minutes at 50 Hz. The high field of the 10-bit stamp remains
 // <=570, and the sixteen history slots do not scale with trial length.
@@ -32,8 +33,8 @@ fn programme_camera(read: usize) -> usize {
 struct Camera {
     id: usize,
     input: Vec<u8>,
-    ring: [Arc<Vec<u8>>; SLOTS],
-    replacements: [Option<Arc<Vec<u8>>>; SLOTS],
+    ring: Vec<Arc<Vec<u8>>>,
+    replacements: Vec<Option<Arc<Vec<u8>>>>,
     output: Vec<u8>,
     reads: usize,
     invalid: usize,
@@ -46,11 +47,16 @@ impl Camera {
         input
     }
     fn new(id: usize) -> Self {
+        Self::with_history(id, 0)
+    }
+    fn with_history(id: usize, extra: usize) -> Self {
+        assert!(extra <= MAX_EXTRA);
+        let slots = SLOTS + extra;
         Self {
             id,
             input: Self::pattern(id),
-            ring: std::array::from_fn(|_| Arc::new(vec![0xff; BYTES])),
-            replacements: std::array::from_fn(|_| None),
+            ring: (0..slots).map(|_| Arc::new(vec![0xff; BYTES])).collect(),
+            replacements: vec![None; slots],
             output: vec![0xff; BYTES],
             reads: 0,
             invalid: 0,
@@ -83,7 +89,7 @@ impl Camera {
         Arc::get_mut(&mut self.ring[slot]).expect("capture cell still leased")
     }
     fn lend(&mut self, source: usize, spare: &mut Arc<Vec<u8>>) {
-        let slot = source % SLOTS;
+        let slot = source % self.ring.len();
         assert!(self.replacements[slot].is_none());
         // Reserve a replacement before lending the picture. It stays
         // readable for the full history window, even after an early return.
@@ -95,7 +101,7 @@ impl Camera {
     fn select(&mut self, tick: usize, loan: bool) {
         if self.selected(tick) {
             let source = tick - DELAY;
-            let original = &self.ring[source % SLOTS];
+            let original = &self.ring[source % self.ring.len()];
             let got = if loan {
                 original.as_slice()
             } else {
@@ -111,18 +117,20 @@ impl Camera {
     fn verify<'a>(
         &self,
         end: usize,
-        valid: &[bool; SLOTS],
+        valid: &[bool],
         original: impl Fn(usize) -> &'a [u8],
     ) -> usize {
         assert_eq!(self.invalid, 0);
         let mut checked = 0;
-        for tick in end - SLOTS..end {
-            if !valid[tick % SLOTS] {
+        let slots = self.ring.len();
+        assert_eq!(valid.len(), slots);
+        for tick in end - slots..end {
+            if !valid[tick % slots] {
                 continue;
             }
             let expected = Self::tag(tick, self.id);
             let n = expected.len();
-            let got = &self.ring[tick % SLOTS];
+            let got = &self.ring[tick % slots];
             assert_eq!(&got[..n], &expected);
             assert_eq!(&got[BYTES - n..], &expected);
             assert!(got[n..BYTES - n] == original(tick)[n..BYTES - n]);
@@ -650,13 +658,23 @@ fn main() -> Result<()> {
     let (args, proxy_cpus) = option(args, "--proxy-cpus");
     let (args, proxy_shards) = option(args, "--proxy-shards");
     let (args, mode, mut phase) = fixture_mode(args)?;
+    let (args, extra) = option(args, "--retain-extra");
+    if let Some(value) = extra {
+        phase.extra = value.parse()?;
+        ensure!(
+            (1..=MAX_EXTRA).contains(&phase.extra)
+                && matches!(mode, mxl::Mode::PairedClips(_))
+                && phase.offset == 0,
+            "--retain-extra requires 1–48 additional ticks, paired clips and no publication offset"
+        );
+    }
     let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
         rest => (rest, None),
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|--retain-extra TICKS] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;
@@ -689,7 +707,7 @@ fn main() -> Result<()> {
             lag,
             phase.offset,
             matches!(mode, mxl::Mode::PairedClips(_)),
-            count,
+            count.saturating_sub(phase.extra),
         )?;
         phase.validate(workers)?;
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);

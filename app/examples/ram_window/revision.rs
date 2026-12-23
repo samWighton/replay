@@ -149,6 +149,7 @@ fn only_the_affected_prefix_is_pinned_and_a_full_queue_does_not_retain_input() {
     };
     let (jobs, rx) = sync_channel(1);
     let tx = SendGrade {
+        copy_from: usize::MAX,
         revision: None,
         loan: true,
         jobs,

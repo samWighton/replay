@@ -185,6 +185,9 @@ pub(super) struct SendGrade {
     free: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     refusals: Arc<[OnceLock<Refusal>]>,
     pub loan: bool,
+    // Once capture stops the ring no longer wraps. Lending the remaining
+    // tail would pin every processor spare until the final verification.
+    copy_from: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -213,6 +216,10 @@ impl SendGrade {
         Ok(())
     }
 
+    pub fn lends(&self, source: usize) -> bool {
+        self.loan && source < self.copy_from
+    }
+
     pub fn submit(&self, camera: &mut Camera, tick: usize, released: u64) -> Result<()> {
         if camera.id != super::programme_camera(tick) {
             return Ok(());
@@ -226,8 +233,8 @@ impl SendGrade {
         let Some(spare) = pool.iter_mut().find(|s| Arc::strong_count(s) == 1) else {
             return self.refuse(source, Refusal::InputsHeld);
         };
-        if self.loan {
-            camera.lend(tick - DELAY, spare);
+        if self.lends(source) {
+            camera.lend(source, spare);
         } else {
             std::mem::swap(Arc::get_mut(spare).unwrap(), &mut camera.output);
         }
@@ -311,6 +318,29 @@ impl Looks {
 }
 
 #[test]
+fn drain_copies_do_not_pin_spares_when_capture_stops_wrapping() {
+    let mut c = Camera::with_history(0, 4);
+    let (jobs, rx) = sync_channel(1);
+    let tx = SendGrade {
+        revision: None,
+        jobs,
+        refusals: Arc::new(std::array::from_fn::<_, 4, _>(|_| OnceLock::new())),
+        free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
+        loan: true,
+        copy_from: 0,
+    };
+    for i in 0..4 {
+        c.copy(i);
+        c.select(i + DELAY, tx.lends(i));
+        tx.submit(&mut c, i + DELAY, 100 + i as u64).unwrap();
+        let job = rx.try_recv().unwrap();
+        assert_ne!(job.pixels.as_ptr(), c.ring[i].as_ptr());
+        assert_eq!(job.pixels, c.ring[i]);
+        assert!(c.replacements[i].is_none());
+    }
+}
+
+#[test]
 fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
     let mut c = Camera::new(0);
     c.copy(0);
@@ -322,6 +352,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
         refusals: Arc::new(std::array::from_fn::<_, 3, _>(|_| OnceLock::new())),
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
         loan: true,
+        copy_from: usize::MAX,
     };
     let original = c.ring[0].as_ptr();
     tx.submit(&mut c, DELAY, 100).unwrap();
@@ -543,7 +574,12 @@ impl super::GradeConfig<'_> {
 }
 
 impl Pool {
-    pub fn new(mode: Mode<'_>, count: usize, config: super::GradeConfig<'_>) -> Result<Self> {
+    pub fn new(
+        mode: Mode<'_>,
+        count: usize,
+        config: super::GradeConfig<'_>,
+        extra: usize,
+    ) -> Result<Self> {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = config.inherited_priority()?;
@@ -599,6 +635,7 @@ impl Pool {
             submit: SendGrade {
                 revision,
                 loan: config.loan,
+                copy_from: count - DELAY - extra,
                 jobs,
                 refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),
                 free: Arc::new(Mutex::new(free)),
@@ -673,10 +710,7 @@ impl Pool {
             .map(|d| d.report(&drafts, &results))
             .transpose()?;
         let refused = refused_jobs(&self.submit.refusals);
-        let reused_refused = drafts
-            .iter()
-            .filter(|r| self.submit.refusals[r.source].get().is_some())
-            .count();
+        let loaned = submitted(&results[..self.submit.copy_from], &declined, &drafts);
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
         let (missing, late) = failed_jobs(&results, budget);
@@ -696,7 +730,7 @@ impl Pool {
                 "camera_cycle":super::super::PROGRAMME_CYCLE,
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
-                "loan":self.submit.loan,"loaned":if self.submit.loan{n+declined.len()+reused_refused}else{0},
+                "loan":self.submit.loan,"loaned":if self.submit.loan{loaned}else{0},
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
                 "declined_at_us":declined_at_us,
@@ -705,6 +739,18 @@ impl Pool {
             }),
         ))
     }
+}
+
+fn submitted(results: &[Option<u64>], declined: &[usize], drafts: &[revision::Draft]) -> usize {
+    results
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| {
+            t.is_some()
+                || declined.binary_search(i).is_ok()
+                || drafts.binary_search_by_key(i, |r| r.source).is_ok()
+        })
+        .count()
 }
 
 fn refused_jobs(refusals: &[OnceLock<Refusal>]) -> Vec<(usize, Refusal)> {

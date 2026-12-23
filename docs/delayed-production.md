@@ -785,6 +785,16 @@ to any local deadline. Hover to see the closest clear turn and how
 many clear turns had less than 5 ms spare. This is a diagnostic, not
 a new deadline. The full verdict also checks the lead-in and tail.
 
+**Retained pictures.** In a [retained RAM run](../research/eight-camera.md#reading-retained-camera-pictures-after-capture)
+the RAM line shows the time from capture to selection. The two
+readers keep selecting pictures after the last camera input. Those
+final dispatch times appear next to their private grades. A dispatch
+at or beyond 20 ms counts as a fault even when the grade met its own
+deadline and Programme stayed intact. **M** visits that source and
+**O** follows it to output. The final dispatch peak is for the whole
+read pair, measured from the scheduled tick. No extra HQ publication
+delay is used in this mode.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use

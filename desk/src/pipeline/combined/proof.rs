@@ -1,9 +1,8 @@
 //! A fixed three-Grain readback, independent of the optional local bank.
 use super::*;
-use std::sync::Arc;
-#[path = "preview_image.rs"]
-mod preview_image;
+use crate::preview_image;
 pub(super) use preview_image::decode;
+use std::sync::Arc;
 
 type Pictures = [Option<Arc<gpui::RenderImage>>; 3];
 

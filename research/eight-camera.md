@@ -2477,6 +2477,15 @@ trial also missed B583 on the camera monitor. Isolated reruns
 matched both edits with 788 outputs and returns each. Every
 omission still failed the input check.
 
+In a separate check the desk estimated the impact of retaining
+the original B:5:F:69:A edit. With F124 missing, both edits needed
+an incomplete F mark. The desk disabled Take and indicated 1,280 ms
+at risk starting at +0.10 s. Keeping the edit produced exactly 64
+black pictures (552–615). With A100 missing it indicated 20 ms at
++1.38 s; keeping produced one black picture at 616. Taking the
+complete H alternative in a third run avoided that black picture.
+All three runs returned 788 pictures each, including the black ones.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

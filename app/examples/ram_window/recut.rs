@@ -232,6 +232,7 @@ impl Receipt {
 }
 
 pub(super) struct Gate {
+    pub comparison: Option<std::sync::Arc<super::samples::Comparison>>,
     controller: Option<Controller>,
     proposal: Proposal,
     held: AtomicU8,
@@ -239,10 +240,19 @@ pub(super) struct Gate {
 }
 
 impl Gate {
-    pub fn configured(proposal: Proposal) -> anyhow::Result<Self> {
+    pub fn configured(
+        proposal: Proposal,
+        insert: Option<replay_pipeline::Insert>,
+    ) -> anyhow::Result<Self> {
         let mut gate = Self::new(proposal);
         if let Some(path) = std::env::var_os("REPLAY_WINDOW_DECISION_SOCKET") {
             gate.controller = Some(Controller::open(path.as_ref(), proposal)?);
+            if std::env::var_os("REPLAY_WINDOW_DECISION_PROXIES").as_deref() == Some("1".as_ref()) {
+                gate.comparison = Some(std::sync::Arc::new(super::samples::Comparison::new(
+                    proposal,
+                    insert.context("missing replay")?,
+                )));
+            }
         }
         Ok(gate)
     }
@@ -255,10 +265,14 @@ impl Gate {
         let p = self.proposal;
         let tick = read_base + p.first_change - p.notice;
         super::wake(tick, 0)?;
-        let controller = self
-            .controller
-            .as_ref()
-            .map(|peer| peer.ask(p, tick, self.held.load(Ordering::Acquire)));
+        let controller = self.controller.as_ref().map(|peer| {
+            peer.ask(
+                p,
+                tick,
+                self.held.load(Ordering::Acquire),
+                self.comparison.as_deref(),
+            )
+        });
         let start_us = super::publication_offset_us(tick)?;
         let (held, outcome) = self.resolve(controller, start_us)?;
         let finish_us = super::publication_offset_us(tick)?;
@@ -302,6 +316,7 @@ impl Gate {
     pub fn new(proposal: Proposal) -> Self {
         Self {
             controller: None,
+            comparison: None,
             proposal,
             held: AtomicU8::new(0),
             state: AtomicU8::new(PENDING),

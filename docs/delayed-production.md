@@ -840,6 +840,17 @@ proposal. If the original is incomplete, the desk warns that
 keeping it may put black on Programme. Admission checks protection
 again when the recorder receives a take.
 
+For a visual comparison, run the rehearsal with `--desk-us`
+and `REPLAY_WINDOW_DECISION_PROXIES=1`. The two stills show the
+original camera samples for the first output that would change.
+Both use the same source index, including a cut between slow-motion
+repeats. They precede grading. A missing still leaves that camera
+labelled unavailable; it has no bearing on HQ eligibility.
+The optional `comparison` object carries `source`, `cameras` and
+`jpeg_base64` in original/proposed order. Allow 128 KiB for the
+datagram. Each of the two JPEGs is limited to 44 KiB and becomes
+null if absent or larger. Sampling never waits for the controller.
+
 From the same socket, reply to the sender with exactly `take G`
 or `keep G`, replacing G with that decimal dispatch index. Send no
 newline. Only the first datagram counts. A take still needs the

@@ -24,7 +24,7 @@ fn extend(source: &[u8]) -> Vec<u8> {
     pixels
 }
 
-pub(in super::super) fn decode(bytes: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
+pub(crate) fn decode(bytes: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
     let pixels = crate::jpeg::live(bytes)?;
     anyhow::ensure!(pixels.len() == W * H * 4, "Unexpected monitor size");
     let image = RgbaImage::from_raw((W + 2) as u32, (H + 2) as u32, extend(&pixels))

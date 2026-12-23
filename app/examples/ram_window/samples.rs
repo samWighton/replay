@@ -4,6 +4,46 @@ use super::{DELAY, Phase, Rotation};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use replay_processing::proxy::MAX_JPEG;
+#[cfg(any(feature = "bridge", test))]
+use std::sync::Arc;
+use std::sync::OnceLock;
+
+// The local controller has a 128 KiB datagram budget including Base64.
+// Each sampler publishes once, without waiting for another camera.
+#[cfg(any(feature = "bridge", test))]
+const PREVIEW_CAP: usize = 44 * 1024;
+
+pub(super) struct Comparison {
+    source: usize,
+    cameras: [usize; 2],
+    pictures: [OnceLock<Vec<u8>>; 2],
+}
+
+impl Comparison {
+    pub fn new(p: super::recut::Proposal, insert: replay_pipeline::Insert) -> Self {
+        let source = usize::try_from(insert.timestamp(p.first_change).unwrap()).unwrap();
+        let read = usize::try_from(p.first_change).unwrap() + DELAY;
+        Self {
+            source,
+            cameras: [p.previous.camera(read), p.replacement.camera(read)],
+            pictures: Default::default(),
+        }
+    }
+
+    pub fn packet(&self) -> serde_json::Value {
+        let images = self
+            .pictures
+            .each_ref()
+            .map(|cell| cell.get().map(|bytes| STANDARD.encode(bytes)));
+        serde_json::json!({"source":self.source,"cameras":self.cameras,"jpeg_base64":images})
+    }
+}
+
+#[cfg(any(feature = "bridge", test))]
+struct Preview {
+    pair: Arc<Comparison>,
+    buffers: [Option<Vec<u8>>; 2],
+}
 
 struct Sample {
     source: usize,
@@ -13,8 +53,53 @@ struct Sample {
 
 #[derive(Default)]
 pub(super) struct Samples {
+    #[cfg(any(feature = "bridge", test))]
+    preview: Option<Preview>,
     slots: Vec<Sample>,
     replay: Option<replay_pipeline::Insert>,
+}
+
+#[test]
+fn decision_pairs_use_the_exact_repeat_and_keep_proof_independent() {
+    use replay_pipeline::{AngleCut, Insert, ReplaySpeed};
+    let replay = Insert::at_speed(100..150, 547, ReplaySpeed::Quarter).unwrap();
+    let old = Rotation::Edited(AngleCut::new(replay, [1, 5], 99).unwrap());
+    let proposal = super::recut::Proposal::parse("B:97:F:1", old, replay).unwrap();
+    let pair = Arc::new(Comparison::new(proposal, replay));
+    assert_eq!((pair.source, pair.cameras), (124, [1, 5]));
+    let phase = Phase {
+        replay: Some(replay),
+        rotation: old,
+        proposal: Some(proposal),
+        ..Default::default()
+    };
+    let mut a = Samples::prepare(phase, Some(644), 0, 4);
+    let mut b = Samples::default();
+    a.compare(&pair, 0, 4);
+    b.compare(&pair, 4, 4);
+    a.retain(123, 1, &mut vec![1]);
+    b.retain(124, 5, &mut vec![1; PREVIEW_CAP + 1]);
+    assert_eq!(
+        pair.packet()["jpeg_base64"],
+        serde_json::json!([null, null])
+    );
+    let mut bytes = vec![2, 3];
+    a.retain(124, 1, &mut bytes);
+    assert!(bytes.is_empty());
+    assert_eq!(
+        a.slots.iter().find(|s| s.source == 124).unwrap().jpeg,
+        [2, 3]
+    );
+    assert_eq!(
+        pair.packet()["jpeg_base64"],
+        serde_json::json!(["AgM=", null])
+    );
+    b.retain(124, 5, &mut vec![4, 5]);
+    b.retain(124, 5, &mut vec![6, 7]);
+    assert_eq!(
+        pair.packet()["jpeg_base64"],
+        serde_json::json!(["AgM=", "BAU="])
+    );
 }
 
 #[test]
@@ -158,6 +243,21 @@ fn proof_of_ordinary_play_and_replay_share_a_single_original_sample() {
 }
 
 impl Samples {
+    #[cfg(any(feature = "bridge", test))]
+    pub fn compare(&mut self, pair: &Arc<Comparison>, first: usize, width: usize) {
+        let buffers = pair.cameras.map(|id| {
+            (first..first + width)
+                .contains(&id)
+                .then(|| vec![0; PREVIEW_CAP])
+        });
+        if buffers.iter().any(Option::is_some) {
+            self.preview = Some(Preview {
+                pair: pair.clone(),
+                buffers,
+            });
+        }
+    }
+
     pub fn prepare(phase: Phase<'_>, centre: Option<usize>, first: usize, width: usize) -> Self {
         let Some(centre) = centre else {
             return Self::default();
@@ -185,6 +285,8 @@ impl Samples {
         keys.sort_unstable();
         keys.dedup();
         Self {
+            #[cfg(any(feature = "bridge", test))]
+            preview: None,
             slots: keys
                 .into_iter()
                 .map(|(source, camera)| {
@@ -203,6 +305,16 @@ impl Samples {
 
     #[cfg(any(feature = "bridge", test))]
     pub fn retain(&mut self, source: usize, camera: usize, jpeg: &mut Vec<u8>) {
+        if let Some(preview) = &mut self.preview
+            && source == preview.pair.source
+            && let Some(i) = preview.pair.cameras.iter().position(|&id| id == camera)
+            && (1..=PREVIEW_CAP).contains(&jpeg.len())
+            && let Some(mut buffer) = preview.buffers[i].take()
+        {
+            buffer.truncate(jpeg.len());
+            buffer.copy_from_slice(jpeg);
+            let _ = preview.pair.pictures[i].set(buffer);
+        }
         if self.slots.first().is_some_and(|r| source >= r.source)
             && source <= self.slots.last().unwrap().source
             && let Ok(i) = self

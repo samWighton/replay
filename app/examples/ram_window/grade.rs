@@ -422,7 +422,7 @@ impl Looks {
             0..frames,
             phase
                 .proposal
-                .map(super::recut::Gate::configured)
+                .map(|p| super::recut::Gate::configured(p, phase.replay))
                 .transpose()?
                 .map(Arc::new),
         )?;

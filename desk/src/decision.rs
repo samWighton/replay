@@ -6,6 +6,7 @@ use gpui::{
     size,
 };
 use serde::Deserialize;
+mod comparison;
 use std::{
     io::ErrorKind,
     os::unix::{fs::MetadataExt, net::UnixDatagram},
@@ -21,6 +22,7 @@ fn now() -> u64 {
 #[test]
 fn local_offer_checks_every_shot_before_display() {
     let mut o = Offer {
+        comparison: None,
         held: 255,
         dispatch_grain: 501,
         deadline_mono_us: 5_000_001,
@@ -36,6 +38,17 @@ fn local_offer_checks_every_shot_before_display() {
     assert!(!o.valid(0) && !o.valid(5_000_001));
     assert_eq!(o.shots(true), "B  →  F at 0.10 s  →  H at 1.30 s");
     assert_eq!((o.angle(false, 612), o.angle(true, 612)), ('F', 'H'));
+    let mut packet = serde_json::json!({"source":120,"cameras":[5,7],"jpeg_base64":[null,"!"]});
+    o.comparison = Some(serde_json::from_value(packet.clone()).unwrap());
+    assert!(o.valid(1));
+    packet["cameras"] = serde_json::json!([7, 5]);
+    o.comparison = Some(serde_json::from_value(packet.clone()).unwrap());
+    assert!(!o.valid(1));
+    packet["cameras"] = serde_json::json!([5, 7]);
+    packet["source"] = 547.into();
+    o.comparison = Some(serde_json::from_value(packet).unwrap());
+    assert!(!o.valid(1));
+    o.comparison = None;
     assert!(o.missing(true).is_empty());
     o.held = 127;
     assert_eq!(o.missing(true), "H");
@@ -77,6 +90,7 @@ type Cut = (u8, u64, u8);
 
 #[derive(Deserialize)]
 struct Offer {
+    comparison: Option<comparison::Pair>,
     held: u8,
     dispatch_grain: u64,
     deadline_mono_us: u64,
@@ -161,6 +175,10 @@ impl Offer {
             && valid(self.requested, self.requested_second)
             && (self.entry..end).find(|&i| self.angle(false, i) != self.angle(true, i))
                 == Some(self.first_change)
+            && self
+                .comparison
+                .as_ref()
+                .is_none_or(|pair| pair.matches(self))
     }
 
     fn angle(&self, new: bool, i: u64) -> char {
@@ -295,6 +313,7 @@ fn sent_is_never_treated_as_accepted_without_matching_receipt() {
 }
 
 struct View {
+    packet: Vec<u8>,
     endpoint: Endpoint,
     offer: Option<Offer>,
     state: State,
@@ -331,9 +350,9 @@ impl View {
     }
 
     fn receive(&mut self) -> State {
-        let mut packet = [0; 1024];
+        let packet = &mut self.packet;
         let socket = &self.endpoint.socket;
-        match socket.recv_from(&mut packet) {
+        match socket.recv_from(packet) {
             Ok((n, address)) if self.state == State::Waiting => {
                 let Some(offer) = serde_json::from_slice::<Offer>(&packet[..n])
                     .ok()
@@ -461,6 +480,9 @@ impl Render for View {
                 )
             };
             page = page.child(div().text_lg().child(detail));
+            if let Some(pair) = &o.comparison {
+                page = page.child(pair.render());
+            }
             for take in [false, true] {
                 let missing = o.missing(take);
                 let actionable = enabled && (!take || missing.is_empty());
@@ -539,7 +561,7 @@ impl Render for View {
 pub fn run(path: &Path) -> Result<()> {
     let endpoint = Endpoint::bind(path)?;
     Application::new().run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(760.), px(390.)), cx);
+        let bounds = Bounds::centered(None, size(px(760.), px(610.)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -557,6 +579,7 @@ pub fn run(path: &Path) -> Result<()> {
                 cx.new(|cx| {
                     View::listen(cx);
                     View {
+                        packet: vec![0; 128 * 1024],
                         endpoint,
                         focus,
                         offer: None,

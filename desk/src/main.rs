@@ -9,6 +9,7 @@ mod operator;
 mod output;
 mod pipeline;
 mod preview;
+mod preview_image;
 mod remote;
 mod review;
 mod role;

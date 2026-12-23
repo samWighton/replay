@@ -1663,15 +1663,40 @@ fn sampler(
     starts: &mut Vec<Receiver<SyncSender<u64>>>,
     window: (u64, u64),
     phase: Phase<'_>,
-    proof: Option<usize>,
+    (proof, pool): (Option<usize>, Option<&grade::Pool>),
     first: usize,
     width: usize,
 ) -> proxies::Sampler {
-    (
-        window,
-        Start::new(starts),
-        samples::Samples::prepare(phase, proof, first, width),
-    )
+    let targets = samples::Samples::prepare(phase, proof, first, width);
+    #[cfg(not(any(feature = "bridge", test)))]
+    let _ = pool;
+    #[cfg(any(feature = "bridge", test))]
+    let mut targets = targets;
+    #[cfg(any(feature = "bridge", test))]
+    if let Some(pair) = pool
+        .and_then(|p| p.submit.gate.as_ref())
+        .and_then(|g| g.comparison.as_ref())
+    {
+        targets.compare(pair, first, width);
+    }
+    (window, Start::new(starts), targets)
+}
+
+fn publisher(
+    mode: Mode<'_>,
+    width: usize,
+    pool: Option<&grade::Pool>,
+    sources: Vec<Source>,
+    go: Start,
+    split: Split,
+) -> Publisher {
+    Publisher {
+        scratch: matches!(mode, Mode::Rows(_)).then(|| rows::Scratch::new(width)),
+        grade: pool.map(|p| p.submit.clone()),
+        sources,
+        go,
+        split,
+    }
 }
 
 pub(super) fn trial(
@@ -1710,20 +1735,16 @@ pub(super) fn trial(
                 let shard_id = proxy_tasks.len();
                 let first = shard_id * proxy_width;
                 let go = Start::new(&mut starts);
+                let review = (proof, pool.as_ref());
                 let sampler =
-                    desk.map(|us| sampler(&mut starts, us, phase, proof, first, proxy_width));
+                    desk.map(|us| sampler(&mut starts, us, phase, review, first, proxy_width));
                 proxy_tasks.push(scope.spawn(move || {
                     pin(phase.proxy_cpus.map(|ids| ids[shard_id]))?;
                     proxies::run(domain, first, proxy_width, count, go, sampler, source)
                 }));
             }
-            let publisher = Publisher {
-                scratch: matches!(mode, Mode::Rows(_)).then(|| rows::Scratch::new(width)),
-                grade: pool.as_ref().map(|p| p.submit.clone()),
-                sources,
-                go: Start::new(&mut starts),
-                split,
-            };
+            let go = Start::new(&mut starts);
+            let publisher = publisher(mode, width, pool.as_ref(), sources, go, split);
             let first = i * width;
             let job = move || shard(domain, first, width, count, lag, phase, publisher);
             tasks.push(scope.spawn(job));

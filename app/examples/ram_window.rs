@@ -939,7 +939,18 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] \
     [--proof SOURCE]]]]";
 
-fn experiment_flags(phase: &mut mxl::Phase<'_>, mode: mxl::Mode<'_>, loan: bool) -> Result<()> {
+fn experiment_flags(
+    phase: &mut mxl::Phase<'_>,
+    mode: mxl::Mode<'_>,
+    loan: bool,
+    desk: bool,
+) -> Result<()> {
+    if let Some(flag) = std::env::var_os("REPLAY_WINDOW_DECISION_PROXIES") {
+        ensure!(
+            flag == "1" && desk && std::env::var_os("REPLAY_WINDOW_DECISION_SOCKET").is_some(),
+            "REPLAY_WINDOW_DECISION_PROXIES=1 requires --desk-us and a local decision socket"
+        );
+    }
     ensure!(
         std::env::var_os("REPLAY_WINDOW_DECISION_SOCKET").is_none() || phase.proposal.is_some(),
         "external decision needs --recut"
@@ -1028,7 +1039,8 @@ fn main() -> Result<()> {
         if let Some(value) = replay {
             phase.schedule(value, lag, count, grading.as_ref())?;
         }
-        experiment_flags(&mut phase, mode, grading.as_ref().is_some_and(|g| g.loan))?;
+        let loan = grading.as_ref().is_some_and(|g| g.loan);
+        experiment_flags(&mut phase, mode, loan, desk.is_some())?;
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }
     ensure!(

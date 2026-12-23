@@ -1107,7 +1107,7 @@ an HQ rejection from a different original.
 row per distinct alternative, sorted by original Grain then camera.
 Null means the sampler missed that camera. Repeated presentations
 share the same picture. If the 4 MiB limit would be exceeded after
-compacting the proof, the report drops the eight-angle comparison
+compacting pictures and timing rows, the report drops the eight-angle comparison
 first, then the alternative edit, before dropping selected camera
 or independent return pictures.
 
@@ -1177,9 +1177,27 @@ within the report. They cannot authenticate its origin.
 If a report would exceed 4 MiB, the rehearsal first writes the
 three camera and three readback JPEGs as Base64 strings in the
 existing `jpeg` arrays. The desk accepts either byte arrays or
-strings, preserving nulls for missing pictures. This can keep both
-long sequences available without changing the images. If they
-still exceed the limit, the camera sequence yields first.
+strings, preserving nulls for missing pictures.
+
+If still oversized, a complete timing array can become a `le16:`
+string followed by standard padded Base64. Decode as consecutive
+little-endian unsigned 16-bit integers in row order, preserving the
+original units. The following fields support this representation:
+
+| Field | Integers per row |
+| --- | ---: |
+| `publisher_finish_us.samples`, `capture_finish_us.samples`, `proxy_finish_us.samples`, `desk.finish_us.samples`, `ingest_finish_us` | 1 |
+| `grade.programme.early_copy_us` | 2 |
+| `grade.programme.turn_us` | 3 |
+| `grade.programme.monitor.turn_us` | 4 |
+
+The encoder runs after drain. It leaves an entire field in JSON if
+any value is missing or exceeds 65,535, or if packing would not save
+space. The desk bounds each decoded series at 30,000 rows and applies
+the same timing checks to both representations. Reports that already
+fit keep their original timing arrays. If the selected and return
+sequences still exceed the budget after optional comparisons are
+removed, the selected camera sequence yields first.
 
 **Scan the comparison.** In the Space viewer, L starts or pauses a
 slow scan. It advances one output at a time, up to 10 per second,

@@ -3502,6 +3502,24 @@ mid-window and last-safe-turn requests passed. Stale and silent
 requests produced automatic holds; A100 missing produced mask 254.
 All ten trials returned all 788 Programme pictures.
 
+### Retaining pictures near the inspector size limit
+
+Offline encoding checks used the earlier 30,000-turn report. Its
+4,117,375 bytes fit unchanged. Adding 320,000 inert characters and
+the JSON field around them produced 4,437,402 bytes. With Base64
+picture triples and eight complete timing arrays packed as
+little-endian words, this took 3,077,294 bytes. The native desk
+opened the padded example, traced B12100 and reached the last page.
+An independent Python decoder recovered every field including the
+original JPEG bytes. Repeating with a single oversize value or
+missing sample left the affected lane in JSON in all seven cases.
+
+For a size estimate, substituting the 200-position camera and
+return sequences from another run and adding eight centre stills
+yielded 5,317,616 bytes before packing and 3,957,508 afterwards.
+This combines unrelated clocks for sizing only. A run with many
+missing samples can still exceed the limit and lose optional images.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

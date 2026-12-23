@@ -34,6 +34,51 @@ fn compact(report: &mut Value) -> bool {
     changed
 }
 
+// Fixed-width, complete numeric rows only. If any field is missing or
+// too large, keep the entire lane in JSON including all its outliers.
+fn words(rows: &[Value], width: usize) -> Option<String> {
+    let mut bytes = Vec::with_capacity(rows.len() * width * 2);
+    for row in rows {
+        let fields = if width == 1 {
+            std::slice::from_ref(row)
+        } else {
+            row.as_array()?.as_slice()
+        };
+        if fields.len() != width {
+            return None;
+        }
+        for field in fields {
+            bytes.extend(u16::try_from(field.as_u64()?).ok()?.to_le_bytes());
+        }
+    }
+    Some(format!("le16:{}", STANDARD.encode(bytes)))
+}
+
+fn compact_timings(report: &mut Value) -> bool {
+    let mut changed = false;
+    for (path, width) in [
+        ("/capture_finish_us/samples", 1),
+        ("/publisher_finish_us/samples", 1),
+        ("/proxy_finish_us/samples", 1),
+        ("/desk/finish_us/samples", 1),
+        ("/ingest_finish_us", 1),
+        ("/grade/programme/early_copy_us", 2),
+        ("/grade/programme/turn_us", 3),
+        ("/grade/programme/monitor/turn_us", 4),
+    ] {
+        if let Some(lane) = report.pointer_mut(path)
+            && let Some(rows) = lane.as_array()
+            && rows.len() >= 100
+            && let Some(encoded) = words(rows, width)
+            && encoded.len() + 2 < lane.to_string().len()
+        {
+            *lane = Value::String(encoded);
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub(super) fn encode(mut report: Value) -> String {
     let mut bytes = report.to_string();
     // The caller appends a newline.
@@ -41,6 +86,12 @@ pub(super) fn encode(mut report: Value) -> String {
         return bytes;
     }
     if compact(&mut report) {
+        bytes = report.to_string();
+        if bytes.len() < LIMIT {
+            return bytes;
+        }
+    }
+    if compact_timings(&mut report) {
         bytes = report.to_string();
         if bytes.len() < LIMIT {
             return bytes;
@@ -68,6 +119,34 @@ pub(super) fn encode(mut report: Value) -> String {
         return report.to_string();
     }
     bytes
+}
+
+#[test]
+fn large_reports_preserve_every_numeric_timing_and_keep_sparse_rows_verbatim() {
+    assert_eq!(words(&[json!([0, 1, 65535])], 3).unwrap(), "le16:AAABAP//");
+    for invalid in [
+        json!(null),
+        json!([0]),
+        json!([null, 1]),
+        json!([65536, 1]),
+        json!([0, -1]),
+    ] {
+        assert!(words(&[invalid], 2).is_none());
+    }
+    let mut report = json!({"capture_finish_us":{"samples":vec![19999;30000]},
+        "grade":{"programme":{"early_copy_us":vec![json!([500,1000]);29988],
+            "monitor":{"turn_us":vec![json!([20,600,null,0]);29988]},
+            "proof":{"other_edit":[[0,100,"kept"]]}}}});
+    assert_eq!(encode(report.clone()), report.to_string());
+    report["padding"] = Value::String("x".repeat(LIMIT - report.to_string().len()));
+    let saved = encode(report.clone());
+    assert!(saved.len() < LIMIT);
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert!(saved["capture_finish_us"]["samples"].is_string());
+    let p = &saved["grade"]["programme"];
+    assert!(p["early_copy_us"].is_string());
+    assert_eq!(p["monitor"], report["grade"]["programme"]["monitor"]);
+    assert_eq!(p["proof"], report["grade"]["programme"]["proof"]);
 }
 
 #[test]

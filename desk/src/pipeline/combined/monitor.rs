@@ -13,6 +13,7 @@ pub(super) struct Monitor {
     miss_checks: Option<Vec<(usize, Option<ProxyStatus>)>>,
     miss_costs: Option<Vec<ReadCost>>,
     pub phase_us: u64,
+    #[serde(deserialize_with = "packed::series")]
     pub turn_us: Vec<(u64, u64, Option<u64>, usize)>,
     received: usize,
     late: usize,

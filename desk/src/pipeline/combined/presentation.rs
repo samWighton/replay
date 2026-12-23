@@ -6,6 +6,13 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 pub(super) struct Turn(u64, u64, Option<u64>);
 
+impl super::packed::Row for Turn {
+    const WIDTH: usize = 3;
+    fn read(mut next: impl FnMut() -> u64) -> Self {
+        Self(next(), next(), Some(next()))
+    }
+}
+
 impl Programme {
     pub(super) fn valid_turns(&self) -> bool {
         let (turns, busy) = match (&self.turn_us, &self.slot_busy) {

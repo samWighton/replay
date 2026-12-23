@@ -16,6 +16,7 @@ mod joint;
 mod look;
 mod mark_audit;
 mod monitor;
+mod packed;
 mod payload;
 mod phasing;
 mod presentation;
@@ -88,6 +89,7 @@ pub(super) struct Report {
     latest_proxy: bool,
     publisher_finish_us: Timing,
     capture_finish_us: Timing,
+    #[serde(default, deserialize_with = "packed::optional")]
     ingest_finish_us: Option<Vec<u64>>,
     desk: Desk,
     grade: Grade,
@@ -98,6 +100,7 @@ pub(super) struct Report {
 struct Timing {
     #[serde(default)]
     capture_first: bool,
+    #[serde(deserialize_with = "packed::series")]
     samples: Vec<u64>,
     late: Vec<usize>,
     slowest_shards: Option<Vec<Transfer>>,
@@ -853,7 +856,9 @@ struct Programme {
     phase_us: u64,
     #[serde(default)]
     cut_slip_us: u64,
+    #[serde(default, deserialize_with = "packed::optional")]
     turn_us: Option<Vec<presentation::Turn>>,
+    #[serde(default, deserialize_with = "packed::optional")]
     early_copy_us: Option<Vec<Option<(u64, u64)>>>,
     slot_busy: Option<Vec<usize>>,
     offset_us: Vec<Option<u64>>,

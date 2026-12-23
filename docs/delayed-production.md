@@ -828,6 +828,13 @@ out of 25. Check the Return JPEG lane separately for monitor misses.
 During replay, grade, Programme and return labels show the original
 picture number. For example, a mark from 127 through 151 starts
 at **Replay 127**. Input lanes continue on the recording clock.
+On a replay picture, the 25-position strip shows the clip's age
+and the first and last camera. A white divider marks the cut.
+The upper band tracks Programme, the lower band the independent
+JPEG return. Amber in just the upper band can mean received black;
+amber in just the lower band means the return was missing or late.
+Hover for the actual checks. Click to inspect another picture on
+the same lane. **I** still jumps to the first picture after replay.
 The lab cannot model a jump in camera time, so **R** is unavailable
 for any 200-picture window that crosses the replay.
 

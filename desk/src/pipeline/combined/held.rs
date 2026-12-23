@@ -10,6 +10,19 @@ pub(super) struct Trace {
 }
 
 impl Report {
+    fn replay_cell(&self, output: usize) -> Option<ReplayCell> {
+        let source = self.replayed(output)?;
+        let programme = &self.grade.programme;
+        let returned = programme.monitor.as_ref()?.turn_us.get(output)?.2;
+        Some(ReplayCell {
+            source,
+            camera: self.grade.angle(output),
+            cut: self.replay_start != Some(output)
+                && self.grade.camera(output - 1) != self.grade.camera(output),
+            fault: programme.fault_at(output),
+            returned,
+        })
+    }
     fn trace(&self, slot: usize, lane: usize) -> Option<Trace> {
         if lane < 4 {
             return None;
@@ -29,6 +42,32 @@ impl Report {
     }
 }
 
+struct ReplayCell {
+    source: usize,
+    camera: char,
+    cut: bool,
+    fault: Option<&'static str>,
+    returned: Option<u64>,
+}
+impl ReplayCell {
+    fn tip(&self) -> String {
+        let delivery = match self.returned {
+            None => "No return".into(),
+            Some(us) => format!(
+                "{}return +{:.3} ms",
+                if us >= PERIOD { "Late " } else { "" },
+                us as f64 / 1000.
+            ),
+        };
+        format!(
+            "{} source {} · Programme: {} · {delivery}",
+            self.camera,
+            self.source,
+            self.fault.unwrap_or("On time")
+        )
+    }
+}
+
 impl Trace {
     fn target(self, r: &Report, back: bool) -> (usize, usize) {
         if back {
@@ -40,6 +79,87 @@ impl Trace {
 }
 
 impl View {
+    pub(super) fn retention_row(
+        &self,
+        label: String,
+        color: u32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let r = &self.report;
+        let selected = self.slot - r.delay(self.anchor);
+        let active = self.anchor >= 4 && r.replayed(selected).is_some();
+        let mut bar = row().flex_wrap();
+        let mut caption = label.clone();
+        if active && let Some(start) = r.replay_start {
+            let age = start + r.programme_delay() - r.mark().start;
+            caption = format!("I  After replay ›   ·   {:.2} s old", age as f64 / 50.);
+        }
+        bar = bar.child(text(caption, color).id("retention").when(
+            r.replay_start.is_some(),
+            |el| {
+                el.cursor_pointer()
+                    .bg(rgb(PANEL))
+                    .px_2()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| super::super::TimelineTip(label.clone())).into()
+                    })
+                    .on_click(cx.listener(|v, _, _, cx| v.jump_insert(cx)))
+            },
+        ));
+        if active && let Some(start) = r.replay_start {
+            let mut strip = div().flex().flex_1().h(px(18.));
+            for output in start..start + 25 {
+                let Some(cell) = r.replay_cell(output) else {
+                    continue;
+                };
+                let tip = cell.tip();
+                let upper = if cell.fault.is_some() {
+                    AMBER
+                } else {
+                    0x227970
+                };
+                let lower = if cell.returned.is_some_and(|v| v < PERIOD) {
+                    0x37648c
+                } else {
+                    AMBER
+                };
+                strip = strip.child(
+                    div()
+                        .id(("replay-picture", output))
+                        .flex_1()
+                        .h_full()
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .border_l_1()
+                        .border_color(rgb(if cell.cut { 0xf2f6fa } else { PANEL }))
+                        .child(div().flex_1().bg(rgb(upper)))
+                        .child(div().h(px(5.)).bg(rgb(lower)))
+                        .when(output == selected, |el| {
+                            el.border_2().border_color(rgb(0xffffff))
+                        })
+                        .hover(|el| el.border_1().border_color(rgb(BLUE)))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| super::super::TimelineTip(tip.clone())).into()
+                        })
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if v.anchor >= 4 {
+                                v.slot = output + v.report.delay(v.anchor);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            let angle = r.grade.angle(start);
+            let end = r.grade.angle(start + 24);
+            bar = bar
+                .child(text(format!("{angle}"), MUTED))
+                .child(strip)
+                .child(text(format!("{end}   {}/25", selected - start + 1), BLUE));
+        }
+        bar.children(self.trace_button(cx))
+    }
     fn capture_trace(&self) -> Option<(Trace, bool)> {
         self.report
             .trace(self.slot, self.anchor)
@@ -104,6 +224,32 @@ impl View {
             .into_any_element(),
         )
     }
+}
+
+#[test]
+fn replay_strip_keeps_output_and_confidence_independent() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(50);
+    r.replay_source = Some(8);
+    r.grade.programme.black_staged = vec![51];
+    let mut turns = vec![(100, 200, Some(300), 1200); 188];
+    turns[52] = (100, 200, None, 0);
+    r.grade.programme.monitor = Some(
+        serde_json::from_value(serde_json::json!({
+            "phase_us":100,"turn_us":turns,"received":187,"late":0,"black":[51],"clean":false
+        }))
+        .unwrap(),
+    );
+    assert!(r.replay_cell(49).is_none());
+    let black = r.replay_cell(51).unwrap();
+    assert_eq!(black.source, 9);
+    assert_eq!(black.fault, Some("Black"));
+    assert_eq!(black.returned, Some(300));
+    let missed = r.replay_cell(52).unwrap();
+    assert_eq!(missed.fault, None);
+    assert_eq!(missed.returned, None);
+    assert!(r.replay_cell(63).unwrap().cut);
+    assert!(r.replay_cell(75).is_none());
 }
 
 #[test]

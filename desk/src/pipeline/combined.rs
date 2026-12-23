@@ -234,7 +234,7 @@ struct Desk {
     slice_rechecks: Option<usize>,
     slice_recovered: Option<usize>,
     miss_checks: Option<Vec<ProxyMiss>>,
-    payload_model: Option<payload::Model>,
+    payload_model: Option<payload::Link>,
     phase_us: u64,
     wait_until_us: u64,
     finish_us: Timing,
@@ -1162,6 +1162,7 @@ impl Report {
 struct View {
     miss_index: usize,
     rate: usize,
+    traffic: usize,
     axis: Axis,
     other_axis: Axis,
     anchor: usize,
@@ -1365,7 +1366,13 @@ impl View {
         if self.anchor != 1 {
             return None;
         }
-        self.report.desk.payload_model.as_ref()?.peak(self.rate)
+        self.report
+            .desk
+            .payload_model
+            .as_ref()?
+            .selected(self.traffic)
+            .0
+            .peak(self.rate)
     }
 
     fn jump_link(&mut self, cx: &mut Context<Self>) {
@@ -1386,6 +1393,20 @@ impl View {
             cx.notify();
         } else if desk.payload_model.is_some() {
             self.rate = (self.rate + 1) % 5;
+            cx.notify();
+        }
+    }
+
+    fn cycle_traffic(&mut self, cx: &mut Context<Self>) {
+        if self.anchor == 1
+            && self
+                .report
+                .desk
+                .payload_model
+                .as_ref()
+                .is_some_and(payload::Link::has_comparison)
+        {
+            self.traffic = (self.traffic + 1) % 3;
             cx.notify();
         }
     }
@@ -1440,7 +1461,9 @@ impl View {
                 .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)))
                 .into_any_element();
         }
-        if let Some(model) = &desk.payload_model {
+        if let Some(link) = &desk.payload_model {
+            let traffic = self.traffic;
+            let (model, label) = link.selected(traffic);
             let tip = model.tip();
             let rate = self.rate;
             let summary = text(
@@ -1456,6 +1479,11 @@ impl View {
             .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)));
             return row()
                 .flex_wrap()
+                .when(link.has_comparison(),|el|el.child(text(format!("Y  {label} ›"),BLUE)
+                    .id("jpeg-sharing").cursor_pointer().bg(rgb(PANEL)).px_2()
+                    .hover(|el|el.bg(rgb(0x25435b)))
+                    .tooltip(|_,cx|cx.new(|_|super::TimelineTip("Model 24 Mbit/s extra traffic · 60 kB every 20 ms or 1,200 B every 0.4 ms".into())).into())
+                    .on_click(cx.listener(|v,_,_,cx|v.cycle_traffic(cx)))))
                 .child(summary)
                 .when_some(self.link_peak(), |el, (_, label, late)| {
                     el.child(
@@ -1466,7 +1494,7 @@ impl View {
                             .px_2()
                             .hover(|el| el.bg(rgb(0x25435b)))
                             .on_click(cx.listener(move |v, _, _, cx| {
-                                if v.rate == rate {
+                                if v.rate == rate && v.traffic==traffic {
                                     v.jump_link(cx)
                                 }
                             })),
@@ -1921,6 +1949,27 @@ impl Render for View {
         } else {
             "workers"
         };
+        // Keep the six chart hit areas stationary while moving across
+        // sources with and without detailed JPEG timing.
+        let config = format!(
+            "Synthetic · {shards} · {phase} · {} {workers} · Quiet {} ms{reserve}",
+            r.grade.workers,
+            r.grade.quiet_us as f64 / 1000.
+        );
+        let batch = (self.anchor == 1)
+            .then(|| {
+                r.desk
+                    .batch_detail(i, 8 / r.proxy_shards.unwrap_or(r.shards))
+            })
+            .flatten();
+        let detail = if let Some(line) = batch {
+            text(format!("Synthetic · {line}"), BLUE)
+                .id("batch-config")
+                .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(config.clone())).into())
+                .into_any_element()
+        } else {
+            text(config, MUTED).into_any_element()
+        };
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
             .child(self.continuity(cx))
@@ -1930,7 +1979,6 @@ impl Render for View {
                 .hover(|el|el.bg(rgb(0x25435b)))
                 .on_click(cx.listener(|v,_,_,cx|v.jump_cut(cx)))))
             .child(self.diagnosis(cx))
-            .when(self.anchor==1, |el|el.when_some(r.desk.batch_detail(i,8/r.proxy_shards.unwrap_or(r.shards)),|el,line|el.child(text(line,BLUE))))
             .when(black>0,|el|el.child(row().flex_wrap().child(text(r.grade.black_summary(),AMBER))
                 .when_some(r.grade.next_refused(follow), |el,next|el.child(
                     text(format!("{} refused at dispatch ›",r.grade.refused.as_ref().unwrap().len()),BLUE)
@@ -1941,7 +1989,7 @@ impl Render for View {
                         v.slot=next+v.report.delay(5);
                         cx.notify();
                     })))) ))
-            .child(text(format!("Synthetic · {shards} · {phase} · {} {workers} · Quiet {} ms{reserve}",r.grade.workers,r.grade.quiet_us as f64/1000.),MUTED))
+            .child(detail)
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
                 .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("Proxy rechecks: {}/{n} passed",r.desk.slice_recovered.unwrap()),BLUE)))
                 .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
@@ -1965,6 +2013,7 @@ impl Render for View {
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
                 if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
                 if e.keystroke.key=="l" && !e.is_held {v.cycle_link(cx);return;}
+                if e.keystroke.key=="y" && !e.is_held {v.cycle_traffic(cx);return;}
                 if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
                 if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
                 if matches!(e.keystroke.key.as_str(),"o"|"j") && e.is_held {return;}
@@ -2017,6 +2066,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 cx.new(|_| View {
                     miss_index: 0,
                     rate: 2,
+                    traffic: 0,
                     axis,
                     other_axis,
                     anchor,

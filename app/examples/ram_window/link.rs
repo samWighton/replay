@@ -2,6 +2,9 @@
 //! its entire camera group. Charge the actual size and retain backlog.
 use super::proxies::Desk;
 use serde_json::{Value, json};
+#[path = "link/traffic.rs"]
+mod traffic;
+use traffic::Traffic;
 
 pub(super) struct Reply {
     tick: usize,
@@ -21,18 +24,20 @@ impl Reply {
 
 // Integer Mbit/s = bits per microsecond. Keep fractional service until
 // the end of a set; never round each camera up by a microsecond.
-fn simulate(replies: &[Reply], mbps: u64, finish: &mut [u64]) {
+fn simulate(replies: &[Reply], mbps: u64, finish: &mut [u64], traffic: Traffic) {
     let mut tail = 0;
+    let mut next = 0;
     finish.fill(0);
     for r in replies {
+        tail = traffic.advance(tail, &mut next, r.release_us, mbps);
         tail = tail.max(r.release_us * mbps) + r.bits;
         finish[r.tick] = finish[r.tick].max(tail - r.tick as u64 * 20_000 * mbps);
     }
 }
 
-fn minimum(replies: &[Reply], finish: &mut [u64], budget: u64) -> Option<u64> {
+fn minimum(replies: &[Reply], finish: &mut [u64], budget: u64, traffic: Traffic) -> Option<u64> {
     let mut passes = |rate| {
-        simulate(replies, rate, finish);
+        simulate(replies, rate, finish, traffic);
         finish.iter().all(|&bits| bits < budget * rate)
     };
     let (mut low, mut high) = (0, 1000);
@@ -55,9 +60,18 @@ pub(super) fn estimate(mut replies: Vec<Reply>, rows: &[Desk]) -> Value {
         return Value::Null;
     }
     replies.sort_unstable_by_key(|r| (r.release_us, r.tick));
+    let mut solo = profile(&replies, rows, Traffic::Alone);
+    solo["outbound_24mbps"] = json!({
+        "burst":profile(&replies,rows,Traffic::Burst),
+        "paced":profile(&replies,rows,Traffic::Paced)
+    });
+    solo
+}
+
+fn profile(replies: &[Reply], rows: &[Desk], traffic: Traffic) -> Value {
     let mut finish = vec![0; rows.len()];
     let rates = [50, 75, 100, 150, 250].map(|mbps| {
-        simulate(&replies, mbps, &mut finish);
+        simulate(replies, mbps, &mut finish, traffic);
         // Keep the earliest exact maximum before percentile sorting.
         // Simultaneous final releases from a set form one batch; their
         // order inside this timestamp is not measured.
@@ -85,8 +99,8 @@ pub(super) fn estimate(mut replies: Vec<Reply>, rows: &[Desk]) -> Value {
             "max_us": finish[n-1].div_ceil(mbps)
         })
     });
-    json!({"rates":rates,"minimum_20ms_mbps":minimum(&replies,&mut finish,20_000),
-           "minimum_40ms_mbps":minimum(&replies,&mut finish,40_000)})
+    json!({"rates":rates,"minimum_20ms_mbps":minimum(replies,&mut finish,20_000,traffic),
+           "minimum_40ms_mbps":minimum(replies,&mut finish,40_000,traffic)})
 }
 
 #[test]
@@ -161,9 +175,28 @@ fn backlog_survives_a_tick_and_batches_may_interleave() {
         },
     ];
     let mut finish = [0; 2];
-    simulate(&replies, 25, &mut finish);
+    simulate(&replies, 25, &mut finish, Traffic::Alone);
     assert_eq!(finish, [50_040 * 25, 30_000 * 25]);
-    assert_eq!(minimum(&replies, &mut finish, 20_000), None);
+    assert_eq!(minimum(&replies, &mut finish, 20_000, Traffic::Alone), None);
     // At 50 Mbit/s the first reply hits exactly 20 ms, not before.
-    assert_eq!(minimum(&replies[..1], &mut finish[..1], 20_000), Some(51));
+    assert_eq!(
+        minimum(&replies[..1], &mut finish[..1], 20_000, Traffic::Alone),
+        Some(51)
+    );
+}
+
+#[test]
+fn paced_traffic_can_help_or_hurt_depending_on_when_jpeg_is_ready() {
+    let mut finish = [0];
+    for (release, burst, paced) in [(400, 4800, 496), (8000, 8000, 8096)] {
+        let input = [Reply {
+            tick: 0,
+            release_us: release,
+            bits: 100_000,
+        }];
+        for (traffic, start) in [(Traffic::Burst, burst), (Traffic::Paced, paced)] {
+            simulate(&input, 100, &mut finish, traffic);
+            assert_eq!(finish[0], start * 100 + 100_000);
+        }
+    }
 }

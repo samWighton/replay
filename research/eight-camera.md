@@ -1618,6 +1618,53 @@ An incomplete input set suppresses the entire estimate. `clean` still
 describes local work only. This estimate excludes network and protocol
 overhead, propagation, competing traffic, client decoding and display.
 
+On newer reports, select JPEG and press **Y** or click **JPEG only**
+to compare two additional FIFO models at the same link speed and
+source. **Burst +24** adds 60,000 bytes at each 20 ms boundary.
+**Paced +24** adds 1,200 bytes every 400 µs. Both inject a synthetic
+24 Mbit/s outbound stream starting at the first proxy tick, as if
+already running during the entire rehearsal. They use the same actual
+JPEG bytes and release times. **L** changes speed, **K** finds that
+scenario's peak; **W** still selects the measured local peak.
+
+`desk.payload_model.outbound_24mbps.{burst,paced}` measures the
+effect on JPEG delivery only. The competing stream enters first on
+ties. A long backlog can outlive the test; a finite passing trace
+is not a steady-state capacity guarantee. This is a payload-only
+model, with neither packet headers nor an actual programme encoder.
+An early burst can finish before the JPEGs arrive, while pacing can
+place a packet immediately ahead of a reply. Neither pattern is
+uniformly better. The local verdict is independent of all three models.
+
+### Shared link at ten seconds of output delay
+
+With the block HQ packer, contiguous RGB conversion, eight proxy shards
+and four HQ shards, a five-minute 10 s delay run (+470 publication,
++472 capture, 15 ticks for grading) passed all local checks. It had
+14,500 fully concurrent turns. All 120,000 HQ inputs, 29,976 reads,
+128 tail slots, 15,000 JPEG sets, 14,988 programme pictures and 599
+cuts passed. No slice rechecks. Whole-run peaks were 8.993 ms proxy
+readback, 10.871 JPEG, 13.936 HQ publication, 14.568 capture, 136.021
+grade and 3.866 programme. At source 8,248 H began at +2.535 ms and
+spent 7.492 sampling and 0.844 encoding (0.833 thread CPU). Select
+JPEG and use W to inspect this group; hover it for run configuration.
+
+The 1,870,794,581 bytes of JPEG payload averaged 49.888 Mbit/s.
+Replaying the same measured batches through three FIFO models:
+
+| Traffic | Minimum Mbit/s at 20 / 40 ms | 75 Mbit/s p95 / peak ms | 100 Mbit/s p95 / peak ms |
+|---|---:|---:|---:|
+| JPEG only | 63 / 50 | 16.517 / 17.270 | 13.189 / 13.945 |
+| Plus 24 burst | 75 / 74 | 19.771 / 19.772 | 14.828 / 14.829 |
+| Plus 24 paced | 74 / 74 | 16.879 / 19.091 | 13.438 / 15.108 |
+
+With competing traffic at 50 Mbit/s, **14,998 of 15,000** missed
+even 40 ms in both models; the last JPEG set took over 143 seconds
+to drain from its boundary. At 75 Mbit/s burst left just 228 µs
+before 20 ms. At 100 Mbit/s pacing improved p95 but lost the peak
+comparison by 279 µs. Treat 100 Mbit/s as a starting point for a
+real shared-path test, not a promise of 20 ms glass-to-glass.
+
 For the shared motion fixture with 4 ms HQ phase and 2–12 ms proxy
 sampling, a further 1,500-turn local run passed every check. The last
 JPEG finished by 13.823 ms. Here is what the FIFO model predicts for

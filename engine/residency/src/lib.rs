@@ -8,6 +8,59 @@ use std::ops::Range;
 mod coverage;
 
 #[test]
+fn live_feed_prefix_matches_sort_and_coalesce_with_expired_edits() {
+    let mut store = Residency::new(MAX_FRAMES);
+    let key = |r: &Requirement| (r.source, r.window.earliest);
+    for size in [5, 63, 1520] {
+        for at in [0, 1, 2, 17, size / 2, size - 1, size] {
+            for expiry in [0, 1, 2, 5, 16, 127, 1500] {
+                let mut plan: Vec<_> = (0..size)
+                    .map(|i| Requirement {
+                        source: i,
+                        window: Window {
+                            earliest: i,
+                            deadline: Some(i + 3),
+                            expiry: i + 4,
+                        },
+                    })
+                    .collect();
+                for (start, end) in [(1, 3), (4, 9), (10, 15), (3, 7)] {
+                    plan.insert(
+                        0,
+                        Requirement {
+                            source: at,
+                            window: Window {
+                                earliest: start,
+                                deadline: Some(start),
+                                expiry: end,
+                            },
+                        },
+                    );
+                }
+                store.next = expiry;
+                store.prepare(&plan, None).unwrap();
+                let mut expected = Vec::<Requirement>::new();
+                plan.sort_unstable_by_key(key);
+                for r in plan.into_iter().filter(|r| r.window.expiry > expiry) {
+                    if let Some(prev) = expected.last_mut()
+                        && prev.source == r.source
+                        && prev.window.expiry >= r.window.earliest
+                    {
+                        prev.window.expiry = prev.window.expiry.max(r.window.expiry);
+                        prev.window.deadline = prev.window.deadline.min(r.window.deadline);
+                    } else {
+                        expected.push(r);
+                    }
+                }
+                assert_eq!(store.scratch, expected);
+                store.commit();
+                store.assert_consistent();
+            }
+        }
+    }
+}
+
+#[test]
 fn mixed_window_order_matches_full_sort_before_coalescing() {
     let mut store = Residency::new(MAX_FRAMES);
     let key = |r: &Requirement| (r.source, r.window.earliest);
@@ -28,7 +81,11 @@ fn mixed_window_order_matches_full_sort_before_coalescing() {
                 .collect();
             plan[prefix.min(length)..].sort_unstable_by_key(key);
             store.scratch.clear();
-            store.order_windows(&plan);
+            let split = plan
+                .windows(2)
+                .rposition(|w| w[0].source >= w[1].source)
+                .map_or(0, |i| i + 1);
+            store.order_windows(&plan, split);
             assert!(store.scratch.is_sorted_by_key(key));
             let all = |r: &Requirement| (key(r), r.window.expiry);
             store.scratch.sort_unstable_by_key(all);
@@ -777,28 +834,34 @@ impl Residency {
         // A continuous feed already has one live window per source in
         // increasing order. Validate before copying, and leave those
         // windows untouched. Edits can still supply any order or overlap.
-        let mut ordered = true;
+        let mut split = 0;
         let mut previous = None;
         let mut by_open = true;
         let mut last_open = 0;
-        for r in plan {
+        for (i, r) in plan.iter().enumerate() {
             let w = r.window;
             if w.earliest >= w.expiry || w.deadline.is_some_and(|d| !w.contains(d)) {
                 return Err("invalid residency window");
             }
-            ordered &= w.expiry > self.next && previous.is_none_or(|n| n < r.source);
+            // The suffix after the last expired entry or source
+            // inversion contains only live, distinct increasing Grains.
+            if w.expiry <= self.next {
+                split = i + 1;
+            } else if previous.is_some_and(|n| n >= r.source) {
+                split = i;
+            }
             previous = Some(r.source);
             by_open &= last_open <= w.earliest;
             last_open = w.earliest;
         }
-        self.scratch_by_open = ordered && by_open;
+        self.scratch_by_open = split == 0 && by_open;
         self.scratch.clear();
-        let grains = if ordered {
+        let grains = if split == 0 {
             self.scratch.extend_from_slice(plan);
             plan.len()
         } else {
-            self.order_windows(plan);
-            self.merge_windows()
+            let unique = self.order_windows(plan, split);
+            self.merge_windows(unique)
         };
         let proposal = self.scratch.as_slice();
         let reserved = self.reserved(proposal, grains);
@@ -821,22 +884,17 @@ impl Residency {
         Ok(())
     }
 
-    fn order_windows(&mut self, plan: &[Requirement]) {
+    fn order_windows(&mut self, plan: &[Requirement], split: usize) -> usize {
         // Edits commonly precede a long ordered feed. Sort only the
         // prefix, then merge backwards from the borrowed tail. The
         // unread prefix always fits below the next destination.
         let key = |r: &Requirement| (r.source, r.window.earliest);
-        let split = plan
-            .windows(2)
-            .rposition(|w| key(&w[0]) > key(&w[1]))
-            .map_or(0, |i| i + 1);
         self.scratch.extend_from_slice(plan);
-        if split == 0 {
-            return;
-        }
         if split > plan.len() / 2 {
-            self.scratch.sort_unstable_by_key(key);
-            return;
+            if !plan.is_sorted_by_key(key) {
+                self.scratch.sort_unstable_by_key(key);
+            }
+            return 0;
         }
         self.scratch[..split].sort_unstable_by_key(key);
         let mut tail = &plan[split..];
@@ -848,12 +906,15 @@ impl Residency {
             tail = &tail[..pos];
         }
         self.scratch[..tail.len()].copy_from_slice(tail);
+        // This leading part of the borrowed suffix precedes every
+        // sorted edit. Only its last Grain could overlap an edit.
+        tail.len().saturating_sub(1)
     }
 
-    fn merge_windows(&mut self) -> usize {
-        let mut count = 0;
-        let mut grains = 0;
-        for i in 0..self.scratch.len() {
+    fn merge_windows(&mut self, unique: usize) -> usize {
+        let mut count = unique;
+        let mut grains = unique;
+        for i in unique..self.scratch.len() {
             let req = self.scratch[i];
             let w = req.window;
             if w.expiry <= self.next {

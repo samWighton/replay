@@ -40,6 +40,23 @@ to 40.16 / 40.47 µs. The 128 edit bursts per run fell from
 253.68 / 250.75 to 98.09 / 98.99 µs median. This includes the
 existing dual-bus selection and simulated completions.
 
+The validation pass can also locate the final expired requirement
+or non-increasing source. The rest of the plan contains only live,
+distinct Grains. After merging, skip coalescing the part of this
+ordered run that precedes every edit, keeping one boundary entry
+for possible overlap. A differential test compares with a full
+sort and coalescing at 147 combinations of length, expiry and edit
+position, including multiple windows for one timestamp.
+
+Two alternating comparisons at 1,500 ticks reduced mixed medians
+from 40.81–41.89 to 32.23–32.54 µs between bursts and from
+98.75–104.66 to 70.63–71.05 µs on edit bursts. The second new run
+in each comparison showed higher tails: burst p99 reached 129–131
+µs and even steady 1,796-tick turns roughly doubled in cost. The
+steady append path was unchanged. Reversing the order gave burst
+p99 of 87.46/78.09 µs with the change and 106.01/108.63 without.
+The median improvement repeated in both orders; the tails varied.
+
 ## Committed coverage at the feed boundary
 
 For the sorted committed slots below an exclusive feed end, the distance

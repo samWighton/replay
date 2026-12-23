@@ -3205,6 +3205,39 @@ not the rest of its ring. The expected count is 128 minus the number
 of missing HQ pictures in those turns. The desk checks this against
 the camera masks when the field is present.
 
+**Final inventory after protected replay.** With indexed eviction
+an angle refused for an incomplete mark can still use its entire
+ring for recent pictures. A failed replacement can also leave older
+pictures resident. Reconstruct the expected set from the capture
+masks, the mark and the slot limit. Read every expected original
+through the index, check the complete bytes and compare the count
+with occupancy before releasing protection. For plain modulo rings,
+only successes from the last ring rotation can survive. Tests compare
+both policies against physical slot owners for all 1,024 success and
+failure patterns over ten writes into six slots, including immediate
+and retrospective holds.
+
+In three 800-turn mixed-speed rehearsals the final check covered
+512 occupied slots (2,831,155,200 bytes) each. The clean Take had
+200 protected and 312 rolling originals. Omitting H100 or A100 left
+175 protected and 337 rolling originals, so each final check covered
+138,240,000 additional bytes beyond the protected and common rolling
+intervals. Both injections failed capture acceptance. Keeping the
+original edit for missing H and accepting the repair for missing A
+preserved all 788 Programme pictures and independent returns in each
+run. The replay proof and all 70 return images matched their respective
+pre-change runs.
+
+Four further 800-turn trials withheld one HQ Grain in the final
+39 ticks. All four had 311 common tail cells, all 200 held pictures,
+800 complete proxy sets and 788 independent returns. H799 (`H:end-1`)
+left 511 occupied slots. H798 (`H:end-2`) left 512 after reusing
+the vacancy. Both were beyond the last dispatch. H787 and G787
+each left 512 slots and reduced actual deliveries from 1,576 to
+1,575. Only H787, the selected Programme input, produced black at
+output 787. The partner loss kept Programme intact. All four failed
+aggregate acceptance, as required.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

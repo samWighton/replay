@@ -133,7 +133,11 @@ impl Report {
         self.omit_hq.is_none_or(|(id, source)| {
             self.grade.replay_cut.is_some()
                 && id < 8
-                && self.mark().contains(&source)
+                && (self.mark().contains(&source)
+                    || self.verified_resident_slots.is_some()
+                        && (self.frames.saturating_sub(16 + self.retained_extra_ticks)
+                            ..self.frames)
+                            .contains(&source))
                 && mask(&self.missing_masks, source) & (1 << id) != 0
         })
     }
@@ -584,6 +588,15 @@ fn omitted_hq_requires_an_observed_gap_and_has_independent_proxy_evidence() {
         r.omit_hq = Some(invalid);
         assert!(!r.valid_omission());
     }
+    r.missing_masks = vec![(183, 128), (184, 128), (199, 128)];
+    r.omit_hq = Some((7, 199));
+    assert!(!r.valid_omission());
+    r.verified_resident_slots = Some([16; 8]);
+    assert!(r.valid_omission());
+    r.omit_hq = Some((7, 184));
+    assert!(r.valid_omission());
+    r.omit_hq = Some((7, 183));
+    assert!(!r.valid_omission());
 }
 
 #[test]

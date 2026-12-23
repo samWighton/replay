@@ -92,10 +92,23 @@ fn camera(part: Option<&str>) -> Result<usize> {
     Ok(usize::from(*id - b'A'))
 }
 
-pub(super) fn omission(value: &str, insert: Insert) -> Result<(usize, usize)> {
+pub(super) fn omission(
+    value: &str,
+    insert: Insert,
+    count: usize,
+    tail: usize,
+) -> Result<(usize, usize)> {
     let (id, source) = value
         .split_once(':')
         .context("expected --omit-hq CAMERA:SOURCE")?;
+    if let Some(distance) = source.strip_prefix("end-") {
+        let distance = distance.parse::<usize>()?;
+        ensure!(
+            (1..=tail.min(count)).contains(&distance),
+            "expected a position in the final rolling history"
+        );
+        return Ok((camera(Some(id))?, count - distance));
+    }
     let source = source.parse()?;
     ensure!(
         insert.recorded().contains(&source),
@@ -222,11 +235,17 @@ fn slow_motion_requires_an_explicit_edit() {
 #[test]
 fn omission_targets_one_recorded_grain_not_a_presentation() {
     let insert = Insert::new(127..152, 574).unwrap();
-    for invalid in ["A:126", "H:152", "B:574", "I:128", "A:130:0", "C"] {
-        assert!(omission(invalid, insert).is_err());
+    let parse = |s| omission(s, insert, 800, 39);
+    for invalid in [
+        "A:126", "H:152", "B:574", "I:128", "A:130:0", "C", "A:end-0", "B:end-40", "X:end-2",
+        "H:end-",
+    ] {
+        assert!(parse(invalid).is_err());
     }
-    assert_eq!(omission("A:127", insert).unwrap(), (0, 127));
-    assert_eq!(omission("H:151", insert).unwrap(), (7, 151));
+    assert_eq!(parse("A:127").unwrap(), (0, 127));
+    assert_eq!(parse("H:151").unwrap(), (7, 151));
+    assert_eq!(parse("H:end-1").unwrap(), (7, 799));
+    assert_eq!(parse("F:end-39").unwrap(), (5, 761));
     assert!(options(&["--omit-hq".into(), "A:127".into()]).is_err());
 }
 

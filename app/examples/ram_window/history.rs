@@ -115,6 +115,37 @@ impl Index {
         matches!(self, Self::Protected(flow,hold,_) if flow.holds() == [*hold])
     }
 
+    // After drain, reconstruct every surviving original from capture
+    // outcomes independently of the physical slot order. Replacement
+    // evicts before completion. A failed last write leaves one vacancy;
+    // preceding failures reused that vacancy before evicting again.
+    pub fn survivors<'a>(
+        &self,
+        gaps: &'a [u8],
+        id: usize,
+        slots: usize,
+        mark: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = usize> + use<'a> {
+        let bit = 1 << id;
+        let protected = matches!(self, Self::Protected(..));
+        let mark = if self.marked() { mark } else { 0..0 };
+        let limit = slots - mark.len() - usize::from(gaps[gaps.len() - 1] & bit != 0);
+        let first = if protected { 0 } else { gaps.len() - slots };
+        mark.clone().chain(
+            (first..gaps.len())
+                .rev()
+                .filter(move |&i| !mark.contains(&i) && gaps[i] & bit == 0)
+                .take(limit),
+        )
+    }
+
+    pub fn stored(&self) -> usize {
+        match self {
+            Self::Protected(flow, ..) => flow.stored(),
+            Self::Circular(owners) => owners.iter().flatten().count(),
+        }
+    }
+
     pub fn finish(&mut self) -> Result<()> {
         if let Self::Protected(flow, hold, _) = self {
             if flow.holds() == [*hold] {
@@ -169,6 +200,35 @@ fn protected_pair_survives_wrap_and_a_failed_replacement_cannot_resurrect_bytes(
     assert!(!index.read(93, 100, |_| panic!("stale cell")).unwrap());
     index.finish().unwrap();
     assert!(!index.marked());
+}
+
+#[test]
+fn every_surviving_original_matches_capture_outcomes_including_failed_wraps() {
+    for (mark, after) in [(0..0, 0), (1..3, 0), (1..3, 4)] {
+        for omissions in 0..1024 {
+            let mut index = Index::new(6, mark.clone(), after);
+            let mut owners = [None; 6];
+            let gaps: [u8; 10] =
+                std::array::from_fn(|i| if omissions & (1 << i) != 0 { 4 } else { 128 });
+            for (tick, gap) in gaps.iter().enumerate() {
+                index
+                    .capture(tick, |slot| {
+                        owners[slot] = (gap & 4 == 0).then_some(tick);
+                        Ok(owners[slot].is_some())
+                    })
+                    .unwrap();
+            }
+            let mut expected: Vec<_> = index.survivors(&gaps, 2, 6, mark.clone()).collect();
+            assert_eq!(expected.len(), index.stored());
+            expected.sort_unstable();
+            owners.sort_unstable();
+            assert!(
+                expected.iter().eq(owners.iter().flatten()),
+                "{mark:?} {after} {omissions}"
+            );
+            index.finish().unwrap();
+        }
+    }
 }
 
 #[test]

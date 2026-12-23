@@ -73,6 +73,7 @@ pub(super) struct Report {
     replay_source: Option<usize>,
     omit_hq: Option<(usize, usize)>,
     verified_tail_slots: Option<usize>,
+    verified_resident_slots: Option<[usize; 8]>,
     #[serde(default)]
     retained_extra_ticks: usize,
     slots_per_input: Option<usize>,
@@ -1035,6 +1036,17 @@ impl Report {
         } else {
             ""
         };
+        if source + 1 == self.frames
+            && let Some(counts) = self.verified_resident_slots
+        {
+            return Some(format!(
+                "{result} · Ingest +{:.3} ms · Turn +{:.3} ms · Final RAM check: {}/{} slots verified",
+                ingest as f64 / 1000.,
+                turn as f64 / 1000.,
+                counts.iter().sum::<usize>(),
+                self.slots_per_input? * 8
+            ));
+        }
         Some(format!(
             "{result}{order} · Last capture check +{:.3} ms · Turn end +{:.3} ms",
             ingest as f64 / 1000.,
@@ -1618,6 +1630,7 @@ impl Report {
                 && self
                     .verified_tail_slots
                     .is_none_or(|slots| slots == surviving)
+                && self.valid_resident_slots()
                 && self.desk.phase_us <= self.desk.wait_until_us
                 && self.desk.wait_until_us < PERIOD
                 && self
@@ -1743,6 +1756,33 @@ impl Report {
         } else {
             0
         }
+    }
+
+    fn valid_resident_slots(&self) -> bool {
+        let Some(verified) = self.verified_resident_slots else {
+            return true;
+        };
+        let Some(slots) = self.slots_per_input else {
+            return false;
+        };
+        if self.verified_tail_slots.is_none() || slots > self.frames || slots == 0 {
+            return false;
+        }
+        let indexed = self.held_camera_mask.is_some();
+        let first = if indexed { 0 } else { self.frames - slots };
+        let mut received = [self.frames - first; 8];
+        for &(_, mask) in self.missing_masks.iter().filter(|&&(i, _)| i >= first) {
+            for (id, count) in received.iter_mut().enumerate() {
+                *count -= usize::from(mask & (1 << id) != 0);
+            }
+        }
+        // An indexed write reserves a slot before its completion. Only
+        // a failed final turn can leave a previously full ring short.
+        let last = mask(&self.missing_masks, self.frames - 1);
+        received
+            .into_iter()
+            .enumerate()
+            .all(|(id, n)| verified[id] == n.min(slots - usize::from(last & (1 << id) != 0)))
     }
 
     fn valid_retention(&self) -> bool {
@@ -3287,6 +3327,7 @@ mod tests {
             replay_start: None,
             replay_source: None,
             verified_tail_slots: None,
+            verified_resident_slots: None,
             retained_extra_ticks: 0,
             slots_per_input: None,
             read_drain_us: vec![],
@@ -3769,10 +3810,53 @@ mod tests {
         r.missing_masks = vec![(183, 0x02), (184, 0x02), (199, 3)];
         r.verified_tail_slots = Some(125);
         r.validate().unwrap();
+        r.slots_per_input = Some(16);
+        r.verified_resident_slots = Some([15, 14, 16, 16, 16, 16, 16, 16]);
+        r.validate().unwrap();
+        r.ingest_finish_us = Some(vec![1000; 200]);
+        assert!(
+            r.ingest_detail(199)
+                .unwrap()
+                .contains("125/128 slots verified")
+        );
+        assert!(!r.ingest_detail(198).unwrap().contains("Final RAM"));
+        r.ingest_finish_us = None;
+        r.validate().unwrap();
+        r.verified_resident_slots.as_mut().unwrap().swap(0, 1);
+        assert!(r.validate().is_err());
+        r.verified_resident_slots = None;
         r.verified_tail_slots = Some(124);
         assert!(r.validate().is_err());
         r.verified_tail_slots = Some(128);
         assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn indexed_inventory_reuses_a_failed_slot_before_evicting_again() {
+        let mut r = fixture();
+        r.slots_per_input = Some(16);
+        r.held_camera_mask = Some(0);
+        r.missing_masks = (0..200)
+            .map(|i| {
+                (
+                    i,
+                    if i < 195 {
+                        4
+                    } else if i == 199 {
+                        3
+                    } else {
+                        1
+                    },
+                )
+            })
+            .collect();
+        r.verified_tail_slots = Some(0);
+        r.verified_resident_slots = Some([15, 15, 5, 16, 16, 16, 16, 16]);
+        assert!(r.valid_resident_slots());
+        r.verified_resident_slots.as_mut().unwrap()[0] = 11;
+        assert!(!r.valid_resident_slots());
+        r.verified_resident_slots.as_mut().unwrap()[0] = 16;
+        assert!(!r.valid_resident_slots());
     }
 
     #[test]

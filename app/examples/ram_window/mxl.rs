@@ -501,6 +501,7 @@ struct Shard {
     distribution: Vec<phasing::Distribution>,
     cuts: Vec<CutCheck>,
     checked: usize,
+    resident: [usize; CAMERAS],
     grade: Option<(bool, serde_json::Value)>,
     published: Vec<Transfer>,
     captured: Vec<Transfer>,
@@ -610,6 +611,7 @@ impl Shard {
             distribution: Vec::new(),
             cuts: Vec::new(),
             checked: 0,
+            resident: [0; CAMERAS],
             grade: None,
             published: vec![Transfer::default(); count],
             captured: vec![Transfer::default(); count],
@@ -712,7 +714,7 @@ impl Shard {
             );
         }
         for h in histories {
-            let (checked, held) = h.verify(count, phase)?;
+            let (checked, held) = h.verify(&self.gaps, phase, &mut self.resident)?;
             self.checked += checked;
             self.held |= held;
         }
@@ -1147,7 +1149,7 @@ impl Phase<'_> {
                 .transpose()?;
             self.omit_hq = value
                 .omit
-                .map(|v| super::angles::omission(v, replay))
+                .map(|v| super::angles::omission(v, replay, count, SLOTS + self.extra))
                 .transpose()?;
         }
         self.share_grades = value.share_grades;
@@ -1294,7 +1296,14 @@ impl History {
             rings,
         })
     }
-    fn verify(self, count: usize, phase: Phase<'_>) -> Result<(usize, u8)> {
+    fn verify(
+        self,
+        gaps: &[u8],
+        phase: Phase<'_>,
+        resident: &mut [usize; CAMERAS],
+    ) -> Result<(usize, u8)> {
+        let count = gaps.len();
+        let tail = count - phase.slots() + phase.mark_len();
         let mut checked = 0;
         let mut held = 0;
         for (camera, mut index) in self.rings {
@@ -1304,14 +1313,20 @@ impl History {
                 verify_slot(index, &camera, source, count + phase.extra, reference)
             };
             if index.marked() {
-                for source in phase.mark() {
-                    ensure!(check(&mut index, source)?, "lost protected picture");
-                }
                 held |= 1 << id;
             }
-            for source in count - phase.slots() + phase.mark_len()..count {
-                checked += usize::from(check(&mut index, source)?);
+            for source in index.survivors(gaps, id, phase.slots(), phase.mark()) {
+                ensure!(
+                    check(&mut index, source)?,
+                    "lost resident picture at {id}/{source}"
+                );
+                resident[id] += 1;
+                checked += usize::from(source >= tail);
             }
+            ensure!(
+                resident[id] == index.stored(),
+                "unexpected resident picture at {id}"
+            );
             index.finish()?;
         }
         Ok((checked, held))
@@ -1858,6 +1873,7 @@ fn report(
         distribution,
         mut cuts,
         checked,
+        resident,
         grade,
         published,
         captured,
@@ -1910,6 +1926,7 @@ fn report(
         "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
         "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
     });
+    report["verified_resident_slots"] = resident.into();
     phase.report_experiments(&mut report, partner_views, mark_us, memory, audits, held)?;
     println!("{}", report_size::encode(report));
     ensure!(clean, "MXL window missed media or timing");

@@ -993,6 +993,23 @@ Press **H** to see the recheck turn and duration for the selected
 original. The evidence covers the rehearsal's retained bytes and stamps;
 it cannot authenticate the original scene.
 
+**Inspect the final RAM contents.** On the source clock, select HQ
+capture and press **End**. Reports with `verified_resident_slots`
+show the total pictures checked after drain against physical capacity.
+The eight counts in the report include both protected and rolling
+pictures. The recorder checks every surviving original through its
+slot index before releasing the holds. `verified_tail_slots` counts
+only the common rolling interval, so adding the two fields would
+double count pictures. These final checks run outside the live clock.
+
+For an edited replay, `--omit-hq H:end-1` withholds the last camera
+H input Grain while still offering its proxy. `end-2` selects the
+penultimate input. The distance must be within the common rolling
+interval. With a full indexed ring, a failed final write leaves a
+vacancy; another successful capture can reuse the vacancy. Even a
+full final ring can therefore have missing input pictures. Inspect
+the capture verdict separately.
+
 When a camera proxy is missing, the comparison shows how many
 original samples are missing and how many outputs they affect on
 that angle. Press **C** or click the link in the empty picture to

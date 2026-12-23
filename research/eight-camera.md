@@ -1170,7 +1170,11 @@ All 500 local sets passed, but at 50 Mbit/s every set missed the
 source then camera order. For these, the inspector shows that camera's
 exact read and publication intervals in ms from the source boundary.
 Use **L** to cycle retained cameras at the same source. `render_start_us`
-in JSON marks the start of downsampling. These are times around API
+in JSON marks the start of downsampling. Where `render_cpu_us` is
+present, compare that thread's CPU time with the elapsed render
+interval ending at `publish_start_us`. The gap can include time off
+CPU but does not identify the cause. A late render start is separate
+from a long render. These are times around API
 calls. If the read returned before publication began, that check could
 not have seen the new picture. Overlapping calls do not locate the
 instant of commitment. This instrumentation does not retry a miss.

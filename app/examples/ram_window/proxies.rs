@@ -64,6 +64,7 @@ pub(super) const KEEP: usize = 32;
 #[derive(Default, Clone, Copy, serde::Serialize)]
 struct Production {
     render_start_us: u64,
+    render_cpu_us: u64,
     publish_start_us: u64,
     published_us: u64,
 }
@@ -92,11 +93,15 @@ fn publish(
     writer: &mut ProxyWriter,
     mut observation: Option<&mut Production>,
 ) -> Result<()> {
-    if let Some(t) = observation.as_deref_mut() {
+    let cpu_start = if let Some(t) = observation.as_deref_mut() {
         t.render_start_us = publication_offset_us(index)?;
-    }
+        super::thread_us()
+    } else {
+        0
+    };
     small_frame(frame, small)?;
     if let Some(t) = observation.as_deref_mut() {
+        t.render_cpu_us = super::thread_us().saturating_sub(cpu_start);
         t.publish_start_us = publication_offset_us(index)?;
     }
     writer.publish(index, small)?;

@@ -63,21 +63,24 @@ struct Transfer {
     read_start_us: [Option<u64>; 2],
 }
 
+fn clock_allowance(wall: u64) -> u64 {
+    // Independent microsecond clocks can differ slightly in rate.
+    wall.saturating_add(2 + wall / 1000)
+}
+
 impl Transfer {
     fn valid_cpu(&self) -> bool {
         let Some(cpu) = &self.step_cpu_us else {
             return true;
         };
         let starts = std::iter::once(&self.start_us).chain(&self.through_us);
-        // Independent clocks have microsecond quantisation and may
-        // differ slightly in rate. Reject impossible intervals.
         cpu.len() == self.through_us.len()
             && starts
                 .zip(&self.through_us)
                 .zip(cpu)
                 .all(|((&start, &end), &used)| {
                     let wall = end - start;
-                    used <= wall.saturating_add(2 + wall / 1000)
+                    used <= clock_allowance(wall)
                 })
     }
 
@@ -198,6 +201,7 @@ struct ProxyMiss {
     source: usize,
     camera: usize,
     render_start_us: u64,
+    render_cpu_us: Option<u64>,
     publish_start_us: u64,
     published_us: u64,
     check_us: u64,
@@ -221,6 +225,9 @@ impl Desk {
         rows.iter().map(|m| (m.source, m.camera)).eq(expected)
             && rows.iter().all(|m| {
                 m.render_start_us <= m.publish_start_us
+                    && m.render_cpu_us.is_none_or(|cpu| {
+                        cpu <= clock_allowance(m.publish_start_us - m.render_start_us)
+                    })
                     && m.publish_start_us <= m.published_us
                     && m.published_us <= proxy.samples[m.source]
                     && m.check_us <= m.miss_us
@@ -332,7 +339,7 @@ impl Grade {
                     let Some(wall) = j.rendered_us.checked_sub(j.started_us) else {
                         return false;
                     };
-                    let allowance = wall.saturating_add(2 + wall / 1000);
+                    let allowance = clock_allowance(wall);
                     j.source == source
                         && j.worker < self.workers
                         && j.submitted_us <= j.started_us
@@ -1067,13 +1074,20 @@ impl View {
                 Some(ProxyStatus::Rejected) => "rejected",
                 None => "missing",
             };
-            let summary = format!(
+            let mut summary = format!(
                 "{cam} {status} · Read {:.3}–{:.3} ms · Publish {:.3}–{:.3} ms",
                 ms(m.check_us),
                 ms(m.miss_us),
                 ms(m.publish_start_us),
                 ms(m.published_us)
             );
+            if let Some(cpu) = m.render_cpu_us {
+                summary.push_str(&format!(
+                    " · Render {:.3} ms ({:.3} CPU)",
+                    ms(m.publish_start_us - m.render_start_us),
+                    ms(cpu)
+                ));
+            }
             if misses.len() == 1 {
                 return text(summary, AMBER).into_any_element();
             }
@@ -1818,12 +1832,17 @@ mod tests {
             source: 25,
             camera,
             render_start_us: 100,
+            render_cpu_us: Some(1710),
             publish_start_us: 1850,
             published_us: 1900,
             check_us: 1500,
             miss_us: 1800,
         };
         r.desk.miss_checks = Some(vec![miss(2), miss(7)]);
+        r.validate().unwrap();
+        r.desk.miss_checks.as_mut().unwrap()[0].render_cpu_us = Some(2000);
+        assert!(r.validate().is_err());
+        r.desk.miss_checks.as_mut().unwrap()[0].render_cpu_us = None;
         r.validate().unwrap();
         r.desk.miss_checks.as_mut().unwrap().swap(0, 1);
         assert!(r.validate().is_err());

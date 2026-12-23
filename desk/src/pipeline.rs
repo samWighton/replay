@@ -28,7 +28,7 @@ const HELP: [&str; 9] = [
     "Maximum prepared lead. Each extra frame costs 5.53 MB per output.",
     "Render starts per second under load. Output stays at 50 fps.",
     "Two worker stalls start 25 frames apart. Prepared pictures cover the gap.",
-    "Switch camera or change the grade. Click the chart to place the edit.",
+    "Cut to B, grade A, or cut to graded B. Click the chart to place the edit.",
     "Allow read and render time plus one frame for handoff.",
     "Each read occupies one of eight slots per camera until consumed.",
     "Time for one picture. Capacity sets how often new pictures can start.",
@@ -109,7 +109,13 @@ fn adjust(s: &mut Scenario, field: usize, up: bool) {
             };
         }
         4 => s.stall = step(s.stall, 1, 0, 25),
-        5 => s.change = if up { Change::Grade } else { Change::Angle },
+        5 => {
+            s.change = match (s.change, up) {
+                (Change::Angle, true) | (Change::GradedCut, false) => Change::Grade,
+                (_, true) => Change::GradedCut,
+                (_, false) => Change::Angle,
+            }
+        }
         6 => s.notice = step(s.notice, 1, 0, 60),
         7 => s.read_ticks = step(s.read_ticks, 1, 1, 16),
         8 => s.render_ticks = step(s.render_ticks, 1, 1, 16),
@@ -127,7 +133,8 @@ fn value(s: Scenario, field: usize) -> String {
         4 => format!("2 × {} fr", s.stall),
         5 => match s.change {
             Change::Angle => "A → B",
-            Change::Grade => "Grade",
+            Change::Grade => "Grade A",
+            Change::GradedCut => "Grade B",
         }
         .into(),
         6 => format!("{} frames", s.notice),

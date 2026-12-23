@@ -12,6 +12,7 @@ pub(super) struct Fixture {
     a: Vec<u8>,
     b: Vec<u8>,
     graded: Vec<u8>,
+    graded_b: Vec<u8>,
     process: String,
     edge: u8,
 }
@@ -23,10 +24,13 @@ impl Fixture {
         let b = read_picture(b)?;
         let mut graded = vec![0; v210::FRAME_BYTES];
         transform.frame(&a, &mut graded)?;
+        let mut graded_b = vec![0; v210::FRAME_BYTES];
+        transform.frame(&b, &mut graded_b)?;
         Ok(Self {
             a,
             b,
             graded,
+            graded_b,
             edge: transform.edge(),
             process: transform.id.to_string(),
         })
@@ -36,14 +40,20 @@ impl Fixture {
         match change {
             Change::Angle => &self.b,
             Change::Grade => &self.graded,
+            Change::GradedCut => &self.graded_b,
         }
     }
 
     pub fn describe(&self, s: Scenario) -> Result<Value> {
+        let name = match s.change {
+            Change::Angle => "b",
+            Change::Grade => "graded_a",
+            Change::GradedCut => "graded_b",
+        };
         Ok(json!({
             "mode": "repeated_stills",
-            "candidate": if s.change == Change::Grade { "graded_a" } else { "b" },
-            "process_list": (s.change == Change::Grade).then_some(&self.process),
+            "candidate": name,
+            "process_list": (s.change != Change::Angle).then_some(&self.process),
             "candidate_vs_a": v210::difference(&self.a, self.candidate(s.change))?,
         }))
     }
@@ -71,6 +81,7 @@ impl Fixture {
             a: proxy(&self.a)?,
             b: proxy(&self.b)?,
             graded: proxy(&self.graded)?,
+            graded_b: proxy(&self.graded_b)?,
             edge: self.edge,
         })
     }
@@ -80,6 +91,7 @@ pub(super) struct Pictures {
     a: Arc<RenderImage>,
     b: Arc<RenderImage>,
     graded: Arc<RenderImage>,
+    graded_b: Arc<RenderImage>,
     edge: u8,
 }
 
@@ -104,6 +116,10 @@ impl Pictures {
             _ if at < s.at => (&self.a, "Original A".to_owned()),
             Change::Angle => (&self.b, "Cut to B".to_owned()),
             Change::Grade => (&self.graded, format!("Grade A · {}³ CLF", self.edge)),
+            Change::GradedCut => (
+                &self.graded_b,
+                format!("Cut → Grade B · {}³ CLF", self.edge),
+            ),
         };
         let (label, image, color) = match model {
             None => ("Edit refused", None, AMBER),

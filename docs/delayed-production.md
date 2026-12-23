@@ -137,7 +137,7 @@ replay-desk --pipeline DMFP1:15:88:2:25:84:5:grade:30:12 --json
 
 `DMFP1` fields in order: output delay (seconds), HQ arrival (ticks),
 read time (ticks), lead (ticks), capacity (fps), duration of each stall
-(ticks), `cut` or `grade`, first revised frame and notice (ticks). This is
+(ticks), `cut`, `grade` or `cut-grade`, first revised frame and notice (ticks). This is
 a local rehearsal format, not a DMF interchange standard or a live command.
 The JSON includes all 200 plans and their observed model ticks. `null`
 means a stage was not reached. `resident` is the first observed availability
@@ -171,7 +171,9 @@ only ready results. Cancelled jobs keep their slots until completion.
 Supply two 1920×1080 v210 files and a supported CLF. The first picture of
 each file stands in for its Source throughout the rehearsal. The screen
 shows both ungraded proxies and a scaled view of the simulated edit's HQ
-handoff. Select **Edit** and use Left for B or Right for graded A. Move
+handoff. Select **Edit** and use Left/Right to choose B, graded A or
+graded B. `cut-grade` changes Source and transform on the same tick.
+Use measured capacity and latency for the combined path. Move
 the edit into a stall or reduce notice: if the revised frame cannot be
 handed off, its monitor goes blank while both proxies remain available.
 
@@ -185,8 +187,8 @@ replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --hq > re
 `--hq` writes exactly the first revised picture (5,529,600 bytes) or fails
 with empty stdout on refusal or a miss there. Other frames can still miss.
 `--json` compares the candidate against A even when the edit fails; check
-`status` and `edit_handoff` for the timing outcome. The grade runs once on
-the full picture at load time, outside simulated time. This checks actual
+`status` and `edit_handoff` for the timing outcome. The grade runs once per
+Source on the full picture at load time, outside simulated time. This checks actual
 pixels and simulated routing, not live processing speed. Recipe codes do
 not contain file paths or CLF data; supply the same files to reproduce.
 

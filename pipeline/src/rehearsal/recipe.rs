@@ -7,6 +7,7 @@ impl fmt::Display for Scenario {
         let edit = match self.change {
             Change::Angle => "cut",
             Change::Grade => "grade",
+            Change::GradedCut => "cut-grade",
         };
         let version = if self.render_ticks == 1 {
             "DMFP1"
@@ -57,7 +58,8 @@ impl FromStr for Scenario {
             change: match next()? {
                 "cut" => Change::Angle,
                 "grade" => Change::Grade,
-                _ => return Err("Expected cut or grade"),
+                "cut-grade" => Change::GradedCut,
+                _ => return Err("Expected cut, grade or cut-grade"),
             },
             at: next()?.parse().map_err(|_| "Invalid edit frame")?,
             notice: next()?.parse().map_err(|_| "Invalid notice")?,

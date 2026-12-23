@@ -22,6 +22,7 @@ const B: Pair = Pair {
 pub enum Change {
     Angle,
     Grade,
+    GradedCut,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,12 +79,14 @@ impl Outcome {
         if self.finished? > self.plan.render_by || d.revision != 1 {
             return None;
         }
-        let (pair, change) = match d.transform {
-            0 => (B, Change::Angle),
-            1 => (A, Change::Grade),
+        let (pair, change) = match (d.source, d.transform) {
+            (source, 0) if source == B.source => (B, Change::Angle),
+            (source, 1) if source == A.source => (A, Change::Grade),
+            (source, 1) if source == B.source => (B, Change::GradedCut),
             _ => return None,
         };
-        (d.source == pair.source
+        (self.plan.proxy.flow == pair.proxy
+            && self.plan.proxy.timestamp == d.timestamp
             && self.plan.production.flow == pair.production
             && self.plan.production.timestamp == d.timestamp)
             .then_some(change)
@@ -147,17 +150,18 @@ impl Scenario {
     }
 
     fn frame(self, index: usize, changed: bool, now: u64) -> Result<Outcome, Refusal> {
-        let pair = if changed && self.change == Change::Angle {
-            B
-        } else {
-            A
+        let (pair, transform) = match (changed, self.change) {
+            (false, _) => (A, 0),
+            (true, Change::Angle) => (B, 0),
+            (true, Change::Grade) => (A, 1),
+            (true, Change::GradedCut) => (B, 1),
         };
         let timestamp = index as u64;
         let decision = Decision {
             source: pair.source,
             timestamp,
             presentation: timestamp + u64::from(self.delay_seconds) * 50,
-            transform: u128::from(changed && self.change == Change::Grade),
+            transform,
             revision: u64::from(changed),
         };
         Ok(Outcome {

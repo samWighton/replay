@@ -55,6 +55,23 @@ fn spare_capacity_rebuilds_lead_between_stalls_without_speeding_up_output() {
 }
 
 #[test]
+fn graded_cut_changes_both_flows_and_transform_at_one_boundary() {
+    let code = "DMFP2:10:50:1:20:50:0:cut-grade:100:6:4";
+    let s: Scenario = code.parse().unwrap();
+    assert_eq!(s.to_string(), code);
+    let report = s.run().unwrap();
+    let before = report.frames[CUT - 1].plan;
+    let mut after = report.frames[CUT];
+    assert_eq!(after.revised_output(), Some(Change::GradedCut));
+    assert_ne!(after.plan.decision.source, before.decision.source);
+    assert_ne!(after.plan.production.flow, before.production.flow);
+    assert_ne!(after.plan.proxy.flow, before.proxy.flow);
+    assert_ne!(after.plan.decision.transform, before.decision.transform);
+    after.plan.proxy.flow = before.proxy.flow;
+    assert_eq!(after.revised_output(), None);
+}
+
+#[test]
 fn pipelined_latency_changes_notice_without_reducing_throughput() {
     let s: Scenario = "DMFP2:10:50:1:20:50:0:grade:100:6:4".parse().unwrap();
     assert_eq!(s.to_string(), "DMFP2:10:50:1:20:50:0:grade:100:6:4");

@@ -821,6 +821,30 @@ and 4.437 ms. Minimum completion margins were 156.107 and 132.083 ms
 respectively. These are separate warm runs, not evidence that adding
 lead reduces margin. No live input, storage or network was involved.
 
+### Batch colour conversion within a scanline
+
+Process 64 pixels at a time with 768 bytes of RGB scratch. Separate
+conversion, optional input curve, cube, optional output curve and
+conversion back. Keep the previous odd chroma and look ahead across
+blocks; repeat only at the edges of the full row. An impulse regression
+checks the 1:6:1 response across word and block boundaries. Twelve
+complete v210 pictures matched the earlier executable byte for byte:
+two frames each of wide and isolation, with the cast, highlights and
+ordered cast → correction transforms.
+
+`frame_cost`, 40 pictures per run, old/new/new/old, mean ms per picture:
+
+| Input | Serial | Four bands | Eight bands |
+|---|---:|---:|---:|
+| Wide 33³ | 58.68 → 48.35 | 15.94 → 13.89 | 10.50 → 8.91 |
+| Wide reversed | 57.90 → 47.31 | 16.02 → 13.92 | 10.63 → 9.10 |
+| Isolation 65³ | 56.82 → 46.12 | 15.44 → 13.38 | 10.48 → 8.96 |
+| Isolation reversed | 57.04 → 46.04 | 15.42 → 13.30 | 10.22 → 8.69 |
+
+The means improved in all cases. Eight-band wide p95 in the reversed
+run rose from 10.69 to 11.91 ms. These in-memory figures exclude MXL,
+competing capture traffic and publication deadlines.
+
 ### Clock the prepared pictures through MXL
 
 Added an isolated MXL output and synchronous readback to the timed

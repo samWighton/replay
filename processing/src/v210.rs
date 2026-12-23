@@ -557,22 +557,39 @@ impl Transform {
         let mut row = [0.; WIDTH * 2];
         unpack(src, &mut row);
         let mut last_odd = None;
-        for i in (0..row.len()).step_by(4) {
-            // U0 Y0 V0 Y1. Interpolate odd chroma, repeating the final pair.
-            let j = (i + 4).min(row.len() - 4);
-            let even = to_rgb(row[i + 1], row[i], row[i + 2]);
-            let odd = to_rgb(
-                row[i + 3],
-                (row[i] + row[j]) * 0.5,
-                (row[i + 2] + row[j + 2]) * 0.5,
-            );
-            let a = from_rgb(self.apply(even));
-            let b = from_rgb(self.apply(odd));
-            let prev = last_odd.unwrap_or(a);
-            // Low-pass before decimation, centred on the even sample.
-            let filter = |k: usize| (prev[k] + 2. * a[k] + b[k]) * 0.25;
-            row[i..i + 4].copy_from_slice(&[filter(1), a[0], filter(2), b[0]]);
-            last_odd = Some(b);
+        const BATCH: usize = 64;
+        const {
+            assert!(WIDTH.is_multiple_of(BATCH));
+        }
+        let mut pixels = [[0.; 3]; BATCH];
+        for start in (0..row.len()).step_by(BATCH * 2) {
+            for (pair, out) in pixels.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let i = start + pair * 4;
+                // U0 Y0 V0 Y1. Look ahead across batches; repeat only
+                // the last pair of the entire scanline.
+                let j = (i + 4).min(row.len() - 4);
+                out[0] = to_rgb(row[i + 1], row[i], row[i + 2]);
+                out[1] = to_rgb(
+                    row[i + 3],
+                    (row[i] + row[j]) * 0.5,
+                    (row[i + 2] + row[j + 2]) * 0.5,
+                );
+            }
+            self.apply_batch(&mut pixels);
+            for (dest, [even, odd]) in row[start..start + BATCH * 2]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(pixels.as_chunks::<2>().0)
+            {
+                let a = from_rgb(*even);
+                let b = from_rgb(*odd);
+                let prev = last_odd.unwrap_or(a);
+                // Low-pass before decimation, centred on the even sample.
+                let filter = |k: usize| (prev[k] + 2. * a[k] + b[k]) * 0.25;
+                *dest = [filter(1), a[0], filter(2), b[0]];
+                last_odd = Some(b);
+            }
         }
         ensure!(
             row.iter().all(|v| v.is_finite()),
@@ -971,18 +988,53 @@ mod tests {
         }
     }
 
-    #[test]
-    fn identity_preserves_extended_neutrals_and_clips_only_at_output() {
+    fn identity() -> Transform {
         let points = (0..POINTS)
             .map(|i| {
                 [i / 1089, i / 33 % 33, i % 33].map(|v| f32::from(u8::try_from(v).unwrap()) / 32.)
             })
             .collect();
-        let mut t = Transform::from_cube(
+        Transform::from_cube(
             "identity".into(),
             Clipping::NoClip,
             Cube::new(points).unwrap(),
-        );
+        )
+    }
+
+    #[test]
+    fn chroma_impulses_cross_packed_words_and_processing_boundaries() {
+        let transform = identity();
+        let mut codes = [512.; WIDTH * 2];
+        let mut input = [0; ROW_BYTES];
+        let mut out = [0; ROW_BYTES];
+        // A co-sited impulse contributes 1/8, 3/4, 1/8 through
+        // interpolation and decimation. Only row edges repeat.
+        for pos in [0, 2, 3, 31, 32, 63, 64, WIDTH / 2 - 1] {
+            codes.fill(512.);
+            codes[4 * pos] += 128.;
+            codes[4 * pos + 2] -= 64.;
+            pack(&codes, &mut input, &Clipping::NoClip);
+            transform.row(&input, &mut out).unwrap();
+            unpack(&out, &mut codes);
+            for (n, pair) in codes.as_chunks::<4>().0.iter().enumerate() {
+                let weight = match n.abs_diff(pos) {
+                    0 if pos == 0 || pos == WIDTH / 2 - 1 => 7.,
+                    0 => 6.,
+                    1 => 1.,
+                    _ => 0.,
+                };
+                assert_eq!(
+                    *pair,
+                    [512. + 16. * weight, 512., 512. - 8. * weight, 512.],
+                    "pair {n} with impulse at {pos}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn identity_preserves_extended_neutrals_and_clips_only_at_output() {
+        let mut t = identity();
         let mut input = [0; ROW_BYTES];
         let words = [
             512u32 | 512 << 20,

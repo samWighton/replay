@@ -186,6 +186,24 @@ impl Transform {
         self.after.as_ref().map_or(output, |c| c.apply(output))
     }
 
+    /// Resolve optional CLF stages once per small batch. Keep the
+    /// ProcessList order and intermediate precision of `apply`.
+    pub(crate) fn apply_batch(&self, pixels: &mut [Rgb]) {
+        if let Some(before) = &self.before {
+            for pixel in &mut *pixels {
+                *pixel = before.apply(*pixel);
+            }
+        }
+        for pixel in &mut *pixels {
+            *pixel = self.cube.apply(*pixel);
+        }
+        if let Some(after) = &self.after {
+            for pixel in pixels {
+                *pixel = after.apply(*pixel);
+            }
+        }
+    }
+
     /// Annex C.1: warn on a malformed UUID, but still allow processing.
     pub fn has_uuid_syntax(&self) -> bool {
         let raw = self.id.as_bytes();

@@ -107,6 +107,30 @@ The trials differ in duration, working set and desk activity. They do not
 isolate delay as the cause. Testing only the p99 against a 20 ms period
 would have missed the write backlog.
 
+### Write-pool sizing
+
+`REPLAY_WRITE_BUFFERS` selects 4–12 fixed write buffers per Flow at
+startup. Read capacity stays at eight. A deterministic regression in
+`app/tests/delay.rs` withholds write completions for eleven capture
+periods after ring turnover while reads continue, then completes writes
+in reverse order. Four, eight and twelve buffers lose seven, three and
+zero pictures per camera respectively. This exercises the scheduler and
+storage state machine, not SSD performance.
+
+At twelve writes the dual pool is 221,184,000 bytes. Even two such
+camera pairs exceed the current 256 MiB per-ring cap when combined.
+With eight cameras budget 884,736,000 bytes for four such pools, plus
+MXL histories, processing buffers and other locked memory.
+
+A 30-second delay run with twelve writes recorded all 4,538 attempts.
+Its longest write was only 28.87 ms, so **it did not reproduce the earlier
+write stall**. Nine outputs instead missed waiting for reads (26.06–37.18
+ms to observed completion). The clock still published their substitutions
+in time. One read for source 559 was queued only about 22 ms before the
+miss at tick 2059 despite a nominal two-tick feed window. The media loop
+had already spent much of the first period publishing and capturing.
+These independent failures need independent budgets.
+
 ## Sydney cost screen (USD per running hour)
 
 Use a rolling store, inputs already inside the cluster, local NVMe, x86 Linux,

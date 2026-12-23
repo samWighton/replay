@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 
 use replay_engine::residency::{Hold, MAX_HOLDS};
-use replay_engine::residency::{MAX_FRAMES, READS, Requirement, Residency, WRITES, Window};
+use replay_engine::residency::{
+    MAX_FRAMES, MAX_WRITES, READS, Requirement, Residency, WRITES, Window,
+};
 
 mod park;
 pub use park::{Cue, MIN_CUE_TICKS};
@@ -253,10 +255,14 @@ pub struct Schedule {
 
 impl Schedule {
     pub fn new(frames: usize) -> Self {
+        Self::with_storage(Residency::new(frames), frames)
+    }
+
+    fn with_storage(storage: Residency, frames: usize) -> Self {
         Self {
             next: 0,
             capture_lag: 0,
-            storage: Residency::new(frames),
+            storage,
             clips: [Timeline([None; MAX_CLIPS], None); 2],
             preview_edits: 0,
             cue: None,
@@ -277,12 +283,31 @@ impl Schedule {
     /// Both camera partitions follow the live edge, regardless of selection.
     /// Keep enough history for every delay tick plus concurrent writes.
     pub fn delayed(frames: usize, delay: usize) -> Result<Self, &'static str> {
-        if !(WRITES + 1..=MAX_FRAMES).contains(&frames) || !(2..=frames - WRITES).contains(&delay) {
-            return Err("delay must be at least two ticks and leave four capture slots per camera");
+        if delay == 0 {
+            return Err("delay must be at least two ticks");
         }
-        let mut s = Self::dual(frames);
+        Self::configured(frames, true, delay, WRITES)
+    }
+
+    pub fn configured(
+        frames: usize,
+        dual: bool,
+        delay: usize,
+        writes: usize,
+    ) -> Result<Self, &'static str> {
+        if !(WRITES..=MAX_WRITES).contains(&writes)
+            || !(writes + 1..=MAX_FRAMES).contains(&frames)
+            || (delay != 0 && (!dual || !(2..=frames - writes).contains(&delay)))
+        {
+            return Err("invalid capture partition or delay");
+        }
+        let mut s = Self::with_storage(Residency::with_writes(frames, writes), frames);
         s.delay = delay;
-        s.lookahead = INSERT_TICKS as u64;
+        if delay > 0 {
+            s.lookahead = INSERT_TICKS as u64;
+        } else if dual {
+            s.lookahead /= Bus::ALL.len() as u64;
+        }
         Ok(s)
     }
 
@@ -309,7 +334,8 @@ impl Schedule {
             .checked_add(1)
             .ok_or("source overflow")?;
         let expected = self.next.saturating_sub(self.capture_lag);
-        if end > expected || expected - end > WRITES as u64 {
+        // Extra write capacity absorbs stalls, not older instant replays.
+        if end > expected || expected - end > 4 {
             return Err("recording is too far behind");
         }
         Ok(end)
@@ -360,7 +386,8 @@ impl Schedule {
         }
         self.storage.hold(h)?;
         if self.delay != 0
-            && self.reservations(&self.clips, true) > self.frames - WRITES - self.delay
+            && self.reservations(&self.clips, true)
+                > self.frames - self.storage.write_capacity() - self.delay
         {
             self.storage.release(h).expect("just inserted hold");
             return Err("insufficient delayed-playout capacity");
@@ -584,7 +611,7 @@ impl Schedule {
         if self.delay == 0 {
             return Ok(());
         }
-        let limit = self.frames - WRITES - self.delay;
+        let limit = self.frames - self.storage.write_capacity() - self.delay;
         let used = self.reservations(proposed, true);
         // A late feed read can age out of the sliding range. Let the
         // clock and reductions proceed, but never increase the overage.
@@ -604,7 +631,7 @@ impl Schedule {
     /// Longest suffix of a committed feed run that fits the disk budget.
     /// Output conflicts and delivery-window admission are separate checks.
     pub fn protectable_suffix(&self, run: std::ops::Range<u64>) -> u64 {
-        let limit = self.frames - WRITES - self.delay;
+        let limit = self.frames - self.storage.write_capacity() - self.delay;
         let used = self.reservations(&self.clips, true);
         let mut high = run.end.saturating_sub(run.start).min(self.frames as u64);
         let mut low = high.min(limit.saturating_sub(used) as u64);
@@ -632,12 +659,8 @@ impl Schedule {
     }
 
     fn headroom(&self, omitted: Option<Hold>) -> usize {
-        (self.frames - WRITES - self.delay).saturating_sub(self.count_reserved(
-            &self.clips,
-            true,
-            omitted,
-            None,
-        ))
+        (self.frames - self.storage.write_capacity() - self.delay)
+            .saturating_sub(self.count_reserved(&self.clips, true, omitted, None))
     }
 
     fn reservations(&self, proposed: &[Timeline; 2], include_reads: bool) -> usize {

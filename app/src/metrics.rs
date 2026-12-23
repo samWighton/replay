@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 pub use replay_app::continuity::{GapRuns, Runs};
 use replay_app::schedule::Output;
-use replay_engine::residency::{Delivery, MAX_FRAMES, SLOTS, WRITES};
+use replay_engine::residency::{Delivery, MAX_FRAMES, MAX_WRITES, READS};
 use serde::Serialize;
 use std::time::Instant;
 
@@ -539,7 +539,7 @@ impl Timing {
 pub struct Metrics {
     pub outputs: [OutputHealth; 2],
     pub control: ControlStats,
-    started: [Option<Instant>; 2 * SLOTS],
+    started: [[Option<(Instant, bool)>; MAX_WRITES + READS]; 2],
     reads: Timing,
     writes: Timing,
     pub publish: Timing,
@@ -580,18 +580,21 @@ pub struct Summary {
 }
 
 impl Metrics {
-    pub fn start(&mut self, slot: usize) {
-        assert!(self.started[slot].is_none(), "duplicate I/O ownership");
-        self.started[slot] = Some(Instant::now());
+    pub fn start(&mut self, slot: usize, write: bool) {
+        let item = &mut self.started.as_flattened_mut()[slot];
+        assert!(item.is_none(), "duplicate I/O ownership");
+        *item = Some((Instant::now(), write));
         self.inflight += 1;
         self.peak = self.peak.max(self.inflight);
     }
     pub fn complete(&mut self, slot: usize, ok: bool, discarded: bool) -> u64 {
-        let start = self.started[slot].take().expect("untracked completion");
+        let (start, write) = self.started.as_flattened_mut()[slot]
+            .take()
+            .expect("untracked completion");
         self.inflight -= 1;
         self.errors += u64::from(!ok);
         self.discarded += u64::from(discarded);
-        let meter = if slot % SLOTS < WRITES {
+        let meter = if write {
             &mut self.writes
         } else {
             &mut self.reads
@@ -605,7 +608,7 @@ impl Metrics {
         );
     }
     pub fn tracking(&self, slot: usize) -> bool {
-        self.started[slot].is_some()
+        self.started.as_flattened()[slot].is_some()
     }
     pub fn summary(&self) -> Summary {
         Summary {
@@ -624,8 +627,10 @@ impl Metrics {
             discarded: self.discarded,
             oldest_inflight_us: self
                 .started
+                .as_flattened()
                 .iter()
                 .flatten()
+                .map(|(t, _)| t)
                 .min()
                 .map(|t| t.elapsed().as_micros().try_into().unwrap_or(u64::MAX)),
         }
@@ -896,9 +901,10 @@ mod tests {
     }
     #[test]
     fn out_of_order_slots_in_both_partitions() {
+        use replay_engine::residency::{SLOTS, WRITES};
         let mut m = Metrics::default();
         for slot in [0, SLOTS, WRITES + SLOTS] {
-            m.start(slot)
+            m.start(slot, slot < SLOTS + WRITES)
         }
         m.complete(WRITES + SLOTS, true, true);
         m.complete(0, false, false);

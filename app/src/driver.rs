@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use replay_app::schedule::{Bus, Output, Schedule, Switcher};
 use replay_app::shm::Budget;
 use replay_engine::{
-    residency::{MAX_FRAMES, READS, Request, SLOTS, WRITES},
+    residency::{MAX_FRAMES, MAX_WRITES, READS, Request, WRITES},
     ring::Ring,
     store::Store,
 };
@@ -400,24 +400,27 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
 struct Partition {
     camera: usize,
     frames: usize,
+    writes: usize,
 }
 impl Partition {
     fn slot(&self, local: usize) -> usize {
-        assert!(local < SLOTS);
-        self.camera * SLOTS + local
+        let stride = self.writes + READS;
+        assert!(local < stride);
+        self.camera * stride + local
     }
     fn start(&self, ring: &mut Ring, metrics: &mut Metrics, r: Request) -> io::Result<()> {
         assert!(r.disk < self.frames);
-        assert_eq!(r.window.is_none(), r.buffer < WRITES);
+        assert_eq!(r.window.is_none(), r.buffer < self.writes);
         let disk = self.camera * self.frames + r.disk;
         let slot = self.slot(r.buffer);
         ring.start(slot, disk as u64 * BYTES as u64, r.window.is_none())?;
-        metrics.start(slot);
+        metrics.start(slot, r.window.is_none());
         Ok(())
     }
 }
 
 struct Driver {
+    writes: usize,
     metrics: Metrics,
     switcher: Switcher,
     schedules: Vec<Schedule>,
@@ -444,6 +447,7 @@ fn setting(name: &str, default: u64) -> Result<u64> {
 
 #[derive(serde::Serialize, Debug)]
 struct StoragePlan {
+    writes_per_camera: usize,
     cameras: usize,
     frames: usize,
     frames_per_camera: usize,
@@ -457,33 +461,48 @@ struct StoragePlan {
 }
 
 impl StoragePlan {
+    fn write_buffers() -> Result<usize> {
+        let writes = usize::try_from(setting("REPLAY_WRITE_BUFFERS", WRITES as u64)?)?;
+        ensure!(
+            (WRITES..=MAX_WRITES).contains(&writes),
+            "REPLAY_WRITE_BUFFERS must be {WRITES} to {MAX_WRITES} per camera"
+        );
+        Ok(writes)
+    }
     fn configured(count: usize, delay: usize) -> Result<Self> {
-        let mut plan = Self::new(
+        let mut plan = Self::with_writes(
             count,
             delay,
             usize::try_from(setting("REPLAY_FRAMES", 100)?)?,
             setting("REPLAY_CAP_BYTES", 1_000_000_000)?,
             setting("REPLAY_RESERVE_BYTES", 20_000_000_000)?,
+            Self::write_buffers()?,
         )?;
         plan.file_size_soft_bytes =
             rustix::process::getrlimit(rustix::process::Resource::Fsize).current;
         Ok(plan)
     }
-    fn new(
+    #[cfg(test)]
+    fn new(count: usize, delay: usize, frames: usize, cap: u64, reserve: u64) -> Result<Self> {
+        Self::with_writes(count, delay, frames, cap, reserve, WRITES)
+    }
+    fn with_writes(
         count: usize,
         delay: usize,
         frames: usize,
         cap_bytes: u64,
         reserve_bytes: u64,
+        writes: usize,
     ) -> Result<Self> {
         assert!((1..=2).contains(&count));
         ensure!(
-            frames.is_multiple_of(count) && (WRITES + 1..=MAX_FRAMES).contains(&(frames / count)),
-            "REPLAY_FRAMES must divide evenly with 5 to {MAX_FRAMES} frames per input"
+            frames.is_multiple_of(count) && (writes + 1..=MAX_FRAMES).contains(&(frames / count)),
+            "REPLAY_FRAMES must divide evenly with {} to {MAX_FRAMES} frames per input",
+            writes + 1
         );
         ensure!(
-            delay == 0 || (count == 2 && (2..=frames / count - WRITES).contains(&delay)),
-            "delay requires two cameras, at least two ticks and four spare slots per camera"
+            delay == 0 || (count == 2 && (2..=frames / count - writes).contains(&delay)),
+            "delay requires two cameras, at least two ticks and {writes} spare slots per camera"
         );
         let recording_bytes = frames as u64 * BYTES as u64;
         ensure!(
@@ -503,7 +522,8 @@ impl StoragePlan {
             frames,
             frames_per_camera,
             delay,
-            protection_per_camera: frames_per_camera - WRITES - delay,
+            writes_per_camera: writes,
+            protection_per_camera: frames_per_camera - writes - delay,
             recording_bytes,
             file_size_soft_bytes: None,
             cap_bytes,
@@ -535,7 +555,7 @@ impl StoragePlan {
         let per_camera = budget / BYTES as u64 / self.cameras as u64;
         let maximum = self.cameras
             * usize::try_from(per_camera.min(MAX_FRAMES as u64)).expect("bounded by MAX_FRAMES");
-        let minimum = self.cameras * (WRITES + self.delay.max(1));
+        let minimum = self.cameras * (self.writes_per_camera + self.delay.max(1));
         assert!(minimum <= self.frames);
         assert_eq!(
             maximum >= self.frames,
@@ -545,7 +565,7 @@ impl StoragePlan {
     }
 
     fn timing(&self, lag: u64) -> serde_json::Value {
-        let maximum = (self.frames_per_camera - WRITES) as u64;
+        let maximum = (self.frames_per_camera - self.writes_per_camera) as u64;
         let delays = (self.cameras == 2 && lag + 2 <= maximum).then_some([lag + 2, maximum]);
         serde_json::json!({
             "capture_lag":lag,
@@ -564,7 +584,11 @@ impl StoragePlan {
 
     fn open(&self, root: &Path) -> Result<(Store, Ring)> {
         let store = Store::open(root, self.frames, BYTES, self.cap_bytes, self.reserve_bytes)?;
-        let ring = Ring::new(store.file()?, SLOTS * self.cameras, BYTES)?;
+        let ring = Ring::new(
+            store.file()?,
+            (self.writes_per_camera + READS) * self.cameras,
+            BYTES,
+        )?;
         ensure!(
             ring.alignment().source != replay_engine::ring::AlignmentSource::Buffered,
             "recording descriptor lost O_DIRECT"
@@ -589,8 +613,8 @@ struct FixedBuffers {
 }
 
 impl FixedBuffers {
-    fn budget(cameras: usize, limit: Option<u64>) -> Result<Self> {
-        let slots = SLOTS * cameras;
+    fn budget(cameras: usize, writes: usize, limit: Option<u64>) -> Result<Self> {
+        let slots = (writes + READS) * cameras;
         let pool_bytes = u64::try_from(Ring::pool_bytes(slots, BYTES)?)?;
         Ok(Self {
             slots,
@@ -600,9 +624,9 @@ impl FixedBuffers {
         })
     }
 
-    fn current(cameras: usize) -> Result<Self> {
+    fn current(cameras: usize, writes: usize) -> Result<Self> {
         let limit = rustix::process::getrlimit(rustix::process::Resource::Memlock).current;
-        Self::budget(cameras, limit)
+        Self::budget(cameras, writes, limit)
     }
 }
 
@@ -617,7 +641,7 @@ pub fn plan(root: &Path, options: &[String]) -> Result<()> {
     let shortfall_bytes = disk.shortfall_bytes;
     // Registration is authoritative: privileges and other pinned pages can
     // make the soft limit alone a poor predictor of success.
-    let fixed_buffers = FixedBuffers::current(layout.cameras)?;
+    let fixed_buffers = FixedBuffers::current(layout.cameras, layout.writes_per_camera)?;
     let shared_memory = Budget::session(&fs::File::open("/dev/shm")?)?;
     println!(
         "{}",
@@ -666,13 +690,8 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     let mut outputs = Vec::with_capacity(count);
     for output in [PROGRAM, control::PREVIEW].into_iter().take(count) {
         outputs.push(Writer::new(&domain, output)?);
-        let schedule = if delay > 0 {
-            Schedule::delayed(frames, delay).map_err(anyhow::Error::msg)?
-        } else if dual {
-            Schedule::dual(frames)
-        } else {
-            Schedule::new(frames)
-        };
+        let schedule = Schedule::configured(frames, dual, delay, plan.writes_per_camera)
+            .map_err(anyhow::Error::msg)?;
         schedules.push(schedule.with_capture_lag(config.lag));
     }
     let mut black = vec![0; BYTES];
@@ -681,6 +700,7 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     // Allow an independent reader to attach before the first programme frame.
     let epoch = now().checked_add(50).context("MXL clock unavailable")?;
     let mut d = Driver {
+        writes: plan.writes_per_camera,
         metrics: Metrics::default(),
         switcher: Switcher::new(delay),
         schedules,
@@ -875,17 +895,18 @@ impl Driver {
         Ok(())
     }
     // Check before draining CQEs so even immediately completed operations
-    // are checked. No disk index scan: at most 24 fixed buffers per turn.
+    // are checked. No disk index scan: at most 40 fixed buffers per turn.
     fn check_ownership(&self) {
         let mut active = 0;
         for (camera, schedule) in self.schedules.iter().enumerate() {
             let mut writing = 0;
-            for local in 0..SLOTS {
-                let global = camera * SLOTS + local;
+            let stride = self.writes + READS;
+            for local in 0..stride {
+                let global = camera * stride + local;
                 let expected = schedule.storage.outstanding(local).map(|r| {
                     assert_eq!(r.buffer, local);
                     assert!(r.disk < self.frames);
-                    let write = local < WRITES;
+                    let write = local < self.writes;
                     assert_eq!(write, r.window.is_none());
                     writing += usize::from(write);
                     active += 1;
@@ -908,8 +929,9 @@ impl Driver {
     fn poll(&mut self) -> Result<()> {
         let mut fatal = None;
         self.ring.poll(&mut |global, result| {
-            let camera = global / SLOTS;
-            let slot = global % SLOTS;
+            let stride = self.writes + READS;
+            let camera = global / stride;
+            let slot = global % stride;
             let schedule = &mut self.schedules[camera];
             let r = schedule.storage.complete(slot, result.is_ok());
             let discarded = r.window.is_some()
@@ -953,6 +975,7 @@ impl Driver {
     fn prefetch(&mut self) -> io::Result<()> {
         for (camera, schedule) in self.schedules.iter_mut().enumerate() {
             let partition = Partition {
+                writes: self.writes,
                 camera,
                 frames: self.frames,
             };
@@ -993,6 +1016,7 @@ impl Driver {
                 self.log.record(change);
             }
             let partition = Partition {
+                writes: self.writes,
                 camera,
                 frames: self.frames,
             };
@@ -1047,6 +1071,7 @@ impl Driver {
         for (camera, input) in self.inputs.iter_mut().enumerate() {
             let schedule = &mut self.schedules[camera];
             let partition = Partition {
+                writes: self.writes,
                 camera,
                 frames: self.frames,
             };
@@ -1101,6 +1126,23 @@ impl Driver {
 mod session_tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn larger_capture_pool_accounts_for_both_memory_and_disk_reservations() -> Result<()> {
+        let plan =
+            |frames| StoragePlan::with_writes(2, 1500, frames, 20_000_000_000, 20_000_000_000, 12);
+        assert!(plan(3022).is_err());
+        assert_eq!(plan(3024)?.protection_per_camera, 0);
+        let layout = plan(3600)?;
+        assert_eq!(layout.protection_per_camera, 288);
+        assert_eq!(layout.frame_range(u64::MAX), Some([3024, 3600]));
+        assert_eq!(layout.timing(0)["delay_range"][1], 1788);
+        let pool = FixedBuffers::budget(2, layout.writes_per_camera, Some(128 << 20))?;
+        assert_eq!(pool.slots, 40);
+        assert_eq!(pool.pool_bytes, 221_184_000);
+        assert_eq!(pool.memlock_shortfall_bytes, 221_184_000 - (128 << 20));
+        Ok(())
+    }
+
     #[test]
     fn thirty_second_dual_delay_respects_each_partition_and_whole_file_budget() -> Result<()> {
         let reserve = 20_000_000_000;

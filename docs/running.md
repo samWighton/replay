@@ -587,7 +587,7 @@ n=$("$bin" status "$session" | python3 -c 'import json,sys; print(json.load(sys.
 the exact `hold` arguments with `release`. Each camera allows 16 holds.
 Duplicates are idempotent. Overlapping holds expire independently; the
 same Grain uses just one disk slot across holds and scheduled inserts.
-Holds must leave four write slots and room for the full continuous delay.
+Holds must leave the configured write slots and room for the full continuous delay.
 They expire with the session even if their expiry tick has not arrived.
 
 ### Scheduling a clip
@@ -729,7 +729,7 @@ overlap, read counts and retention of a held range across eviction.
 cargo test --release --locked -p replay-app --test playout -- --ignored --exact dual --nocapture
 ```
 
-Dual mode uses four MXL Flows, 24 registered buffers (allow at least 128 MiB
+Dual mode uses four MXL Flows, by default 24 registered buffers (allow at least 128 MiB
 locked memory), and one recording file. `REPLAY_FRAMES` is the **total**,
 split equally between cameras. Each half evicts independently. The test uses
 96 slots (531 MB); the manual example uses 160 (885 MB). Combined recording
@@ -1180,7 +1180,7 @@ destination leaves both queues unchanged.
 
 Both angles are continuously retrieved, even while off air. Budget roughly
 553 MB/s each for reads and writes, plus replay reads. Delay must be at
-least two ticks. Each camera reserves the delay in frames plus four write
+least two ticks. Each camera reserves the delay in frames plus its write
 slots; remaining slots bound the total outstanding replay requirements on
 that camera, even if some currently overlap. No additional disk is allocated.
 In delayed mode the eight read buffers per camera cover two ticks of the
@@ -1202,10 +1202,18 @@ and limits the registered buffer pool to 256 MiB, including alignment padding.
 
 | Environment variable | Default | Meaning |
 |---|---:|---|
-| `REPLAY_FRAMES` | 100 | Total slots, 5–1800 single or 10–3600 even dual; each 5,529,600 bytes |
+| `REPLAY_FRAMES` | 100 | Total slots, up to 1800 per camera, even in dual mode; each 5,529,600 bytes |
+| `REPLAY_WRITE_BUFFERS` | 4 | Fixed capture buffers per camera, 4–12; the eight read buffers are separate |
 | `REPLAY_CAP_BYTES` | 1000000000 | Reject a ring larger than this before allocating it |
 | `REPLAY_RESERVE_BYTES` | 20000000000 | Required space beyond the ring; rechecked during recording |
 | `REPLAY_WITHHOLD` | unset | Test fault: suppress retrieval of this one source tick |
+
+Each camera needs at least `REPLAY_WRITE_BUFFERS + max(delay, 1)` disk slots.
+Choose the write budget before starting. Each extra slot costs 5,529,600
+bytes of registered memory per camera and reduces independent protection
+by one frame at a fixed ring size. It absorbs longer write stalls, not
+sustained overload. Instant replay still refuses footage more than four
+ticks behind expected capture.
 
 The default ring is 552,960,000 bytes. Its time coverage varies as protected
 frames displace newer recordings. The budget applies to one engine's recording
@@ -1260,6 +1268,13 @@ default 1 GB cap requires an explicit override for either configuration.
 Admission checks capacity only; it does not measure sustained I/O or include
 an eager processing stage.
 
+For the [write-stall trial](../research/eight-camera.md#thirty-second-delay-trial)
+use the same settings with `REPLAY_WRITE_BUFFERS=12` on **each** of
+`plan`, `doctor` and `run`. The 30-second dual plan then needs 40 registered
+buffers (221,184,000 bytes), at least 3,024 disk slots and leaves 288 frames
+per camera for additional protection at 3,600 slots. Check available
+locked memory before choosing this size.
+
 `layout.file_size_soft_bytes` is the process's `RLIMIT_FSIZE` (null for
 unlimited). `file_size_shortfall_bytes` reports any deficit separately from
 free space. Both cameras share one recording file. If the file would exceed
@@ -1294,7 +1309,7 @@ minimum. The separate practice producer checks for 768 MiB before opening
 its two writers, allowing 256 MiB for the producer plus the receiver budget.
 
 `play SESSION SOURCE START END AT [--half|--quarter]` books a fully recorded range `[START, END)`.
-It reserves selected frames against eviction and leaves four slots per camera
+It reserves selected frames against eviction and leaves the configured write slots per camera
 for ongoing capture. The engine
 reads up to eight programme frames ahead into registered buffers; playout uses
 the ready buffer directly for publication to MXL. Half speed shows each frame

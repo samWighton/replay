@@ -685,6 +685,60 @@ fn full_cut_queue_accepts_revisions_without_disturbing_other_ticks() {
 }
 
 #[test]
+fn a_write_stall_after_wrap_does_not_consume_delayed_read_slots() {
+    // Eleven capture periods without write completions. Reads continue.
+    for (writes, expected) in [(4, 7), (8, 3), (12, 0)] {
+        let mut pair = [(); 2].map(|_| Schedule::configured(32, true, 20, writes).unwrap());
+        let mut switch = Switcher::new(20);
+        let mut gaps = [0; 2];
+        let mut misses = [0; 2];
+        let mut pending = [Vec::new(), Vec::new()];
+        for tick in 0..100u64 {
+            for (i, s) in pair.iter_mut().enumerate() {
+                if tick == 61 {
+                    for buffer in pending[i].drain(..).rev() {
+                        s.storage.complete(buffer, true);
+                    }
+                }
+                while let Some(request) = s.storage.prefetch() {
+                    assert!((writes..writes + READS).contains(&request.buffer));
+                    s.storage.complete(request.buffer, true);
+                }
+            }
+            for (i, bus) in [Bus::Programme, Bus::Preview].into_iter().enumerate() {
+                let (camera, out) = switch.select(&pair, bus);
+                assert_eq!(i, camera);
+                match out {
+                    Output::Black => assert!(tick < 20),
+                    Output::Frame { source, .. } => assert_eq!(source + 20, tick),
+                    Output::Miss { source } => {
+                        assert_eq!(source + 20, tick);
+                        assert!((50 + writes as u64..61).contains(&source));
+                        misses[i] += 1;
+                    }
+                }
+            }
+            for (i, s) in pair.iter_mut().enumerate() {
+                s.advance();
+                if s.storage.write_buffer().is_none() {
+                    gaps[i] += 1;
+                    continue;
+                }
+                let write = s.storage.capture(tick).unwrap();
+                if (50..61).contains(&tick) {
+                    pending[i].push(write.buffer);
+                } else {
+                    s.storage.complete(write.buffer, true);
+                }
+                s.storage.assert_consistent();
+            }
+        }
+        assert_eq!(gaps, [expected; 2]);
+        assert_eq!(misses, gaps);
+    }
+}
+
+#[test]
 fn delayed_playout_survives_wrap_read_failure_and_missing_capture() {
     for delay in [2, 5, 12] {
         let mut pair =

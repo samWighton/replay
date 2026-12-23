@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 pub const WRITES: usize = 4;
+pub const MAX_WRITES: usize = 12;
 pub const READS: usize = 8;
 pub const SLOTS: usize = WRITES + READS;
 pub const MAX_FRAMES: usize = 1800;
@@ -112,7 +113,8 @@ enum Cell {
 pub struct Residency {
     holds: Vec<Hold>,
     disk: Box<[Cell]>,
-    buffers: [Buffer; SLOTS],
+    buffers: Box<[Buffer]>,
+    writes: usize,
     active: Vec<Requirement>,
     scratch: Vec<Requirement>,
     // An empty dispatch scan remains valid until time, demand or I/O changes.
@@ -148,11 +150,19 @@ pub struct Occupancy {
 
 impl Residency {
     pub fn new(frames: usize) -> Self {
-        assert!((WRITES + 1..=MAX_FRAMES).contains(&frames));
+        Self::with_writes(frames, WRITES)
+    }
+
+    /// Choose a fixed capture partition before accepting any ownership.
+    /// Read capacity is independent of the write burst budget.
+    pub fn with_writes(frames: usize, writes: usize) -> Self {
+        assert!((WRITES..=MAX_WRITES).contains(&writes));
+        assert!((writes + 1..=MAX_FRAMES).contains(&frames));
         Self {
             holds: Vec::with_capacity(MAX_HOLDS),
             disk: vec![Cell::Empty; frames].into_boxed_slice(),
-            buffers: [Buffer::Free; SLOTS],
+            buffers: vec![Buffer::Free; writes + READS].into_boxed_slice(),
+            writes,
             active: Vec::with_capacity(MAX_FRAMES),
             scratch: Vec::with_capacity(MAX_FRAMES),
             idle: true,
@@ -162,6 +172,9 @@ impl Residency {
             evicted: 0,
             recent_evictions: [(0, 0); EVICTION_HISTORY],
         }
+    }
+    pub fn write_capacity(&self) -> usize {
+        self.writes
     }
     pub fn stored(&self) -> usize {
         self.stored
@@ -190,7 +203,7 @@ impl Residency {
                 }
             }
         }
-        for b in &self.buffers[WRITES..] {
+        for b in &self.buffers[self.writes..] {
             match b {
                 Buffer::Free => {}
                 Buffer::Busy(_) => used.reading += 1,
@@ -237,7 +250,7 @@ impl Residency {
         let grains = self.active.chunk_by(|a, b| a.source == b.source).count();
         self.holds.push(h);
         if self.reserved(&self.active, grains) + self.uncovered_reads(&self.active)
-            > self.disk.len() - WRITES
+            > self.disk.len() - self.writes
         {
             self.holds.pop();
             return Err("no room for ingest");
@@ -345,7 +358,7 @@ impl Residency {
     }
 
     pub fn pending_reads(&self) -> impl Iterator<Item = u64> + '_ {
-        self.buffers[WRITES..].iter().filter_map(|b| match b {
+        self.buffers[self.writes..].iter().filter_map(|b| match b {
             Buffer::Busy(r) | Buffer::Retired(r) => Some(r.source),
             _ => None,
         })
@@ -551,7 +564,7 @@ impl Residency {
         }
         let proposal = &self.scratch[..count];
         let reserved = self.reserved(proposal, grains);
-        let limit = self.disk.len() - WRITES;
+        let limit = self.disk.len() - self.writes;
         if reserved > limit {
             return Err("no room for ingest");
         }
@@ -574,7 +587,7 @@ impl Residency {
     fn commit(&mut self) {
         std::mem::swap(&mut self.active, &mut self.scratch);
         self.idle = false;
-        for b in &mut self.buffers[WRITES..] {
+        for b in &mut self.buffers[self.writes..] {
             let (Buffer::Busy(r) | Buffer::Ready(r) | Buffer::Failed(r)) = b else {
                 continue;
             };
@@ -594,7 +607,7 @@ impl Residency {
     /// Stage an input copy without evicting anything. The caller must not
     /// change storage state between inspecting the slot and calling capture.
     pub fn write_buffer(&self) -> Option<usize> {
-        self.free(0..WRITES)
+        self.free(0..self.writes)
     }
 
     pub fn capture(&mut self, source: u64) -> Option<Request> {
@@ -652,7 +665,7 @@ impl Residency {
             };
             let window = lookup(&self.active, source)?;
             if !window.contains(self.next)
-                || self.buffers[WRITES..]
+                || self.buffers[self.writes..]
                     .iter()
                     .any(|b| matches!(b,Buffer::Ready(r)|Buffer::Failed(r) if r.source==source))
             {
@@ -669,7 +682,7 @@ impl Residency {
     /// The specific Grain could be dispatched except for buffer capacity.
     /// This also covers candidates behind the head of the queue.
     pub fn read_blocked(&self, source: u64) -> bool {
-        self.free(WRITES..SLOTS).is_none()
+        self.free(self.writes..self.buffers.len()).is_none()
             && lookup(&self.active, source).is_some_and(|w| w.contains(self.next))
             && self.delivery(source) == Delivery::Recorded
     }
@@ -696,7 +709,7 @@ impl Residency {
     /// Observe what prefetch could actually dispatch, without reserving a
     /// buffer or changing the idle hint. Missing demand does not block reads.
     pub fn next_prefetch(&self) -> Option<Requirement> {
-        self.free(WRITES..SLOTS)?;
+        self.free(self.writes..self.buffers.len())?;
         self.next_recorded_read()
     }
 
@@ -715,7 +728,7 @@ impl Residency {
         if self.idle || self.active.is_empty() {
             return None;
         }
-        let buffer = self.free(WRITES..SLOTS)?;
+        let buffer = self.free(self.writes..self.buffers.len())?;
         let candidate = self.read_candidates().min_by_key(Self::priority);
         let Some((disk, source, window)) = candidate else {
             self.idle = true;
@@ -741,7 +754,7 @@ impl Residency {
         };
         self.buffers[buffer] = Buffer::Free;
         assert_eq!(req.buffer, buffer);
-        assert_eq!(req.window.is_some(), buffer >= WRITES);
+        assert_eq!(req.window.is_some(), buffer >= self.writes);
         let cell = &mut self.disk[req.disk];
         if let Some(window) = req.window {
             assert!(matches!(*cell,Cell::Reading(n) if n==req.source));
@@ -766,7 +779,7 @@ impl Residency {
         req
     }
     pub fn ready(&self, source: u64) -> Option<usize> {
-        self.buffers[WRITES..].iter().find_map(|b| match b {
+        self.buffers[self.writes..].iter().find_map(|b| match b {
             Buffer::Ready(r) if r.source == source => Some(r.buffer),
             _ => None,
         })
@@ -838,7 +851,7 @@ impl Residency {
         assert!(tick >= self.next);
         self.next = tick;
         self.idle = false;
-        for b in &mut self.buffers[WRITES..] {
+        for b in &mut self.buffers[self.writes..] {
             match *b {
                 Buffer::Ready(r) | Buffer::Failed(r) if r.window.unwrap().expiry <= self.next => {
                     *b = Buffer::Free
@@ -872,7 +885,7 @@ impl Residency {
             assert!(self.recorded(h.start..h.end));
         }
         let grains = self.active.chunk_by(|a, b| a.source == b.source).count();
-        assert!(self.reserved(&self.active, grains) <= self.disk.len() - WRITES);
+        assert!(self.reserved(&self.active, grains) <= self.disk.len() - self.writes);
         let mut ticks = [0; MAX_FRAMES];
         let mut n = 0;
         let mut kernel = 0;
@@ -905,7 +918,7 @@ impl Residency {
             assert!(!owners[req.disk], "two buffers refer to one disk slot");
             owners[req.disk] = true;
             let cell = self.disk[req.disk];
-            if i < WRITES {
+            if i < self.writes {
                 assert!(req.window.is_none() && matches!(buffer, Buffer::Busy(_)));
                 assert!(matches!(cell, Cell::Writing));
                 continue;

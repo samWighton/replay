@@ -108,7 +108,7 @@ impl Checks {
     fn configuration(&mut self, config: &Config, root: &Path) {
         self.inputs(config);
         let cameras = 1 + usize::from(config.dual);
-        self.buffers(FixedBuffers::current(cameras));
+        self.buffers(StoragePlan::write_buffers().and_then(|n| FixedBuffers::current(cameras, n)));
         match StoragePlan::configured(cameras, config.delay) {
             Ok(layout) => {
                 self.add(
@@ -124,7 +124,7 @@ impl Checks {
                     "layout",
                     Fail,
                     json!(format!("{e:#}")),
-                    "Check delay, REPLAY_FRAMES, REPLAY_CAP_BYTES and REPLAY_RESERVE_BYTES.",
+                    "Check delay, REPLAY_FRAMES, REPLAY_WRITE_BUFFERS, REPLAY_CAP_BYTES and REPLAY_RESERVE_BYTES.",
                 );
                 for name in ["recording_space", "file_size"] {
                     self.add(
@@ -304,12 +304,12 @@ mod tests {
     #[test]
     fn registration_and_reclamation_are_not_inferred_from_limits() -> Result<()> {
         let mut checks = Checks::default();
-        let pool = FixedBuffers::budget(2, None)?;
+        let pool = FixedBuffers::budget(2, 4, None)?;
         let bytes = pool.pool_bytes;
         checks.buffers(Ok(pool));
         assert_eq!(json!(checks)["fixed_buffers"]["evidence"]["slots"], 24);
         assert_eq!(json!(checks.status()), "pass");
-        checks.buffers(FixedBuffers::budget(2, Some(bytes - 1)));
+        checks.buffers(FixedBuffers::budget(2, 4, Some(bytes - 1)));
         assert_eq!(
             json!(checks)["fixed_buffers"]["evidence"]["memlock_shortfall_bytes"],
             1

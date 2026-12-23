@@ -983,7 +983,7 @@ impl Pressure {
                 best_effort: queue.best_effort,
             },
             empty: used.empty,
-            free_write_buffers: replay_engine::residency::WRITES - used.writing,
+            free_write_buffers: schedule.storage.write_capacity() - used.writing,
             oldest_evictable: used.oldest_evictable,
             evicted: schedule.storage.evicted(),
             writing: used.writing,

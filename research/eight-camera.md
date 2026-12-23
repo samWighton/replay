@@ -1205,6 +1205,34 @@ different thread; it does not establish why B was late. All 120,000
 HQ pictures, 29,976 reads, 128 surviving cells and 14,988 graded
 outputs passed. The other 14,999 JPEG sets were complete.
 
+### All eight angles, five minutes with the bridge cutoff
+
+With the partial-header check below, one uninterrupted 10 s delay
+rehearsal passed at the +12 ms cutoff. This used four two-camera
+shards, five physical slots, paired moving fixtures, HQ offset 470,
+lag 472, a 4 ms HQ phase, grade lead 15, six workers with 5 ms quiet
+time, loans and the process-local 1 MiB copy threshold. Affinity
+was inherited. All 15,000 input turns and the programme tail passed;
+14,500 turns (290 s) had all six lanes scheduled together.
+
+| Lane | Concurrent p95 (ms) | Whole-run maximum (ms) |
+|---|---:|---:|
+| Proxy MXL | 3.901 | 11.382 |
+| Eight JPEGs | 7.977 | 14.929 |
+| HQ publication | 10.766 | 14.979 |
+| HQ capture | 10.842 | 15.374 |
+| Grade (300 ms budget) | 92.967 | 131.158 |
+| Programme | 1.304 | 3.681 |
+
+Verified 120,000 HQ captures, 29,976 reads, 128 surviving cells and
+14,988 timely graded programme pictures, including 599 cuts. A supplied
+1,863 pictures and each other camera 1,875. All 15,000 JPEG sets
+completed; one partial header required the extra check. The payload
+was 1,870,794,581 bytes. The FIFO model needed 75 Mbit/s for every
+20 ms deadline, with just 86 µs to spare, or 50 Mbit/s for 40 ms.
+At 100 Mbit/s the peak was 17.476 ms. This is one local pass with
+synthetic publication timing, no disk and no actual network link.
+
 ### Following a picture in the inspector
 
 Use **T** or click the time-axis label to align by **scheduled release

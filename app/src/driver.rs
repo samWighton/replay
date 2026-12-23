@@ -23,6 +23,7 @@ use std::{
 };
 
 mod doctor;
+mod sample;
 pub use doctor::doctor;
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -398,8 +399,16 @@ fn maximum_lag(history: impl Iterator<Item = u64>, delay: usize) -> u64 {
     }
 }
 
-/// Validate producer contracts without opening a recording or waiting for media.
+/// Validate producer contracts; only an explicit sample waits for media.
 pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
+    let (options, count) = match options {
+        [rest @ .., flag, n] if flag == "--sample" => {
+            let n = n.parse::<usize>()?;
+            ensure!((1..=1500).contains(&n), "expected 1–1500 input samples");
+            (rest, Some(n))
+        }
+        _ => (options, None),
+    };
     let (lag, offset, ids) = Config::lag(options, 0, false)?;
     ensure!((1..=2).contains(&ids.len()), "{}", crate::USAGE);
     let domain = replay_app::shm::external_domain(path)?;
@@ -412,6 +421,7 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
         "duplicate camera Flow"
     );
     let mut history = Vec::with_capacity(flows.len());
+    let mut readers = Vec::new();
     let mut grades = Vec::new();
     for &flow in &flows {
         let input = open_input(&domain, flow, lag, offset)?;
@@ -429,6 +439,7 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
             }
             grades.push(entry);
         }
+        readers.push(input);
     }
     let maximum = maximum_lag(history.iter().map(|h| h.saturating_add(offset)), 0);
     let mut result = serde_json::json!({
@@ -442,7 +453,15 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     if !grades.is_empty() {
         result["grades"] = grades.into();
     }
-    println!("{result}");
+    if let Some(count) = count {
+        let probe = sample::run(&mut readers, lag, count)?;
+        let clean = probe.clean;
+        result["sample"] = serde_json::to_value(probe)?;
+        println!("{result}");
+        ensure!(clean, "input sample missed pictures or deadlines");
+    } else {
+        println!("{result}");
+    }
     Ok(())
 }
 

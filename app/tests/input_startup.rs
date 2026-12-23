@@ -97,7 +97,14 @@ fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {
     let data: serde_json::Value = serde_json::from_slice(&single.stdout)?;
     assert_eq!(data["history"], serde_json::json!([2]));
     assert!(data["minimum_delay"].is_null());
-    for args in [&[A, B][..], &[A, A], &[A, "--lag", "2"], &[A, "--lag", "0"]] {
+    for args in [
+        &[A, B][..],
+        &[A, A],
+        &[A, "--lag", "2"],
+        &[A, "--lag", "0"],
+        &[A, "--sample", "0"],
+        &[A, "--sample", "1501"],
+    ] {
         let result = probe(args)?;
         ensure!(!result.status.success() && result.stdout.is_empty());
     }
@@ -113,6 +120,15 @@ fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {
             "maximum_lag":1, "minimum_delay":3
         })
     );
+    let sampled = probe(&[B, A, "--lag", "1", "--sample", "3"])?;
+    ensure!(!sampled.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&sampled.stdout)?;
+    assert_eq!(data["sample"]["clean"], false);
+    for i in 0..2 {
+        let angle = &data["sample"]["angles"][i];
+        assert_eq!(angle["unavailable"], serde_json::json!([0, 1, 2]));
+        assert_eq!(angle["seen_one_tick_later"], serde_json::json!([]));
+    }
     assert!(!domain.join(".replay-session-v1").try_exists()?);
     assert!(!domain.join("control").try_exists()?);
     Ok(())

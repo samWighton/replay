@@ -664,7 +664,7 @@ and 6 permit five ticks of lag, but a six-tick delay limits lag to four.
 Internal cameras report null for `maximum_lag`.
 
 Before starting a recording, run `replay inputs DOMAIN FLOW_A [FLOW_B]
-[--lag TICKS]` against the producer. It opens each reader with the same
+[--offset TICKS] [--lag TICKS]` against the producer. It opens each reader with the same
 format and history checks as `run`, without waiting for a picture or
 allocating a recording. The JSON `history` array follows `input_flows`
 in argument order. `maximum_lag` is the publication offset (normally
@@ -673,6 +673,30 @@ capped at Replay's 1,800-tick limit;
 `minimum_delay` is the timing minimum for the requested lag on two inputs
 (null for one). Check storage capacity separately with `plan`. An idle
 producer can pass this check; use `status.input_health` during capture.
+
+For a live check, let the producer warm up through its offset, then append
+`--sample 1..1500`. For example, to check two seconds of production at
+four ticks of sampling slack:
+
+```sh
+replay inputs "$domain" "$A" "$B" --offset 50 --lag 54 --sample 100
+```
+
+This copies each requested HQ Grain at the configured lag into one reusable
+buffer, without opening a session or writing media. `sample.angles` follows
+argument order. Add a zero-based `unavailable` entry to `first_grain` to
+identify the exact requested Grain. `seen_one_tick_later` lists the subset
+that copied successfully on a diagnostic second look, after both new
+samples. A second failure does not establish permanent loss. If many
+pictures appear late, try another tick of lag within `maximum_lag` and
+recheck the remaining output budget with `plan`.
+
+The command prints JSON and fails on any unavailable first sample or
+20 ms overrun, including the final follow-up pass at index `frames` if
+needed. Check `peak_wake_us` and `peak_finish_us` for probe delays.
+This tests current input availability, not disk throughput, output
+continuity or the exact time of arrival.
+
 `run` opens and validates all external readers before creating the recording
 directory, allocating storage or reclaiming the old Replay domain. It keeps
 those same readers for capture. A missing second Flow therefore leaves the

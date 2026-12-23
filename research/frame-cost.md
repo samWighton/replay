@@ -260,6 +260,21 @@ pairs were available. The additional three ticks of sampling slack cost
 60 ms of downstream time. This was a local, ordered burst rehearsal;
 neither reordering nor transport loss was simulated.
 
+The read-only `replay inputs … --sample 100` preflight on a fresh
+four-picture burst producer showed why checking history alone is
+insufficient. All three lags passed format and history checks. A was
+available in every pass. The windows were consecutive, not identical.
+
+| Capture lag | B unavailable at sample | Of those, seen next tick | Peak probe finish |
+|---:|---:|---:|---:|
+| 51 | 75/100 | 25 | 5.625 ms |
+| 53 | 25/100 | 25 | 5.713 ms |
+| 54 | 0/100 | 0 | 4.091 ms |
+
+There were no probe overruns. Unlike `verify-pairs`, the input check
+does not regenerate proxy references before sampling B. Different
+sampling phases can change the observed count at a contested boundary.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

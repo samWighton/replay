@@ -141,6 +141,17 @@ but introduces a new miss at frame 75. The comparison instead offers 27
 frames, with 108 misses and no new ones. This overloaded case still
 needs a shorter read time or a different pipeline.
 
+Inspect frame 73 in the eight-tick case with **M**. At lead 20 the
+original render had already taken the input. Changing the grade at tick
+558 needs the same HQ Grain again. It becomes resident at 566, but
+the second interruption blocks both remaining start opportunities
+(566 and 567). Frame 74 never gets its input by the deadline. At lead
+18 the input for 73 is still available when the edit lands and the
+revised worker starts at 558. The JSON records `superseded_start` and
+`superseded_hq_flow` for discarded jobs. `capacity_wait` and `pool_wait`
+count eligible ticks **after residency** without a worker start or a
+private result slot, respectively. They exclude time waiting for reads.
+
 **Click the chart** to move the cut or grade change. The white line marks
 the first revised frame. Use **[** / **]** to nudge by one frame (Shift
 for ten). The presentation clock stays fixed while the model recalculates

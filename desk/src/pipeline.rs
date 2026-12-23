@@ -383,6 +383,12 @@ fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
             "Read time exceeds the 8-slot budget. Try ≤160 ms."
         } else if s.capacity_fps < 50 {
             "Below output rate. Try at least 50 fps."
+        } else if report.frames.iter().any(|f| {
+            f.miss().is_some()
+                && f.superseded
+                    .is_some_and(|(_, grain)| grain == f.plan.production)
+        }) {
+            "Grade needed HQ again. Press L to compare shorter and longer leads."
         } else if read > 0 {
             "Shorten reads or reduce contention."
         } else if s.capacity_fps < 100 && s.ahead >= s.stall {
@@ -531,6 +537,23 @@ fn inspection(panel: gpui::Div, report: &Report, i: usize, cx: &Context<Lab>) ->
             tick(f.started),
             tick(f.finished)
         ))
+        .when_some(f.superseded, |el, (start, grain)| {
+            let input = if f.plan.production == grain {
+                "Same HQ requested again"
+            } else {
+                "Changed input"
+            };
+            el.child(text(format!("Discarded start {start}   ·   {input}"), BLUE))
+        })
+        .when(f.capacity_wait + f.pool_wait > 0, |el| {
+            el.child(text(
+                format!(
+                    "Wait after read   ·   Capacity {} ticks   ·   Result pool {} ticks",
+                    f.capacity_wait, f.pool_wait
+                ),
+                MUTED,
+            ))
+        })
         .child(text(
             format!(
                 "Start by {}   ·   Hand off {}   ·   Present {}",

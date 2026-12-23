@@ -17,6 +17,10 @@ fn short_insert_preserves_the_eager_return_even_when_b_is_missing_there() {
         let revised = (100..103).contains(&i);
         assert_eq!(frame.revised_output(), revised.then_some(Change::GradedCut));
         assert_eq!(frame.plan.production.flow, if revised { 6 } else { 3 });
+        assert_eq!(
+            frame.superseded.map(|(_, grain)| grain.flow),
+            revised.then_some(3)
+        );
     }
     let edit = report.frames[100].plan.decision.presentation - 8;
     assert!(report.frames[103].finished.unwrap() < edit);
@@ -34,6 +38,25 @@ fn short_insert_preserves_the_eager_return_even_when_b_is_missing_there() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn a_grade_can_require_a_second_read_just_as_render_capacity_stalls() {
+    let s: Scenario = "DMFP3:10:50:8:20:57:9:grade:73:15:5:101".parse().unwrap();
+    let report = s.run().unwrap();
+    let f = &report.frames[s.at];
+    let (old_start, input) = f.superseded.unwrap();
+    assert_eq!(input, f.plan.production);
+    assert!(old_start < f.plan.earliest);
+    assert_eq!(f.resident, Some(566));
+    assert_eq!((f.capacity_wait, f.pool_wait), (2, 0));
+    assert!(f.started.is_none());
+    let next = &report.frames[s.at + 1];
+    assert_eq!(next.resident, None);
+    assert_eq!((next.capacity_wait, next.pool_wait), (0, 0));
+    let shorter = Scenario { ahead: 18, ..s }.run().unwrap();
+    assert_eq!(shorter.frames[s.at].superseded, None);
+    assert_eq!(shorter.misses, 0);
 }
 
 #[test]

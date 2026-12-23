@@ -112,6 +112,10 @@ fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
                 "earliest": p.earliest, "latest_dispatch": p.latest_dispatch,
                 "delivery_due": p.delivery, "recorded": f.recorded, "resident": f.resident,
                 "started": f.started, "finished": f.finished,
+                "superseded_start": f.superseded.map(|(start, _)| start),
+                "superseded_hq_flow": f.superseded.map(|(_,grain)| grain.flow),
+                "capacity_wait": f.capacity_wait,
+                "pool_wait": f.pool_wait,
                 "handoff_due": p.render_by, "presentation": p.decision.presentation
             })
         })

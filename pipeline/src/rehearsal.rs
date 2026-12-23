@@ -78,6 +78,12 @@ pub struct Outcome {
     pub resident: Option<u64>,
     pub started: Option<u64>,
     pub finished: Option<u64>,
+    /// Start and input of the discarded original, never the revised job.
+    pub superseded: Option<(u64, crate::Grain)>,
+    /// Ticks with HQ resident but no remaining render start capacity.
+    pub capacity_wait: u64,
+    /// Ticks with capacity but no free private output buffer.
+    pub pool_wait: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +229,28 @@ impl Scenario {
             resident: None,
             started: None,
             finished: None,
+            superseded: None,
+            capacity_wait: 0,
+            pool_wait: 0,
         })
+    }
+
+    fn apply_edit(
+        self,
+        tick: u64,
+        frames: &mut [Outcome],
+        inputs: &Inputs,
+        pool: &mut Pool<usize>,
+    ) -> Result<usize, Refusal> {
+        let start = frames[self.at].plan.decision.presentation;
+        let invalidated = pool.invalidate(start..start + (self.end - self.at) as u64);
+        for (i, frame) in frames.iter_mut().enumerate().take(self.end).skip(self.at) {
+            *frame = Outcome {
+                superseded: frame.started.map(|start| (start, frame.plan.production)),
+                ..self.frame(i, true, tick, inputs)?
+            };
+        }
+        Ok(invalidated)
     }
 
     /// Starts take independent ownership so that
@@ -265,11 +292,7 @@ impl Scenario {
             inputs.advance(tick);
             pool.advance_to(tick);
             if tick == edit {
-                let start = frames[self.at].plan.decision.presentation;
-                invalidated = pool.invalidate(start..start + (self.end - self.at) as u64);
-                for (i, frame) in frames.iter_mut().enumerate().take(self.end).skip(self.at) {
-                    *frame = self.frame(i, true, tick, &inputs)?;
-                }
+                invalidated = self.apply_edit(tick, &mut frames, &inputs, &mut pool)?;
             }
             if tick == edit || tick == begin {
                 inputs.revise(&frames, tick)?;
@@ -328,13 +351,18 @@ fn dispatch(
         if let Some(worker) = workers.get_mut(started) {
             let mut job = match pool.start(plan, plan.production) {
                 Ok(job) => job,
-                Err(crate::renders::Blocked::Full) => continue,
+                Err(crate::renders::Blocked::Full) => {
+                    frame.pool_wait += 1;
+                    continue;
+                }
                 Err(_) => return Err(Refusal::Budget),
             };
             *job.pixels_mut() = index;
             frame.started = Some(tick);
             *worker = Some(job);
             started += 1;
+        } else {
+            frame.capacity_wait += 1;
         }
     }
     if started > 0 {

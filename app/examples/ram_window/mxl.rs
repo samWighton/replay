@@ -130,12 +130,12 @@ impl Input {
     ) -> Result<bool> {
         let c = &mut self.camera;
         let slot = tick % SLOTS;
-        let start = slot * BYTES;
-        let frame = &mut c.ring[start..start + BYTES];
+        let id = c.id;
+        let frame = c.destination(slot);
         let ok = self.reader.try_read(index, frame)?;
         self.valid[slot] = ok;
         if ok {
-            let stamp = Camera::tag(tick, c.id);
+            let stamp = Camera::tag(tick, id);
             let n = stamp.len();
             ensure!(
                 frame[..n] == stamp && frame[BYTES - n..] == stamp,
@@ -144,7 +144,10 @@ impl Input {
         }
         if c.selected(tick) && self.valid[(tick - DELAY) % SLOTS] {
             transfer.read_start[c.id % 2] = Some(publication_offset_us(index + lag)?);
-            c.select(tick);
+            c.select(
+                tick,
+                c.id.is_multiple_of(2) && grade.is_some_and(|g| g.loan),
+            );
             if let Some(tx) = grade {
                 tx.submit(c, tick, index + lag);
             }
@@ -459,6 +462,7 @@ fn fixture() -> Result<tempfile::TempDir> {
 }
 
 pub(super) struct GradeConfig<'a> {
+    pub loan: bool,
     pub lead: usize,
     pub nice: i32,
     pub lanes: usize,

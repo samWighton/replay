@@ -8,7 +8,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        mpsc::{Receiver, SyncSender, sync_channel},
+        mpsc::{SyncSender, sync_channel},
     },
     thread::{self, JoinHandle},
 };
@@ -81,13 +81,14 @@ struct Job {
     source: usize,
     released: u64,
     angle: usize,
-    pixels: Vec<u8>,
+    pixels: Arc<Vec<u8>>,
 }
 
 #[derive(Clone)]
 pub(super) struct SendGrade {
     jobs: SyncSender<Job>,
-    free: Arc<Mutex<Receiver<Vec<u8>>>>,
+    free: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    pub loan: bool,
 }
 
 impl SendGrade {
@@ -97,30 +98,65 @@ impl SendGrade {
         }
         // A missed submission is a missing result, never a licence to
         // hold up capture. One even camera is selected on each turn.
-        let Some(mut pixels) = self.free.try_lock().ok().and_then(|rx| rx.try_recv().ok()) else {
+        let Ok(mut pool) = self.free.try_lock() else {
             return;
         };
-        std::mem::swap(&mut pixels, &mut camera.output);
+        let Some(spare) = pool.iter_mut().find(|s| Arc::strong_count(s) == 1) else {
+            return;
+        };
+        if self.loan {
+            camera.lend(tick - DELAY, spare);
+        } else {
+            std::mem::swap(Arc::get_mut(spare).unwrap(), &mut camera.output);
+        }
+        let pixels = spare.clone();
+        drop(pool);
         // A failed worker reports its original error at join. Do not
         // panic in the capture shard and hide that evidence.
-        if let Err(e) = self.jobs.try_send(Job {
+        let _ = self.jobs.try_send(Job {
             source: tick - DELAY,
             released,
             angle: camera.id,
             pixels,
-        }) {
-            let job = match e {
-                std::sync::mpsc::TrySendError::Disconnected(j)
-                | std::sync::mpsc::TrySendError::Full(j) => j,
-            };
-            camera.output = job.pixels;
-        }
+        });
     }
 }
 
 struct Reference {
     transform: clf::Transform,
     outputs: Vec<Vec<Vec<u8>>>,
+}
+
+#[test]
+fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
+    let mut c = Camera::new(0);
+    c.copy(0);
+    c.copy(1);
+    let (jobs, rx) = sync_channel(1);
+    let tx = SendGrade {
+        jobs,
+        free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
+        loan: true,
+    };
+    let original = c.ring[0].as_ptr();
+    tx.submit(&mut c, DELAY, 100);
+    let job = rx.try_recv().unwrap();
+    assert_eq!(job.pixels.as_ptr(), original);
+    assert_eq!(c.ring[0].as_ptr(), original);
+    c.destination(0).fill(7);
+    assert_ne!(c.ring[0].as_ptr(), original);
+    assert_eq!(job.pixels[..4], Camera::tag(0, 0));
+    tx.submit(&mut c, DELAY + 1, 101);
+    assert!(rx.try_recv().is_err());
+    drop(job);
+    tx.submit(&mut c, DELAY + 1, 101);
+    drop(rx.try_recv().unwrap());
+    // Completed before eviction: the second picture is still in history.
+    tx.submit(&mut c, DELAY + 2, 102);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(c.destination(1).as_ptr(), original);
+    tx.submit(&mut c, DELAY + 2, 102);
+    assert_eq!(rx.try_recv().unwrap().source, 2);
 }
 
 impl Reference {
@@ -206,14 +242,10 @@ impl Pool {
         let reference = Arc::new(Reference::new(mode, config.path)?);
         let (jobs, rx) = sync_channel::<Job>(lead);
         let rx = Arc::new(Mutex::new(rx));
-        let (recycle, free) = sync_channel(lead);
-        for _ in 0..lead {
-            recycle.send(vec![0xff; BYTES])?;
-        }
+        let free = (0..lead).map(|_| Arc::new(vec![0xff; BYTES])).collect();
         let mut workers = Vec::new();
         for _ in 0..config.lanes {
             let rx = rx.clone();
-            let recycle = recycle.clone();
             let reference = reference.clone();
             let results = results.clone();
             workers.push(thread::spawn(move || -> Result<_> {
@@ -229,7 +261,6 @@ impl Pool {
                         && publication_offset_us(job.released)? >= lead as u64 * 20_000 - reserve_us
                     {
                         completed.declined.push(job.source);
-                        recycle.send(job.pixels)?;
                         continue;
                     }
                     quiet.render(
@@ -245,7 +276,6 @@ impl Pool {
                         None => publication_offset_us(job.released)?,
                     };
                     completed.graded.push((job.source, us));
-                    recycle.send(job.pixels)?;
                 }
                 Ok((completed, quiet))
             }));
@@ -254,6 +284,7 @@ impl Pool {
             lead,
             nice,
             submit: SendGrade {
+                loan: config.loan,
                 jobs,
                 free: Arc::new(Mutex::new(free)),
             },
@@ -314,6 +345,7 @@ impl Pool {
                 && self.programme.as_ref().is_none_or(|r| r["clean"] == true),
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":self.lead,
+                "loan":self.submit.loan,"loaned":if self.submit.loan{n+declined.len()}else{0},
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
                 "verified":n,"budget_us":budget,"missing":missing,"late":late,"programme":self.programme,

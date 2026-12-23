@@ -159,6 +159,10 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    #[serde(default)]
+    loan: bool,
+    #[serde(default)]
+    loaned: usize,
     input_slots: usize,
     #[serde(default)]
     nice_increment: u8,
@@ -547,6 +551,12 @@ impl Report {
                 .copied()
                 .eq((0..n).filter(|&i| samples[i].is_none()))
                 && g.verified == n - g.missing.len()
+                && g.loaned
+                    == if g.loan {
+                        g.verified + g.declined.len()
+                    } else {
+                        0
+                    }
                 && g.late
                     .iter()
                     .copied()
@@ -855,8 +865,15 @@ impl View {
                                 "Desk JPEG  {}–{} µs",
                                 r.desk.phase_us, r.desk.wait_until_us
                             ),
-                            4 if r.grade.nice_increment != 0 => {
-                                format!("Private grade  nice +{}", r.grade.nice_increment)
+                            4 if r.grade.loan || r.grade.nice_increment != 0 => {
+                                let mut s = String::from("Private grade");
+                                if r.grade.loan {
+                                    s.push_str(&format!(" · {} loans", r.grade.loaned));
+                                }
+                                if r.grade.nice_increment != 0 {
+                                    s.push_str(&format!(" · nice +{}", r.grade.nice_increment));
+                                }
+                                s
                             }
                             _ => NAMES[lane].to_owned(),
                         },
@@ -1039,6 +1056,8 @@ mod tests {
                 complete_sets: 200,
             },
             grade: Grade {
+                loan: false,
+                loaned: 0,
                 input_slots: 12,
                 verified: 188,
                 workers: 6,
@@ -1257,6 +1276,11 @@ mod tests {
         r.clean = false;
         r.validate().unwrap();
         assert!(r.point(4, 0).unwrap().declined);
+        r.grade.loan = true;
+        r.grade.loaned = r.grade.verified;
+        assert!(r.validate().is_err());
+        r.grade.loaned += 1;
+        r.validate().unwrap();
         r.missing_masks.push((0, 1));
         r.delayed_reads -= 1;
         assert!(r.validate().is_err());

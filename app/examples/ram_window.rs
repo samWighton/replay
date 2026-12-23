@@ -6,7 +6,7 @@ use replay_mxl::BYTES;
 mod mxl;
 use std::{
     hint::black_box,
-    sync::Barrier,
+    sync::{Arc, Barrier},
     thread,
     time::{Duration, Instant},
 };
@@ -22,7 +22,8 @@ const PERIOD: Duration = Duration::from_millis(20);
 struct Camera {
     id: usize,
     input: Vec<u8>,
-    ring: Vec<u8>,
+    ring: [Arc<Vec<u8>>; SLOTS],
+    replacements: [Option<Arc<Vec<u8>>>; SLOTS],
     output: Vec<u8>,
     reads: usize,
     invalid: usize,
@@ -38,7 +39,8 @@ impl Camera {
         Self {
             id,
             input: Self::pattern(id),
-            ring: vec![0xff; SLOTS * BYTES],
+            ring: std::array::from_fn(|_| Arc::new(vec![0xff; BYTES])),
+            replacements: std::array::from_fn(|_| None),
             output: vec![0xff; BYTES],
             reads: 0,
             invalid: 0,
@@ -59,21 +61,39 @@ impl Camera {
     }
     fn copy(&mut self, tick: usize) {
         Self::stamp(&mut self.input, tick, self.id);
-        let at = tick % SLOTS * BYTES;
-        self.ring[at..at + BYTES].copy_from_slice(black_box(&self.input));
-        self.select(tick);
+        Arc::get_mut(&mut self.ring[tick % SLOTS])
+            .unwrap()
+            .copy_from_slice(black_box(&self.input));
+        self.select(tick, false);
+    }
+    fn destination(&mut self, slot: usize) -> &mut [u8] {
+        if let Some(spare) = self.replacements[slot].take() {
+            self.ring[slot] = spare;
+        }
+        Arc::get_mut(&mut self.ring[slot]).expect("capture cell still leased")
+    }
+    fn lend(&mut self, source: usize, spare: &mut Arc<Vec<u8>>) {
+        let slot = source % SLOTS;
+        assert!(self.replacements[slot].is_none());
+        // Reserve a replacement before lending the picture. It stays
+        // readable for the full history window, even after an early return.
+        self.replacements[slot] = Some(std::mem::replace(spare, self.ring[slot].clone()));
     }
     fn selected(&self, tick: usize) -> bool {
         tick >= DELAY && self.id / 2 == (tick / 25) % (CAMERAS / 2)
     }
-    fn select(&mut self, tick: usize) {
+    fn select(&mut self, tick: usize, loan: bool) {
         if self.selected(tick) {
             let source = tick - DELAY;
-            let at = source % SLOTS * BYTES;
-            self.output.copy_from_slice(&self.ring[at..at + BYTES]);
+            let original = &self.ring[source % SLOTS];
+            let got = if loan {
+                original.as_slice()
+            } else {
+                self.output.copy_from_slice(original);
+                black_box(self.output.as_slice())
+            };
             let expected = Self::tag(source, self.id);
             let n = expected.len();
-            let got = black_box(&self.output);
             self.invalid += usize::from(got[..n] != expected || got[BYTES - n..] != expected);
             self.reads += 1;
         }
@@ -90,10 +110,9 @@ impl Camera {
             if !valid[tick % SLOTS] {
                 continue;
             }
-            let at = tick % SLOTS * BYTES;
             let expected = Self::tag(tick, self.id);
             let n = expected.len();
-            let got = &self.ring[at..at + BYTES];
+            let got = &self.ring[tick % SLOTS];
             assert_eq!(&got[..n], &expected);
             assert_eq!(&got[BYTES - n..], &expected);
             assert!(got[n..BYTES - n] == original(tick)[n..BYTES - n]);
@@ -117,7 +136,7 @@ fn missed_turn_does_not_exempt_the_rest_of_a_wrapped_camera_ring() {
     }
     // Cell 1 still contains the old picture. Only that cell is exempt.
     assert_eq!(camera.verify(end, &valid, |_| &camera.input), SLOTS - 1);
-    camera.ring[BYTES / 2] ^= 1;
+    camera.destination(0)[BYTES / 2] ^= 1;
     assert!(std::panic::catch_unwind(|| camera.verify(end, &valid, |_| &camera.input)).is_err());
 }
 
@@ -227,6 +246,10 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         [rest @ .., flag] if flag == "--programme" => (rest, true),
         rest => (rest, false),
     };
+    let (args, loan) = match args {
+        [rest @ .., flag] if flag == "--loan" => (rest, true),
+        rest => (rest, false),
+    };
     let (args, lead, reserve_us) = grade_deadline(args)?;
     let (args, nice) = match args {
         [rest @ .., flag, n] if flag == "--grade-nice" => {
@@ -257,6 +280,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
+                    loan,
                     lead: lead.unwrap_or(12),
                     lanes,
                     path: std::path::Path::new(path),
@@ -270,7 +294,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         rest => (rest, None),
     };
     ensure!(
-        (!programme && lead.is_none() && quiet_us == 0 && reserve_us == 0 && nice == 0)
+        (!programme && !loan && lead.is_none() && quiet_us == 0 && reserve_us == 0 && nice == 0)
             || grading.is_some(),
         "grade timing and --programme require --grade WORKERS FILE.clf"
     );
@@ -314,7 +338,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
         )
     };
     let workers = workers.parse()?;

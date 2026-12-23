@@ -474,6 +474,64 @@ empty one, with twelve additional buffers total. A full pool drops the
 grade, never delays capture for an available worker, and fails the run.
 Late and missing grades use zero-based original source indices.
 
+### Can a processor borrow an immutable history picture?
+
+In a 3,000-turn run with four shards, 29 of the slowest 32 capture
+turns came from the shard doing both selected reads. But the worst
+two came from **other** shards. The E/F capture at source 119 started
+at +6.713 ms and finished at +32.469 ms, including 17.305 ms on E
+alone. This motivates reducing read traffic, not attributing every
+late capture to reads. In shorter 1,500-turn repeats at aligned HQ
+phases of 3, 3.5 and 4 ms, the selected pair accounted for 30, 27 and
+30 of the slowest 32 respectively. All three failed combined acceptance.
+
+Add `--loan` immediately before `--programme` to give the worker an
+immutable reference to the first selected history picture. The second
+angle still copies to independent storage. The test still checks both
+stamps and verifies each graded picture against the serial reference.
+At 50 successful loans per second this avoids 276,480,000 bytes/s of
+frame copies (payload, not measured DRAM traffic). It does not avoid
+MXL publication, capture or processor reads.
+
+Both modes preallocate the same number of processor input buffers.
+A loan reserves a unique spare **before** exposing the original; the
+capture shard installs that spare only when the history slot wraps.
+The original cannot become a spare until both the worker and history
+release it. Even if all workers stall, every lent cell already has its
+replacement. Refusal counts as a missing grade, never as a delayed
+capture. `grade.loaned` counts accepted loans including subsequent
+worker declines. This is a volatile rehearsal, not a change to disk
+retention, grading inside the storage engine, or an MXL reader keeping
+a borrowed SDK pointer beyond its lifetime.
+
+A 250-turn check with six workers, 5 ms quiet time and 16 ticks of
+private lead admitted 238 loans and delivered 238 graded pictures.
+With two workers over 150 turns, only 68 of 138 potential loans were
+accepted and eight grades made the deadline. The remaining 130 output
+pictures were black. Both checks completed the capture window.
+
+Four 60-second tests in copy, loan, loan, copy order used four shards,
+4 ms HQ phase, 2–15 ms desk wait, six workers, 5 ms quiet and a 320 ms
+private budget. Same per-cell allocations and bounded input pool for both.
+
+| Across two trials each | Copy | Loan |
+| --- | ---: | ---: |
+| Capture p95 / peak, ms | 16.563 / 31.798 | 15.662 / 19.390 |
+| Late capture / HQ publish turns | 12 / 5 | 0 / 0 |
+| JPEG sets incomplete / late | 0 / 3 | 1 / 0 |
+| On-time graded programme | 5,975 / 5,976 | 5,976 / 5,976 |
+| Fully passing runs | 0 / 2 | 1 / 2 |
+
+Among the 32 slowest capture turns per run, the selected first angle
+appeared 48 times for copy and 41 for loan. Median read plus handoff
+for those outliers was 4,022 versus 7 µs. This is a selected tail,
+not the median cost across all reads. The second loan run passed all
+3,000 turns but publication peaked at 19.882 ms. The first missed a
+JPEG set and its publication peak left only 37 µs. The captures gained
+margin without demonstrating robust service across the system.
+
+### Private grade and programme deadlines
+
 The first 12 turns fill local history. Thus 1,500 turns require
 2,976 delayed reads and 1,488 verified grades. Each finish includes
 the capture pass up to handoff, worker queue, transform and verification,

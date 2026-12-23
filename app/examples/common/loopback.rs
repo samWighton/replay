@@ -19,14 +19,27 @@ pub(super) struct Loopback {
     pub(super) flow: FlowId,
     pub(super) first: u64,
     pub start: Instant,
+    staged: bool,
     pending: Vec<u8>,
     received: Vec<u8>,
     black: Vec<usize>,
     offsets: Vec<Option<u64>>,
 }
 
-impl Loopback {
-    pub fn new(preroll: u64, frames: usize, epoch: Option<u64>) -> Result<Self> {
+// Allocate the private Flow and picture buffers before the capture
+// clock is armed. No Grain is published until the first presentation.
+pub(super) struct Ready {
+    reader: Reader,
+    writer: Writer,
+    domain: tempfile::TempDir,
+    flow: FlowId,
+    frames: usize,
+    pending: Vec<u8>,
+    received: Vec<u8>,
+}
+
+impl Ready {
+    pub fn new(frames: usize, prefault: bool) -> Result<Self> {
         let domain = tempfile::tempdir_in("/dev/shm")?;
         replay_app::shm::Budget::session(&File::open(domain.path())?)?.check()?;
         std::fs::write(
@@ -34,9 +47,33 @@ impl Loopback {
             r#"{"urn:x-mxl:option:history_duration/v1.0":80000000}"#,
         )?;
         let flow = FlowId::parse(std::fs::read_to_string("/proc/sys/kernel/random/uuid")?.trim())?;
-        let writer = Writer::new(domain.path(), flow.text())?;
+        let mut writer = Writer::new(domain.path(), flow.text())?;
+        if prefault {
+            writer.prefault_fresh_history()?;
+        }
         let reader = Reader::new(domain.path(), flow.text())?;
         ensure!(reader.history() == 4, "expected four-Grain history");
+        Ok(Self {
+            reader,
+            writer,
+            domain,
+            flow,
+            frames,
+            pending: vec![0xff; FRAME_BYTES],
+            received: vec![0xff; FRAME_BYTES],
+        })
+    }
+
+    pub fn start(self, preroll: u64, epoch: Option<u64>) -> Result<Loopback> {
+        let Self {
+            reader,
+            writer,
+            domain,
+            flow,
+            frames,
+            pending,
+            received,
+        } = self;
         let current = now();
         ensure!(
             (1..=replay_mxl::MAX_CLOCK_INDEX - 100).contains(&current),
@@ -64,29 +101,34 @@ impl Loopback {
             wait <= PERIOD * if external { 101 } else { 13 },
             "TAI clock moved backwards"
         );
-        Ok(Self {
+        Ok(Loopback {
             reader,
             writer,
             _domain: domain,
             flow,
             first,
             start: Instant::now() + wait,
-            pending: vec![0; FRAME_BYTES],
-            received: vec![0; FRAME_BYTES],
+            staged: false,
+            pending,
+            received,
             black: Vec::with_capacity(frames),
             offsets: Vec::with_capacity(frames),
         })
     }
+}
 
+impl Loopback {
     pub fn stage(&mut self, i: usize, pixels: Option<&mut Vec<u8>>) -> Result<()> {
         ensure!(self.offsets.len() == i, "out-of-order private handoff");
+        ensure!(!self.staged, "duplicate private handoff");
         if let Some(pixels) = pixels {
             ensure!(pixels.len() == FRAME_BYTES, "wrong programme picture size");
             std::mem::swap(&mut self.pending, pixels);
         } else {
-            self.black.push(i);
             replay_processing::v210::black(&mut self.pending)?;
+            self.black.push(i);
         }
+        self.staged = true;
         Ok(())
     }
 
@@ -109,6 +151,10 @@ impl Loopback {
             "wrong readback spare size"
         );
         ensure!(self.offsets.len() == i, "out-of-order MXL publication");
+        // Recycled and prefaulted buffers never constitute a decision.
+        // An expired tick also consumes its private handoff.
+        ensure!(self.staged, "missing private handoff");
+        self.staged = false;
         let index = self.first + i as u64;
         let left = until(index)?;
         ensure!(left <= PERIOD * 2, "TAI clock moved backwards");
@@ -147,4 +193,26 @@ impl Loopback {
             "p95_us":(n>0).then(||times[(n*95).div_ceil(100)-1]),"max_us":times.last(),
             "clean":late==0 && n==self.offsets.len() && self.black.is_empty()})
     }
+}
+
+#[test]
+fn prepared_programme_buffers_cannot_be_published_without_a_handoff() {
+    let prepared = Ready::new(2, true).unwrap();
+    let path = prepared.domain.path().to_path_buf();
+    let mut output = prepared.start(3, None).unwrap();
+    assert_eq!(
+        output.publish(0).unwrap_err().to_string(),
+        "missing private handoff"
+    );
+    assert!(output.stage(0, Some(&mut Vec::new())).is_err());
+    assert!(!output.staged);
+    output.stage(0, None).unwrap();
+    let mut pixels = vec![7; FRAME_BYTES];
+    assert!(output.stage(0, Some(&mut pixels)).is_err());
+    assert_eq!(pixels[0], 7);
+    assert_eq!(output.black, [0]);
+    assert!(output.publish(1).is_err());
+    assert!(output.staged);
+    drop(output);
+    assert!(!path.exists());
 }

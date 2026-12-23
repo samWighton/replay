@@ -1963,6 +1963,26 @@ refuse the start. This check cannot detect every swapped shared
 page, reserve memory, or predict subsequent pressure. Keep the
 separate preflight capacity check before allocating any rings.
 
+The Programme Flow, private handoff and readback buffers, monitor
+picture buffers and replay JPEG slots are now allocated before
+this check. `REPLAY_WINDOW_PREFAULT=1` also touches all four fresh
+Programme slots before opening its local reader. Each grade worker
+must confirm its placement, priority and picture buffer setup.
+The independent observer still opens its own reader and warms its
+encoder on its own thread during preroll. The guard cannot account
+for all subsequent allocations. The publisher rejects a missing or
+duplicate handoff, and a skipped tick consumes its handoff.
+
+Before / after / after / before at 900 turns with prefault enabled,
+the slowest of the first four Programme publications was +4.303 /
+2.460 / 2.512 / 5.115 ms. The corresponding return JPEG peaks
+were +15.704 / 8.151 / 6.859 / 13.840 ms. RSS at admission rose
+from 5,383 to 5,477 MiB and setup took 2.706 / 3.281 / 2.837 /
+2.712 seconds. All four trials passed with matching replay images.
+A fifth run with prefault off also passed (+6.536 / 14.326 ms).
+An excessive minimum refused the prepared Programme run without
+releasing an epoch or leaving a temporary MXL domain.
+
 With B:17:F at half speed, the cut landed on the second presentation
 of picture 135. The 727-turn trial delivered all 715 outputs and
 returns but failed capture turn 157: C/D finished at +30.269 ms

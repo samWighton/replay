@@ -725,7 +725,7 @@ fn measure(
         .transpose()?;
     let lanes = load.lanes;
     if mxl {
-        trial.output = Some(loopback::Loopback::new(preroll, trial.plans.len(), None)?);
+        trial.output = Some(loopback::Ready::new(trial.plans.len(), false)?.start(preroll, None)?);
     }
     let start = trial.output.as_ref().map(|o| o.start);
     let mut report = thread::scope(|scope| {

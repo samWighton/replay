@@ -18,21 +18,21 @@ pub(super) fn clean(r: &Value) -> bool {
 
 pub(super) fn watch(
     output: &mut Loopback,
-    monitor: Option<(&Monitor, &Looks)>,
+    monitor: Option<(Ready, &Looks)>,
     frames: usize,
-    play: impl FnOnce(&mut Loopback) -> Result<Value>,
+    play: impl FnOnce(&mut Loopback, Option<&Monitor>) -> Result<Value>,
 ) -> Result<Value> {
-    let Some((monitor, looks)) = monitor else {
-        return play(output);
+    let Some((Ready { monitor, buffers }, looks)) = monitor else {
+        return play(output, None);
     };
     let domain = output._domain.path().to_owned();
     let first = output.first;
     let flow = output.flow;
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let observer =
-            scope.spawn(|| monitor.sample(&domain, flow.text(), first, frames, looks, &stop));
-        let result = play(output);
+        let observer = scope
+            .spawn(|| monitor.sample((&domain, flow.text()), first, frames, looks, &stop, buffers));
+        let result = play(output, Some(&monitor));
         if result.is_err() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -74,11 +74,7 @@ pub(super) struct Evidence {
 impl Evidence {
     fn new(looks: &Looks, first: u64, frames: usize, monitor: &Monitor) -> Self {
         Self {
-            images: looks
-                .base
-                .replay
-                .filter(|_| monitor.keep_images)
-                .map(return_images::Images::new),
+            images: None,
             replay: looks.base.replay.map(|r| {
                 (
                     first + r.presentation().start,
@@ -123,8 +119,44 @@ impl Evidence {
     }
 }
 
+pub(super) struct Ready {
+    monitor: Monitor,
+    buffers: Buffers,
+}
+
+struct Buffers {
+    frame: Vec<u8>,
+    black: Vec<u8>,
+    rgb: Vec<u8>,
+    jpeg: Vec<u8>,
+    images: Option<return_images::Images>,
+}
+
+impl Ready {
+    pub fn new(
+        mode: Mode<'_>,
+        timing: (u64, u64),
+        frames: usize,
+        replay: Option<replay_pipeline::Insert>,
+    ) -> Result<Self> {
+        let monitor = Monitor::new(mode, timing, frames)?;
+        let mut black = vec![0; BYTES];
+        replay_processing::v210::black(&mut black)?;
+        let mut rgb = Vec::new();
+        let mut jpeg = Vec::new();
+        encode_into(&black, &mut rgb, &mut jpeg)?;
+        let buffers = Buffers {
+            frame: vec![0xff; BYTES],
+            black,
+            rgb,
+            jpeg,
+            images: replay.map(return_images::Images::new),
+        };
+        Ok(Self { monitor, buffers })
+    }
+}
+
 pub(super) struct Monitor {
-    keep_images: bool,
     wait_until: u64,
     phase: u64,
     substitutions: Vec<AtomicBool>,
@@ -137,23 +169,27 @@ impl Monitor {
     pub fn mark(&self, source: usize, black: bool) {
         self.substitutions[source].store(black, Ordering::Release);
     }
-    pub fn sample(
+    fn sample(
         &self,
-        domain: &Path,
-        flow: &str,
+        (domain, flow): (&Path, &str),
         first: u64,
         frames: usize,
         looks: &Looks,
         stop: &AtomicBool,
+        buffers: Buffers,
     ) -> Result<Evidence> {
         let mut reader = Reader::new(domain, flow)?;
-        let mut frame = vec![0xff; BYTES];
-        let mut black = vec![0; BYTES];
-        replay_processing::v210::black(&mut black)?;
-        let mut rgb = Vec::new();
-        let mut jpeg = Vec::new();
+        let Buffers {
+            mut frame,
+            black,
+            mut rgb,
+            mut jpeg,
+            images,
+        } = buffers;
+        // Warm the observer thread's encoder before its first timed sample.
         encode_into(&black, &mut rgb, &mut jpeg)?;
         let mut evidence = Evidence::new(looks, first, frames, self);
+        evidence.images = images;
         for i in 0..frames {
             let index = first + i as u64;
             if stop.load(Ordering::Relaxed) {
@@ -207,19 +243,13 @@ impl Monitor {
         }
         Ok(evidence)
     }
-    pub fn new(
-        mode: Mode<'_>,
-        (phase, wait_until): (u64, u64),
-        frames: usize,
-        keep_images: bool,
-    ) -> Result<Self> {
+    pub fn new(mode: Mode<'_>, (phase, wait_until): (u64, u64), frames: usize) -> Result<Self> {
         ensure!(cfg!(feature = "bridge"), "programme return requires bridge");
         let mut edges = Vec::with_capacity(CAMERAS);
         for id in 0..CAMERAS {
             edges.push(mode.fixture_reader(id)?.edges()?);
         }
         Ok(Self {
-            keep_images,
             phase,
             wait_until,
             edges,

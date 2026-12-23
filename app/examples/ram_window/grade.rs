@@ -1,7 +1,7 @@
 //! Private processing experiment. Swap one selected read into a bounded
 //! worker pool. Neither storage nor the desk waits for a grade to finish.
 use super::{BYTES, CAMERAS, Camera, DELAY, Mode};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use replay_mxl::publication_offset_us;
 use replay_processing::{clf, v210::ROW_BYTES};
 use std::{
@@ -93,18 +93,15 @@ impl Results {
 
     fn play(
         &self,
-        base: u64,
-        lag: u64,
+        mut output: loopback::Loopback,
         count: usize,
         timing: super::OutputTiming,
         proof: Option<&mut proof::Proof>,
-        monitor: Option<(&return_feed::Monitor, &Looks)>,
+        monitor: Option<(return_feed::Ready, &Looks)>,
     ) -> Result<serde_json::Value> {
         let frames = count - DELAY;
-        let preroll = lag + (DELAY + self.0.len() - 1) as u64;
-        let mut output = loopback::Loopback::new(preroll, frames, Some(base))?;
-        return_feed::watch(&mut output, monitor, frames, |output| {
-            self.present(output, frames, timing, proof, monitor.map(|(m, _)| m))
+        return_feed::watch(&mut output, monitor, frames, |output, monitor| {
+            self.present(output, frames, timing, proof, monitor)
         })
     }
 
@@ -784,14 +781,15 @@ impl Worker<'_> {
 }
 pub(super) struct Pool {
     recut: Option<super::recut::Receipt>,
-    monitor: Option<return_feed::Monitor>,
+    monitor: Option<return_feed::Ready>,
+    output: Option<loopback::Ready>,
     proof: Option<proof::Proof>,
     decision: Option<Decision>,
     cpus: Option<Vec<usize>>,
     lead: usize,
     nice: i32,
     pub submit: SendGrade,
-    workers: Vec<JoinHandle<Result<(Completions, quiet::Quiet)>>>,
+    workers: Vec<GradeThread>,
     quiet_us: u64,
     reserve_us: u64,
     reference: Arc<Looks>,
@@ -800,9 +798,15 @@ pub(super) struct Pool {
 }
 
 impl super::GradeConfig<'_> {
-    fn monitor(&self, mode: Mode<'_>, frames: usize) -> Result<Option<return_feed::Monitor>> {
+    fn monitor(
+        &self,
+        mode: Mode<'_>,
+        frames: usize,
+        replay: Option<replay_pipeline::Insert>,
+    ) -> Result<Option<return_feed::Ready>> {
+        let images = replay.filter(|_| self.proof.is_some());
         self.return_us
-            .map(|us| return_feed::Monitor::new(mode, us, frames, self.proof.is_some()))
+            .map(|us| return_feed::Ready::new(mode, us, frames, images))
             .transpose()
     }
     fn inherited_priority(&self) -> Result<i32> {
@@ -840,6 +844,8 @@ impl Looks {
     }
 }
 
+type GradeThread = JoinHandle<Result<(Completions, quiet::Quiet)>>;
+
 impl Pool {
     pub fn new(
         mode: Mode<'_>,
@@ -850,7 +856,11 @@ impl Pool {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = config.inherited_priority()?;
-        let monitor = config.monitor(mode, count - DELAY)?;
+        let monitor = config.monitor(mode, count - DELAY, phase.replay)?;
+        let output = config
+            .programme
+            .map(|_| loopback::Ready::new(count - DELAY, phase.prefault_hq))
+            .transpose()?;
         let proof = config
             .proof
             .map(|i| proof::Proof::new(i, count - DELAY))
@@ -859,38 +869,12 @@ impl Pool {
         let results = config.programme.map(|_| Arc::new(Results::new(lead)));
         let reference = Arc::new(Looks::new(mode, count - DELAY, &config, phase)?);
         let (jobs, rx) = sync_channel::<Job>(lead);
-        let rx = Arc::new(Mutex::new(rx));
         let free = (0..lead).map(|_| Arc::new(vec![0xff; BYTES])).collect();
-        let mut workers = Vec::new();
-        for lane in 0..config.lanes {
-            let cpu = config.cpus.as_ref().map(|ids| ids[lane]);
-            let rx = rx.clone();
-            let reference = reference.clone();
-            let results = results.clone();
-            let revision = revision.clone();
-            workers.push(thread::spawn(move || -> Result<_> {
-                let mut completed = Completions::start(count, inherited, nice, cpu)?;
-                let mut output = vec![0xff; BYTES];
-                let mut quiet = quiet::Quiet::default();
-                let mut batch = repeats::Batch::new(reference.groups.is_some());
-                let worker = Worker {
-                    cancel: revision.as_ref().and_then(|r| r.cancel_flag()),
-                    lane,
-                    budget_us: lead as u64 * 20_000,
-                    reserve_us,
-                    quiet_us,
-                    reference: &reference,
-                    results: results.as_deref(),
-                };
-                loop {
-                    let job = rx.lock().unwrap().recv();
-                    let Ok(job) = job else { break };
-                    completed.process(&job, &mut output, &mut quiet, &worker, &mut batch)?;
-                }
-                Ok((completed, quiet))
-            }));
-        }
+        let workers = Self::start_workers(
+            &config, count, inherited, rx, &reference, &results, &revision,
+        )?;
         Ok(Self {
+            output,
             monitor,
             proof,
             decision: None,
@@ -918,8 +902,78 @@ impl Pool {
         })
     }
 
+    fn start_workers(
+        config: &super::GradeConfig<'_>,
+        count: usize,
+        inherited: i32,
+        rx: std::sync::mpsc::Receiver<Job>,
+        reference: &Arc<Looks>,
+        results: &Option<Arc<Results>>,
+        revision: &Option<Arc<Revision>>,
+    ) -> Result<Vec<GradeThread>> {
+        let (lead, quiet_us, reserve_us, nice) =
+            (config.lead, config.quiet_us, config.reserve_us, config.nice);
+        let rx = Arc::new(Mutex::new(rx));
+        let mut workers = Vec::new();
+        let (ready, started) = sync_channel(config.lanes);
+        for lane in 0..config.lanes {
+            let ready = ready.clone();
+            let cpu = config.cpus.as_ref().map(|ids| ids[lane]);
+            let rx = rx.clone();
+            let reference = reference.clone();
+            let results = results.clone();
+            let revision = revision.clone();
+            workers.push(thread::spawn(move || -> Result<_> {
+                let mut completed = match Completions::start(count, inherited, nice, cpu) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = ready.send(Err(e.context(format!("grade worker {lane}"))));
+                        anyhow::bail!("grade startup failed");
+                    }
+                };
+                let mut output = vec![0xff; BYTES];
+                let mut quiet = quiet::Quiet::default();
+                let mut batch = repeats::Batch::new(reference.groups.is_some());
+                // Report readiness before taking the shared job receiver.
+                // An affinity or priority error must prevent epoch selection.
+                ready
+                    .send(Ok(()))
+                    .map_err(|_| anyhow::anyhow!("grade startup cancelled"))?;
+                drop(ready);
+                let worker = Worker {
+                    cancel: revision.as_ref().and_then(|r| r.cancel_flag()),
+                    lane,
+                    budget_us: lead as u64 * 20_000,
+                    reserve_us,
+                    quiet_us,
+                    reference: &reference,
+                    results: results.as_deref(),
+                };
+                loop {
+                    let job = rx.lock().unwrap().recv();
+                    let Ok(job) = job else { break };
+                    completed.process(&job, &mut output, &mut quiet, &worker, &mut batch)?;
+                }
+                Ok((completed, quiet))
+            }));
+        }
+        drop(ready);
+        for _ in &workers {
+            started
+                .recv()
+                .context("grade worker failed during setup")??;
+        }
+        Ok(workers)
+    }
+
     pub fn play(&mut self, base: u64, lag: u64, count: usize) -> Result<()> {
         if let Some((r, timing)) = &self.results {
+            let preroll = lag + (DELAY + r.0.len() - 1) as u64;
+            let output = self
+                .output
+                .take()
+                .context("programme already started")?
+                .start(preroll, Some(base))?;
             let tx = &self.submit;
             thread::scope(|s| -> Result<()> {
                 let choice = tx
@@ -929,9 +983,9 @@ impl Pool {
                 let edit = tx.revision.as_ref().map(|revision| {
                     s.spawn(move || revision.decide(tx, base + lag + DELAY as u64))
                 });
-                let monitor = self.monitor.as_ref().map(|m| (m, self.reference.as_ref()));
+                let monitor = self.monitor.take().map(|m| (m, self.reference.as_ref()));
                 self.programme =
-                    Some(r.play(base, lag, count, *timing, self.proof.as_mut(), monitor)?);
+                    Some(r.play(output, count, *timing, self.proof.as_mut(), monitor)?);
                 if let Some(edit) = edit {
                     self.decision = Some(
                         edit.join()

@@ -30,6 +30,7 @@ struct Report {
     hq_phase_us: u64,
     capture_phase_us: Option<u64>,
     delayed_reads: usize,
+    verified_tail_slots: Option<usize>,
     missing_masks: Vec<(usize, u8)>,
     proxy_finish_us: Timing,
     publisher_finish_us: Timing,
@@ -303,8 +304,14 @@ impl Report {
         let reads = (0..n - READ)
             .map(|i| 2 - (mask(&self.missing_masks, i) & (3 << pair(i))).count_ones() as usize)
             .sum::<usize>();
+        let surviving = (n - 16..n)
+            .map(|i| mask(&self.missing_masks, i).count_zeros() as usize)
+            .sum::<usize>();
         ensure!(
             self.delayed_reads == reads
+                && self
+                    .verified_tail_slots
+                    .is_none_or(|slots| slots == surviving)
                 && self.desk.phase_us <= self.desk.wait_until_us
                 && self.desk.wait_until_us < PERIOD
                 && self.desk.complete_sets == n - self.desk.missing_masks.len(),
@@ -792,6 +799,7 @@ mod tests {
             hq_phase_us: 4000,
             capture_phase_us: None,
             delayed_reads: 376,
+            verified_tail_slots: None,
             missing_masks: vec![],
             proxy_finish_us: timing(),
             publisher_finish_us: timing(),
@@ -828,6 +836,19 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn surviving_history_is_checked_per_cell_even_when_one_camera_has_gaps() {
+        let mut r = fixture();
+        r.clean = false;
+        r.missing_masks = vec![(183, 0x02), (184, 0x02), (199, 3)];
+        r.verified_tail_slots = Some(125);
+        r.validate().unwrap();
+        r.verified_tail_slots = Some(124);
+        assert!(r.validate().is_err());
+        r.verified_tail_slots = Some(128);
+        assert!(r.validate().is_err());
     }
 
     #[test]

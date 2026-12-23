@@ -75,9 +75,18 @@ impl Camera {
             self.reads += 1;
         }
     }
-    fn verify<'a>(&self, end: usize, original: impl Fn(usize) -> &'a [u8]) {
+    fn verify<'a>(
+        &self,
+        end: usize,
+        valid: &[bool; SLOTS],
+        original: impl Fn(usize) -> &'a [u8],
+    ) -> usize {
         assert_eq!(self.invalid, 0);
+        let mut checked = 0;
         for tick in end - SLOTS..end {
+            if !valid[tick % SLOTS] {
+                continue;
+            }
             let at = tick % SLOTS * BYTES;
             let expected = Self::tag(tick, self.id);
             let n = expected.len();
@@ -85,8 +94,28 @@ impl Camera {
             assert_eq!(&got[..n], &expected);
             assert_eq!(&got[BYTES - n..], &expected);
             assert!(got[n..BYTES - n] == original(tick)[n..BYTES - n]);
+            checked += 1;
+        }
+        checked
+    }
+}
+
+#[test]
+fn missed_turn_does_not_exempt_the_rest_of_a_wrapped_camera_ring() {
+    let mut camera = Camera::new(0);
+    let end = SLOTS + 3;
+    let mut valid = [true; SLOTS];
+    for tick in 0..end {
+        if tick == SLOTS + 1 {
+            valid[tick % SLOTS] = false;
+        } else {
+            camera.copy(tick);
         }
     }
+    // Cell 1 still contains the old picture. Only that cell is exempt.
+    assert_eq!(camera.verify(end, &valid, |_| &camera.input), SLOTS - 1);
+    camera.ring[BYTES / 2] ^= 1;
+    assert!(std::panic::catch_unwind(|| camera.verify(end, &valid, |_| &camera.input)).is_err());
 }
 
 #[test]
@@ -144,7 +173,10 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
         }
     });
     for camera in cameras.iter() {
-        camera.verify(SLOTS + count, |_| &camera.input);
+        assert_eq!(
+            camera.verify(SLOTS + count, &[true; SLOTS], |_| &camera.input),
+            SLOTS
+        );
     }
     let reads: usize = cameras.iter().map(|c| c.reads).sum();
     ensure!(reads == 2 * (count + SLOTS - DELAY), "incorrect read count");

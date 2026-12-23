@@ -692,6 +692,31 @@ records scale with the requested duration. The desk caps report
 input at 4 MiB. A longer fixture loop does not exercise longer media
 retention, a real WAN, or sustained writes to disk.
 
+The final ring scan reads up to 128 surviving pictures (707,788,800
+bytes of media plus the reference reads). It now runs **after** the
+last grade and programme publication. Earlier runs could start that
+scan as soon as an individual shard stopped capture, while the last
+outputs were still due. This change removes a source of measurement
+interference at the tail only. The selected reads, per-picture grade
+verification and MXL readback remain in the measured path.
+
+`verified_tail_slots` counts the cells checked byte for byte. A miss
+in the last 16 turns excludes only that camera's corresponding cell,
+not the rest of its ring. The expected count is 128 minus the number
+of missing HQ pictures in those turns. The desk checks this against
+the camera masks when the field is present.
+
+The first uninterrupted 15,000-turn run (before moving that scan)
+captured all 120,000 HQ pictures, completed 29,976 selected reads
+and encoded all 15,000 desk sets. **It failed.** One desk set finished
+at 20.144 ms, four HQ publication turns and eight capture turns were
+late. All 14,988 programme Grains were read back on time, but 12 were
+black in minute three: eleven late grades (peak 256.195 ms) and one
+missing grade. Two consecutive black pictures interrupted output for
+40 ms. The last minute alone would have passed. None of these failures
+coincided with the final ring scan. A 250-turn check after moving it
+verified all 128 tail slots and 238 graded outputs.
+
 Save `ram_window` stdout, including on a failed run. Open a complete
 `replay-window-1` report with `replay-desk --pipeline --window trial.json`.
 Use shared sources, `--desk-us`, `--grade` and `--programme` together.

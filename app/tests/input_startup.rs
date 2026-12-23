@@ -5,7 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 const A: &str = "bcb14d25-01ed-4522-bb9a-e3b3f4367501";
 const B: &str = "53b880cf-0380-4772-8fb7-ba3e8b1c09a4";
-const OPTIONS: &str = r#"{"urn:x-mxl:option:history_duration/v1.0":40000000}"#;
+const OPTIONS: &str = r#"{"urn:x-mxl:option:history_duration/v1.0":60000000}"#;
 
 #[test]
 fn probe_grade_reports_parent_and_process_without_reading_media() -> Result<()> {
@@ -141,7 +141,7 @@ fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {
     let single = probe(&[A])?;
     ensure!(single.status.success());
     let data: serde_json::Value = serde_json::from_slice(&single.stdout)?;
-    assert_eq!(data["history"], serde_json::json!([2]));
+    assert_eq!(data["history"], serde_json::json!([3]));
     assert!(data["minimum_delay"].is_null());
     for args in [
         &[A, B][..],
@@ -162,7 +162,7 @@ fn probe_idle_external_flows_without_starting_a_session() -> Result<()> {
     assert_eq!(
         data,
         serde_json::json!({
-            "input_flows":[B,A], "history":[2,2], "capture_lag":1,
+            "input_flows":[B,A], "history":[3,3], "capture_lag":1,
             "maximum_lag":1, "minimum_delay":3
         })
     );
@@ -205,7 +205,7 @@ fn refuses_external_inputs_before_capture() -> Result<()> {
     let _idle_writer = Writer::new(domain, A)?;
     let definition = domain.join(format!("{A}.mxl-flow/flow_def.json"));
     let original = fs::read(&definition)?;
-    assert_eq!(Reader::new(domain, A)?.history(), 2);
+    assert_eq!(Reader::new(domain, A)?.history(), 3);
 
     // The default one-tick lag fits A, so startup reaches the missing B.
     // At the history boundary it must stop at A.
@@ -216,7 +216,7 @@ fn refuses_external_inputs_before_capture() -> Result<()> {
         ),
         (
             &["--lag", "2"][..],
-            format!("capture lag must be less than the 2-Grain history of {A}"),
+            format!("capture lag must leave two slots in the 3-Grain history of {A}"),
         ),
     ] {
         let output = Command::new("timeout")
@@ -243,7 +243,7 @@ fn refuses_external_inputs_before_capture() -> Result<()> {
 
         assert_eq!(fs::read_to_string(&options)?, OPTIONS);
         assert_eq!(fs::read(&definition)?, original);
-        assert_eq!(Reader::new(domain, A)?.history(), 2);
+        assert_eq!(Reader::new(domain, A)?.history(), 3);
         assert!(!domain.join(format!("{B}.mxl-flow")).try_exists()?);
         assert_eq!(fs::metadata(&marker)?.len(), 0);
         for (i, path) in logs.iter().enumerate() {

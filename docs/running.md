@@ -664,7 +664,7 @@ content for proxy pairing; use the local aliases for Replay commands.
 the same order as `input_flows` (null for an unused slot). For external
 inputs, `status.maximum_lag` is the largest `--lag` you can use on restart
 with those histories and the current delay. For example, histories of 10
-and 6 permit five ticks of lag, but a six-tick delay limits lag to four.
+and 6 permit four ticks of lag, but a five-tick delay limits lag to three.
 Internal cameras report null for `maximum_lag`.
 
 Before starting a recording, run `replay inputs DOMAIN FLOW_A [FLOW_B]
@@ -672,7 +672,7 @@ Before starting a recording, run `replay inputs DOMAIN FLOW_A [FLOW_B]
 format and history checks as `run`, without waiting for a picture or
 allocating a recording. The JSON `history` array follows `input_flows`
 in argument order. `maximum_lag` is the publication offset (normally
-zero) plus the shortest history minus one,
+zero) plus the shortest history minus two,
 capped at Replay's 1,800-tick limit;
 `minimum_delay` is the timing minimum for the requested lag on two inputs
 (null for one). Check storage capacity separately with `plan`. An idle
@@ -816,7 +816,12 @@ For example, with `--offset 450 --lag 453 --delay 500` (place
 `--delay 500` before `--input`), HQ is published nine seconds after
 source time, sampled 60 ms later, and presented 940 ms after sampling.
 Only `sampling_slack = N - D` consumes MXL history. It must be positive
-and less than the shortest history. Ten slots allow N from 451 to 459.
+and leave two slots in the shortest history. Ten slots allow N from
+451 to 458. The pinned MXL reader reserves the oldest physical slot
+for the next writer; the current head also occupies one slot. For
+example, with four slots and head 103, indices 101–103 are readable.
+Index 100 is already hidden even before 104 is written. A read must
+also finish before a later head moves its index out of range.
 The offset changes the disk reservation, never the recorded source
 tick. Early bursts can overwrite a slot and late
 Grains can miss the sample. Use a paced writer, not this declaration
@@ -1458,7 +1463,7 @@ support, actual remaining reserve and input configuration separately.
 For an external producer, append `--lag TICKS` to `plan` without opening
 an MXL domain. Use `--lag 1` to model the default external lag. Omitting
 it models the internal cameras. With 160 slots, `--dual --delay 25 --lag 3`
-reports `timing.minimum_history` of four Grains per input and an inclusive
+reports `timing.minimum_history` of five Grains per input and an inclusive
 `timing.delay_range` of `[5,76]` ticks. This range reserves four write
 slots per camera; the maximum leaves no separate protection budget.
 It is null for one camera or when no delay fits. A requested delay outside
@@ -1808,7 +1813,7 @@ cargo test --offline --locked --release -p replay-app --test playout -- --ignore
 ```
 
 The default `input_startup` tests use idle producers. They verify that a
-missing second Flow or a lag equal to the producer history leaves producer
+missing second Flow or a lag reaching the writer-reserved slot leaves producer
 files, the old session domain and logs intact without creating a recording.
 
 The final command runs the four media tests sequentially. The largest

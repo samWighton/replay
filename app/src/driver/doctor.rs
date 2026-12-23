@@ -100,7 +100,7 @@ impl Checks {
         );
         if let Some(domain) = &config.external {
             self.add("external_inputs", Unchecked,
-                json!({"domain":domain.to_string_lossy(), "input_flows":&config.flows[..cameras], "minimum_history":config.lag-config.offset+1,"publication_offset":config.offset}),
+                json!({"domain":domain.to_string_lossy(), "input_flows":&config.flows[..cameras], "minimum_history":config.lag-config.offset+replay_mxl::HISTORY_OVERHEAD,"publication_offset":config.offset}),
                 "Check A/B in argument order with replay inputs DOMAIN FLOW_A [FLOW_B] [--offset TICKS] --lag TICKS. Flow presence, format and history require readers.");
         }
     }
@@ -346,7 +346,7 @@ mod tests {
             result["external_inputs"]["evidence"]["input_flows"],
             json!([CAMERA_B, CAMERA])
         );
-        assert_eq!(result["external_inputs"]["evidence"]["minimum_history"], 4);
+        assert_eq!(result["external_inputs"]["evidence"]["minimum_history"], 5);
         Ok(())
     }
 

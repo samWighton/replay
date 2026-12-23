@@ -12,7 +12,7 @@ use replay_engine::{
     ring::Ring,
     store::Store,
 };
-use replay_mxl::{BYTES, Reader, Writer, now};
+use replay_mxl::{BYTES, HISTORY_OVERHEAD, Reader, Writer, now};
 use std::{
     fs, io,
     os::fd::AsRawFd,
@@ -378,8 +378,8 @@ fn open_input(domain: &Path, flow: FlowId, lag: u64, offset: u64) -> Result<Read
         flow.text()
     );
     ensure!(
-        lag - offset < reader.history(),
-        "capture lag{} must be less than the {}-Grain history of {}",
+        lag - offset <= reader.max_lookback(),
+        "capture lag{} must leave two slots in the {}-Grain history of {}",
         if offset == 0 {
             ""
         } else {
@@ -393,7 +393,9 @@ fn open_input(domain: &Path, flow: FlowId, lag: u64, offset: u64) -> Result<Read
 
 fn maximum_lag(history: impl Iterator<Item = u64>, delay: usize) -> u64 {
     let shortest = history.min().expect("at least one Flow");
-    let limit = (shortest - 1).min(MAX_FRAMES as u64);
+    let limit = shortest
+        .saturating_sub(HISTORY_OVERHEAD)
+        .min(MAX_FRAMES as u64);
     if delay == 0 {
         limit
     } else {
@@ -737,7 +739,7 @@ impl StoragePlan {
         let delays = (self.cameras == 2 && minimum <= maximum).then_some([minimum, maximum]);
         let mut timing = serde_json::json!({
             "capture_lag":lag,
-            "minimum_history":(lag > 0).then_some(lag-offset + 1),
+            "minimum_history":(lag > 0).then_some(lag-offset + HISTORY_OVERHEAD),
             "delay_range":delays
         });
         if offset > 0 {
@@ -1426,7 +1428,7 @@ mod session_tests {
         assert!(rest.is_empty());
         let layout = StoragePlan::new(2, 500, 1100, 10_000_000_000, 20_000_000_000)?;
         let timing = layout.timing(lag, offset);
-        assert_eq!(timing["minimum_history"], 4);
+        assert_eq!(timing["minimum_history"], 5);
         assert_eq!(timing["delay_range"][0], 455);
         assert!(Config::lag(&options, 454, true).is_err());
         assert!(Config::lag(&options, 500, false).is_err());
@@ -1446,9 +1448,9 @@ mod session_tests {
     #[test]
     fn external_lag_is_limited_by_both_readers_and_the_delayed_feed() {
         for histories in [[10, 6], [6, 10]] {
-            assert_eq!(maximum_lag(histories.into_iter(), 0), 5);
+            assert_eq!(maximum_lag(histories.into_iter(), 0), 4);
             assert_eq!(maximum_lag(histories.into_iter(), 3), 1);
-            assert_eq!(maximum_lag(histories.into_iter(), 8), 5);
+            assert_eq!(maximum_lag(histories.into_iter(), 8), 4);
         }
         assert_eq!(maximum_lag([u64::MAX].into_iter(), 0), MAX_FRAMES as u64);
     }

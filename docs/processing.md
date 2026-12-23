@@ -360,7 +360,9 @@ The recorder's tick loop waits on the absolute boundary with `until`.
 
 The final argument is how many ticks **behind the clock** to sample the
 input. It must exceed the input's declared publication offset (zero by
-default) by a positive number of ticks less than producer history. Allow another
+default) by a positive number of ticks no greater than producer history
+minus two. One slot holds the head; the SDK reserves another for the
+writer. Allow another
 768 MiB free in `/dev/shm` including headroom for a receiver. The
 `grade_open` JSON line gives `domain`, `original`, `graded` and the
 `process_list` ID. In another terminal, assign the first three to
@@ -505,7 +507,8 @@ but exclude verification, MXL reads and publication.
 
 `--catch-up` (0–8, default 0) allows starting an unattempted Grain
 that many periods behind its scheduled sample. The sum of sampling
-slack and catch-up must stay below input history. A slow turn can be
+slack and catch-up together must leave at least two input history
+slots. A slow turn can be
 followed by back-to-back turns without queuing copies, retrying a
 missing input or changing the original timestamps. Leave time to
 render before the downstream sampler. For example, four ticks between

@@ -353,12 +353,12 @@ fn live(
     let lag: u64 = lag.parse()?;
     let offset = replay_mxl::publication_offset(input.definition())?;
     ensure!(
-        lag <= MAX_CLOCK_INDEX && lag > offset && lag - offset < input.history(),
-        "lag must exceed publication offset by less than input history"
+        lag <= MAX_CLOCK_INDEX && lag > offset && lag - offset <= input.max_lookback(),
+        "lag must exceed publication offset and leave head and writer slots"
     );
     let flow = fresh_id()?;
     ensure!(
-        catch_up <= 8 && lag - offset + catch_up < input.history(),
+        catch_up <= 8 && lag - offset + catch_up <= input.max_lookback(),
         "catch-up must fit input history and be at most eight ticks"
     );
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;

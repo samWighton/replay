@@ -90,7 +90,7 @@ fn plans_external_history_and_inclusive_delay_bounds_without_a_producer() -> Res
     for delay in ["5", "76"] {
         assert_eq!(
             timing(&["--dual", "--delay", delay, "--lag", "3"])?,
-            serde_json::json!({"capture_lag":3,"minimum_history":4,"delay_range":[5,76]})
+            serde_json::json!({"capture_lag":3,"minimum_history":5,"delay_range":[5,76]})
         );
     }
     assert_eq!(
@@ -102,7 +102,7 @@ fn plans_external_history_and_inclusive_delay_bounds_without_a_producer() -> Res
     assert_eq!(
         timing(&["--lag", "1"])?,
         serde_json::json!({
-            "capture_lag":1,"minimum_history":2,"delay_range":null
+            "capture_lag":1,"minimum_history":3,"delay_range":null
         })
     );
     assert!(timing(&["--dual", "--lag", "75"])?["delay_range"].is_null());

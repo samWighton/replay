@@ -13,6 +13,9 @@ use std::{
 };
 
 pub const BYTES: usize = 5_529_600;
+/// Physical slots in addition to the desired lookback: current head
+/// and the next write destination hidden by the discrete MXL reader.
+pub const HISTORY_OVERHEAD: u64 = 2;
 pub const CLF_TAG: &str = "replay:clf:process-list";
 pub const PROFILE_TAG: &str = "replay:clf:profile";
 pub const CLIPPING_TAG: &str = "replay:clf:output-clipping";
@@ -533,6 +536,13 @@ impl Reader {
     pub fn history(&self) -> u64 {
         self.0.history
     }
+
+    /// Largest distance behind a published head with a readable slot.
+    /// The pinned SDK reserves the tail for the next writer. The head
+    /// itself also occupies a slot. A copy can still race a later head.
+    pub fn max_lookback(&self) -> u64 {
+        self.history().saturating_sub(HISTORY_OVERHEAD)
+    }
     /// Open an existing narrow-range BT.709 SDR video flow by UUID.
     /// The definition must specify 50 Hz. Omitted transfer and range default to SDR and NARROW.
     pub fn new(domain: &Path, flow: &str) -> Result<Self> {
@@ -804,6 +814,14 @@ mod tests {
         writer.publish(index + 2, &input)?;
         assert!(reader.read(index + 1, &mut output, 0).is_err());
         assert!(!reader.try_read(index + 1, &mut output)?);
+        // Before any physical wrap, the oldest picture is already
+        // hidden when it aliases the writer's next destination.
+        writer.publish(index + 8, &input)?;
+        assert_eq!(reader.max_lookback(), 8);
+        assert!(reader.try_read(index, &mut output)?);
+        assert!(output.iter().all(|&v| v == 123));
+        writer.publish(index + 9, &input)?;
+        assert!(!reader.try_read(index, &mut output)?);
         writer.publish(index + 10, &input)?;
         assert!(reader.read(index, &mut output, 0).is_err());
         assert!(!reader.try_read(index, &mut output)?);

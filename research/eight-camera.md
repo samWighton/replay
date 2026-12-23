@@ -3291,6 +3291,24 @@ at +16.651 ms, ahead of publication at +17.812 ms. The H worker
 recorded 2.247 ms render CPU and 11.766 ms runnable delay. Combined
 acceptance failed. All three runs returned 788 Programme pictures.
 
+**One JPEG pool for held and rolling samples.** Set aside the
+original buffers at selection and rotate the remaining descriptors
+from the first cell after the mark. This reduced the lag-two pool
+from 91 to 66 buffers per camera (182 to 132 MiB overall). Setup
+RSS was 4,043 MiB, down about 50 MiB. The last 41 rolling positions
+per camera were checked against source indices and sampler gaps
+after drain. This checks identity and presence, not JPEG contents.
+
+Five 800-turn trials retained identical selected and alternate
+camera samples and independent return pictures to their respective
+references. Selecting at turns 165 and 127 with lag two and turn
+128 with lag three passed. A three-tick H120 stall left 197 marked
+JPEGs. A separate two-tick F797 stall left all 200 marked JPEGs
+and exactly two gaps in the final rolling interval. Both injections
+failed combined acceptance as expected. All five runs verified
+512 HQ slots and delivered 788 returns. JPEG completion on the
+selection turn was +4.168 to +4.505 ms.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

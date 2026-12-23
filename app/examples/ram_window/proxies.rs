@@ -347,7 +347,7 @@ fn sample(
         previous_finish_us = Some(row.finish);
         previous_queue = queue.sample();
     }
-    samples.verify_snapshot()?;
+    samples.verify_snapshot(rows)?;
     Ok(())
 }
 

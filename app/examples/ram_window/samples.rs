@@ -115,6 +115,7 @@ struct Rolling {
     first: usize,
     width: usize,
     depth: usize,
+    origin: usize,
     decision: usize,
     cells: Vec<Sample>,
 }
@@ -122,8 +123,17 @@ struct Rolling {
 #[cfg(any(feature = "bridge", test))]
 impl Rolling {
     fn cell(&mut self, source: usize, camera: usize) -> &mut Sample {
-        let index = source % self.depth * self.width + (camera - self.first);
+        let index = (source - self.origin) % self.depth * self.width + (camera - self.first);
         &mut self.cells[index]
+    }
+
+    // After the mark, skip the protected interval on every rotation.
+    // Move only the Vec descriptors, never the JPEG payloads. The first
+    // remaining cell follows the mark, even if the mark straddled wrap.
+    fn protect(&mut self, end: usize, count: usize) {
+        self.cells.rotate_left(end % self.depth * self.width);
+        self.origin = end;
+        self.depth -= count;
     }
 }
 
@@ -248,6 +258,59 @@ fn retained_camera_proof_keeps_original_indices_across_replay_entry() {
     assert_eq!(inputs["labels"][0][1], 1573);
     assert_eq!(inputs["labels"][1][1], 1127);
     assert_eq!(inputs["jpeg"], serde_json::json!([[61], null, [128]]));
+}
+
+#[test]
+fn one_pool_covers_every_mark_alignment_and_remaining_tail() {
+    for start in 7..14u64 {
+        for after in 1..=4 {
+            let replay = replay_pipeline::Insert::new(start..start + 3, 574).unwrap();
+            let end = usize::try_from(start).unwrap() + 3;
+            let phase = Phase {
+                replay: Some(replay),
+                proxy_history: Some((end - 1 + after, 7)),
+                ..Default::default()
+            };
+            let mut shard = Samples::prepare(phase, Some(575), 2, 2);
+            let mut rows = vec![super::proxies::Desk::default(); 35];
+            rows[33].gaps = 4;
+            rows[34].gaps = 8;
+            let mut jpeg = Vec::with_capacity(MAX_JPEG);
+            assert!(shard.slots.iter().all(|s| s.jpeg.capacity() == 0));
+            assert!(shard.verify_snapshot(&rows).is_err());
+            for (tick, row) in rows.iter().enumerate() {
+                for id in 2..4 {
+                    if row.gaps & (1 << id) == 0 {
+                        jpeg.clear();
+                        jpeg.extend([tick as u8, id as u8]);
+                        shard.retain(tick, id, &mut jpeg);
+                        assert!(jpeg.capacity() >= MAX_JPEG);
+                    }
+                }
+                shard.finish_tick(tick);
+                if tick >= end + 3 {
+                    shard.verify_snapshot(&rows[..=tick]).unwrap();
+                }
+            }
+            for cell in &shard.slots {
+                assert_eq!(cell.jpeg, [cell.source as u8, cell.camera as u8]);
+            }
+            let history = shard.rolling.as_mut().unwrap();
+            assert_eq!(history.depth, 4);
+            assert_eq!(
+                history
+                    .cells
+                    .iter()
+                    .filter(|s| s.jpeg.capacity() != 0)
+                    .count(),
+                8
+            );
+            assert_eq!(history.cell(34, 2).jpeg, [34, 2]);
+            assert_eq!(history.cell(34, 3).jpeg, [30, 3]);
+            rows[34].gaps = 0;
+            assert!(shard.verify_snapshot(&rows).is_err());
+        }
+    }
 }
 
 #[test]
@@ -456,8 +519,11 @@ impl Samples {
             let mark = phase.replay.unwrap().recorded();
             let slots = mark
                 .flat_map(|source| {
-                    (first..first + width)
-                        .map(move |camera| Sample::empty(usize::try_from(source).unwrap(), camera))
+                    (first..first + width).map(move |camera| Sample {
+                        source: usize::try_from(source).unwrap(),
+                        camera,
+                        jpeg: Vec::new(),
+                    })
                 })
                 .collect();
             return Self {
@@ -467,6 +533,7 @@ impl Samples {
                     width,
                     decision,
                     depth,
+                    origin: 0,
                     cells: (0..depth * width)
                         .map(|_| Sample::empty(usize::MAX, usize::MAX))
                         .collect(),
@@ -561,14 +628,36 @@ impl Samples {
             }
         }
         self.snapshot = Some((tick, history.depth));
+        let mark = self.replay.unwrap().recorded();
+        history.protect(
+            usize::try_from(mark.end).unwrap(),
+            self.slots.len() / history.width,
+        );
     }
 
-    #[cfg(feature = "bridge")]
-    pub fn verify_snapshot(&self) -> Result<()> {
-        ensure!(
-            self.rolling.is_none() || self.snapshot.is_some(),
-            "rolling proxy mark missed"
-        );
+    #[cfg(any(feature = "bridge", test))]
+    pub fn verify_snapshot(&mut self, rows: &[super::proxies::Desk]) -> Result<()> {
+        let Some(history) = &mut self.rolling else {
+            return Ok(());
+        };
+        ensure!(self.snapshot.is_some(), "rolling proxy mark missed");
+        let start = rows
+            .len()
+            .checked_sub(history.depth)
+            .filter(|&t| t >= history.origin)
+            .ok_or_else(|| anyhow::anyhow!("incomplete rolling proxy tail"))?;
+        for (source, row) in rows.iter().enumerate().skip(start) {
+            for camera in history.first..history.first + history.width {
+                let cell = history.cell(source, camera);
+                let present = (cell.source, cell.camera) == (source, camera);
+                ensure!(
+                    present == (row.gaps & (1 << camera) == 0)
+                        && (!present || (1..=MAX_JPEG).contains(&cell.jpeg.len()))
+                        && cell.jpeg.capacity() >= MAX_JPEG,
+                    "invalid proxy tail at {camera}/{source}"
+                );
+            }
+        }
         Ok(())
     }
 

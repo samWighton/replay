@@ -265,6 +265,10 @@ impl Lab {
                 }
                 return;
             }
+            "j" if !event.is_held => {
+                self.joint_action(cx);
+                return;
+            }
             "d" if !event.is_held => {
                 self.delay_action(cx);
                 return;

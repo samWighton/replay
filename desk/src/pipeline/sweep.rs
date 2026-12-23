@@ -13,6 +13,67 @@ pub(super) struct Sweep {
     margin_lead: Option<u8>,
     delay_at_current_lead: Vec<Delay>,
     best_delay_seconds: u8,
+    joint_rescue: Option<Rescue>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
+struct Rescue {
+    seconds: u8,
+    lead: u8,
+    minimum_margin_ms: u64,
+}
+
+// Only searched if changing either setting alone still loses pictures.
+// Complete the whole lead sweep at the first feasible delay: a later
+// revision can invalidate speculative work, so lead is not monotonic.
+fn rescue(s: Scenario, trace: Option<&ArrivalTrace>, baseline: &super::Report) -> Option<Rescue> {
+    let mut earliest = 10 * 50;
+    for f in &baseline.frames {
+        let needed =
+            f.recorded?.saturating_sub(f.plan.production.timestamp) + u64::from(s.minimum_notice());
+        earliest = earliest.max(needed);
+    }
+    // Beyond this delay every selected Grain is recorded by the
+    // earliest possible read. Include original A even under the insert:
+    // discarded work can compete with a revision. Whole-second shifts
+    // preserve fractional service phase at 50 ticks/s.
+    let extra = trace.map_or(0, |rows| {
+        rows.iter().flatten().flatten().copied().max().unwrap_or(0)
+    });
+    let latest = u64::from(s.arrival) + u64::from(extra) + u64::from(s.minimum_notice());
+    let ceiling = (latest + 50).div_ceil(50).clamp(10, 30);
+    for seconds in earliest.div_ceil(50)..=ceiling {
+        let seconds = u8::try_from(seconds).ok()?;
+        if seconds == s.delay_seconds {
+            continue;
+        }
+        let mut best = None;
+        for lead in 0..=50 {
+            if lead == s.ahead {
+                continue;
+            }
+            let candidate = Scenario {
+                delay_seconds: seconds,
+                ahead: lead,
+                ..s
+            }
+            .run_with(trace)
+            .ok()?;
+            if let Some(ms) = spare(&candidate)
+                && best.is_none_or(|b: Rescue| ms > b.minimum_margin_ms)
+            {
+                best = Some(Rescue {
+                    seconds,
+                    lead,
+                    minimum_margin_ms: ms,
+                });
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    None
 }
 
 #[derive(serde::Serialize)]
@@ -87,7 +148,13 @@ pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep
         .filter(|d| d.new_misses == 0)
         .min_by_key(|d| (d.misses, std::cmp::Reverse(d.minimum_margin_ms), d.seconds))?
         .seconds;
+    let joint_rescue = if best.0 > 0 && delays.iter().all(|d| d.misses > 0) {
+        rescue(s, trace, &baseline)
+    } else {
+        None
+    };
     Some(Sweep {
+        joint_rescue,
         delay_at_current_lead: delays,
         best_delay_seconds,
         best_lead: best.1,
@@ -117,9 +184,25 @@ impl Search {
 }
 
 impl Lab {
+    pub(super) fn joint_action(&mut self, cx: &mut Context<Self>) {
+        if self.inspect.is_none()
+            && let Search::Ready(r) = &self.sweep
+            && let Some(choice) = r.joint_rescue
+        {
+            self.field = 1;
+            self.replace(Scenario {
+                delay_seconds: choice.seconds,
+                ahead: choice.lead,
+                ..self.draft
+            });
+            cx.notify();
+        }
+    }
+
     pub(super) fn delay_action(&mut self, cx: &mut Context<Self>) {
         if let Search::Ready(result) = &self.sweep
             && self.inspect.is_none()
+            && result.joint_rescue.is_none()
             && result.delay_at_current_lead[usize::from(result.best_delay_seconds - 10)].misses
                 < super::FRAMES
             && result.best_delay_seconds != self.draft.delay_seconds
@@ -139,6 +222,33 @@ impl Lab {
             return None;
         };
         let s = self.draft;
+        if let Some(choice) = result.joint_rescue {
+            let Rescue {
+                seconds,
+                lead,
+                minimum_margin_ms: ms,
+            } = choice;
+            return Some(
+                gpui::div().child(
+                    text(
+                        format!(
+                            "J · Use {seconds} s + {lead} fr together · All ready · {ms} ms spare"
+                        ),
+                        BLUE,
+                    )
+                    .id("joint-rescue")
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(move |lab, _, _, cx| {
+                        if lab.draft == s
+                            && matches!(&lab.sweep,Search::Ready(r) if r.joint_rescue==Some(choice))
+                        {
+                            lab.joint_action(cx);
+                        }
+                    })),
+                ),
+            );
+        }
         let seconds = result.best_delay_seconds;
         let d = &result.delay_at_current_lead[usize::from(seconds - 10)];
         if d.misses == super::FRAMES {
@@ -199,7 +309,11 @@ impl Lab {
         let s = self.draft;
         match &self.sweep {
             Search::Running => return,
-            Search::Ready(result) if result.best_misses == super::FRAMES => return,
+            Search::Ready(result)
+                if result.best_misses == super::FRAMES || result.joint_rescue.is_some() =>
+            {
+                return;
+            }
             Search::Ready(result) => {
                 self.field = 2;
                 self.replace(Scenario {
@@ -240,6 +354,16 @@ impl Lab {
             Search::Ready(result) => {
                 let n = result.best_lead;
                 let misses = result.best_misses;
+                if result.joint_rescue.is_some() {
+                    return Some(text(
+                        if self.inspect.is_some() {
+                            "Esc · See combined fix"
+                        } else {
+                            "Neither lead nor delay alone covers all pictures"
+                        },
+                        MUTED,
+                    ));
+                }
                 if misses == super::FRAMES {
                     return Some(text("Changing lead alone delivers no pictures", AMBER));
                 }
@@ -312,6 +436,41 @@ mod tests {
     use replay_pipeline::rehearsal::FRAMES;
 
     #[test]
+    fn late_ingress_and_stalls_can_require_both_settings() {
+        let s = Scenario {
+            arrival: 500,
+            ahead: 0,
+            ..Scenario::default()
+        };
+        let sweep = compare(s, None).unwrap();
+        assert_eq!(sweep.best_misses, FRAMES);
+        assert!(sweep.delay_at_current_lead.iter().all(|d| d.misses > 0));
+        let choice = sweep.joint_rescue.unwrap();
+        assert_eq!(
+            choice,
+            Rescue {
+                seconds: 11,
+                lead: 19,
+                minimum_margin_ms: 140
+            }
+        );
+        let selected = Scenario {
+            delay_seconds: choice.seconds,
+            ahead: choice.lead,
+            ..s
+        }
+        .run()
+        .unwrap();
+        assert!(selected.frames.iter().all(|f| f.picture().is_some()));
+        let mut trace = [[Some(0); 2]; FRAMES];
+        trace[s.at][1] = Some(50);
+        let delayed = compare(s, Some(&trace)).unwrap().joint_rescue.unwrap();
+        assert_eq!(delayed.seconds, 12);
+        trace[s.at][1] = None;
+        assert!(compare(s, Some(&trace)).unwrap().joint_rescue.is_none());
+    }
+
+    #[test]
     fn lower_total_cannot_trade_away_a_previously_delivered_picture() {
         let s: Scenario = "DMFP3:10:50:9:20:57:9:grade:73:15:5:101".parse().unwrap();
         let sweep = compare(s, None).unwrap();
@@ -365,6 +524,7 @@ mod tests {
         let mut trace = [[Some(0); 2]; FRAMES];
         trace[s.at][1] = None;
         let loss = compare(s, Some(&trace)).unwrap();
+        assert!(loss.joint_rescue.is_none());
         assert_eq!(loss.best_misses, 1);
         assert!(loss.margin_lead.is_none());
         assert_eq!(loss.misses_by_lead.len(), 51);

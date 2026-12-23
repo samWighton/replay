@@ -131,12 +131,21 @@ frame inspection with Esc to see it. It rules out new misses, minimises
 total misses, then maximises the worst margin for a complete sequence.
 Ties favour shorter delay. **D** applies the proposed delay alone.
 This is a timing rehearsal: check retention and capacity separately on
-the recorder. It does not jointly optimise lead and delay. After changing
-one, compare again before changing the other.
+the recorder. After changing one, compare again before changing the other.
+
+If neither adjustment alone can deliver every picture, the desk looks
+for a **combined fix**. **J** applies both settings in one undoable edit.
+The search prefers the shortest passing whole-second delay. At that
+delay it maximises the smallest margin, breaking ties with the lowest
+lead. For example, try `DMFP1:10:500:1:0:100:12:cut:100:10`: ten seconds
+is too short for HQ, but a longer delay alone still leaves no prepared
+frames to bridge stalls. **L** then **J** selects 11 seconds and 19
+frames. No timing change can recover a missing selected Grain.
 
 ```sh
 replay-desk --pipeline --sweep | jq '.lead_sweep'
 replay-desk --pipeline DMFP1:10:50:1:20:84:12:cut:100:10 --sweep | jq '.lead_sweep'
+replay-desk --pipeline DMFP1:10:500:1:0:100:12:cut:100:10 --sweep | jq '.lead_sweep.joint_rescue'
 ```
 
 `--sweep` extends the original recipe's JSON with `misses_by_lead` and
@@ -145,7 +154,17 @@ replay-desk --pipeline DMFP1:10:50:1:20:84:12:cut:100:10 --sweep | jq '.lead_swe
 lead delivers the full sequence, `margin_lead` is also `null`.
 `delay_at_current_lead` contains all 21 delay results with `seconds`,
 `misses`, `new_misses` and `minimum_margin_ms`. `best_delay_seconds`
-is the separate delay recommendation.
+is the separate delay recommendation. `joint_rescue` is `null` unless
+both individual searches failed to deliver every picture and the combined
+search found a passing `{seconds, lead, minimum_margin_ms}`.
+
+The combined search skips delays too short to record, read, process
+and hand off a selected picture. It also stops once every possible
+arrival precedes even the earliest speculative read: another whole
+second then shifts all work equally, including the interruption and
+edit. This shortcut depends on the rehearsal's fixed 50 Hz clock,
+whole-second delay steps and fixed arrival trace.
+
 The default pair of 12-tick interruptions needs 12 frames at 100 fps
 and 16 at 84 fps to avoid misses in these 200 simulated pictures. Both
 minima leave at least one frame with **zero** spare time. At 19 and 23

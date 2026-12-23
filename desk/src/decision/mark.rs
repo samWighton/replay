@@ -92,6 +92,28 @@ impl Mark {
         self.request.deadline_mono_us.saturating_sub(clock)
     }
 
+    // The last automatic capture ends two periods after the command
+    // deadline. Give the local worker another 500 ms to report. This
+    // changes only the warning: a matching late answer is still useful.
+    fn overdue(&self, clock: u64) -> bool {
+        let grace = match self.action {
+            Action::Open | Action::Sent => 500_000,
+            Action::Scheduled(_) | Action::Fallback if self.request.hold_receipt => 540_000,
+            _ => return false,
+        };
+        clock > self.request.deadline_mono_us.saturating_add(grace)
+    }
+
+    fn version(&self, clock: u64) -> (u64, Action, bool) {
+        let remaining = if self.action == Action::Open {
+            // Distinguish a closed offer from the final <50 ms label.
+            self.left(clock).div_ceil(50_000)
+        } else {
+            0
+        };
+        (remaining, self.action, self.overdue(clock))
+    }
+
     fn confirm(&mut self, bytes: &[u8]) {
         if self.request.hold_receipt {
             let age = match self.action {
@@ -135,10 +157,14 @@ impl Mark {
         let left = self.left(clock);
         match self.action {
             Action::Open if left > 0 => ("Protect this replay".into(), MINT),
-            Action::Open | Action::Sent
-                if clock > self.request.deadline_mono_us.saturating_add(500_000) =>
-            {
+            Action::Open | Action::Sent if self.overdue(clock) => {
                 ("Mark unconfirmed · Check the report".into(), AMBER)
+            }
+            Action::Scheduled(_) if self.overdue(clock) => {
+                ("No HQ confirmation for this mark".into(), AMBER)
+            }
+            Action::Fallback if self.overdue(clock) => {
+                ("Automatic hold · No HQ confirmation".into(), AMBER)
             }
             Action::Open => ("Mark window closed · Awaiting receipt".into(), MUTED),
             Action::Sent => ("Mark sent · Awaiting receipt".into(), MUTED),
@@ -215,17 +241,7 @@ impl View {
         if self.state != State::Waiting {
             return None;
         }
-        let m = self.mark.as_ref()?;
-        if !matches!(m.action, Action::Open | Action::Sent) {
-            return Some((0, m.action, false));
-        }
-        let clock = now();
-        let left = m.left(clock);
-        Some((
-            left.div_ceil(50_000),
-            m.action,
-            clock > m.request.deadline_mono_us.saturating_add(500_000),
-        ))
+        Some(self.mark.as_ref()?.version(now()))
     }
 
     pub(super) fn mark_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -235,7 +251,8 @@ impl View {
                 .child(self.endpoint.path.display().to_string());
         };
         let request = &m.request;
-        let left = m.left(now());
+        let clock = now();
+        let left = m.left(clock);
         let open = m.action == Action::Open && left > 0;
         let mut panel = div().flex().flex_col().gap_4().child(format!(
             "{} originals   ·   {} ms   ·   {}",
@@ -248,10 +265,10 @@ impl View {
             }
         ));
         if open {
-            let remaining = if left < 50_000 {
-                "<50 ms".into()
+            let remaining = if left <= 50_000 {
+                "≤50 ms".into()
             } else {
-                format!("{} ms", left / 50_000 * 50)
+                format!("{} ms", (left - 1) / 50_000 * 50)
             };
             panel = panel.child(
                 div()
@@ -269,7 +286,11 @@ impl View {
                     .child(div().text_color(rgb(AMBER)).child(remaining)),
             );
         } else {
-            let (status, color) = m.detail();
+            let (status, color) = if m.overdue(clock) {
+                ("Camera availability unknown".into(), AMBER)
+            } else {
+                m.detail()
+            };
             panel = panel.child(
                 div()
                     .h(px(64.))
@@ -371,6 +392,33 @@ fn no_mark_confirmation_from_early_stale_or_out_of_range_receipts() {
     m.action = Action::Open;
     m.confirm(b"timeout 100 39");
     assert!(m.action == Action::Fallback);
+}
+
+#[test]
+fn missing_hold_receipt_warns_without_rejecting_a_later_answer() {
+    let peer = Path::new("/mark");
+    let mut mark = None;
+    let offer = serde_json::json!({"last_grain":100,"length":25,"lag":2,"fallback_after":39,"deadline_grain":140,"deadline_mono_us":740000,"hold_receipt":true});
+    assert!(receive(&mut mark, offer.to_string().as_bytes(), peer, 0));
+    let mut m = mark.unwrap();
+    assert_eq!(m.version(689999).0, 2);
+    assert_eq!(m.version(690000).0, 1);
+    assert_eq!(m.version(740000).0, 0);
+    for (state, message) in [
+        (Action::Scheduled(8), "held 100 8 255"),
+        (Action::Fallback, "held 100 39 255"),
+    ] {
+        m.action = state;
+        assert!(!m.version(1_280_000).2);
+        assert!(m.version(1_280_001).2);
+        assert_eq!(m.title(1_280_001).1, AMBER);
+        m.confirm(message.as_bytes());
+        assert!(!m.version(1_280_002).2);
+        assert_eq!(m.detail().1, MINT);
+    }
+    m.request.hold_receipt = false;
+    m.action = Action::Scheduled(8);
+    assert!(!m.overdue(u64::MAX));
 }
 
 #[test]

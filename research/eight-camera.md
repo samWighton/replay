@@ -44,7 +44,10 @@ Multi-AZ orchestration does not change that. Replay currently uses a
   This needs new cross-shard admission and output routing. The current live
   application is **two cameras**. Local grouped residency is not a distributed
   transaction.
-* Keep the proxy branch independent of HQ backlog. Cross a shard boundary
+* Keep the proxy branch independent of HQ backlog. In a [mixed CPU
+  experiment](frame-cost.md#eight-paced-proxies-competing-with-one-eager-hq-programme)
+  the HQ rate stayed near 84 fps while the slowest of eight proxies reached
+  148 ms with two JPEG lanes versus 17 ms with four. Cross a shard boundary
   with selected HQ plus a bounded next-angle preroll rather than all ISOs.
   At 2× catch-up even one selected angle can require 4.424 Gbit/s. Reserve
   both sides of a transition. Backfill and archive yield first. Compression

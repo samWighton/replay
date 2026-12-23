@@ -284,6 +284,7 @@ name = "replay-processing"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "roxmltree",
  "serde",
  "serde_json",

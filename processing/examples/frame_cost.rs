@@ -12,6 +12,8 @@ use std::{
     thread,
     time::Instant,
 };
+#[path = "frame_cost/mixed.rs"]
+mod mixed;
 
 const SAMPLES: usize = 40;
 
@@ -38,7 +40,13 @@ fn measure(label: &str, mut operation: impl FnMut() -> Result<()>) -> Result<()>
     Ok(())
 }
 
-fn parallel(transform: &Transform, src: &[u8], reference: &[u8], workers: usize) -> Result<()> {
+fn parallel(
+    transform: &Transform,
+    src: &[u8],
+    reference: &[u8],
+    workers: usize,
+    proxies: Option<usize>,
+) -> Result<()> {
     let mut dst = vec![0; FRAME_BYTES];
     let chunk = ROW_BYTES * 1080usize.div_ceil(workers);
     thread::scope(|scope| -> Result<()> {
@@ -61,7 +69,7 @@ fn parallel(transform: &Transform, src: &[u8], reference: &[u8], workers: usize)
                 }
             });
         }
-        measure(&format!("grade/{workers}"), || {
+        let grade = || -> Result<()> {
             for (send, _) in &channels {
                 send.send(())?;
             }
@@ -69,7 +77,12 @@ fn parallel(transform: &Transform, src: &[u8], reference: &[u8], workers: usize)
                 wait.recv()??;
             }
             Ok(())
-        })
+        };
+        if let Some(lanes) = proxies {
+            mixed::run(src, workers, lanes, grade)
+        } else {
+            measure(&format!("grade/{workers}"), grade)
+        }
     })?;
     ensure!(
         dst == reference,
@@ -79,11 +92,25 @@ fn parallel(transform: &Transform, src: &[u8], reference: &[u8], workers: usize)
 }
 
 fn main() -> Result<()> {
-    let path = std::env::args_os()
-        .nth(1)
-        .context("usage: frame_cost FILE.clf | --proxy < input.v210")?;
+    let mut args = std::env::args_os().skip(1);
+    let path = args
+        .next()
+        .context("usage: frame_cost FILE.clf [--mixed] | --proxy < input.v210")?;
     let mut src = vec![0; FRAME_BYTES];
     io::stdin().lock().read_exact(&mut src)?;
+    if let Some(mode) = args.next() {
+        ensure!(
+            mode == "--mixed" && args.next().is_none(),
+            "expected --mixed"
+        );
+        let transform = clf::load(Path::new(&path))?;
+        let mut reference = vec![0; FRAME_BYTES];
+        transform.frame(&src, &mut reference)?;
+        for (workers, lanes) in [(8, 0), (8, 2), (8, 4), (8, 8), (6, 4), (4, 4)] {
+            parallel(&transform, &src, &reference, workers, Some(lanes))?;
+        }
+        return Ok(());
+    }
     let mut proxy = vec![0; PROXY_BYTES];
     measure("thumbnail", || {
         v210::thumbnail(black_box(&src), black_box(&mut proxy))
@@ -98,7 +125,7 @@ fn main() -> Result<()> {
         transform.frame(black_box(&src), black_box(&mut reference))
     })?;
     for workers in [4, 8] {
-        parallel(&transform, &src, &reference, workers)?;
+        parallel(&transform, &src, &reference, workers, None)?;
     }
     Ok(())
 }

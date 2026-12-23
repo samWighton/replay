@@ -84,3 +84,67 @@ in flight. At the current 40 ms request interval, 13,512 bytes per JPEG
 would be 5.40 Mbit/s for both pictures before report and protocol bytes.
 Content changes that figure. A 40 ms request interval is not a 40 ms
 glass-to-glass latency guarantee.
+
+## Eight paced proxies competing with one eager HQ programme
+
+```sh
+cargo build --offline --locked --release -p replay-processing --example frame_cost
+prlimit --cpu=240:240 target/release/examples/frame_cost correction.clf --mixed < warm.v210 > mixed.jsonl
+```
+
+The [mixed experiment](../processing/examples/frame_cost/mixed.rs) runs
+each configuration for three seconds. One continuously backlogged grade
+uses persistent row workers; the proxy lanes each own an equal subset of
+eight independent input buffers. All buffers repeat warm frame 510. Every
+20 ms each lane converts its inputs to RGB thumbnails and encodes quality
+78 JPEGs. No tick is skipped. A delayed lane catches up in order, so the
+last proxy's age includes any backlog, wakeup delay and a JPEG byte check.
+The 150 reported ages are measured from **scheduled release**, not the
+time a worker actually woke up. This is a deliberately demanding 400 JPEG/s
+test, not the desk's current two-return sampling rate.
+
+HQ fps counts only completed frames inside the window. The ordered
+`grade_us` costs include the final operation that crosses its end. The
+`model` field replays these measured service times on a hypothetical
+single serial programme processor with one new job every 20 ms. After each
+job, outstanding work is `max(0, previous + service − 20000)` µs. Peak
+outstanding work is the extra lead required **beyond** one period to cover
+that trace, assuming no cancellations, drops, input waits or publication
+cost. Idle time earns no credit. A finite trace cannot establish a safe
+buffer size, especially if sustained throughput falls below 50 fps.
+
+Ryzen 7 3700X, warm 510 / correction 33³, same Linux host and release
+profile as above. No affinity, external capture, MXL, storage, transport,
+decoding or display. Each grade result at the end of a case matched the
+serial reference. The last proxy is the slowest of the eight for each tick.
+
+| HQ workers | Proxy lanes | HQ fps | Grade p99 ms | Last proxy p99 ms | Last proxy max ms | Proxy ticks >20 ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 0 | 87.33 | 11.71 | — | — | — |
+| 8 | 2 | 84.67 | 14.98 | 147.20 | 148.09 | 147/150 |
+| 8 | 4 | 84.33 | 13.02 | 16.22 | 17.19 | 0/150 |
+| 8 | 8 | 86.00 | 14.72 | 12.20 | 12.88 | 0/150 |
+| 6 | 4 | 70.67 | 15.72 | 15.24 | 17.74 | 0/150 |
+| 4 | 4 | 56.67 | 21.84 | 17.78 | 19.98 | 0/150 |
+
+**HQ throughput hid a serious proxy backlog.** Two and four proxy lanes
+both left roughly 84 graded fps, but the former queued stale pictures.
+In an earlier run the two-lane peak was 87 ms, also well over budget.
+Treat the 20 ms threshold as a compute checkpoint, not the acceptable
+end-to-end delay. Measure capture-to-display age per Source, reserve proxy
+capacity and discard superseded unstarted previews rather than delivering
+every picture late. Keep the HQ recording independent of that policy.
+
+With four workers and four lanes, eight of 171 measured grades exceeded
+20 ms. In the ordered replay that produced **14 late results** with a
+one-period budget: a slow frame can make its neighbours late too. One
+extra prepared tick absorbed all 3.925 ms of peak excess in this trace.
+
+The second fixture (original 510 / highlights 65³) cautions against
+provisioning at that margin. Four HQ workers plus four proxy lanes managed
+**48.67 fps**; the replay accumulated 74.474 ms of excess in just three
+seconds. Four extra ticks could cover that finite sample but cannot repair
+a persistent rate deficit. With eight HQ workers, two/four/eight proxy
+lanes exceeded 20 ms on 86/2/0 of 150 ticks, respectively; peaks were
+66.37/30.33/13.03 ms. Eight lanes is a useful next test configuration,
+not a production sizing claim.

@@ -178,6 +178,8 @@ fn observe(clock: &mut Progress, r: &Report, start: Instant) -> Result<()> {
 }
 
 struct View {
+    focus: gpui::FocusHandle,
+    copied: Option<(u64, Instant)>,
     sample: Option<Sample>,
     identity: Option<Setup>,
     clock: Progress,
@@ -205,6 +207,7 @@ impl View {
         match result {
             Ok(s) => {
                 if self.identity.as_ref() != Some(&s.report.setup) {
+                    self.copied = None;
                     self.identity = Some(s.report.setup.clone());
                 }
                 self.sample = Some(s);
@@ -258,6 +261,8 @@ impl View {
         })
         .detach();
         Self {
+            focus: cx.focus_handle(),
+            copied: None,
             sample: None,
             identity: None,
             clock: Progress::new(true, Cadence::Fast),
@@ -267,15 +272,19 @@ impl View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let compact = size.width < px(890.) || size.height < px(355.);
         let amber = rgb(0xffb473);
         let muted = rgb(0xadbed0);
         let mut view = div()
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .p_5()
             .gap_4()
+            .when(compact, |v| v.p_2().gap_1().text_sm())
             .bg(rgb(0x101823))
             .text_color(rgb(0xf2f6fa))
             .child(
@@ -283,13 +292,16 @@ impl Render for View {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_2xl().child("Camera inputs"))
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("Before replay   ·   Read only"),
-                    ),
+                            .when(!compact, |el| el.text_2xl())
+                            .child("Camera inputs"),
+                    )
+                    .child(div().text_sm().text_color(muted).child(if compact {
+                        "Before replay"
+                    } else {
+                        "Before replay   ·   Read only"
+                    })),
             );
         let Some(s) = &self.sample else {
             return view.child(
@@ -302,9 +314,37 @@ impl Render for View {
         };
         let r = &s.report;
         let stale = self.clock.stale();
+        if !stale
+            && s.images.iter().all(Option::is_some)
+            && let Some(spot) =
+                crate::spot::Spot::new(r.setup.epoch, r.grain, &r.setup.sources, &r.setup.flows)
+            && let Some((_, _, origin)) = self.clock.last
+        {
+            let r_epoch = r.setup.epoch;
+            view = view.on_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, _, cx| {
+                if !event.is_held
+                    && event.keystroke.modifiers == Default::default()
+                    && event.keystroke.key == "c"
+                    && !v.clock.stale()
+                    && origin.elapsed() < Progress::LIMIT
+                    && v.identity.as_ref().is_some_and(|a| a.epoch == r_epoch)
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(spot.code()));
+                    v.copied = Some((spot.tick, Instant::now()));
+                    cx.notify();
+                }
+            }));
+        }
         let mut strip = div().flex().flex_1().min_h_0().gap_3();
         for i in 0..r.setup.flows.len() {
-            let mut panel = div().flex().flex_col().gap_2().flex_1().min_w_0();
+            let mut panel = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .when(compact, |p| p.gap_0());
             let mut picture = div()
                 .flex_1()
                 .min_h_0()
@@ -327,7 +367,7 @@ impl Render for View {
             panel = panel
                 .child(
                     div()
-                        .text_lg()
+                        .when(!compact, |el| el.text_lg())
                         .text_color(if available { rgb(0x7de1c4) } else { amber })
                         .child(format!("Camera {}", ["A", "B"][i])),
                 )
@@ -348,15 +388,28 @@ impl Render for View {
                 .flex_wrap()
                 .justify_between()
                 .text_sm()
-                .child(format!(
-                    "{age}   ·   Source tick {}",
-                    r.grain - r.setup.epoch
-                ))
-                .child(div().text_color(muted).child(format!(
-                    "Proxy lookback {} ms   ·   Feed delay {:.2} s",
-                    r.setup.lookback * 20,
-                    r.setup.delay as f64 / 50.
-                ))),
+                .child(if compact {
+                    format!("Tick {}", r.grain - r.setup.epoch)
+                } else {
+                    format!("{age}   ·   Source tick {}", r.grain - r.setup.epoch)
+                })
+                .when(!stale && s.images.iter().all(Option::is_some), |el| {
+                    el.child(
+                        self.copied
+                            .filter(|(_, at)| at.elapsed() < Duration::from_secs(3))
+                            .map_or_else(
+                                || "C · Copy moment".to_string(),
+                                |(n, _)| format!("Copied {n} · Paste in Replay"),
+                            ),
+                    )
+                })
+                .when(!compact, |el| {
+                    el.child(div().text_color(muted).child(format!(
+                        "Proxy lookback {} ms   ·   Feed delay {:.2} s",
+                        r.setup.lookback * 20,
+                        r.setup.delay as f64 / 50.
+                    )))
+                }),
         )
     }
 }
@@ -391,7 +444,13 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|cx| View::new(link, cx)),
+            |window, cx| {
+                cx.new(|cx| {
+                    let view = View::new(link, cx);
+                    window.focus(&view.focus);
+                    view
+                })
+            },
         )
         .expect("open camera monitor");
         cx.activate(true);

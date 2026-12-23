@@ -620,6 +620,48 @@ mod tests {
     }
 
     #[test]
+    fn pasted_camera_moment_waits_for_both_feeds_and_does_not_retarget_mark_feed() {
+        let (mut c, mut s) = session();
+        let inputs = s.inputs.each_ref().map(|i| i.as_ref().unwrap());
+        let code = crate::spot::Spot::new(
+            100,
+            120,
+            &inputs.map(|i| i.source.clone()),
+            &inputs.map(|i| i.flow.clone()),
+        )
+        .unwrap()
+        .code();
+        assert!(crate::spot::Spot::parse(&format!("{code}:roll"), &s).is_none());
+        c.spot = crate::spot::Spot::parse(&code, &s);
+        assert!(c.shortcut("p", &s).is_none());
+        s.inspection.tick = 32;
+        s.inputs[0].as_mut().unwrap().feed_range = Some([0, 22]);
+        assert!(c.shortcut("p", &s).is_none());
+        for input in s.inputs.iter_mut().flatten() {
+            input.feed_range = Some([0, 22]);
+            input.protectable_feed_frames = Some(12);
+        }
+        let (moment, g) = c.shortcut("p", &s).unwrap();
+        assert_eq!(
+            moment.command(100, g).unwrap(),
+            "@100 before 57 mark-range 11 21 3032"
+        );
+        let (feed, g) = c.shortcut("m", &s).unwrap();
+        assert_eq!(
+            feed.command(100, g).unwrap(),
+            "@100 before 57 mark-range 12 22 3032"
+        );
+        s.inputs.swap(0, 1);
+        assert!(crate::spot::Spot::parse(&code, &s).is_none());
+        assert!(c.shortcut("p", &s).is_none());
+        s.inputs.swap(0, 1);
+        s.inspection.epoch += 1;
+        c.observe(Some(&s));
+        assert!(c.spot.is_none());
+        assert!(crate::spot::Spot::parse(&code, &s).is_none());
+    }
+
+    #[test]
     fn mark_binds_displayed_interval_then_cue_requires_exact_hold() {
         let (mut c, mut s) = session();
         let (mark, g) = c.shortcut("m", &s).unwrap();
@@ -1447,8 +1489,8 @@ impl Transport {
                     until: u64,
                 }
                 let r: Receipt = serde_json::from_slice(reply).ok()?;
-                (r.cameras == 2 && [r.start, r.end, r.until] == *mark)
-                    .then(|| format!("Marked both angles [{}, {})", r.start, r.end))
+                (r.cameras == 2 && r.start < r.end && [r.start, r.end, r.until] == *mark)
+                    .then(|| format!("Marked both angles   ·   {} through {}", r.start, r.end - 1))
             }
             Self::Park {
                 source,

@@ -491,6 +491,30 @@ not camera exposure or physical screen refresh. The desk hides stale
 pictures after 500 ms and blanks an unavailable angle independently.
 Camera pictures never confirm bus publication, recording or switcher tally.
 
+### Carry a camera moment into Replay
+
+1. With both camera pictures fresh, press **C** in Camera inputs when
+   the action happens. The clipboard records the displayed source tick,
+   recorder epoch and both Source/Flow pairs. It contains no pixels.
+2. In Replay with `--preview`, close any open menu or comparison and
+   paste with **Ctrl+V** or **Cmd+V** while Preview is free. The desk
+   checks the session and ordered camera identities. If the moment is
+   ahead of the delayed feed, a countdown shows when it will arrive.
+   Copying and pasting are local: **nothing is protected yet**.
+3. Choose the length under Replay or Cue mark. Once both feeds cover
+   the interval, check its inclusive endpoints and press **P** or click
+   **Mark moment**. The copied picture is the **last** frame; for
+   example, ten frames ending on tick 519 request `[510,520)`. The
+   ordinary **M** shortcut still ends at the displayed feed boundary.
+4. Wait for the shared mark receipt before selecting a camera to cue.
+   **X** dismisses a local moment. It never releases a shared hold.
+
+Only one local moment is kept. Pasting replaces it; a mismatched code
+clears it. The camera view cannot arm edits. The delayed desk rechecks
+history, available hold capacity, Preview state and the command deadline.
+Missing the window never moves the requested end forward or schedules
+an automatic command.
+
 ## What crosses the link
 
 * **Pictures:** a persistent SSH process runs `replay bridge SESSION pictures`.

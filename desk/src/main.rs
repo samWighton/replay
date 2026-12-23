@@ -11,6 +11,7 @@ mod remote;
 mod review;
 mod role;
 mod samples;
+mod spot;
 use role::Role;
 mod saved;
 mod verify;

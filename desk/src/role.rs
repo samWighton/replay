@@ -51,6 +51,17 @@ impl Desk {
     }
 
     pub fn role_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let mods = event.keystroke.modifiers;
+        if !event.is_held
+            && self.role == Role::Replay
+            && event.keystroke.key == "v"
+            && (mods.platform || mods.control)
+            && !mods.alt
+            && !mods.shift
+        {
+            self.paste_spot(cx);
+            return;
+        }
         if event.is_held || event.keystroke.modifiers != Default::default() {
             return;
         }

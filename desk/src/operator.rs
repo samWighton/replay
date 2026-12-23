@@ -565,7 +565,8 @@ impl Snapshot {
             if let Some([start, end, until]) = pinned.or(self.latest_mark) {
                 let label = if pinned.is_some() { "Pinned" } else { "Latest" };
                 coverage = coverage.child(format!(
-                    "{label} mark [{start}, {end})   ·   {}   ·   expires in {}",
+                    "{label} mark {start}–{}   ·   {}   ·   expires in {}",
+                    end - 1,
                     seconds(end - start),
                     seconds(until - i.tick)
                 ));

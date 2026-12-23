@@ -544,6 +544,7 @@ impl Recipe {
 }
 
 pub struct Controls {
+    spot: Option<crate::spot::Spot>,
     path: Endpoint,
     pub generation: u64,
     pub pending: bool,
@@ -678,6 +679,7 @@ impl Controls {
     }
     pub fn new(path: Endpoint) -> Self {
         Self {
+            spot: None,
             link: if path.remote.is_some() {
                 Link::Probing
             } else {
@@ -709,12 +711,20 @@ impl Controls {
                 self.invalidate_link();
                 self.uncertain = None;
                 self.message = "Session changed".into();
+                self.spot = None;
                 self.recipe = Recipe::default();
                 self.pinned = None;
                 self.confirmed_trim = None;
                 self.menu = None;
             }
             self.epoch = Some(s.inspection.epoch);
+            if self.spot.as_ref().is_some_and(|spot| !spot.matches(s)) {
+                self.spot = None;
+                self.retire_actions();
+                if !self.pending && self.uncertain.is_none() {
+                    self.message = "Camera identities changed · moment dismissed".into();
+                }
+            }
             // The metadata link can stay healthy across a proxy gap. Do not
             // revive a pre-gap Roll or acknowledgement on the next image.
             if s.preview_proxy_missing() != self.missing_preview {
@@ -770,7 +780,7 @@ impl Controls {
         self.rendered.clear();
         self.mark_page = s.and_then(|s| self.page(s));
         if let Some(s) = s {
-            for key in ["m", "a", "b", "end", "space", "escape"] {
+            for key in ["m", "p", "a", "b", "end", "space", "escape"] {
                 if let Some((action, guard)) = self.shortcut(key, s) {
                     self.rendered.push((key, action, guard));
                 }
@@ -1025,6 +1035,19 @@ impl Controls {
         Some(action)
     }
 
+    fn spot_mark(&self, s: &Snapshot) -> Option<Transport> {
+        let spot = self.spot.as_ref().filter(|spot| spot.matches(s))?;
+        let end = spot.tick.checked_add(1)?;
+        if end > s.inspection.tick.checked_sub(s.delay)? {
+            return None;
+        }
+        Some(Transport::Mark([
+            end.checked_sub(self.recipe.frames())?,
+            end,
+            s.inspection.tick.checked_add(3000)?,
+        ]))
+    }
+
     fn shortcut(&self, key: &str, s: &Snapshot) -> Option<(Action, Guard)> {
         if !self.enabled()
             || self.menu.is_some()
@@ -1057,6 +1080,9 @@ impl Controls {
                 }
                 "m" if matches!(self.recipe.mode, Mode::Replay | Mode::Park) => {
                     Action::Transport(Transport::mark(s, self.recipe.frames())?)
+                }
+                "p" if matches!(self.recipe.mode, Mode::Replay | Mode::Park) => {
+                    Action::Transport(self.spot_mark(s)?)
                 }
                 _ => return None,
             }
@@ -1128,6 +1154,13 @@ impl Controls {
             Ok(reply) => match action.receipt(&reply, guard) {
                 Some(msg) => {
                     if let Action::Transport(Transport::Mark(mark)) = action {
+                        if self
+                            .spot
+                            .as_ref()
+                            .is_some_and(|spot| spot.tick.checked_add(1) == Some(mark[1]))
+                        {
+                            self.spot = None;
+                        }
                         self.pinned = Some(*mark);
                         self.confirmed_trim = None;
                         self.recipe.mode = Mode::Park;
@@ -1165,6 +1198,7 @@ impl Controls {
         samples: &crate::samples::Samples,
         cx: &mut Context<Desk>,
     ) -> gpui::Div {
+        let mut moment = None;
         let mut row = div()
             .flex()
             .flex_wrap()
@@ -1242,6 +1276,63 @@ impl Controls {
                         }
                     }))
             };
+            if let Some(spot) = self
+                .spot
+                .as_ref()
+                .filter(|_| !s.preview_occupied() && self.menu.is_none())
+            {
+                let wait = spot
+                    .tick
+                    .saturating_add(1)
+                    .saturating_add(s.delay)
+                    .saturating_sub(s.inspection.tick);
+                let mut line = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .child(
+                        div()
+                            .text_color(rgb(MINT))
+                            .child(format!("Camera moment {}", spot.tick)),
+                    );
+                let label = if wait > 0 {
+                    format!("Reaches feed in {}", crate::operator::seconds(wait))
+                } else if !matches!(self.recipe.mode, Mode::Replay | Mode::Park) {
+                    "Choose Replay or Cue mark".to_string()
+                } else if let Some((action, guard)) = self.shortcut("p", s) {
+                    line = line.child(button("P · Mark moment", action, guard));
+                    format!(
+                        "Both angles   ·   {}–{}",
+                        spot.tick + 1 - self.recipe.frames(),
+                        spot.tick
+                    )
+                } else {
+                    "Need both angles · check length and history".to_string()
+                };
+                moment = Some(
+                    line.child(label).child(
+                        div()
+                            .id("dismiss-spot")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .text_color(rgb(MUTED))
+                            .child("X · Dismiss")
+                            .on_click(cx.listener(move |desk, _, _, cx| {
+                                if desk.role == super::Role::Replay
+                                    && desk
+                                        .controls
+                                        .as_ref()
+                                        .is_some_and(|c| ticket == c.interaction)
+                                {
+                                    desk.preview_key("x", cx);
+                                }
+                            })),
+                    ),
+                );
+            }
             if let Some(cue) = &s.preview_cue {
                 if self.path.remote.is_some()
                     && let Some((mark, id)) = self.displayed_park(s)
@@ -1554,6 +1645,9 @@ impl Controls {
                 }
             }
         }
+        if let Some(line) = moment {
+            row = div().flex().flex_col().gap_1().child(row).child(line);
+        }
         if self.message.is_empty() {
             return row;
         }
@@ -1575,10 +1669,53 @@ impl Controls {
 }
 
 impl Desk {
+    pub(super) fn paste_spot(&mut self, cx: &mut Context<Self>) {
+        let (Some(c), Ok(s)) = (&mut self.controls, &self.state) else {
+            return;
+        };
+        if self.reviewing.is_some()
+            || !c.enabled()
+            || c.menu.is_some()
+            || s.preview_occupied()
+            || self
+                .remote
+                .as_ref()
+                .is_some_and(super::remote::Progress::stale)
+        {
+            return;
+        }
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        c.retire_actions();
+        c.spot = crate::spot::Spot::parse(&text, s);
+        c.message = if c.spot.is_some() {
+            ""
+        } else {
+            "Expected a camera moment from this session"
+        }
+        .into();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     pub(super) fn preview_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let (Some(c), Ok(s)) = (&mut self.controls, &self.state) else {
             return false;
         };
+        if key == "x"
+            && self.reviewing.is_none()
+            && c.enabled()
+            && c.menu.is_none()
+            && !s.preview_occupied()
+            && c.spot.take().is_some()
+        {
+            c.retire_actions();
+            c.message = "Moment dismissed".into();
+            cx.notify();
+            return true;
+        }
         if key == "escape" && c.menu.is_some() {
             c.close_menu();
             cx.notify();

@@ -928,6 +928,28 @@ mixed (7.98 → 8.55 and 8.50 → 7.92 ms). Same 40-picture comparison,
 same twelve byte-exact reference checks. A non-finite sample still
 rejects the entire row before the first output word is written.
 
+### Clip packed HQ codes in the integer domain
+
+Double each finite float and use a saturating conversion to `u16`.
+Round up the resulting integer divided by two, then clamp to the
+selected luma or chroma limits. The saturation points can only affect
+values already outside the final 0–1023 range. This preserves the float
+immediately below every half-code, ties and extreme finite values.
+All four clipping modes passed the half-code sweep. The twelve full
+v210 references still matched byte for byte.
+
+Mean milliseconds per picture, averaging two 40-picture runs in
+opposite orders on the same host:
+
+| Fixture | Serial | Four bands | Eight bands |
+|---|---:|---:|---:|
+| Wide 33³ | 47.43 → 46.09 | 13.93 → 13.49 | 8.21 → 8.29 |
+| Isolation 65³ | 44.99 → 44.31 | 13.08 → 12.82 | 8.36 → 8.47 |
+
+Keep the change for serial whole-picture workers and four-band work.
+Eight-band means were slightly worse; the improvement does not apply
+to every worker layout.
+
 ### Clock the prepared pictures through MXL
 
 Added an isolated MXL output and synchronous readback to the timed

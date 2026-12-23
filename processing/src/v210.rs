@@ -510,14 +510,13 @@ fn from_rgb([r, g, b]: Rgb) -> [f32; 3] {
 // [0,1023]; keep the half-code bit then round up in integers. Adding
 // 0.5 in f32 would misround the float just below 0.5.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn rounded_code(v: f32, min: f32, max: f32) -> u32 {
-    ((v.clamp(min, max) * 2.) as u32).div_ceil(2)
+fn rounded_code(v: f32, min: u16, max: u16) -> u32 {
+    // The saturating cast can only clip outside the final code range.
+    u32::from(((v * 2.) as u16).div_ceil(2).clamp(min, max))
 }
 
 fn pack(row: &[f32], dst: &mut [u8], clipping: &Clipping) {
-    let [luma, chroma] = clipping
-        .limits()
-        .map(|(lo, hi)| (f32::from(lo), f32::from(hi)));
+    let [luma, chroma] = clipping.limits();
     // The packed sequence alternates C,Y even across three-sample words.
     let limits = [chroma, luma];
     for (n, (triple, word)) in row

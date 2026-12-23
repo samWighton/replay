@@ -3,6 +3,12 @@
 use super::{BYTES, CAMERAS, CUT_INTERVAL, Camera, DELAY, Rotation, SLOTS};
 use anyhow::{Context, Result, ensure};
 use replay_mxl::{ProxyPair, Reader, now, publication_offset_us, until};
+#[path = "borrowed.rs"]
+mod borrowed;
+#[path = "handoff.rs"]
+mod handoff;
+pub(super) use handoff::Slip;
+use handoff::{Loss, Split};
 #[path = "grade.rs"]
 mod grade;
 #[path = "history.rs"]
@@ -36,37 +42,12 @@ pub(super) enum Mode<'a> {
     Clips(&'a Path),
     PairedClips(&'a Path),
 }
-type Source = Arc<Vec<Vec<u8>>>;
-type Split = Vec<SyncSender<(u64, Source)>>;
-
-// One bounded mailbox per proxy worker. All recipients borrow the
-// same stamped picture bank, including when HQ covers more cameras.
-fn handoff(split: &Split, index: u64, source: &Source) -> Result<()> {
-    for (worker, tx) in split.iter().enumerate() {
-        tx.try_send((index, source.clone()))
-            .map_err(|_| anyhow::anyhow!("proxy handoff {worker} unavailable at {index}"))?;
-    }
-    Ok(())
-}
+type Source = Vec<Arc<Vec<u8>>>;
 
 impl Mode<'_> {
     fn feeds(self, sources: &[Source], width: usize) -> (Split, Vec<proxies::Feed>) {
         if self.shared() {
-            let cameras = sources[0].len();
-            (0..cameras)
-                .step_by(width)
-                .map(|offset| {
-                    let (tx, rx) = sync_channel(1);
-                    (
-                        tx,
-                        proxies::Feed::Shared {
-                            rx,
-                            offset,
-                            cameras,
-                        },
-                    )
-                })
-                .unzip()
+            handoff::channels(sources[0].len() / width)
         } else if matches!(self, Self::PairedClips(_)) {
             // The delayed partner must not pin the live bank for
             // seconds. Clone the eight fixture frames before start,
@@ -76,7 +57,12 @@ impl Mode<'_> {
                 .map(|first| {
                     let banks = sources
                         .iter()
-                        .map(|s| Arc::new(s[first..first + width].to_vec()))
+                        .map(|s| {
+                            s[first..first + width]
+                                .iter()
+                                .map(|v| Arc::new((**v).clone()))
+                                .collect()
+                        })
                         .collect();
                     proxies::Feed::Clips(banks)
                 })
@@ -95,7 +81,11 @@ impl Mode<'_> {
         let (Self::Clips(dir) | Self::PairedClips(dir)) = self else {
             let n = if self.shared() { 2 } else { 1 };
             return Ok((0..n)
-                .map(|_| Arc::new((first..first + width).map(Camera::pattern).collect()))
+                .map(|_| {
+                    (first..first + width)
+                        .map(|id| Arc::new(Camera::pattern(id)))
+                        .collect()
+                })
                 .collect());
         };
         use std::io::Read;
@@ -113,23 +103,23 @@ impl Mode<'_> {
             for bank in &mut banks {
                 let mut frame = vec![0; BYTES];
                 file.read_exact(&mut frame)?;
-                bank.push(frame);
+                bank.push(Arc::new(frame));
             }
         }
-        Ok(banks.into_iter().map(Arc::new).collect())
+        Ok(banks)
     }
 }
 
 #[test]
 fn split_proxy_banks_keep_camera_and_time_order_without_borrowing_hq() {
     let mut sources: Vec<_> = (0..3u8)
-        .map(|i| Arc::new(vec![vec![i, 0], vec![i, 1]]))
+        .map(|i| vec![Arc::new(vec![i, 0]), Arc::new(vec![i, 1])])
         .collect();
     let (split, feeds) = Mode::PairedClips(Path::new(".")).feeds(&sources, 1);
     assert!(split.is_empty());
     assert_eq!(feeds.len(), 2);
-    for bank in &mut sources {
-        Arc::get_mut(bank).unwrap().clear();
+    for frame in sources.iter_mut().flatten() {
+        Arc::get_mut(frame).unwrap().clear();
     }
     for (camera, feed) in [0u8, 1].into_iter().zip(feeds) {
         let proxies::Feed::Clips(banks) = feed else {
@@ -137,7 +127,8 @@ fn split_proxy_banks_keep_camera_and_time_order_without_borrowing_hq() {
         };
         assert_eq!(banks.len(), 3);
         for (i, bank) in (0..3u8).zip(banks) {
-            assert_eq!(bank.as_slice(), [vec![i, camera]]);
+            assert_eq!(bank.len(), 1);
+            assert_eq!(*bank[0], [i, camera]);
         }
     }
 }
@@ -157,43 +148,62 @@ impl Publisher {
         phase: Phase<'_>,
         outputs: &mut [replay_mxl::Writer],
         published: &mut [Transfer],
-    ) -> Result<()> {
+    ) -> Result<Vec<Loss>> {
         let count = published.len();
+        let mut losses = vec![Loss::default(); count];
+        let mut edges = [0; 2 * replay_processing::v210::ROW_BYTES];
         let queue = RunQueue::open();
         for (tick, finish) in published.iter_mut().enumerate() {
             let index = base + tick as u64;
             let release = index + phase.offset;
             let us = phase.publish_at(first, outputs.len(), tick, count);
-            let source = self.prepare(first, tick, release + us / 20_000, us % 20_000)?;
+            let (source, leased, loss) =
+                self.prepare(first, tick, release + us / 20_000, us % 20_000)?;
+            losses[tick] = loss;
             *finish = Transfer::begin(first, release)?;
             for (local, (frame, writer)) in source.iter().zip(&mut *outputs).enumerate() {
                 let start = queue.sample();
                 let cpu_start = thread_us();
-                writer.publish(index, frame)?;
+                if leased & (1 << (first + local)) == 0 {
+                    writer.publish(index, frame)?;
+                } else {
+                    writer.publish_bands(
+                        index,
+                        borrowed::bands(frame, tick, first + local, &mut edges),
+                    )?;
+                }
                 finish.mark(local, release, cpu_start, &queue, start)?;
             }
         }
-        Ok(())
+        self.split.clear();
+        Ok(losses)
     }
 
     // Stamp the synthetic input once. Never overwrite a borrowed bank
     // or wait for a slow reader to free a handoff slot.
-    fn prepare(&mut self, first: usize, tick: usize, index: u64, phase: u64) -> Result<&[Vec<u8>]> {
+    fn prepare(
+        &mut self,
+        first: usize,
+        tick: usize,
+        index: u64,
+        phase: u64,
+    ) -> Result<(&Source, u8, Loss)> {
         let bank = tick % self.sources.len();
         let source = &mut self.sources[bank];
         wake(index, if self.split.is_empty() { phase } else { 0 })?;
-        let frames = Arc::get_mut(source)
-            .ok_or_else(|| anyhow::anyhow!("proxy still owns source bank at {index}"))?;
-        for (i, frame) in frames.iter_mut().enumerate() {
-            Camera::stamp(frame, tick, first + i);
-        }
-        if !self.split.is_empty() {
-            handoff(&self.split, index, source)?;
-            if phase > 0 {
-                wake(index, phase)?;
+        let mut leased = 0;
+        for (i, frame) in source.iter_mut().enumerate() {
+            if let Some(dst) = Arc::get_mut(frame) {
+                Camera::stamp(dst, tick, first + i)
+            } else {
+                leased |= 1 << (first + i);
             }
         }
-        Ok(source)
+        let loss = handoff::send(&self.split, index, first, source, leased)?;
+        if !self.split.is_empty() && phase > 0 {
+            wake(index, phase)?;
+        }
+        Ok((source, leased, loss))
     }
 }
 
@@ -433,6 +443,7 @@ impl Transfer {
 }
 
 struct Shard {
+    losses: Vec<Loss>,
     held: u8,
     distribution: Vec<phasing::Distribution>,
     cuts: Vec<CutCheck>,
@@ -460,6 +471,7 @@ impl Shard {
     }
     fn empty(count: usize) -> Self {
         Self {
+            losses: vec![Loss::default(); count],
             held: 0,
             distribution: Vec::new(),
             cuts: Vec::new(),
@@ -473,6 +485,9 @@ impl Shard {
         }
     }
     fn merge(&mut self, s: Self, width: usize, phase: Phase<'_>) {
+        for (all, worker) in self.losses.iter_mut().zip(s.losses) {
+            all.merge(worker);
+        }
         self.distribution
             .push(phasing::Distribution::new(&s.published, &s.captured));
         // Preserve the incoming angle before the slowest-shard
@@ -611,6 +626,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub proxy_slip: Option<Slip>,
     pub replay: Option<replay_pipeline::Insert>,
     pub hold: bool,
     pub rotation: Rotation,
@@ -804,7 +820,7 @@ fn reference_banks(sources: &[Source], width: usize, check: bool) -> Vec<Vec<Vec
     (0..width)
         .map(|i| {
             if check {
-                sources.iter().map(|bank| bank[i].clone()).collect()
+                sources.iter().map(|bank| (*bank[i]).clone()).collect()
             } else {
                 Vec::new()
             }
@@ -869,7 +885,7 @@ fn shard(
         wait.recv()?;
         let base = publisher.go.ready()?;
         start.send(base)?;
-        publisher.publish(first, base, phase, &mut outputs, &mut published)?;
+        let losses = publisher.publish(first, base, phase, &mut outputs, &mut published)?;
         let (captured, gaps, histories, drain) = consumer
             .join()
             .map_err(|_| anyhow::anyhow!("capture shard panicked"))??;
@@ -877,6 +893,7 @@ fn shard(
         let history = History::checked(first, publisher.sources, histories)?;
         Ok((
             Shard {
+                losses,
                 held: 0,
                 distribution: Vec::new(),
                 cuts: Vec::new(),
@@ -1026,6 +1043,7 @@ impl Delivery {
 }
 fn combine(
     times: &mut [u64],
+    losses: &mut [Loss],
     desk: &mut Delivery,
     task: thread::ScopedJoinHandle<'_, Result<proxies::Evidence>>,
 ) -> Result<()> {
@@ -1033,6 +1051,9 @@ fn combine(
         .join()
         .map_err(|_| anyhow::anyhow!("proxy worker panicked"))??;
     desk.misses.extend(result.misses);
+    for (loss, expired) in losses.iter_mut().zip(result.expired) {
+        loss.expired |= expired;
+    }
     for (t, offset) in times.iter_mut().zip(result.offsets) {
         *t = (*t).max(offset);
     }
@@ -1141,7 +1162,8 @@ pub(super) fn trial(
         for i in 0..workers {
             let sources = mode.sources(i * width, width)?;
             let (split, feeds) = mode.feeds(&sources, proxy_width);
-            for source in feeds {
+            for mut source in feeds {
+                source.inject(phase.proxy_slip);
                 let shard_id = proxy_tasks.len();
                 let first = shard_id * proxy_width;
                 let go = Start::new(&mut starts);
@@ -1168,7 +1190,7 @@ pub(super) fn trial(
         }
         if let Some(times) = &mut proxy_finish {
             for task in proxy_tasks {
-                combine(times, &mut desk_rows, task)?;
+                combine(times, &mut all.losses, &mut desk_rows, task)?;
             }
         }
         for task in tasks {
@@ -1200,6 +1222,7 @@ fn report(
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
     let Shard {
+        losses,
         held,
         distribution,
         mut cuts,
@@ -1218,7 +1241,9 @@ fn report(
         .enumerate()
         .filter(|(_, g)| **g != 0)
         .collect::<Vec<_>>();
+    let drops = handoff::sparse(&losses);
     let clean = missing.is_empty()
+        && drops.is_empty()
         && drain.iter().all(|&us| us < 20_000)
         && grade.as_ref().is_none_or(|(ok, _)| *ok)
         && desk
@@ -1239,6 +1264,8 @@ fn report(
             "replay_start":phase.replay.map(|r|r.presentation().start),
             "retained_extra_ticks":phase.extra,"slots_per_input":phase.slots(),"read_drain_us":drain,
             "read_cycle":phase.rotation.cycle(),
+            "proxy_drops":drops,
+            "proxy_slip":phase.proxy_slip,
             "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
             "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
             "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,

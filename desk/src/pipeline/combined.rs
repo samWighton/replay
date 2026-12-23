@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::{io::Read, path::Path};
 
 mod cut;
+mod drops;
 mod held;
 mod joint;
 mod look;
@@ -69,6 +70,9 @@ pub(super) struct Report {
     read_drain_us: Vec<u64>,
     missing_masks: Vec<(usize, u8)>,
     proxy_finish_us: Timing,
+    #[serde(default)]
+    proxy_drops: Vec<(usize, drops::DropMasks)>,
+    proxy_slip: Option<drops::Slip>,
     publisher_finish_us: Timing,
     capture_finish_us: Timing,
     desk: Desk,
@@ -344,11 +348,11 @@ struct ProxyMiss {
     status: Option<ProxyStatus>,
     source: usize,
     camera: usize,
-    render_start_us: u64,
+    render_start_us: Option<u64>,
     render_cpu_us: Option<u64>,
     render_wait_us: Option<u32>,
-    publish_start_us: u64,
-    published_us: u64,
+    publish_start_us: Option<u64>,
+    published_us: Option<u64>,
     check_us: u64,
     miss_us: u64,
 }
@@ -427,7 +431,7 @@ impl Desk {
             _ => false,
         }
     }
-    fn valid_misses(&self, proxy: &Timing) -> bool {
+    fn valid_misses(&self, r: &Report) -> bool {
         let Some(rows) = &self.miss_checks else {
             return true;
         };
@@ -442,16 +446,29 @@ impl Desk {
             .take(32);
         rows.iter().map(|m| (m.source, m.camera)).eq(expected)
             && rows.iter().all(|m| {
-                m.render_start_us <= m.publish_start_us
+                if m.check_us > m.miss_us || m.miss_us > self.finish_us.samples[m.source] {
+                    return false;
+                }
+                if r.drops(m.source).cause(m.camera).is_some() {
+                    return m.render_start_us.is_none()
+                        && m.render_cpu_us.is_none()
+                        && m.render_wait_us.is_none()
+                        && m.publish_start_us.is_none()
+                        && m.published_us.is_none();
+                }
+                let (Some(start), Some(publish), Some(end)) =
+                    (m.render_start_us, m.publish_start_us, m.published_us)
+                else {
+                    return false;
+                };
+                start <= publish
                     && (m.render_wait_us.is_none() || m.render_cpu_us.is_some())
                     && m.render_cpu_us.is_none_or(|cpu| {
                         cpu.saturating_add(u64::from(m.render_wait_us.unwrap_or_default()))
-                            <= clock_allowance(m.publish_start_us - m.render_start_us)
+                            <= clock_allowance(publish - start)
                     })
-                    && m.publish_start_us <= m.published_us
-                    && m.published_us <= proxy.samples[m.source]
-                    && m.check_us <= m.miss_us
-                    && m.miss_us <= self.finish_us.samples[m.source]
+                    && publish <= end
+                    && end <= r.proxy_finish_us.samples[m.source]
             })
     }
 
@@ -885,6 +902,11 @@ impl Report {
     }
 
     fn detail(&self, lane: usize, slot: usize) -> gpui::Div {
+        if lane == 0
+            && let Some(line) = self.dropped_detail(slot)
+        {
+            return text(line, AMBER);
+        }
         if lane == 4
             && let Some(us) = self.point(lane, slot).and_then(|p| p.drain)
             && us >= PERIOD
@@ -1222,7 +1244,7 @@ impl Report {
         let g = &self.grade;
         let p = &g.programme;
         let us = match lane {
-            0 => Some(self.proxy_finish_us.samples[i]),
+            0 => (self.drops(i).all() != 255).then_some(self.proxy_finish_us.samples[i]),
             1 => Some(self.desk.finish_us.samples[i]),
             2 => Some(self.publisher_finish_us.samples[i]),
             3 => Some(self.capture_finish_us.samples[i]),
@@ -1231,6 +1253,7 @@ impl Report {
             _ => *p.offset_us.get(i)?,
         };
         let missing = match lane {
+            0 => self.drops(i).all(),
             1 => mask(&self.desk.missing_masks, i),
             3 => mask(&self.missing_masks, i),
             _ => 0,
@@ -1367,7 +1390,8 @@ impl Report {
         self.publisher_finish_us
             .check_history(8 / self.shards, None, 0, None)?;
         ensure!(
-            self.desk.valid_misses(&self.proxy_finish_us)
+            self.valid_drops()
+                && self.desk.valid_misses(self)
                 && self.desk.valid_rechecks(n)
                 && self
                     .desk
@@ -1897,16 +1921,21 @@ impl View {
             let cam = char::from(b'A' + m.camera as u8);
             let status = m.status.map_or("missing", ProxyStatus::label);
             let mut summary = format!(
-                "{cam} {status} · ms: Read {:.2}–{:.2} · Publish {:.2}–{:.2}",
+                "{cam} {status} · ms: Read {:.2}–{:.2}",
                 ms(m.check_us),
-                ms(m.miss_us),
-                ms(m.publish_start_us),
-                ms(m.published_us)
+                ms(m.miss_us)
             );
-            if let Some(cpu) = m.render_cpu_us {
+            if let Some(why) = self.report.drops(m.source).cause(m.camera) {
+                summary.push_str(&format!(" · No publication: {why}"));
+            } else if let (Some(start), Some(end)) = (m.publish_start_us, m.published_us) {
+                summary.push_str(&format!(" · Publish {:.2}–{:.2}", ms(start), ms(end)));
+            }
+            if let (Some(cpu), Some(publish), Some(start)) =
+                (m.render_cpu_us, m.publish_start_us, m.render_start_us)
+            {
                 summary.push_str(&format!(
                     " · Render {:.2} ({:.2} CPU{})",
-                    ms(m.publish_start_us - m.render_start_us),
+                    ms(publish - start),
                     ms(cpu),
                     m.render_wait_us
                         .map_or_else(String::new, |t| format!(", {:.2} queued", ms(u64::from(t))))
@@ -2829,6 +2858,8 @@ mod tests {
             read_drain_us: vec![],
             missing_masks: vec![],
             proxy_finish_us: timing(),
+            proxy_drops: vec![],
+            proxy_slip: None,
             publisher_finish_us: timing(),
             capture_finish_us: timing(),
             desk: Desk {
@@ -3152,11 +3183,11 @@ mod tests {
             status: None,
             source: 25,
             camera,
-            render_start_us: 100,
+            render_start_us: Some(100),
             render_cpu_us: Some(1710),
             render_wait_us: Some(40),
-            publish_start_us: 1850,
-            published_us: 1900,
+            publish_start_us: Some(1850),
+            published_us: Some(1900),
             check_us: 1500,
             miss_us: 1800,
         };
@@ -3198,7 +3229,7 @@ mod tests {
         assert!(r.validate().is_err());
         let rows = r.desk.miss_checks.as_mut().unwrap();
         rows.swap(0, 1);
-        rows[1].published_us = 2001;
+        rows[1].published_us = Some(2001);
         assert!(r.validate().is_err());
         r.desk.miss_checks = None;
         r.validate().unwrap();

@@ -842,6 +842,15 @@ copies of the fixture. Both modes keep the HQ and proxy Flows separate.
 The ordinary delay in that line applies outside the replay. The replay
 row shows when the protected pictures were presented.
 
+If a proxy worker stalls, the Proxy MXL lane identifies pictures
+skipped before publication. Inspect a gap to see whether the worker
+was still holding input, its queue was full, or the picture expired
+before rendering. The JPEG lane separately records what the sampler
+received. A pending read alone cannot establish that the producer
+skipped publication. Select the skipped proxy to find the next
+received JPEG for that camera, or confirm that the recording ended
+without another sample.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use

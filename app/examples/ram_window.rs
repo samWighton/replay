@@ -96,8 +96,9 @@ impl Camera {
     fn stamp(input: &mut [u8], tick: usize, id: usize) {
         let stamp = Self::tag(tick, id);
         let n = stamp.len();
+        let last = input.len() - n;
         input[..n].copy_from_slice(&stamp);
-        input[BYTES - n..].copy_from_slice(&stamp);
+        input[last..].copy_from_slice(&stamp);
     }
     fn copy(&mut self, tick: usize) {
         Self::stamp(&mut self.input, tick, self.id);
@@ -799,6 +800,21 @@ fn proxy_count(value: Option<&str>, mode: mxl::Mode, workers: usize) -> Result<O
     Ok(count)
 }
 
+fn pause(
+    value: Option<&str>,
+    mode: mxl::Mode,
+    workers: usize,
+    sampling: bool,
+    count: usize,
+) -> Result<Option<mxl::Slip>> {
+    let Some(value) = value else { return Ok(None) };
+    ensure!(
+        matches!(mode, mxl::Mode::Clips(_)) && workers == CAMERAS && sampling,
+        "--proxy-slip needs shared clips, eight proxy workers and desk sampling"
+    );
+    mxl::Slip::parse(value, count).map(Some)
+}
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let (args, grading) = grade_options(&args)?;
@@ -807,6 +823,7 @@ fn main() -> Result<()> {
     let (args, hq_cpus) = option(args, "--hq-cpus");
     let (args, proxy_cpus) = option(args, "--proxy-cpus");
     let (args, proxy_shards) = option(args, "--proxy-shards");
+    let (args, proxy_slip) = option(args, "--proxy-slip");
     let (args, mode, mut phase) = fixture_mode(args)?;
     let (args, replay) = option(args, "--replay-at");
     let (args, lag) = match args {
@@ -815,7 +832,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|[--offset D|[--replay-at TURN] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|[--offset D|[--replay-at TURN] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;
@@ -829,8 +846,10 @@ fn main() -> Result<()> {
         .transpose()?;
     phase.cpus = cpus.as_deref();
     phase.proxy_shards = proxy_count(proxy_shards, mode, workers)?;
+    let proxy_workers = phase.proxy_shards.unwrap_or(workers);
+    phase.proxy_slip = pause(proxy_slip, mode, proxy_workers, desk.is_some(), count)?;
     let proxies = proxy_cpus
-        .map(|list| worker_cpus(list, phase.proxy_shards.unwrap_or(workers)))
+        .map(|list| worker_cpus(list, proxy_workers))
         .transpose()?;
     ensure!(
         proxies.is_none() || mode != mxl::Mode::Hq,

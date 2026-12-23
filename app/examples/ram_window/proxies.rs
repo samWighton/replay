@@ -1,10 +1,11 @@
 //! Independent proxy processing at source time. The fixture either
 //! regenerates the source or borrows the publisher's immutable bank.
+use super::handoff::{self, Inbox, Offer};
 use super::{Camera, RunQueue, pair};
 use anyhow::{Result, ensure};
 use replay_mxl::{PROXY_BYTES, ProxyReader, ProxyWriter, publication_offset_us, until};
 use replay_processing::v210::small_frame;
-use std::{path::Path, sync::mpsc::Receiver, thread};
+use std::{path::Path, thread};
 
 struct Angle {
     id: usize,
@@ -162,10 +163,11 @@ pub(super) struct Miss {
     miss_us: u64,
     status: replay_mxl::ProxySample,
     #[serde(flatten)]
-    production: Production,
+    production: Option<Production>,
 }
 
 pub(super) struct Evidence {
+    pub expired: Vec<u8>,
     pub offsets: Vec<u64>,
     pub rows: Vec<Desk>,
     pub misses: Vec<Miss>,
@@ -253,7 +255,7 @@ fn sample(
                         status,
                         check_us,
                         miss_us: publication_offset_us(index)?,
-                        production: Production::default(),
+                        production: None,
                     });
                 }
             }
@@ -276,61 +278,53 @@ fn sample(
 }
 
 pub(super) enum Feed {
-    Shared {
-        rx: Receiver<(u64, super::Source)>,
-        offset: usize,
-        cameras: usize,
-    },
+    Shared(Inbox),
     Clips(Vec<super::Source>),
     Bars,
 }
 
-#[test]
-fn shared_shards_borrow_one_stamped_bank_and_release_it_before_wrap() {
-    use super::{Mode, handoff};
-    use std::sync::Arc;
-    let mut banks = [Arc::new(vec![vec![4], vec![5]])];
-    let (tx, mut feeds) = Mode::Clips(Path::new(".")).feeds(&banks, 1);
-    handoff(&tx, 100, &banks[0]).unwrap();
-    assert!(handoff(&tx, 101, &banks[0]).is_err());
-    for (i, feed) in feeds.iter_mut().enumerate() {
-        let (bank, offset) = feed.receive(4 + i, 1, 0, 100).unwrap().unwrap();
-        assert!(Arc::ptr_eq(&banks[0], &bank));
-        assert_eq!(offset, i);
-        assert!(Arc::get_mut(&mut banks[0]).is_none());
-    }
-    assert!(Arc::get_mut(&mut banks[0]).is_some());
-    handoff(&tx, 101, &banks[0]).unwrap();
-    assert!(feeds[0].receive(4, 1, 1, 102).is_err());
-    assert!(feeds[1].receive(4, 1, 1, 101).is_err());
-    drop(feeds);
-    assert!(handoff(&tx, 102, &banks[0]).is_err());
-    assert!(Arc::get_mut(&mut banks[0]).is_some());
-}
-
 impl Feed {
+    fn skip(
+        &self,
+        offer: Option<&Offer>,
+        index: u64,
+        first: usize,
+        width: usize,
+        expired: &mut u8,
+    ) -> Result<bool> {
+        if !matches!(self, Self::Shared(_)) {
+            return Ok(false);
+        }
+        if offer.is_none() {
+            return Ok(true);
+        }
+        if publication_offset_us(index)? >= 20_000 {
+            *expired = handoff::mask(first, width);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    pub fn inject(&mut self, slip: Option<handoff::Slip>) {
+        if let Self::Shared(inbox) = self {
+            inbox.slip = slip;
+        }
+    }
     fn receive(
         &mut self,
         first: usize,
         width: usize,
         tick: usize,
         index: u64,
-    ) -> Result<Option<(super::Source, usize)>> {
-        if let Self::Shared {
-            rx,
-            offset,
-            cameras,
-        } = self
-        {
-            let (grain, frames) = rx.recv()?;
-            ensure!(
-                grain == index
-                    && frames.len() == *cameras
-                    && *offset + width <= frames.len()
-                    && first % frames.len() == *offset,
-                "wrong shared source at {index}"
-            );
-            return Ok(Some((frames, *offset)));
+    ) -> Result<Option<Offer>> {
+        if let Self::Shared(inbox) = self {
+            let frames = inbox.receive(index, first, width)?;
+            if frames.is_some()
+                && let Some(slip) = inbox.slip
+                && (first, tick) == (slip.camera, slip.source)
+            {
+                thread::sleep(until(index + slip.ticks)?);
+            }
+            return Ok(frames);
         }
         thread::sleep(until(index)?);
         let Self::Clips(banks) = self else {
@@ -338,12 +332,12 @@ impl Feed {
         };
         let n = banks.len();
         let bank = &mut banks[tick % n];
-        let frames = std::sync::Arc::get_mut(bank)
-            .ok_or_else(|| anyhow::anyhow!("proxy fixture still borrowed"))?;
-        for (i, frame) in frames.iter_mut().enumerate() {
+        for (i, frame) in bank.iter_mut().enumerate() {
+            let frame = std::sync::Arc::get_mut(frame)
+                .ok_or_else(|| anyhow::anyhow!("proxy fixture still borrowed"))?;
             Camera::stamp(frame, tick, first + i);
         }
-        Ok(Some((bank.clone(), 0)))
+        Ok(Some(Offer::new(index, first, bank)))
     }
 }
 
@@ -361,6 +355,7 @@ pub(super) fn run(
         .collect::<Result<Vec<_>>>()?;
     let mut got = vec![0; PROXY_BYTES];
     let mut offsets = vec![0; count];
+    let mut expired = vec![0; count];
     let mut production =
         vec![Production::default(); if desk.is_some() { count * width } else { 0 }];
     let mut misses = Vec::<Miss>::with_capacity(KEEP);
@@ -379,14 +374,15 @@ pub(super) fn run(
         for (tick, finish) in offsets.iter_mut().enumerate() {
             let index = base + tick as u64;
             let frames = source.receive(first, width, tick, index)?;
+            if source.skip(frames.as_ref(), index, first, width, &mut expired[tick])? {
+                continue;
+            }
             for (i, angle) in angles.iter_mut().enumerate() {
                 let observation = production.get_mut(tick * width + i);
                 angle.produce(
                     index,
                     tick,
-                    frames
-                        .as_ref()
-                        .map(|(bank, offset)| bank[*offset + i].as_slice()),
+                    frames.as_ref().map(|bank| bank.frame(i)),
                     observation,
                     &queue,
                 )?;
@@ -410,9 +406,12 @@ pub(super) fn run(
         Ok(())
     })?;
     for miss in &mut misses {
-        miss.production = production[miss.source * width + (miss.camera - first)];
+        if offsets[miss.source] != 0 {
+            miss.production = Some(production[miss.source * width + (miss.camera - first)]);
+        }
     }
     Ok(Evidence {
+        expired,
         offsets,
         rows,
         misses,

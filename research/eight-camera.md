@@ -1815,10 +1815,9 @@ two. Each worker has one bounded handoff slot. The producer stamps
 the bank at the source boundary and offers an immutable reference
 to each proxy worker before the HQ phase. Workers check the Grain,
 camera slice and stamps before processing. They drop the reference
-before checking their own published proxy. A full handoff slot or
-a bank still borrowed on wrap terminates the rehearsal. This is
-a test of byte ownership; a production recorder must isolate itself
-from a stalled proxy path.
+before checking their own published proxy. The first implementation
+failed the rehearsal on a full handoff slot or a bank still borrowed
+on wrap. The pressure test below exercises continued capture.
 
 Sharing removes one pre-start duplicate of the eight-camera,
 eight-picture fixture bank (353,894,400 bytes). It preserves
@@ -1840,6 +1839,50 @@ angle matched. Linux peak RSS was 5,224.3 / 4,886.9 / 4,886.5 /
 5,224.2 MiB. The measured reduction of about 337.5 MiB agrees with
 the omitted bank. CPU time (81.6–84.0 s per process including setup)
 and concurrent proxy p95 (3.414–3.746 ms) overlapped across modes.
+
+In a five-minute shared run at 30 seconds all 120,000 captures,
+29,976 delayed reads, 15,000 camera sets, 14,988 Programme pictures
+and returns were present. **One capture missed its deadline**:
+source 7121 on G/H finished at +21.164 ms with 10.786 ms of
+runnable wait. All 599 cuts were timely. The single paired and
+shared five-minute runs both failed combined acceptance.
+
+### Isolating a stalled shared proxy
+
+With `--shared-clips DIR --hq-phase-us 4000 --proxy-slip A:213:10
+--proxy-shards 8 --desk-us 2000:12000`, pause A's proxy worker after
+it borrows source 213 until the boundary ten ticks later. The test
+accepts 1–25 ticks and requires one proxy worker per camera. Only
+the proxy worker sleeps. HQ publication and the sampler keep their
+original clocks.
+
+Each camera has a separate immutable reference. Full queues drop
+new offers without blocking the producer. Expired offers are
+discarded before rendering. On wrap, an occupied fixture picture
+is never modified: the HQ publisher stamps two scratch rows and
+passes those plus the original interior to `Writer::publish_bands`.
+This relies on the rehearsal's repeating fixture. Real cameras
+would supply a new buffer for every timestamp.
+
+`proxy_drops` contains `[source, masks]` for affected turns. The
+three masks (`full`, `borrowed`, `expired`) name cameras A–H from
+the least significant bit. Each proxy worker handles its camera
+group together. Proxy timing is the latest completion among the
+workers that published. If every camera was omitted, the zero
+placeholder is displayed as a skipped turn. Sampler misses retain
+their own timing and omit producer measurements for skipped work.
+
+Five 600-turn shared trials deliberately failed aggregate acceptance
+only on the paused camera. Each preserved 4,800 timely HQ captures,
+1,176 checked reads, 588 graded outputs and returns, the complete
+25-picture insert and the same three proof JPEGs as the clean trial.
+The slowest capture turn was 15.296 ms. Pausing A at 213 for ten
+ticks lost two expired offers, six full-queue offers and two borrowed
+wraps. A resumed at 223. E paused at 447 for 17 ticks and resumed
+at 464. H at 598 and G at 599 lost the last two and one samples
+respectively, then shut down normally. D paused at zero for 25
+ticks and resumed at 26: waking at a boundary does not guarantee
+the worker has released its queue before the next offer.
 
 ### How early should the monitor start?
 

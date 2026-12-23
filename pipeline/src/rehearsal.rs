@@ -38,6 +38,8 @@ pub struct Scenario {
     pub change: Change,
     /// First picture on the revised decision, zero based.
     pub at: usize,
+    /// First unaffected picture after the edit; FRAMES keeps it to the end.
+    pub end: usize,
     /// Notice before the affected presentation tick.
     pub notice: u8,
     /// Two worker interruptions starting 25 ticks apart.
@@ -58,6 +60,7 @@ impl Default for Scenario {
             capacity_fps: 100,
             change: Change::Angle,
             at: CUT,
+            end: FRAMES,
             notice: 10,
             stall: 12,
             arrival: 50,
@@ -142,7 +145,8 @@ impl Scenario {
             || self.stall > 25
             || !(1..=16).contains(&self.read_ticks)
             || !(1..=16).contains(&self.render_ticks)
-            || self.at >= FRAMES
+            || self.at >= self.end
+            || self.end > FRAMES
             || self.notice > 60
             || self.arrival > 1500
         {
@@ -245,8 +249,9 @@ impl Scenario {
             inputs.advance(tick);
             pool.advance_to(tick);
             if tick == edit {
-                invalidated = pool.invalidate_from(frames[self.at].plan.decision.presentation);
-                for (i, frame) in frames.iter_mut().enumerate().skip(self.at) {
+                let start = frames[self.at].plan.decision.presentation;
+                invalidated = pool.invalidate(start..start + (self.end - self.at) as u64);
+                for (i, frame) in frames.iter_mut().enumerate().take(self.end).skip(self.at) {
                     *frame = self.frame(i, true, tick, &inputs)?;
                 }
             }

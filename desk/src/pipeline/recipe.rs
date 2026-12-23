@@ -107,6 +107,8 @@ fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
     Ok(json!({
         "offline": true, "recipe": s.to_string(), "status": "simulated", "hz": 50,
         "edit_at": s.at, "misses": report.misses, "discarded": report.invalidated,
+        "return_at": (s.end < FRAMES).then_some(s.end),
+        "return_handoff": report.frames.get(s.end).map(|f| f.finished.is_some()),
         "edit_handoff": report.frames[s.at].revised_output() == Some(s.change),
         "peak_ready": report.peak_ready, "pressure_ticks": report.pressure_ticks, "frames": frames
     }))
@@ -179,7 +181,7 @@ pub(super) fn chart(s: Scenario, cx: &Context<Lab>) -> gpui::Div {
                 }
                 let fraction = (event.position.x - b.origin.x) / b.size.width;
                 let at = ((fraction.clamp(0., 1.) * FRAMES as f32) as usize).min(FRAMES - 1);
-                lab.inspect = event.modifiers.shift.then_some(at);
+                lab.inspect = (event.modifiers.shift || at >= s.end).then_some(at);
                 if lab.inspect.is_none() {
                     lab.replace(Scenario { at, ..s });
                 }

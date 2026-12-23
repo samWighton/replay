@@ -1,5 +1,5 @@
 //! Portable parameter sets, never commands or media locations.
-use super::{Change, Scenario};
+use super::{Change, FRAMES, Scenario};
 use std::{fmt, str::FromStr};
 
 impl fmt::Display for Scenario {
@@ -9,7 +9,9 @@ impl fmt::Display for Scenario {
             Change::Grade => "grade",
             Change::GradedCut => "cut-grade",
         };
-        let version = if self.render_ticks == 1 {
+        let version = if self.end < FRAMES {
+            "DMFP3"
+        } else if self.render_ticks == 1 {
             "DMFP1"
         } else {
             "DMFP2"
@@ -26,8 +28,11 @@ impl fmt::Display for Scenario {
             self.at,
             self.notice
         )?;
-        if self.render_ticks != 1 {
+        if self.render_ticks != 1 || self.end < FRAMES {
             write!(f, ":{}", self.render_ticks)?;
+        }
+        if self.end < FRAMES {
+            write!(f, ":{}", self.end)?;
         }
         Ok(())
     }
@@ -42,10 +47,11 @@ impl FromStr for Scenario {
         }
         let code = code.trim();
         let mut parts = code.split(':');
-        let extended = match parts.next() {
-            Some("DMFP1") => false,
-            Some("DMFP2") => true,
-            _ => return Err("Expected a DMFP1 or DMFP2 pipeline code"),
+        let version = match parts.next() {
+            Some("DMFP1") => 1,
+            Some("DMFP2") => 2,
+            Some("DMFP3") => 3,
+            _ => return Err("Expected a DMFP1, DMFP2 or DMFP3 pipeline code"),
         };
         let mut next = || parts.next().ok_or("Missing pipeline field");
         let scenario = Self {
@@ -63,10 +69,15 @@ impl FromStr for Scenario {
             },
             at: next()?.parse().map_err(|_| "Invalid edit frame")?,
             notice: next()?.parse().map_err(|_| "Invalid notice")?,
-            render_ticks: if extended {
+            render_ticks: if version >= 2 {
                 next()?.parse().map_err(|_| "Invalid render time")?
             } else {
                 1
+            },
+            end: if version == 3 {
+                next()?.parse().map_err(|_| "Invalid return frame")?
+            } else {
+                FRAMES
             },
         };
         scenario

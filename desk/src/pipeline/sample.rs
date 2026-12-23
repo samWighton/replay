@@ -112,7 +112,9 @@ impl Pictures {
                 )
         };
         let at = inspect.unwrap_or(s.at);
+        let revised = (s.at..s.end).contains(&at);
         let (candidate, stage) = match s.change {
+            _ if at >= s.end => (&self.a, "Return to A".to_owned()),
             _ if at < s.at => (&self.a, "Original A".to_owned()),
             Change::Angle => (&self.b, "Cut to B".to_owned()),
             Change::Grade => (&self.graded, format!("Grade A · {}³ CLF", self.edge)),
@@ -125,7 +127,7 @@ impl Pictures {
             None => ("Edit refused", None, AMBER),
             Some(m)
                 if m.report.frames[at].finished.is_none()
-                    || (at >= s.at && m.report.frames[at].revised_output() != Some(s.change)) =>
+                    || (revised && m.report.frames[at].revised_output() != Some(s.change)) =>
             {
                 ("Missed handoff", None, AMBER)
             }

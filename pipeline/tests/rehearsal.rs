@@ -4,6 +4,32 @@ use replay_pipeline::{
 };
 
 #[test]
+fn short_insert_preserves_the_eager_return_even_when_b_is_missing_there() {
+    let code = "DMFP3:10:50:1:20:100:0:cut-grade:100:8:2:103";
+    let s: Scenario = code.parse().unwrap();
+    assert_eq!(s.to_string(), code);
+    let mut arrivals = [[Some(0); 2]; FRAMES];
+    arrivals[103][1] = None;
+    let report = s.run_with(Some(&arrivals)).unwrap();
+    assert_eq!(report.invalidated, 3);
+    assert_eq!(report.misses, 0);
+    for (i, frame) in report.frames.iter().enumerate() {
+        let revised = (100..103).contains(&i);
+        assert_eq!(frame.revised_output(), revised.then_some(Change::GradedCut));
+        assert_eq!(frame.plan.production.flow, if revised { 6 } else { 3 });
+    }
+    let edit = report.frames[100].plan.decision.presentation - 8;
+    assert!(report.frames[103].finished.unwrap() < edit);
+    for end in [99, 100, 200, 201] {
+        assert!(
+            format!("{}:{end}", code.rsplit_once(':').unwrap().0)
+                .parse::<Scenario>()
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn portable_edits_apply_exactly_at_both_edges_and_inside_a_stall() {
     for at in [0, 35, 199] {
         let s = Scenario {

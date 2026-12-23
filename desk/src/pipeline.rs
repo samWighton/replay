@@ -154,6 +154,17 @@ fn row() -> gpui::Div {
 }
 
 impl Lab {
+    fn set_return(&mut self, at: usize) {
+        if at > self.draft.at && at <= FRAMES {
+            let inspect = self.inspect;
+            self.replace(Scenario {
+                end: at,
+                ..self.draft
+            });
+            self.inspect = inspect;
+        }
+    }
+
     fn allow_read(&mut self) {
         self.field = 6;
         self.replace(Scenario {
@@ -211,7 +222,14 @@ impl Lab {
             "left" | "right" => adjust(&mut draft, self.field, event.keystroke.key == "right"),
             "r" => draft = Scenario::default(),
             "[" | "{" => draft.at = draft.at.saturating_sub(step),
-            "]" | "}" => draft.at = (draft.at + step).min(FRAMES - 1),
+            "]" | "}" => draft.at = (draft.at + step).min(draft.end - 1),
+            "o" => {
+                if let Some(i) = self.inspect {
+                    self.set_return(i);
+                }
+                cx.notify();
+                return;
+            }
             _ => return,
         }
         self.replace(draft);
@@ -313,6 +331,7 @@ fn lead_chart(
         );
     }
     bars.child(recipe::marker(s.at, 0xffffff))
+        .when(s.end < FRAMES, |el| el.child(recipe::marker(s.end, BLUE)))
         .when_some(inspect, |el, at| el.child(recipe::marker(at, 0xee82ff)))
 }
 
@@ -371,6 +390,13 @@ fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
 fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>) -> gpui::Div {
     let report = &model.report;
     let (color, summary, hint) = summary(s, report);
+    let boundary = |label: &str, at: usize, color| {
+        if report.frames[at].finished.is_none() {
+            text(format!("{label} {at} missed"), AMBER)
+        } else {
+            text(format!("{label} {at}"), color)
+        }
+    };
     let mut panel = div()
         .flex_1()
         .min_w(px(0.))
@@ -387,12 +413,40 @@ fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>
         .child(lead_chart(s, report, inspect, cx))
         .child(
             row()
-                .child(text("0", BLUE))
-                .child(text(
-                    format!("Click to move edit   ·   [  {}  ]", s.at),
-                    MINT,
-                ))
-                .child(text("199", MUTED)),
+                .flex_wrap()
+                .child(boundary("Edit", s.at, MINT))
+                .when(s.end < FRAMES, |el| {
+                    el.child(
+                        row().child(boundary("Return A", s.end, BLUE)).child(
+                            text("Clear", MUTED)
+                                .id("clear-return")
+                                .cursor_pointer()
+                                .hover(|el| el.bg(rgb(0x25435b)))
+                                .on_click(cx.listener(move |lab, _, _, cx| {
+                                    if lab.draft == s {
+                                        lab.set_return(FRAMES);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                    )
+                })
+                .map(|el| match inspect {
+                    Some(i) if i > s.at && i != s.end => el.child(
+                        text(format!("O · Return to A at {i}"), BLUE)
+                            .id("set-return")
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x25435b)))
+                            .on_click(cx.listener(move |lab, _, _, cx| {
+                                if lab.draft == s && lab.inspect == Some(i) {
+                                    lab.set_return(i);
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+                    _ if s.end == FRAMES => el.child(text("Shift-click to choose a return", BLUE)),
+                    _ => el,
+                }),
         )
         .child(text(
             format!(
@@ -402,7 +456,7 @@ fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>
             MUTED,
         ))
         .child(text(
-            "Shift-click to inspect   ·   M next miss   ·   , . step",
+            "Click to edit   ·   [ ] nudge   ·   Shift-click inspect   ·   M misses   ·   , . step",
             BLUE,
         ));
     if let Some(i) = inspect {

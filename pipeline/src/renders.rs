@@ -64,7 +64,12 @@ impl<T> Pool<T> {
 
     /// Cancel superseded output, including same-angle parameter changes.
     pub fn invalidate_from(&mut self, presentation: u64) -> usize {
-        self.discard(|p| p.decision.presentation >= presentation)
+        self.invalidate(presentation..)
+    }
+
+    /// Keep already prepared returns outside the revised presentation range.
+    pub fn invalidate(&mut self, range: impl std::ops::RangeBounds<u64>) -> usize {
+        self.discard(|p| range.contains(&p.decision.presentation))
     }
 
     fn discard(&mut self, matches: impl Fn(&Plan) -> bool) -> usize {

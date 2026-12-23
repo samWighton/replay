@@ -126,6 +126,23 @@ alongside the latest safe start, handoff and presentation. A dash marks an
 unreached stage. With `--sample`, the result monitor follows inspection;
 the copied recipe and CLI export still use the edit point.
 
+**Schedule a return to A.** Inspect a frame after the edit and press
+**O** or click **Return to A**. The blue line marks the first original
+picture, excluded from the insert. Click **Clear** beside the return to
+remove it. Moving the edit stops before the return; clicking at or beyond
+the return inspects that frame. Both boundaries are booked together.
+Already prepared A pictures at and after the return remain valid.
+
+```sh
+replay-desk --pipeline DMFP3:10:50:1:20:100:0:cut-grade:100:8:2:103 --json
+```
+
+`DMFP3` appends a render duration and an exclusive return frame to the
+`DMFP1` fields. This example grades B on 100–102 and resumes ungraded A
+at 103. Only three private results are discarded. `return_at` and
+`return_handoff` are null for a recipe without a return. The return
+handoff can fail independently of the first insert picture.
+
 **Copy recipe** and **Paste** (Ctrl/Cmd+C and Ctrl/Cmd+V) transfer all
 settings, including the edit frame and failures. Invalid codes leave the
 current scenario intact. To reopen a recipe or inspect it without a window:

@@ -761,8 +761,27 @@ pub fn run(session: &Path, root: &Path, options: &[String]) -> Result<()> {
     announce(session, epoch, dual);
     let result = d.drive();
     let telemetry = d.log.finish();
-    eprintln!("stopped: {:?}", d.status());
+    announce_stop(&d.status());
     result.and(telemetry)
+}
+
+fn announce_stop(status: &Status) {
+    eprintln!(
+        "stopped: epoch={} ticks={} capture_gaps={} misses={} late_outputs={} dropped={} stored={} evicted={}",
+        status.epoch,
+        status.next,
+        status.capture_gaps,
+        status.misses,
+        status.late_outputs,
+        status.dropped,
+        status.stored,
+        status.evicted
+    );
+    for (label, health) in ["A", "B"].into_iter().zip(&status.input_health) {
+        if let Some(health) = health {
+            eprintln!("  {label}: {health}");
+        }
+    }
 }
 
 fn announce(session: &Path, epoch: u64, dual: bool) {

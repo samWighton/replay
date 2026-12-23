@@ -107,6 +107,22 @@ pub struct InputHealth {
     runs: Runs,
 }
 
+impl std::fmt::Display for InputHealth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "recorded={}/{} unconfirmed={} gaps={} (input={} write_buffer={} disk={})",
+            self.recorded,
+            self.attempted,
+            self.queued - self.recorded,
+            self.gaps(),
+            self.input_gaps,
+            self.write_buffer_gaps,
+            self.disk_gaps
+        )
+    }
+}
+
 impl InputHealth {
     /// Only the newest run belongs in the frequent desk snapshot. A zero
     /// streak distinguishes a historical gap from an ongoing one.
@@ -899,6 +915,10 @@ mod tests {
         assert_eq!(h.runs.current, 0);
         h.gap(5, Gap::Disk);
         assert_eq!((h.attempted, h.queued, h.recorded, h.gaps()), (6, 3, 2, 3));
+        assert_eq!(
+            h.to_string(),
+            "recorded=2/6 unconfirmed=1 gaps=3 (input=1 write_buffer=1 disk=1)"
+        );
         assert_eq!((h.runs.longest, h.last_gap), (2, Some(5)));
     }
     #[test]

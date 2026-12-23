@@ -1572,6 +1572,9 @@ on `write`, errno on I/O errors and lateness in ticks on output events.
 Check `dropped` before interpreting an absent event.
 On orderly shutdown the `stopped:` summary includes drops detected while
 draining the telemetry queue, even if no later row could report them.
+Each camera line reports recorded/attempted pictures, queued writes with
+no successful completion (`unconfirmed`), and gaps by cause. A failed
+shutdown can leave unconfirmed writes even with zero capture gaps.
 After a write error the worker tries to truncate a partial row back to
 the last complete newline and counts subsequent events as dropped.
 

@@ -37,13 +37,36 @@ pub(super) enum Mode<'a> {
     PairedClips(&'a Path),
 }
 type Source = Arc<Vec<Vec<u8>>>;
-type Split = SyncSender<(u64, Source)>;
+type Split = Vec<SyncSender<(u64, Source)>>;
+
+// One bounded mailbox per proxy worker. All recipients borrow the
+// same stamped picture bank, including when HQ covers more cameras.
+fn handoff(split: &Split, index: u64, source: &Source) -> Result<()> {
+    for (worker, tx) in split.iter().enumerate() {
+        tx.try_send((index, source.clone()))
+            .map_err(|_| anyhow::anyhow!("proxy handoff {worker} unavailable at {index}"))?;
+    }
+    Ok(())
+}
 
 impl Mode<'_> {
-    fn feeds(self, sources: &[Source], width: usize) -> (Option<Split>, Vec<proxies::Feed>) {
+    fn feeds(self, sources: &[Source], width: usize) -> (Split, Vec<proxies::Feed>) {
         if self.shared() {
-            let (tx, rx) = sync_channel(1);
-            (Some(tx), vec![proxies::Feed::Shared(rx)])
+            let cameras = sources[0].len();
+            (0..cameras)
+                .step_by(width)
+                .map(|offset| {
+                    let (tx, rx) = sync_channel(1);
+                    (
+                        tx,
+                        proxies::Feed::Shared {
+                            rx,
+                            offset,
+                            cameras,
+                        },
+                    )
+                })
+                .unzip()
         } else if matches!(self, Self::PairedClips(_)) {
             // The delayed partner must not pin the live bank for
             // seconds. Clone the eight fixture frames before start,
@@ -58,11 +81,11 @@ impl Mode<'_> {
                     proxies::Feed::Clips(banks)
                 })
                 .collect();
-            (None, feeds)
+            (vec![], feeds)
         } else if self == Self::Hq {
-            (None, vec![])
+            (vec![], vec![])
         } else {
-            (None, vec![proxies::Feed::Bars])
+            (vec![], vec![proxies::Feed::Bars])
         }
     }
     fn shared(self) -> bool {
@@ -103,7 +126,7 @@ fn split_proxy_banks_keep_camera_and_time_order_without_borrowing_hq() {
         .map(|i| Arc::new(vec![vec![i, 0], vec![i, 1]]))
         .collect();
     let (split, feeds) = Mode::PairedClips(Path::new(".")).feeds(&sources, 1);
-    assert!(split.is_none());
+    assert!(split.is_empty());
     assert_eq!(feeds.len(), 2);
     for bank in &mut sources {
         Arc::get_mut(bank).unwrap().clear();
@@ -123,7 +146,7 @@ struct Publisher {
     grade: Option<grade::SendGrade>,
     sources: Vec<Source>,
     go: Start,
-    split: Option<Split>,
+    split: Split,
 }
 
 impl Publisher {
@@ -158,15 +181,14 @@ impl Publisher {
     fn prepare(&mut self, first: usize, tick: usize, index: u64, phase: u64) -> Result<&[Vec<u8>]> {
         let bank = tick % self.sources.len();
         let source = &mut self.sources[bank];
-        wake(index, if self.split.is_some() { 0 } else { phase })?;
+        wake(index, if self.split.is_empty() { phase } else { 0 })?;
         let frames = Arc::get_mut(source)
             .ok_or_else(|| anyhow::anyhow!("proxy still owns source bank at {index}"))?;
         for (i, frame) in frames.iter_mut().enumerate() {
             Camera::stamp(frame, tick, first + i);
         }
-        if let Some(tx) = &self.split {
-            tx.try_send((index, source.clone()))
-                .map_err(|_| anyhow::anyhow!("proxy handoff unavailable at {index}"))?;
+        if !self.split.is_empty() {
+            handoff(&self.split, index, source)?;
             if phase > 0 {
                 wake(index, phase)?;
             }
@@ -424,6 +446,18 @@ struct Shard {
 }
 
 impl Shard {
+    fn join(
+        &mut self,
+        task: thread::ScopedJoinHandle<'_, Result<(Self, History)>>,
+        width: usize,
+        phase: Phase<'_>,
+    ) -> Result<History> {
+        let (shard, history) = task
+            .join()
+            .map_err(|_| anyhow::anyhow!("publisher panicked"))??;
+        self.merge(shard, width, phase);
+        Ok(history)
+    }
     fn empty(count: usize) -> Self {
         Self {
             held: 0,
@@ -1102,7 +1136,8 @@ pub(super) fn trial(
     let (first_grain, setup_us) = thread::scope(|scope| -> Result<_> {
         let mut tasks = Vec::new();
         let mut proxy_tasks = Vec::new();
-        let mut starts = Vec::with_capacity(workers + proxy_count);
+        let mut starts =
+            Vec::with_capacity(workers + proxy_count * (1 + usize::from(desk.is_some())));
         for i in 0..workers {
             let sources = mode.sources(i * width, width)?;
             let (split, feeds) = mode.feeds(&sources, proxy_width);
@@ -1110,9 +1145,10 @@ pub(super) fn trial(
                 let shard_id = proxy_tasks.len();
                 let first = shard_id * proxy_width;
                 let go = Start::new(&mut starts);
+                let sampler = desk.map(|us| (us, Start::new(&mut starts)));
                 proxy_tasks.push(scope.spawn(move || {
                     pin(phase.proxy_cpus.map(|ids| ids[shard_id]))?;
-                    proxies::run(domain, first, proxy_width, count, go, desk, source)
+                    proxies::run(domain, first, proxy_width, count, go, sampler, source)
                 }));
             }
             let publisher = Publisher {
@@ -1136,11 +1172,7 @@ pub(super) fn trial(
             }
         }
         for task in tasks {
-            let (s, history) = task
-                .join()
-                .map_err(|_| anyhow::anyhow!("publisher panicked"))??;
-            all.merge(s, width, phase);
-            histories.push(history);
+            histories.push(all.join(task, width, phase)?);
         }
         Ok((base, setup_us))
     })?;

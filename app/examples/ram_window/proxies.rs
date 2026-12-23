@@ -203,7 +203,7 @@ fn sample(
     domain: &Path,
     first: usize,
     width: usize,
-    base: u64,
+    go: super::Start,
     (phase, end): (u64, u64),
     rows: &mut [Desk],
     misses: &mut Vec<Miss>,
@@ -214,6 +214,10 @@ fn sample(
     let mut rgb = Vec::new();
     let mut jpeg = Vec::new();
     let queue = super::RunQueue::open();
+    // Put reader setup and the first destination allocation inside setup_us.
+    // The warm-up JPEG is never counted as a delivery.
+    replay_app::proxy::encode_into(&inputs[0].1, &mut rgb, &mut jpeg)?;
+    let base = go.ready()?;
     for (tick, row) in rows.iter_mut().enumerate() {
         let index = base + tick as u64;
         super::wake(index, phase)?;
@@ -272,9 +276,36 @@ fn sample(
 }
 
 pub(super) enum Feed {
-    Shared(Receiver<(u64, super::Source)>),
+    Shared {
+        rx: Receiver<(u64, super::Source)>,
+        offset: usize,
+        cameras: usize,
+    },
     Clips(Vec<super::Source>),
     Bars,
+}
+
+#[test]
+fn shared_shards_borrow_one_stamped_bank_and_release_it_before_wrap() {
+    use super::{Mode, handoff};
+    use std::sync::Arc;
+    let mut banks = [Arc::new(vec![vec![4], vec![5]])];
+    let (tx, mut feeds) = Mode::Clips(Path::new(".")).feeds(&banks, 1);
+    handoff(&tx, 100, &banks[0]).unwrap();
+    assert!(handoff(&tx, 101, &banks[0]).is_err());
+    for (i, feed) in feeds.iter_mut().enumerate() {
+        let (bank, offset) = feed.receive(4 + i, 1, 0, 100).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&banks[0], &bank));
+        assert_eq!(offset, i);
+        assert!(Arc::get_mut(&mut banks[0]).is_none());
+    }
+    assert!(Arc::get_mut(&mut banks[0]).is_some());
+    handoff(&tx, 101, &banks[0]).unwrap();
+    assert!(feeds[0].receive(4, 1, 1, 102).is_err());
+    assert!(feeds[1].receive(4, 1, 1, 101).is_err());
+    drop(feeds);
+    assert!(handoff(&tx, 102, &banks[0]).is_err());
+    assert!(Arc::get_mut(&mut banks[0]).is_some());
 }
 
 impl Feed {
@@ -284,14 +315,22 @@ impl Feed {
         width: usize,
         tick: usize,
         index: u64,
-    ) -> Result<Option<super::Source>> {
-        if let Self::Shared(rx) = self {
+    ) -> Result<Option<(super::Source, usize)>> {
+        if let Self::Shared {
+            rx,
+            offset,
+            cameras,
+        } = self
+        {
             let (grain, frames) = rx.recv()?;
             ensure!(
-                grain == index && frames.len() == width,
+                grain == index
+                    && frames.len() == *cameras
+                    && *offset + width <= frames.len()
+                    && first % frames.len() == *offset,
                 "wrong shared source at {index}"
             );
-            return Ok(Some(frames));
+            return Ok(Some((frames, *offset)));
         }
         thread::sleep(until(index)?);
         let Self::Clips(banks) = self else {
@@ -304,7 +343,7 @@ impl Feed {
         for (i, frame) in frames.iter_mut().enumerate() {
             Camera::stamp(frame, tick, first + i);
         }
-        Ok(Some(bank.clone()))
+        Ok(Some((bank.clone(), 0)))
     }
 }
 
@@ -314,7 +353,7 @@ pub(super) fn run(
     width: usize,
     count: usize,
     go: super::Start,
-    desk: Option<(u64, u64)>,
+    desk: Option<((u64, u64), super::Start)>,
     mut source: Feed,
 ) -> Result<Evidence> {
     let mut angles = (first..first + width)
@@ -327,16 +366,16 @@ pub(super) fn run(
     let mut misses = Vec::<Miss>::with_capacity(KEEP);
     let queue = RunQueue::open();
     let mut rows = vec![Desk::default(); if desk.is_some() { count } else { 0 }];
-    let base = go.ready()?;
     thread::scope(|scope| -> Result<()> {
         #[cfg(feature = "bridge")]
-        let consumer = desk.map(|phase| {
+        let consumer = desk.map(|(phase, start)| {
             let output = &mut rows;
             let evidence = &mut misses;
-            scope.spawn(move || sample(domain, first, width, base, phase, output, evidence))
+            scope.spawn(move || sample(domain, first, width, start, phase, output, evidence))
         });
         #[cfg(not(feature = "bridge"))]
-        let _ = (scope, &mut rows);
+        let _ = (scope, &mut rows, desk);
+        let base = go.ready()?;
         for (tick, finish) in offsets.iter_mut().enumerate() {
             let index = base + tick as u64;
             let frames = source.receive(first, width, tick, index)?;
@@ -345,7 +384,9 @@ pub(super) fn run(
                 angle.produce(
                     index,
                     tick,
-                    frames.as_ref().map(|bank| bank[i].as_slice()),
+                    frames
+                        .as_ref()
+                        .map(|(bank, offset)| bank[*offset + i].as_slice()),
                     observation,
                     &queue,
                 )?;

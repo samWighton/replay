@@ -836,6 +836,12 @@ a complete mark, H shows its first missing capture instead. Press
 H there to return to the same replay picture and lane. You can
 switch clocks with **T** during this inspection.
 
+In the rehearsal setup line, **Shared** means the HQ and camera proxy
+workers borrow the same stamped input. **Paired** uses independent
+copies of the fixture. Both modes keep the HQ and proxy Flows separate.
+The ordinary delay in that line applies outside the replay. The replay
+row shows when the protected pictures were presented.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use

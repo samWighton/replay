@@ -1795,6 +1795,52 @@ within the render interval; it is already included in elapsed time.
 Unavailable accounting is null. A late wake before rendering and a
 slow publication after rendering are outside this measurement.
 
+A five-minute paired run with replay at 30 seconds passed all
+120,000 HQ captures by count, 29,976 read checks, 15,000 camera sets,
+14,988 graded outputs and 599 cuts. **Combined timing failed**:
+two late HQ publications, one late capture and one late return. The
+capture for source 4762 took 23.314 ms including 13.115 ms runnable
+wait across C/D. At release turn 12608 the return for output index
+12555 finished at 22.692 ms with 8.082 ms read-side and 3.281 ms
+encode-side runnable wait. All 25 replay pictures were intact.
+CPU scheduling remains a risk on this host.
+
+### One stamped bank for HQ and proxies
+
+With no publication offset or cut slip, replace `--paired-clips DIR`
+with `--shared-clips DIR` to use the same stamped v210 memory for
+HQ publication and independent proxy workers. `--proxy-shards 8`
+can now take one camera per worker while four HQ workers each publish
+two. Each worker has one bounded handoff slot. The producer stamps
+the bank at the source boundary and offers an immutable reference
+to each proxy worker before the HQ phase. Workers check the Grain,
+camera slice and stamps before processing. They drop the reference
+before checking their own published proxy. A full handoff slot or
+a bank still borrowed on wrap terminates the rehearsal. This is
+a test of byte ownership; a production recorder must isolate itself
+from a stalled proxy path.
+
+Sharing removes one pre-start duplicate of the eight-camera,
+eight-picture fixture bank (353,894,400 bytes). It preserves
+independent full-read references and all capture, grade and output
+buffers. It does not remove the reads performed by proxy conversion
+or the copy into MXL. Only the paired fixture supports scheduling HQ
+publication independently of proxy availability.
+
+The camera JPEG samplers now join the startup handshake after opening
+their MXL readers and warming their encode buffers. The warm-up uses
+a private zeroed proxy and contributes no sample or payload. Compare
+`setup_us` only between runs with equivalent startup work.
+
+Four 600-turn trials in paired/shared/shared/paired order all passed
+the ten-second insert. Each delivered 1,176 checked reads, 588
+Programme pictures and 588 returns. The three receiver proof JPEGs,
+all return lengths, total camera JPEG bytes and counts per graded
+angle matched. Linux peak RSS was 5,224.3 / 4,886.9 / 4,886.5 /
+5,224.2 MiB. The measured reduction of about 337.5 MiB agrees with
+the omitted bank. CPU time (81.6–84.0 s per process including setup)
+and concurrent proxy p95 (3.414–3.746 ms) overlapped across modes.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),

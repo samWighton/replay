@@ -713,9 +713,9 @@ fn retention_options<'a>(
         phase.extra = value.parse()?;
         ensure!(
             (1..=MAX_EXTRA).contains(&phase.extra)
-                && matches!(mode, mxl::Mode::PairedClips(_))
+                && matches!(mode, mxl::Mode::PairedClips(_) | mxl::Mode::Clips(_))
                 && phase.offset == 0,
-            "--retain-extra requires 1–48 additional ticks, paired clips and no publication offset"
+            "--retain-extra requires 1–48 additional ticks, motion clips and no publication offset"
         );
     }
     ensure!(
@@ -734,13 +734,18 @@ fn retention_options<'a>(
 }
 
 #[test]
-fn full_read_checks_require_captured_paired_clips_and_bounded_history() {
+fn full_read_checks_require_captured_clips_and_bounded_history() {
     let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
     let good = args("--mxl 2 --retain-extra 48 --check-reads --paired-clips bank");
     let (rest, _, phase) = fixture_mode(&good).unwrap();
     assert_eq!(rest, ["--mxl", "2"]);
     assert!(phase.check_reads);
     assert_eq!(phase.extra, 48);
+    let shared = args("--retain-extra 1 --check-reads --shared-clips bank");
+    let (_, mode, phase) = fixture_mode(&shared).unwrap();
+    assert!(phase.check_reads);
+    assert_eq!(proxy_count(Some("8"), mode, 4).unwrap(), Some(8));
+    assert!(proxy_count(Some("2"), mode, 4).is_err());
     for bad in [
         "--read-pair AB --paired-clips bank",
         "--retain-extra 1 --hold-first --paired-clips bank",
@@ -748,7 +753,8 @@ fn full_read_checks_require_captured_paired_clips_and_bounded_history() {
         "--check-reads --paired-clips bank",
         "--retain-extra 0 --check-reads --paired-clips bank",
         "--retain-extra 49 --paired-clips bank",
-        "--retain-extra 1 --check-reads --shared-clips bank",
+        "--retain-extra 1 --check-reads --shared",
+        "--retain-extra 1 --shared-clips bank --cut-slip-us 20000",
         "--retain-extra 1 --check-reads --offset 2 --paired-clips bank",
     ] {
         assert!(fixture_mode(&args(bad)).is_err(), "{bad}");
@@ -783,10 +789,12 @@ fn option<'a>(args: &'a [String], key: &str) -> (&'a [String], Option<&'a str>) 
 fn proxy_count(value: Option<&str>, mode: mxl::Mode, workers: usize) -> Result<Option<usize>> {
     let count = value.map(str::parse).transpose()?;
     ensure!(
-        count.is_none_or(|n| matches!(mode, mxl::Mode::PairedClips(_))
-            && matches!(n, 1 | 2 | 4 | 8)
-            && n >= workers),
-        "--proxy-shards requires paired clips and 1/2/4/8 shards, at least as many as HQ"
+        count.is_none_or(
+            |n| matches!(mode, mxl::Mode::PairedClips(_) | mxl::Mode::Clips(_))
+                && matches!(n, 1 | 2 | 4 | 8)
+                && n >= workers
+        ),
+        "--proxy-shards requires motion clips and 1/2/4/8 shards, at least as many as HQ"
     );
     Ok(count)
 }
@@ -807,7 +815,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|[--replay-at TURN] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|[--offset D|[--replay-at TURN] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;

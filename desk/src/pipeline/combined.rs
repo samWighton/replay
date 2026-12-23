@@ -1277,7 +1277,7 @@ impl Report {
                 && (100..=MAX_FRAMES).contains(&n)
                 && matches!(self.shards, 1 | 2 | 4 | 8)
                 && valid_placement(self.hq_cpus.as_deref(), 2 * self.shards)
-                && self.proxy_shards.is_none_or(|p| !self.shared_source
+                && self.proxy_shards.is_none_or(|p| self.clip_frames == 8
                     && matches!(p, 1 | 2 | 4 | 8)
                     && p >= self.shards)
                 && valid_placement(
@@ -1472,7 +1472,8 @@ impl Report {
                 == Some(extra + 16 + usize::from(self.replay_start.is_some()) * 25)
             && self.verified_tail_slots.is_some()
             && self.read_drain_us.len() == extra
-            && !self.shared_source
+            && self.clip_frames == 8
+            && self.first_grain.is_some()
             && self.hq_offset == 0
     }
 
@@ -1896,7 +1897,7 @@ impl View {
             let cam = char::from(b'A' + m.camera as u8);
             let status = m.status.map_or("missing", ProxyStatus::label);
             let mut summary = format!(
-                "{cam} {status} · Read {:.3}–{:.3} ms · Publish {:.3}–{:.3} ms",
+                "{cam} {status} · ms: Read {:.2}–{:.2} · Publish {:.2}–{:.2}",
                 ms(m.check_us),
                 ms(m.miss_us),
                 ms(m.publish_start_us),
@@ -1904,11 +1905,11 @@ impl View {
             );
             if let Some(cpu) = m.render_cpu_us {
                 summary.push_str(&format!(
-                    " · Render {:.3} ms ({:.3} CPU{})",
+                    " · Render {:.2} ({:.2} CPU{})",
                     ms(m.publish_start_us - m.render_start_us),
                     ms(cpu),
                     m.render_wait_us
-                        .map_or_else(String::new, |t| format!(", {:.3} queued", ms(u64::from(t))))
+                        .map_or_else(String::new, |t| format!(", {:.2} queued", ms(u64::from(t))))
                 ));
             }
             if misses.len() == 1 {
@@ -2489,9 +2490,10 @@ impl Render for View {
         if r.hq_spread_us > 0 {
             phase.push_str(&format!(" · Spread {} ms", r.hq_spread_us as f64 / 1000.));
         }
-        if !r.shared_source {
+        if r.clip_frames == 8 {
             phase = format!(
-                "Paired · {phase} · Delay {} s",
+                "{} · {phase} · Delay {} s",
+                if r.shared_source { "Shared" } else { "Paired" },
                 r.programme_delay() as f64 / 50.
             );
         }
@@ -3671,6 +3673,22 @@ mod tests {
         r.missing_masks[0].1 = 128;
         assert!(r.validate().is_err());
         assert_eq!(fixed_pair([usize::MAX; 8]), None);
+    }
+
+    #[test]
+    fn shared_motion_can_borrow_across_shards_but_cannot_retime_publication() {
+        let mut r = retained_fixture();
+        r.shared_source = true;
+        r.proxy_shards = Some(8);
+        r.validate().unwrap();
+        r.first_grain = None;
+        assert!(r.validate().is_err());
+        r.first_grain = Some(1000);
+        r.hq_offset = 1;
+        assert!(!r.valid_retention());
+        r.hq_offset = 0;
+        r.clip_frames = 0;
+        assert!(!r.valid_retention());
     }
 
     #[test]

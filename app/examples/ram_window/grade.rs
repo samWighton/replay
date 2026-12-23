@@ -223,6 +223,16 @@ pub(super) enum Delivery {
 }
 
 impl SendGrade {
+    // Preflight both outcomes of mark admission before allocating any
+    // camera copy destinations. Unheld insert reads never reach dispatch.
+    pub fn needs_copy(&self) -> bool {
+        (0..self.refusals.len()).any(|i| {
+            let insert = self.replay.is_some_and(|r| r.timestamp(i as u64).is_some());
+            self.delivery(i, true) == Delivery::Copy
+                || (!insert && self.delivery(i, false) == Delivery::Copy)
+        })
+    }
+
     fn routes(&self, mask: u8, rotation: super::Rotation) -> impl Fn(usize) -> Delivery + use<> {
         let (loan, loans, replay, known) =
             (self.loan, self.loans.clone(), self.replay, self.hold_known);
@@ -571,6 +581,34 @@ fn retrospective_delivery_is_independent_of_the_future_mark() {
         );
         assert_eq!(route(547, true), Delivery::Immutable);
     }
+}
+
+#[test]
+fn only_an_all_loan_programme_can_omit_the_camera_copy_buffer() {
+    let (jobs, _) = sync_channel(1);
+    let mut tx = SendGrade {
+        gate: None,
+        revision: None,
+        jobs,
+        refusals: (0..788).map(|_| OnceLock::new()).collect(),
+        free: Arc::new(Mutex::new(Vec::new())),
+        loan: true,
+        loans: 125..765,
+        hold_known: 128,
+        before_hold: BeforeHold::Rolling,
+        replay: replay_pipeline::Insert::new(100..125, 547),
+    };
+    assert!(!tx.needs_copy());
+    assert_eq!(tx.delivery(547, false), Delivery::Copy);
+    tx.before_hold = BeforeHold::Copy;
+    assert!(tx.needs_copy());
+    tx.before_hold = BeforeHold::Planned;
+    tx.hold_known = 110;
+    assert!(tx.needs_copy());
+    tx.hold_known = 90;
+    assert!(!tx.needs_copy());
+    tx.loan = false;
+    assert!(tx.needs_copy());
 }
 
 #[test]

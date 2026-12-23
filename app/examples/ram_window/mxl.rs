@@ -259,11 +259,13 @@ impl Input {
         first: usize,
         phase: Phase<'_>,
         references: Vec<Vec<Arc<Vec<u8>>>>,
+        grade: Option<&grade::SendGrade>,
     ) -> Result<Vec<Self>> {
+        let copy_output = !phase.view_partner || grade.is_none_or(grade::SendGrade::needs_copy);
         references
             .into_iter()
             .enumerate()
-            .map(|(i, reference)| Self::open(domain, first + i, phase, reference))
+            .map(|(i, reference)| Self::open(domain, first + i, phase, reference, copy_output))
             .collect()
     }
 
@@ -272,6 +274,7 @@ impl Input {
         i: usize,
         phase: Phase<'_>,
         reference: Vec<Arc<Vec<u8>>>,
+        copy_output: bool,
     ) -> Result<Self> {
         let reader = Reader::new(domain, &id(i))?;
         ensure!(reader.history() == 5, "expected five-Grain history");
@@ -281,7 +284,7 @@ impl Input {
         );
         // This reader supplies the picture. Only the standalone copy
         // experiment needs a synthetic input on each capture camera.
-        let mut camera = Camera::with_input(i, phase.slots() - SLOTS, Vec::new());
+        let mut camera = Camera::with_input(i, phase.slots() - SLOTS, Vec::new(), copy_output);
         camera.rotation = phase.rotation;
         Ok(Self {
             view_partner: phase.view_partner,
@@ -1363,7 +1366,7 @@ fn shard(
         result.drain.reserve_exact(phase.extra);
         let consumer = scope.spawn(move || -> Result<_> {
             pin(phase.cpus.map(|ids| ids[pair_start + 1]))?;
-            let mut inputs = Input::open_shard(domain, first, phase, references)?;
+            let mut inputs = Input::open_shard(domain, first, phase, references, grade.as_ref())?;
             let accounting = page_faults::Accounting::open();
             ready.send(())?;
             let base: u64 = epoch.recv()?;

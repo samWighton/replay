@@ -2608,6 +2608,15 @@ angle changes or the worker finishes late. The grade lane includes
 early, immutable and ordinary rotating admissions in its loan total.
 This optimisation applies to local volatile rehearsal bytes only.
 
+When partner checks use the retained slot, preflight checks both
+possible hold outcomes for each Programme delivery. If all possible
+deliveries borrow pictures, omit the eight camera copy buffers
+(44,236,800 bytes). In six 800-turn trials, admission RSS was
+4,045,352/4,045,476 KiB before and 4,002,260/4,002,196 KiB after.
+Turning off either rolling loans or partner views restored the
+buffers. All six passed with identical proof and 70 return JPEGs,
+1,576 full retained reads and 788 outputs and returns apiece.
+
 Before early reclamation a five-minute run protected 12127–12151
 and presented the insert at turn 13627. All 120,000 HQ captures,
 29,976 checked reads, 15,000 camera sets and 14,988 Programme

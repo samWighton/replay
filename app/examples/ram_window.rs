@@ -115,9 +115,9 @@ impl Camera {
         Self::with_history(id, 0)
     }
     fn with_history(id: usize, extra: usize) -> Self {
-        Self::with_input(id, extra, Self::pattern(id))
+        Self::with_input(id, extra, Self::pattern(id), true)
     }
-    fn with_input(id: usize, extra: usize, input: Vec<u8>) -> Self {
+    fn with_input(id: usize, extra: usize, input: Vec<u8>, copy_output: bool) -> Self {
         assert!(extra <= 23 + mxl::MAX_CLIP);
         let slots = SLOTS + extra;
         Self {
@@ -128,7 +128,11 @@ impl Camera {
             replacements: vec![None; slots],
             early_pending: 0,
             reclaimed: 0,
-            output: vec![0xff; BYTES],
+            output: if copy_output {
+                vec![0xff; BYTES]
+            } else {
+                Vec::new()
+            },
             reads: 0,
             partner_views: 0,
             invalid: 0,

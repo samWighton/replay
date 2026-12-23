@@ -1,0 +1,463 @@
+//! A single Linux rehearsal decision. Never infer playout from a send.
+use crate::{AMBER, MINT, MUTED};
+use anyhow::{Result, ensure};
+use gpui::{
+    Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    size,
+};
+use serde::Deserialize;
+use std::{
+    io::ErrorKind,
+    os::unix::{fs::MetadataExt, net::UnixDatagram},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+fn now() -> u64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000
+}
+
+#[test]
+fn local_offer_checks_every_shot_before_display() {
+    let mut o = Offer {
+        dispatch_grain: 501,
+        deadline_mono_us: 5_000_001,
+        entry: 547,
+        outputs: 70,
+        first_change: 612,
+        previous: (1, 552, 5),
+        requested: (1, 552, 5),
+        previous_second: Some((616, 0)),
+        requested_second: Some((612, 7)),
+    };
+    assert!(o.valid(1));
+    assert!(!o.valid(0) && !o.valid(5_000_001));
+    assert_eq!(o.shots(true), "B  →  F at 0.10 s  →  H at 1.30 s");
+    assert_eq!((o.angle(false, 612), o.angle(true, 612)), ('F', 'H'));
+    o.first_change = 616;
+    assert!(!o.valid(1));
+    o.requested_second = Some((616, 7));
+    assert!(o.valid(1));
+    for last in [
+        None,
+        Some((616, 5)),
+        Some((616, 8)),
+        Some((617, 2)),
+        Some((616, 0)),
+    ] {
+        o.requested_second = last;
+        assert!(!o.valid(1));
+    }
+    o.entry = u64::MAX;
+    assert!(!o.valid(1));
+}
+
+type Cut = (u8, u64, u8);
+
+#[derive(Deserialize)]
+struct Offer {
+    dispatch_grain: u64,
+    deadline_mono_us: u64,
+    first_change: u64,
+    entry: u64,
+    outputs: u64,
+    previous: Cut,
+    requested: Cut,
+    previous_second: Option<(u64, u8)>,
+    requested_second: Option<(u64, u8)>,
+}
+
+impl Offer {
+    fn valid(&self, clock: u64) -> bool {
+        let Some(end) = self.entry.checked_add(self.outputs) else {
+            return false;
+        };
+        let valid = |(a, at, b): Cut, last: Option<(u64, u8)>| {
+            a < 8
+                && b < 8
+                && a != b
+                && self.entry < at
+                && at < end
+                && last.is_none_or(|(k, c)| at < k && k < end && c < 8 && c != b)
+        };
+        self.dispatch_grain > 0
+            && (2..=200).contains(&self.outputs)
+            && (1..=5_000_000).contains(&self.deadline_mono_us.saturating_sub(clock))
+            && self.previous_second.is_some() == self.requested_second.is_some()
+            && valid(self.previous, self.previous_second)
+            && valid(self.requested, self.requested_second)
+            && (self.entry..end).find(|&i| self.angle(false, i) != self.angle(true, i))
+                == Some(self.first_change)
+    }
+
+    fn angle(&self, new: bool, i: u64) -> char {
+        let ((a, at, b), last) = if new {
+            (self.requested, self.requested_second)
+        } else {
+            (self.previous, self.previous_second)
+        };
+        let id = if i < at {
+            a
+        } else if let Some((_, c)) = last.filter(|(k, _)| i >= *k) {
+            c
+        } else {
+            b
+        };
+        char::from(b'A' + id)
+    }
+
+    fn shots(&self, new: bool) -> String {
+        (self.entry..self.entry + self.outputs)
+            .filter(|&i| i == self.entry || self.angle(new, i) != self.angle(new, i - 1))
+            .map(|i| {
+                if i == self.entry {
+                    self.angle(new, i).to_string()
+                } else {
+                    format!(
+                        "{} at {:.2} s",
+                        self.angle(new, i),
+                        (i - self.entry) as f64 / 50.
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("  →  ")
+    }
+}
+
+struct Endpoint {
+    socket: UnixDatagram,
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+impl Endpoint {
+    fn bind(path: &Path) -> Result<Self> {
+        ensure!(
+            path.is_absolute()
+                && path.parent().is_some_and(|p| p
+                    .metadata()
+                    .is_ok_and(|m| m.is_dir() && m.mode() & 0o077 == 0)),
+            "use an absolute socket path in a private directory (mode 0700)"
+        );
+        let socket = UnixDatagram::bind(path)?;
+        let m = path.symlink_metadata()?;
+        let endpoint = Self {
+            socket,
+            path: path.to_owned(),
+            identity: (m.dev(), m.ino()),
+        };
+        endpoint.socket.set_nonblocking(true)?;
+        Ok(endpoint)
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        if self
+            .path
+            .symlink_metadata()
+            .is_ok_and(|m| (m.dev(), m.ino()) == self.identity)
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Waiting,
+    Open,
+    Sent(bool),
+    Confirmed(bool, &'static str, u32),
+    Done(&'static str, u32),
+}
+
+impl State {
+    fn receipt(self, packet: &[u8], grain: u64) -> Self {
+        let matches = |action: &str| packet == format!("{action} {grain}").as_bytes();
+        match self {
+            Self::Sent(true) if matches("accepted") => {
+                Self::Confirmed(true, "Recut accepted", MINT)
+            }
+            Self::Sent(false) if matches("kept") => {
+                Self::Confirmed(false, "Original edit retained", MINT)
+            }
+            Self::Sent(true) if matches("unheld") => {
+                Self::Confirmed(false, "Missing HQ · Original retained", AMBER)
+            }
+            _ if matches("late") => Self::Confirmed(false, "Too late · Original retained", AMBER),
+            Self::Open if matches("kept") => {
+                Self::Confirmed(false, "No decision · Original retained", AMBER)
+            }
+            _ if matches("kept") => Self::Confirmed(false, "Original retained", AMBER),
+            _ => Self::Done("Unconfirmed · Check the report", AMBER),
+        }
+    }
+}
+
+#[test]
+fn sent_is_never_treated_as_accepted_without_matching_receipt() {
+    let take = State::Sent(true);
+    assert!(matches!(
+        take.receipt(b"accepted 123", 123),
+        State::Confirmed(true, ..)
+    ));
+    assert!(matches!(
+        take.receipt(b"unheld 123", 123),
+        State::Confirmed(false, ..)
+    ));
+    assert!(matches!(
+        take.receipt(b"accepted 122", 123),
+        State::Done(..)
+    ));
+    assert!(matches!(
+        State::Sent(false).receipt(b"accepted 123", 123),
+        State::Done(..)
+    ));
+    assert!(matches!(
+        State::Open.receipt(b"kept 123", 123),
+        State::Confirmed(false, ..)
+    ));
+}
+
+struct View {
+    endpoint: Endpoint,
+    offer: Option<Offer>,
+    state: State,
+    focus: gpui::FocusHandle,
+}
+
+impl View {
+    fn remaining(&self) -> u64 {
+        self.offer
+            .as_ref()
+            .map_or(0, |o| o.deadline_mono_us.saturating_sub(now()))
+    }
+
+    fn choose(&mut self, take: bool, cx: &mut Context<Self>) {
+        if self.state != State::Open || self.remaining() == 0 {
+            return;
+        }
+        let action = if take { "take" } else { "keep" };
+        let grain = self.offer.as_ref().unwrap().dispatch_grain;
+        self.state = if self
+            .endpoint
+            .socket
+            .send(format!("{action} {grain}").as_bytes())
+            .is_ok()
+        {
+            State::Sent(take)
+        } else {
+            State::Done("Send failed · Check the report", AMBER)
+        };
+        cx.notify();
+    }
+
+    fn receive(&mut self) -> State {
+        let mut packet = [0; 1024];
+        let socket = &self.endpoint.socket;
+        match socket.recv_from(&mut packet) {
+            Ok((n, address)) if self.state == State::Waiting => {
+                let Some(offer) = serde_json::from_slice::<Offer>(&packet[..n])
+                    .ok()
+                    .filter(|o| n < packet.len() && o.valid(now()))
+                else {
+                    return State::Done("Invalid or expired proposal", AMBER);
+                };
+                if address.as_pathname().is_none() || socket.connect_addr(&address).is_err() {
+                    return State::Done("Cannot reach rehearsal", AMBER);
+                }
+                self.offer = Some(offer);
+                State::Open
+            }
+            Ok((n, _)) => {
+                let grain = self.offer.as_ref().unwrap().dispatch_grain;
+                self.state.receipt(&packet[..n], grain)
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if self
+                    .offer
+                    .as_ref()
+                    .is_some_and(|o| now() > o.deadline_mono_us + 500_000)
+                {
+                    State::Done("No receipt · Check the report", AMBER)
+                } else {
+                    self.state
+                }
+            }
+            Err(_) => State::Done("Connection failed · Check the report", AMBER),
+        }
+    }
+
+    fn listen(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut last_tenth = 0;
+            loop {
+                gpui::Timer::after(Duration::from_millis(20)).await;
+                let running = this.update(cx, |v, cx| {
+                    let before = v.state;
+                    v.state = v.receive();
+                    let tenth = v.remaining().div_ceil(100_000);
+                    if before != v.state || v.state == State::Open && tenth != last_tenth {
+                        cx.notify();
+                    }
+                    last_tenth = tenth;
+                    !matches!(v.state, State::Done(..) | State::Confirmed(..))
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = self.remaining();
+        let enabled = self.state == State::Open && left > 0;
+        let (status, color) = match self.state {
+            State::Waiting => ("Waiting for a proposed edit".to_string(), MUTED),
+            State::Open if enabled => (
+                format!("Decide in {:.1} s", left.div_ceil(100_000) as f64 / 10.),
+                if left < 1_000_000 { AMBER } else { MINT },
+            ),
+            State::Open => ("Decision window closed".into(), AMBER),
+            State::Sent(take) => (
+                format!(
+                    "{} sent · Awaiting receipt",
+                    if take { "Take" } else { "Keep" }
+                ),
+                MUTED,
+            ),
+            State::Confirmed(_, label, color) | State::Done(label, color) => (label.into(), color),
+        };
+        let mut page = div()
+            .size_full()
+            .bg(rgb(0x0e1722))
+            .text_color(rgb(0xf2f6fa))
+            .flex()
+            .flex_col()
+            .p_6()
+            .gap_4()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
+                if !e.is_held && e.keystroke.modifiers == Default::default() {
+                    match e.keystroke.key.as_str() {
+                        "t" => v.choose(true, cx),
+                        "k" => v.choose(false, cx),
+                        _ => {}
+                    }
+                }
+            }))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child("LOCAL REHEARSAL    /    REPLAY EDIT"),
+            )
+            .child(div().text_2xl().text_color(rgb(color)).child(status));
+        if let Some(o) = &self.offer {
+            let i = o.first_change;
+            let at = (i - o.entry) as f64 / 50.;
+            let detail = if let State::Confirmed(take, ..) = self.state {
+                format!(
+                    "At {at:.2} s into replay   ·   Camera {} selected",
+                    o.angle(take, i)
+                )
+            } else {
+                format!(
+                    "At {at:.2} s into replay   ·   Camera {} → {}",
+                    o.angle(false, i),
+                    o.angle(true, i)
+                )
+            };
+            page = page.child(div().text_lg().child(detail));
+            for take in [false, true] {
+                let selected = matches!(self.state,State::Confirmed(choice,..) if take==choice);
+                let accent = if selected {
+                    MINT
+                } else if take && enabled {
+                    0x87caff
+                } else {
+                    MUTED
+                };
+                let id = if take { "take" } else { "keep" };
+                let label = match (take, enabled) {
+                    (_, _) if selected => "Selected",
+                    (true, true) => "T   Take recut",
+                    (false, true) => "K   Keep edit",
+                    (true, false) => "Proposed",
+                    (false, false) => "Original",
+                };
+                page = page.child(
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .bg(rgb(if selected { 0x163837 } else { 0x172331 }))
+                        .rounded_md()
+                        .p_4()
+                        .when(enabled, |el| {
+                            el.cursor_pointer()
+                                .hover(|el| el.bg(rgb(0x25435b)))
+                                .on_click(cx.listener(move |v, _, _, cx| v.choose(take, cx)))
+                        })
+                        .child(div().w(px(142.)).text_color(rgb(accent)).child(label))
+                        .child(div().text_lg().child(o.shots(take))),
+                );
+            }
+            page = page.child(div().text_sm().text_color(rgb(MUTED)).child(if enabled {
+                "No reply keeps the original edit. A take requires complete HQ."
+            } else {
+                "Check Programme and the independent return in the rehearsal report."
+            }));
+        } else if self.state == State::Waiting {
+            page = page.child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child(self.endpoint.path.display().to_string()),
+            );
+        }
+        page
+    }
+}
+
+pub fn run(path: &Path) -> Result<()> {
+    let endpoint = Endpoint::bind(path)?;
+    Application::new().run(move |cx| {
+        let bounds = Bounds::centered(None, size(px(760.), px(390.)), cx);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus);
+                cx.new(|cx| {
+                    View::listen(cx);
+                    View {
+                        endpoint,
+                        focus,
+                        offer: None,
+                        state: State::Waiting,
+                    }
+                })
+            },
+        )
+        .expect("open local rehearsal decision");
+        cx.activate(true);
+    });
+    Ok(())
+}

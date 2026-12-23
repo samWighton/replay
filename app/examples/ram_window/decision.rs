@@ -40,7 +40,15 @@ impl Controller {
 
     pub fn ask(&self, proposal: Proposal, tick: u64) -> Reply {
         let dispatch = tick + proposal.notice;
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let mono = t.tv_sec.cast_unsigned() * 1_000_000 + t.tv_nsec.cast_unsigned() / 1000;
+        let Ok(remaining) = replay_mxl::until(dispatch) else {
+            return Reply::Unavailable;
+        };
         let request = serde_json::json!({
+            "deadline_mono_us":u128::from(mono)+remaining.as_micros(),
+            "entry":proposal.entry,
+            "outputs":proposal.outputs,
             "dispatch_grain":dispatch,
             "first_change":proposal.first_change,
             "previous":proposal.previous.edit(),
@@ -54,6 +62,13 @@ impl Controller {
         match replay_mxl::until(dispatch) {
             Ok(remaining) => self.receive(dispatch, remaining),
             Err(_) => Reply::Unavailable,
+        }
+    }
+
+    pub fn confirm(&self, dispatch: u64, outcome: &str) {
+        // Loss of an acknowledgement must never reopen admission.
+        if self.socket.set_nonblocking(true).is_ok() {
+            let _ = self.socket.send(format!("{outcome} {dispatch}").as_bytes());
         }
     }
 

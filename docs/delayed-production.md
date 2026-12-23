@@ -815,12 +815,25 @@ number of cuts. J follows the angles that actually took effect.
 the two prepared edits during playback, bind a Unix datagram
 socket in a private directory before starting `ram_window`. Set
 `REPLAY_WINDOW_DECISION_SOCKET` to its absolute path and use
-`--recut` with 1–25 ticks of notice. At the start of this window
+`--recut` with 1–250 ticks of notice (up to five seconds). The
+automatic rehearsal without a socket still permits 0–25 ticks.
+At the start of this window
 a separate thread sends one JSON datagram with `dispatch_grain`,
 `first_change`, `previous`, `requested`, `previous_second` and
 `requested_second`. Cuts use the report's absolute output ordinals
 and zero-based cameras. `dispatch_grain` is the 50 Hz TAI index
 at which the first changed read is due.
+
+The native Linux desk can own the listening socket. Start
+`replay-desk --decide-local /absolute/private/directory/edit.sock`
+before the trial, using an unused name inside a directory with mode
+0700. Use that path for `REPLAY_WINDOW_DECISION_SOCKET`. The desk
+shows both shot sequences and the first affected camera and time.
+Press **T** to request the proposed edit or **K** to keep the
+original. Clicking the corresponding row does the same thing.
+Repeated key events are ignored. This window handles one proposal.
+The selected row requires an acknowledgement from the rehearsal.
+Confirm the actual pictures in the independent Programme return.
 
 From the same socket, reply to the sender with exactly `take G`
 or `keep G`, replacing G with that decimal dispatch index. Send no
@@ -833,6 +846,13 @@ records `dispatch_grain`, `controller` and the effective outcome;
 `start_us` measures the start of admission after the reply or
 failure, relative to window opening. Treat this as a trusted local
 test interface. It has no network listener or operator authentication.
+
+The native countdown uses `deadline_mono_us`, a same-host monotonic
+estimate supplied with `entry` and `outputs`. The recorder still
+uses TAI and the dispatch gate to close admission. A best-effort
+acknowledgement gives `accepted`, `kept`, `unheld` or `late`,
+a space and the dispatch index. A missing receipt leaves the choice
+unconfirmed on the desk. Never retry based on that absence.
 
 To slow just the action, use `--replay-at 600:100:25
 --replay-speed quarter:5:20 --replay-cut B:5:F:65:H`. The speed

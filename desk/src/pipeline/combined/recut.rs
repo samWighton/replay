@@ -255,7 +255,7 @@ impl Receipt {
         if !valid(self.previous)
             || !valid(self.requested)
             || self.previous == self.requested && self.previous_second == self.requested_second
-            || self.notice > 25
+            || self.notice > if self.controller.is_some() { 250 } else { 25 }
             || self.controller.is_some() && (self.notice == 0 || self.first_change.is_none())
             || (self.outcome == Outcome::Kept)
                 == matches!(self.controller, None | Some(Reply::Take))

@@ -19,6 +19,8 @@ const REVISED: u8 = 2;
 fn example() -> Proposal {
     let insert = replay_pipeline::Insert::new(127..152, 574).unwrap();
     Proposal {
+        entry: 574,
+        outputs: 25,
         previous: Rotation::Edited(AngleCut::new(insert, [7, 0], 14).unwrap()),
         replacement: Rotation::Edited(AngleCut::new(insert, [1, 5], 7).unwrap()),
         notice: 1,
@@ -150,6 +152,8 @@ fn confirming_a_late_hold_cannot_change_a_dispatch() {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Proposal {
+    entry: u64,
+    outputs: u64,
     pub previous: Rotation,
     pub replacement: Rotation,
     pub notice: u64,
@@ -180,11 +184,19 @@ impl Proposal {
             _ => anyhow::bail!("recut requires a scheduled edit"),
         };
         let notice = notice.parse()?;
+        let limit = if std::env::var_os("REPLAY_WINDOW_DECISION_SOCKET").is_some() {
+            250
+        } else {
+            25
+        };
         ensure!(
-            notice <= 25 && replacement != previous,
-            "recut requires a different edit and 0–25 ticks of notice"
+            notice <= limit && replacement != previous,
+            "recut requires a different edit and at most {limit} ticks of notice"
         );
+        let range = insert.presentation();
         Ok(Self {
+            entry: range.start,
+            outputs: range.end - range.start,
             previous,
             replacement,
             notice,
@@ -248,6 +260,9 @@ impl Gate {
         let (held, outcome) = self.resolve(controller, start_us)?;
         let finish_us = super::publication_offset_us(tick)?;
         ensure!(finish_us >= start_us, "TAI moved backwards during recut");
+        if let Some(peer) = &self.controller {
+            peer.confirm(tick + p.notice, outcome);
+        }
         Ok(Receipt {
             controller,
             dispatch_grain: controller.map(|_| tick + p.notice),

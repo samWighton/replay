@@ -1,5 +1,7 @@
 //! A separate GPUI client. Never open the recording file or own media buffers.
 mod compare;
+#[cfg(target_os = "linux")]
+mod decision;
 mod engineering;
 mod identity;
 mod jpeg;
@@ -1256,6 +1258,12 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if let [flag, path] = args.as_slice()
+        && flag == "--decide-local"
+    {
+        return decision::run(path.as_ref());
+    }
     if let [mode, rest @ ..] = args.as_slice()
         && (mode == "--cameras" || mode == "--check-cameras")
     {

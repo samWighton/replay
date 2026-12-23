@@ -481,14 +481,14 @@ impl Render for View {
             String::new()
         } else {
             format!(
-                "   ·   Reserve {:.3} ms   ·   {} declined",
-                r.grade.reserve_us as f64 / 1000.,
+                "   ·   Reserve {} µs   ·   {} declined",
+                r.grade.reserve_us,
                 r.grade.declined.len()
             )
         };
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
-            .child(text(format!("SYNTHETIC   /   {} frames   ·   {} shards   ·   HQ +{:.2} ms   ·   {} workers   ·   Quiet {:.2} ms{reserve}",r.frames,r.shards,r.hq_phase_us as f64/1000.,r.grade.workers,r.grade.quiet_us as f64/1000.),MUTED))
+            .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  HQ +{} µs  ·  {} workers  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.hq_phase_us,r.grade.workers,r.grade.quiet_us),MUTED))
             .child(row().flex_wrap().child(format!("Desk: {} / {n} complete",r.desk.complete_sets))
                 .child(format!("MXL: {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",p.read_back,p.black_staged.len(),p.skipped,p.late)))
             .child(self.continuity(cx))

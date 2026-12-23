@@ -9,6 +9,7 @@ use gpui::{
 use replay_pipeline::rehearsal::{ArrivalTrace, FRAMES, Scenario};
 use serde::Deserialize;
 use std::{io::Read, path::Path};
+mod graded;
 
 #[derive(Deserialize)]
 struct Report {
@@ -18,6 +19,7 @@ struct Report {
     maximum_lag: usize,
     proxy_flows: [String; 2],
     input_flows: [String; 2],
+    input_sources: Option<[Option<String>; 2]>,
     sample: Sample,
 }
 
@@ -89,6 +91,11 @@ struct Lane {
 }
 
 impl Lane {
+    fn valid(&self, n: usize) -> bool {
+        ordered(&self.unavailable, n)
+            && ordered(&self.seen_one_tick_later, n)
+            && self.seen_one_tick_later.iter().all(|&i| self.missing(i))
+    }
     fn missing(&self, i: usize) -> bool {
         self.unavailable.binary_search(&i).is_ok()
     }
@@ -101,6 +108,21 @@ impl Lane {
             ("Absent on both checks", AMBER)
         }
     }
+}
+
+fn ordered(xs: &[usize], limit: usize) -> bool {
+    xs.windows(2).all(|p| p[0] < p[1]) && xs.last().is_none_or(|&n| n < limit)
+}
+
+fn uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(j, c)| {
+            if matches!(j, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit() && !c.is_ascii_uppercase()
+            }
+        })
 }
 
 impl Sample {
@@ -216,30 +238,10 @@ impl Report {
             &self.input_flows[1],
         ];
         for (i, id) in ids.iter().enumerate() {
-            ensure!(
-                id.len() == 36
-                    && id
-                        .bytes()
-                        .enumerate()
-                        .all(|(j, c)| if matches!(j, 8 | 13 | 18 | 23) {
-                            c == b'-'
-                        } else {
-                            c.is_ascii_hexdigit() && !c.is_ascii_uppercase()
-                        })
-                    && !ids[..i].contains(id),
-                "Invalid paired Flow"
-            );
+            ensure!(uuid(id) && !ids[..i].contains(id), "Invalid paired Flow");
         }
-        let ordered = |xs: &[usize], limit| {
-            xs.windows(2).all(|p| p[0] < p[1]) && xs.last().is_none_or(|&n| n < limit)
-        };
         for (_, lane) in s.lanes() {
-            ensure!(
-                ordered(&lane.unavailable, s.frames)
-                    && ordered(&lane.seen_one_tick_later, s.frames)
-                    && lane.seen_one_tick_later.iter().all(|&i| lane.missing(i)),
-                "Invalid sample indices"
-            );
+            ensure!(lane.valid(s.frames), "Invalid sample indices");
         }
         if let Some(current) = &s.current {
             ensure!(
@@ -304,6 +306,7 @@ impl Report {
 
 const PAGE: usize = 200;
 struct View {
+    comparison: Option<graded::Comparison>,
     report: Report,
     slot: usize,
     focus: gpui::FocusHandle,
@@ -311,6 +314,36 @@ struct View {
 }
 
 impl View {
+    fn range(&self) -> std::ops::Range<usize> {
+        self.comparison
+            .as_ref()
+            .map_or(0..self.report.sample.frames, |c| c.start..c.end)
+    }
+    fn status(&self, lane: usize, i: usize) -> (&'static str, u32) {
+        if lane < 4 {
+            return self.report.sample.status(lane, i);
+        }
+        let (l, j) = self.comparison.as_ref().unwrap().lane(lane - 4, i);
+        l.status(j)
+    }
+    fn navigate(&mut self, key: &str) {
+        let range = self.range();
+        self.slot = match key {
+            "left" => self.slot.saturating_sub(1),
+            "right" => self.slot + 1,
+            "pageup" => self.slot.saturating_sub(PAGE),
+            "pagedown" => self.slot + PAGE,
+            "home" => range.start,
+            "end" => range.end - 1,
+            "m" => match &self.comparison {
+                Some(c) => c.next(&self.report, self.slot + 1),
+                None => self.report.sample.next(self.slot + 1),
+            }
+            .unwrap_or(self.slot),
+            _ => return,
+        }
+        .clamp(range.start, range.end - 1);
+    }
     fn rehearse(&mut self, cx: &mut Context<Self>) {
         if let Ok(setup) = self.report.rehearsal(self.slot) {
             self.failed = super::window(cx, setup, None).is_err();
@@ -348,13 +381,19 @@ impl View {
     }
     fn strip(&self, index: usize, cx: &Context<Self>) -> gpui::Div {
         let sample = &self.report.sample;
-        let (name, lane) = sample.lanes()[index];
-        let start = self.slot / PAGE * PAGE;
-        let n = self.report.sample.frames;
-        let end = (start + PAGE).min(n);
-        let mut plot = div().flex().w_full().h(px(24.)).bg(rgb(PANEL));
+        let name = match index {
+            4 => "Relay",
+            5 => "Grade",
+            _ => sample.lanes()[index].0,
+        };
+        let range = self.range();
+        let n = range.len();
+        let start = range.start + (self.slot - range.start) / PAGE * PAGE;
+        let end = (start + PAGE).min(range.end);
+        let height = if self.comparison.is_some() { 17. } else { 24. };
+        let mut plot = div().flex().w_full().h(px(height)).bg(rgb(PANEL));
         for i in start..end {
-            let (_, color) = sample.status(index, i);
+            let (_, color) = self.status(index, i);
             plot = plot.child(
                 div()
                     .id((name, i))
@@ -375,17 +414,30 @@ impl View {
                     })),
             );
         }
-        let (state, color) = sample.status(index, self.slot);
+        let (state, color) = self.status(index, self.slot);
+        let available = range
+            .clone()
+            .filter(|&i| {
+                if index < 4 {
+                    !sample.lanes()[index].1.missing(i)
+                } else {
+                    let (lane, j) = self.comparison.as_ref().unwrap().lane(index - 4, i);
+                    !lane.missing(j)
+                }
+            })
+            .count();
         let counts = if index < 2
             && let Some(c) = &sample.current
         {
             format!(
                 "{name}    {} current   ·   {} at +20 ms",
-                n - c.unavailable[index].len(),
-                n - lane.unavailable.len()
+                range
+                    .filter(|i| c.unavailable[index].binary_search(i).is_err())
+                    .count(),
+                available
             )
         } else {
-            format!("{name}    {} / {n} available", n - lane.unavailable.len())
+            format!("{name}    {available} / {n} available")
         };
         div()
             .flex()
@@ -400,9 +452,10 @@ impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let r = &self.report;
         let s = &r.sample;
-        let n = s.frames;
+        let range = self.range();
+        let n = range.end;
         let slot = self.slot;
-        let start = slot / PAGE * PAGE;
+        let start = range.start + (slot - range.start) / PAGE * PAGE;
         let grain = s.first_grain + slot as u64;
         let complete = (0..n).filter(|&i| !s.missing(i)).count();
         let verdict = if s.clean {
@@ -410,20 +463,64 @@ impl Render for View {
         } else {
             text("Sample failed", AMBER)
         };
-        let mut body=div().flex().flex_col().gap_2().p_4()
+        let mut body = if let Some(c) = &self.comparison {
+            let passed = c.complete == range.len();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_4()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_2xl()
+                                .child(format!("Proxy → HQ → grade {}", c.camera)),
+                        )
+                        .child(
+                            text(
+                                format!("{} / {} common sets complete", c.complete, range.len()),
+                                if passed { MINT } else { AMBER },
+                            )
+                            .text_xl(),
+                        ),
+                )
+                .child(text(
+                    format!(
+                        "Frames {}–{} of {}   ·   Availability only   ·   Process {}",
+                        range.start,
+                        range.end - 1,
+                        s.frames,
+                        c.process
+                    ),
+                    MUTED,
+                ))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(format!("Source frame {slot}   ·   Grain {grain}"))
+                        .child(text(
+                            format!("Showing {start}–{}", (start + PAGE).min(n) - 1),
+                            MUTED,
+                        )),
+                )
+        } else {
+            div().flex().flex_col().gap_2().p_4()
             .child(row().flex_wrap().child(div().text_2xl().child("Paired input preflight")).child(verdict.text_xl()).child(self.action(cx)))
             .child(text(format!("HQ lag {} ticks   ·   History limit {}   ·   Earliest output +{} ms",r.capture_lag,r.maximum_lag,(r.capture_lag+2)*20),MUTED))
             .child(format!("{complete} / {n} complete sets   ·   {} probe overruns   ·   Baseline peak {:.2} ms",s.overruns(),s.peak_finish_us as f64/1000.))
             .child(text(r.advice(),if s.clean{MUTED}else{AMBER}))
             .child(row().flex_wrap().child(format!("Source frame {slot}   ·   Grain {grain}"))
-                .child(text(format!("Showing {start}–{}",(start+PAGE).min(n)-1),MUTED)));
+                .child(text(format!("Showing {start}–{}",(start+PAGE).min(n)-1),MUTED)))
+        };
         for i in 0..4 {
             if i == 0 || i == 2 {
                 let label = if i == 0
                     && let Some(c) = &s.current
                 {
                     format!(
-                        "PROXY    Current (wait until +12 ms)   ·   Peak {:.2} ms   ·   +20 ms at tick {}",
+                        "PROXY    Current (wait until +12 ms)   ·   Probe peak {:.2} ms   ·   +20 ms at tick {}",
                         c.peak_finish_us as f64 / 1000.,
                         grain + 1
                     )
@@ -441,29 +538,46 @@ impl Render for View {
             }
             body = body.child(self.strip(i, cx));
         }
+        if let Some(c) = &self.comparison {
+            body = body
+                .child(text(
+                    format!(
+                        "RECEIVER {}    +{} ms   ·   Tick {}   ·   {} ms after HQ sample",
+                        c.camera,
+                        c.lag * 20,
+                        grain + c.lag as u64,
+                        (c.lag - r.capture_lag) * 20
+                    ),
+                    MUTED,
+                ))
+                .child(self.strip(4, cx))
+                .child(self.strip(5, cx));
+        }
+        if let Some(c) = &self.comparison {
+            let (message, color) = c.diagnosis(r, slot);
+            body = body.child(text(message, color));
+        }
         div().id("preflight").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|v,e:&gpui::KeyDownEvent,_,cx|{
-                if e.keystroke.key=="r" && !e.is_held {v.rehearse(cx);return;}
-                let s=&v.report.sample;
-                v.slot=match e.keystroke.key.as_str(){
-                    "left"=>v.slot.saturating_sub(1),"right"=>(v.slot+1).min(s.frames-1),
-                    "pageup"=>v.slot.saturating_sub(PAGE),"pagedown"=>(v.slot+PAGE).min(s.frames-1),
-                    "home"=>0,"end"=>s.frames-1,"m"=>s.next(v.slot+1).unwrap_or(v.slot),_=>return
-                };cx.notify();
+                if e.keystroke.key=="r" && !e.is_held && v.comparison.is_none() {v.rehearse(cx);return;}
+                v.navigate(&e.keystroke.key);cx.notify();
             }))
             .child(body.child(row().flex_wrap().child(text("Green · available",MINT)).child(text("Blue · seen later",BLUE)).child(text("Amber · unavailable",AMBER)))
             .child(text("Click or ← → inspect   ·   M next incomplete set   ·   Page Up / Down   ·   Home / End",MUTED)))
     }
 }
 
-fn load(path: &Path) -> Result<Report> {
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(131073)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 131072, "Probe exceeds 128 KiB");
-    let report: Report = serde_json::from_slice(&bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+fn load(path: &Path) -> Result<Report> {
+    let report: Report = read(path)?;
     report.validate()?;
     Ok(report)
 }
@@ -472,11 +586,25 @@ pub(super) fn rehearsal(path: &Path, slot: usize) -> Result<super::Setup> {
     load(path)?.rehearsal(slot)
 }
 
-pub(super) fn open(path: &Path) -> Result<()> {
+pub(super) fn open(path: &Path, receiver: Option<&Path>) -> Result<()> {
     let report = load(path)?;
-    let slot = report.sample.next(0).unwrap_or(0);
+    let comparison = receiver
+        .map(|path| read::<graded::Receiver>(path)?.join(&report))
+        .transpose()?;
+    let slot = match &comparison {
+        Some(c) => c.next(&report, c.start).unwrap_or(c.start),
+        None => report.sample.next(0).unwrap_or(0),
+    };
     Application::new().run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(820.), px(574.)), cx);
+        let bounds = Bounds::centered(
+            None,
+            if comparison.is_some() {
+                size(px(880.), px(610.))
+            } else {
+                size(px(820.), px(574.))
+            },
+            cx,
+        );
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -492,6 +620,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    comparison,
                     report,
                     failed: false,
                     slot,
@@ -521,6 +650,7 @@ mod tests {
             maximum_lag: 59,
             proxy_flows: [id(1), id(2)],
             input_flows: [id(3), id(4)],
+            input_sources: Some([Some(id(5)), Some(id(6))]),
             sample: Sample {
                 frames: 201,
                 first_grain: 1000,
@@ -533,6 +663,93 @@ mod tests {
                 clean: false,
             },
         }
+    }
+
+    #[test]
+    fn receiver_offsets_use_the_same_absolute_grain_in_both_directions() {
+        let mut input = paired();
+        input.sample.angles[0].unavailable = vec![2, 24];
+        input.validate().unwrap();
+        let mut doc = receiver(&input);
+        let join = |doc: &serde_json::Value| {
+            serde_json::from_value::<graded::Receiver>(doc.clone())
+                .unwrap()
+                .join(&input)
+                .unwrap()
+        };
+        let c = join(&doc);
+        assert_eq!((c.camera, c.start, c.end, c.complete), ('B', 20, 120, 98));
+        assert_eq!(c.next(&input, 20), Some(24));
+        assert_eq!(c.next(&input, 25), Some(27));
+        assert_eq!(c.next(&input, 28), Some(24));
+        let (lane, i) = c.lane(1, 27);
+        assert!(lane.missing(i));
+        assert_eq!(lane.status(i).0, "Seen 20 ms later");
+        doc["sample"]["first_grain"] = 995.into();
+        doc["sample"]["first_probe_tick"] = 1053.into();
+        let c = join(&doc);
+        assert_eq!((c.start, c.end, c.complete), (0, 95, 93));
+        let (lane, i) = c.lane(1, 2);
+        assert!(lane.missing(i));
+    }
+
+    fn receiver(input: &Report) -> serde_json::Value {
+        let flow = "162ed7ca-b92b-405e-b23f-ae0eb2972183";
+        let parent = &input.input_flows[1];
+        let source = &input.input_sources.as_ref().unwrap()[1];
+        serde_json::json!({
+            "capture_lag":58,"maximum_lag":59,"publication_offset":50,
+            "input_sources":[source,source],"input_flows":[parent,flow],
+            "grades":[{"parents":[parent],"flow":flow,"process_list":"test-1"}],
+            "sample":{"first_grain":1020,"first_probe_tick":1078,"frames":100,"overruns":[],
+                "peak_finish_us":7000,"clean":false,"angles":[
+                    {"unavailable":[],"seen_one_tick_later":[]},
+                    {"unavailable":[7],"seen_one_tick_later":[7]}]}
+        })
+    }
+
+    #[test]
+    fn receiver_refuses_wrong_lineage_time_and_unreliable_checks() {
+        let mut input = paired();
+        input.sample.clean = true;
+        input.validate().unwrap();
+        for path in [
+            "/input_sources/0",
+            "/input_sources/1",
+            "/grades/0/parents/0",
+            "/grades/0/flow",
+            "/input_flows/0",
+        ] {
+            let mut doc = receiver(&input);
+            *doc.pointer_mut(path).unwrap() = input.input_flows[0].clone().into();
+            assert!(
+                serde_json::from_value::<graded::Receiver>(doc)
+                    .unwrap()
+                    .join(&input)
+                    .is_err(),
+                "{path}"
+            );
+        }
+        for (first, tick) in [(1201, 1259), (1020, 1079), (u64::MAX, 57)] {
+            let mut doc = receiver(&input);
+            doc["sample"]["first_grain"] = first.into();
+            doc["sample"]["first_probe_tick"] = tick.into();
+            assert!(
+                serde_json::from_value::<graded::Receiver>(doc)
+                    .unwrap()
+                    .join(&input)
+                    .is_err()
+            );
+        }
+        let mut doc = receiver(&input);
+        doc["sample"]["overruns"] = serde_json::json!([3]);
+        doc["sample"]["peak_finish_us"] = 20000.into();
+        assert!(
+            serde_json::from_value::<graded::Receiver>(doc)
+                .unwrap()
+                .join(&input)
+                .is_err()
+        );
     }
 
     #[test]

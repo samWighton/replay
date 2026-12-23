@@ -426,6 +426,36 @@ Both dynamic runs stayed inside two periods even including startup;
 one fixed run did too. Smaller groups helped on these fixtures, but
 do not remove the need to allow more than one tick for processing.
 
+### Follow a proxy through delayed HQ and a live processor
+
+Using the [paired and receiver probes](../docs/processing.md#compare-the-processor-with-the-paired-input),
+join on the original HQ Flow, camera Source and absolute 50 Hz Grain.
+Use the moving practice pair with a four-picture burst on B. The input
+probe checks current proxies with a shared +12 ms wait cutoff, both
+proxies again at +20 ms, then both HQ inputs four ticks after the
+nominal offset. Process B with the LUT33, 128 row groups, catch-up 3.
+The receiver checks the unmodified relay and its child Flow.
+
+At **29 seconds** nominal offset, eight workers and receiver lag 1458,
+all 1,500 input sets and all 1,450 receiver sets passed. The receiver
+covered input positions 17–1466 inclusive. No probe overruns. The
+current proxy check peaked at 6.040 ms. The processor published 1,460
+pairs with no skips, peak finish 35.605 ms against 80 ms between the
+HQ sample and receiver checks. Sampling at +29.160 s leaves a nominal
+840 ms to a +30 s presentation, **before** paying for the receiver
+read, storage, remaining processing and publication. This was a local
+availability test; it did not exercise those remaining stages or
+check rendered pixels.
+
+At one second nominal offset, four workers failed despite **all**
+1,500 paired sets passing in each run. With one tick to the receiver
+the relay missed 1,403 first checks and the grade missed all 1,450.
+In a separate run with four ticks the relay missed 146 and the grade
+1,410; 1,342 of those grades were seen one tick later. Neither run
+had probe overruns or reported missing processor input, but the
+processor skipped 24 and 49 indices respectively. Extra receiver
+time alone cannot compensate for sustained throughput below 50 Hz.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

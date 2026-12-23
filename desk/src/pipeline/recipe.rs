@@ -99,6 +99,12 @@ impl Test {
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
+    if let [flag, file, grade, receiver] = args
+        && flag == "--inputs"
+        && grade == "--graded"
+    {
+        return super::preflight::open(file.as_ref(), Some(receiver.as_ref()));
+    }
     if let [flag, file] = args
         && flag == "--window"
     {
@@ -107,7 +113,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if let [flag, file] = args
         && flag == "--inputs"
     {
-        return super::preflight::open(file.as_ref());
+        return super::preflight::open(file.as_ref(), None);
     }
     if let [flag, file] = args
         && flag == "--paced"

@@ -416,6 +416,38 @@ over 164 source periods. It reported zero missing inputs on attempted
 reads. The downstream probe completed every pass inside 20 ms but
 found gaps on both Flows. Sampling later cannot restore skipped work.
 
+### Compare the processor with the paired input
+
+Run two probes **concurrently**. Use the original producer domain for
+the first and the processor's domain for the second. For example,
+with the offsets above and a running grade on B:
+
+```sh
+replay inputs "$domain" "$A" "$B" --offset 50 --lag 54 \
+  --proxies "$PA" "$PB" --current-wait --sample 1500 > inputs.json &
+probe=$!
+replay inputs "$out" "$a" "$b" --offset 50 --lag 58 --sample 1500 > receiver.json
+wait "$probe"
+replay-desk --pipeline --inputs inputs.json --graded receiver.json
+```
+
+A failed availability check can still emit a useful report. Save both
+outputs. The first probe starts near source time, the second in history:
+their frame zeroes generally differ. The desk aligns the common absolute
+Grains, requires matching Source, original Flow, child parent and offset,
+and rejects clock overruns. It shows availability only within the overlap.
+**M** visits incomplete sets. A grade seen on the diagnostic follow-up
+does not pass its first check. A relay miss and a grade miss together
+do not identify a transform failure. Check `grade_stop` for skipped
+indices and missing input before changing the receiver lag.
+
+With a 29-second HQ offset, start the paired probe first and allow
+the source to warm up before starting the processor and receiver.
+Use lags 1454 and 1458 respectively. Starting both probes together at
+that offset leaves only about a second in common for 1,500-frame probes.
+
+### Parallel grading and bounded catch-up
+
 Use `--bands 8 --catch-up 3` after the input lag to test faster
 processing with bounded recovery. `--bands` (1–16, default 1) splits
 one picture into independent groups of complete scanlines. Persistent

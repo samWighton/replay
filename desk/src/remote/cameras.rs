@@ -437,7 +437,7 @@ impl View {
                 Timer::after(Duration::from_millis(50)).await;
                 if this
                     .update(cx, |view, cx| {
-                        if view.clock.mark_expired() {
+                        if view.clock.mark_expired() || view.clock.mark_age_warning() {
                             cx.notify()
                         }
                     })
@@ -617,11 +617,15 @@ impl Render for View {
                 .flex_wrap()
                 .justify_between()
                 .text_sm()
-                .child(if compact {
-                    format!("Tick {} · {age}", r.grain - r.setup.epoch)
-                } else {
-                    format!("{age}   ·   Source tick {}", r.grain - r.setup.epoch)
-                })
+                .child(
+                    div()
+                        .when(self.clock.age_warning(), |el| el.text_color(amber))
+                        .child(if compact {
+                            format!("Tick {} · {age}", r.grain - r.setup.epoch)
+                        } else {
+                            format!("{age}   ·   Source tick {}", r.grain - r.setup.epoch)
+                        }),
+                )
                 .when(r.setup.flows.len() == 2, |el| {
                     if let Some((notice, _)) = self
                         .copy_notice

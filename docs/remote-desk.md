@@ -722,7 +722,12 @@ an automatic command.
   earlier if the bridge reports pre-request output age. An advancing
   tick alone cannot make an old output fresh. Repeats never extend the
   budget. Missing timing uses request dispatch; inconsistent service
-  duration exhausts the budget. Expiry disables edits and clears parked
+  duration exhausts the budget. At 100 ms the session header or camera
+  age turns amber, including when replies stop arriving. This is an
+  early warning about the freshness budget used, not a measurement of
+  one-way network latency. The check runs on updates and a 50 ms UI
+  timer, so display of the warning depends on the UI being responsive.
+  Expiry at 500 ms disables edits and clears parked
   comparisons. Two fresh samples showing forward motion are required to
   recover. `--check-remote` and the `clock_confirmed` measurement use
   the same test. The desk releases superseded proxy

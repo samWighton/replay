@@ -24,6 +24,7 @@ pub struct Progress {
     cadence: Cadence,
     last: Option<(u64, u64, Instant)>,
     notified: bool,
+    age_notified: bool,
     confirmed: bool,
     interrupted: bool,
     failures: u32,
@@ -49,6 +50,23 @@ impl Progress {
         }
     }
     const LIMIT: Duration = Duration::from_millis(500);
+
+    // Advisory only. The estimate includes an upper bound on transit,
+    // not a measurement of network delay or an editorial guard.
+    pub fn age_warning(&self) -> bool {
+        !self.stale()
+            && self
+                .last
+                .is_some_and(|(_, _, origin)| origin.elapsed() >= Duration::from_millis(100))
+    }
+
+    pub fn mark_age_warning(&mut self) -> bool {
+        if self.age_notified || !self.age_warning() {
+            return false;
+        }
+        self.age_notified = true;
+        true
+    }
 
     pub fn observe_sample(&mut self, s: &Snapshot, start: Instant) -> bool {
         let prior = s
@@ -92,6 +110,7 @@ impl Progress {
             self.interrupted = false;
             self.last = Some((epoch, tick, start));
             self.notified = false;
+            self.age_notified = false;
             if self.confirmed {
                 self.fault = None;
             }
@@ -134,7 +153,13 @@ impl Progress {
                 "Checking picture clock".into()
             };
         }
-        if self.network {
+        if self.age_warning() {
+            if self.network {
+                "Remote · Monitor age estimate ≥100 ms".into()
+            } else {
+                "Monitor age ≥100 ms".into()
+            }
+        } else if self.network {
             "Remote · Receiving".into()
         } else {
             "Local · Receiving".into()
@@ -484,6 +509,23 @@ mod transport_tests;
 mod tests {
     use super::*;
     use replay_processing::v210::{PROXY_HEIGHT, PROXY_WIDTH};
+    #[test]
+    fn age_advice_survives_repeats_but_never_swallows_expiry() {
+        let mut p = Progress::new(true, Cadence::Fast);
+        let now = Instant::now();
+        p.observe(1, 1, now - Duration::from_millis(220));
+        assert!(!p.mark_age_warning());
+        p.observe(1, 2, now - Duration::from_millis(200));
+        assert!(p.mark_age_warning());
+        p.observe(1, 2, now);
+        assert!(p.age_warning() && !p.stale() && !p.mark_age_warning());
+        p.observe(1, 3, now);
+        assert!(!p.age_warning());
+        p.observe(1, 3, now - Duration::from_millis(200));
+        assert!(p.mark_age_warning());
+        p.observe(1, 3, now - Duration::from_secs(1));
+        assert!(p.mark_expired() && !p.age_warning() && p.stale());
+    }
     #[test]
     fn repeated_publications_cannot_keep_the_edit_window_alive() {
         let mut p = Progress::default();

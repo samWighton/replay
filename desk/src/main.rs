@@ -671,10 +671,12 @@ impl Desk {
     }
 
     fn check_clock(&mut self, cx: &mut Context<Self>) {
-        if let Some(p) = &mut self.remote
-            && p.mark_expired()
-        {
-            self.interrupt_monitor(cx);
+        if let Some(p) = &mut self.remote {
+            if p.mark_expired() {
+                self.interrupt_monitor(cx);
+            } else if p.mark_age_warning() {
+                cx.notify();
+            }
         }
     }
 
@@ -1146,7 +1148,18 @@ impl Render for Desk {
                     .items_center()
                     .text_lg()
                     .when(layout.compact, |bar| bar.text_base())
-                    .text_color(rgb(if stale { AMBER } else { 0xebf1f8 }))
+                    .text_color(rgb(
+                        if stale
+                            || self
+                                .remote
+                                .as_ref()
+                                .is_some_and(remote::Progress::age_warning)
+                        {
+                            AMBER
+                        } else {
+                            0xebf1f8
+                        },
+                    ))
                     .child(if self.offline {
                         "DMF   /   Saved snapshot   ·   OFFLINE".to_owned()
                     } else if let Some(progress) = &self.remote {
@@ -1435,7 +1448,7 @@ fn main() -> Result<()> {
                     {
                         cx.spawn(async move |this, cx| {
                             loop {
-                                Timer::after(Duration::from_millis(100)).await;
+                                Timer::after(Duration::from_millis(50)).await;
                                 if this
                                     .update(cx, |desk, cx| {
                                         desk.check_clock(cx);

@@ -17,6 +17,65 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn skipped_windows_release_slots_through_refusal_replacement_and_wrap() {
+    let mut store = Residency::new(16);
+    for source in 0..16 {
+        record(&mut store, source);
+    }
+    let plan = (0..12)
+        .map(|i| need(i, i, Some(i + 1), i + 2))
+        .collect::<Vec<_>>();
+    store.replace(&plan).unwrap();
+    for tick in 2..=13 {
+        store.advance_to(tick);
+        assert!(store.replace(&[need(tick, 1, None, 1)]).is_err());
+        assert_eq!(
+            store.occupancy().demanded_only,
+            usize::try_from(13 - tick).unwrap()
+        );
+        let (w, evicted) = store.capture_with_eviction(14 + tick).unwrap();
+        assert_eq!(evicted, Some(tick - 2));
+        store.complete(w.buffer, true);
+        store.assert_consistent();
+    }
+    assert!(store.next_prefetch().is_none());
+    store.replace(&[need(16, 13, None, 14)]).unwrap();
+    assert_eq!(store.prefetch().unwrap().source, 16);
+    store.advance_to(14);
+    store.assert_consistent();
+}
+
+#[test]
+fn later_opening_windows_can_expire_before_the_first() {
+    let mut store = Residency::new(80);
+    for i in 0..10 {
+        record(&mut store, i);
+    }
+    let plan = [
+        need(0, 0, None, 2),
+        need(1, 1, None, 20),
+        need(2, 1, None, 3),
+        need(3, 2, None, 10),
+        need(4, 4, None, 5),
+    ];
+    store.replace(&plan).unwrap();
+    for (tick, held, open) in [
+        (0, 5, 1),
+        (2, 4, 3),
+        (3, 3, 2),
+        (4, 3, 3),
+        (5, 2, 2),
+        (19, 1, 1),
+        (20, 0, 0),
+    ] {
+        store.advance_to(tick);
+        store.assert_consistent();
+        assert_eq!(store.occupancy().demanded_only, held);
+        assert_eq!(store.read_queue().best_effort, open);
+    }
+}
+
+#[test]
 fn unopened_tail_stays_pinned_and_group_refusal_preserves_dispatch_order() {
     let mut a = Residency::new(80);
     let mut b = Residency::new(80);

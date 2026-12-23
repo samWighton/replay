@@ -91,6 +91,20 @@ At delay 1,500 the medians went from 13.261 / 13.280 to 6.750 /
 1,800-slot medians overlapped (6.960 / 6.150 versus 6.750 / 6.750
 µs). These measurements exclude physical I/O and media processing.
 
+When all newly expired windows form a prefix, the store now
+advances the start of the active slice. This avoids moving up to
+1,499 live requirements just before the next subscription swap.
+Only open windows need checking in ordered plans. A later expiry
+hole or an unordered plan still uses in-place compaction. In-flight
+reads retain ownership until their actual completion.
+
+In another before/after/after/before comparison all six digests
+matched. With 1,800 slots and delay 1,500, median turn time fell
+from 6.700 / 6.680 to 5.410 / 5.460 µs without monitoring. With
+monitoring the medians were 11.670 / 11.650 and 10.330 / 11.440 µs;
+one new run reached 16.600 µs p95, above both earlier runs. There
+is no consistent tail improvement in that comparison.
+
 ## Held ranges and eviction
 
 Every hold protects a complete interval of already committed Grains.

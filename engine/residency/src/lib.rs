@@ -122,12 +122,27 @@ impl Cell {
     }
 }
 
+// A sliding plan often replaces the entire subscription immediately
+// after expiry. Leave the expired prefix in its preallocated backing
+// buffer and expose only live windows to all ownership checks.
+struct Active {
+    entries: Vec<Requirement>,
+    skipped: usize,
+}
+
+impl std::ops::Deref for Active {
+    type Target = [Requirement];
+    fn deref(&self) -> &Self::Target {
+        &self.entries[self.skipped..]
+    }
+}
+
 pub struct Residency {
     holds: Vec<Hold>,
     disk: Box<[Cell]>,
     buffers: Box<[Buffer]>,
     writes: usize,
-    active: Vec<Requirement>,
+    active: Active,
     scratch: Vec<Requirement>,
     // A sliding subscription usually opens in source order. Keep the
     // proposed hint separate until all Flows have passed admission.
@@ -182,7 +197,10 @@ impl Residency {
             disk: vec![Cell::Empty; frames].into_boxed_slice(),
             buffers: vec![Buffer::Free; writes + reads].into_boxed_slice(),
             writes,
-            active: Vec::with_capacity(MAX_FRAMES),
+            active: Active {
+                entries: Vec::with_capacity(MAX_FRAMES),
+                skipped: 0,
+            },
             scratch: Vec::with_capacity(MAX_FRAMES),
             active_by_open: true,
             scratch_by_open: true,
@@ -234,7 +252,7 @@ impl Residency {
         };
         // Both streams are ordered. Advance past all earlier windows,
         // counting a Grain only once even with several future uses.
-        let mut plan = self.active.as_slice();
+        let mut plan = &self.active[..];
         for &slot in &self.by_source {
             let cell = self.disk[usize::from(slot)];
             let n = cell.committed();
@@ -702,7 +720,8 @@ impl Residency {
     }
 
     fn commit(&mut self) {
-        std::mem::swap(&mut self.active, &mut self.scratch);
+        std::mem::swap(&mut self.active.entries, &mut self.scratch);
+        self.active.skipped = 0;
         self.active_by_open = self.scratch_by_open;
         self.idle = false;
         for b in &mut self.buffers[self.writes..] {
@@ -996,8 +1015,27 @@ impl Residency {
                 _ => {}
             }
         }
-        self.active.retain(|r| r.window.expiry > self.next);
+        self.expire_windows();
         self.holds.retain(|h| h.until > self.next);
+    }
+
+    fn expire_windows(&mut self) {
+        // Unopened windows cannot expire. A continuous subscription
+        // usually loses one leading Grain per turn.
+        // An edit may let a later window expire ahead of a longer one.
+        let expired = |r: &Requirement| r.window.expiry <= self.next;
+        if self.active_by_open {
+            let open = self.demand();
+            let count = open.iter().take_while(|r| expired(r)).count();
+            if !open[count..].iter().any(expired) {
+                self.active.skipped += count;
+                return;
+            }
+        }
+        // Session time never decreases. Retaining the backing array
+        // removes the previously skipped prefix as well as new holes.
+        self.active.entries.retain(|r| !expired(r));
+        self.active.skipped = 0;
     }
 
     /// Full cross-table audit for simulation and shutdown, not the dispatch
@@ -1005,7 +1043,7 @@ impl Residency {
     pub fn assert_consistent(&self) {
         assert!(!self.active_by_open || self.active.is_sorted_by_key(|r| r.window.earliest));
         assert!(self.active.len() <= MAX_FRAMES && self.holds.len() <= MAX_HOLDS);
-        for req in &self.active {
+        for req in self.active.iter() {
             let w = req.window;
             assert!(w.earliest < w.expiry && self.next < w.expiry);
             assert!(w.deadline.is_none_or(|d| w.contains(d)));

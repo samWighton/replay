@@ -415,6 +415,8 @@ one picture into independent groups of complete scanlines. Persistent
 workers share the input and immutable transform. A fault on any row
 withholds the entire grade; all workers must return the input before
 the next read. This does not parallelise across different pictures.
+Once all bands succeed, the MXL writer copies their rows into one
+Grain and commits it once. No intermediate assembled frame is needed.
 
 `--catch-up` (0–8, default 0) allows starting an unattempted Grain
 that many periods behind its scheduled sample. The sum of sampling

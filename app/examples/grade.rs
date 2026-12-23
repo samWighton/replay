@@ -28,18 +28,34 @@ enum Publication {
     Pair,
 }
 
+enum Output {
+    Serial(Vec<u8>),
+    Parallel(Bands),
+}
+
 struct Grade {
     input: Reader,
     original: Writer,
     corrected: Writer,
     transform: Arc<Transform>,
-    bands: Option<Bands>,
     raw: Arc<Vec<u8>>,
-    output: Vec<u8>,
+    output: Output,
 }
 
 impl Grade {
-    fn new(input: Reader, domain: &Path, flow: FlowId, transform: Transform) -> Result<Self> {
+    fn new(
+        input: Reader,
+        domain: &Path,
+        flow: FlowId,
+        transform: Transform,
+        bands: usize,
+    ) -> Result<Self> {
+        let transform = Arc::new(transform);
+        let output = if bands == 1 {
+            Output::Serial(vec![0; BYTES])
+        } else {
+            Output::Parallel(Bands::new(&transform, bands)?)
+        };
         let original = input.relay(domain)?;
         let corrected = input.graded_writer(
             domain,
@@ -52,10 +68,9 @@ impl Grade {
             input,
             original,
             corrected,
-            transform: Arc::new(transform),
-            bands: None,
+            transform,
             raw: Arc::new(vec![0; BYTES]),
-            output: vec![0; BYTES],
+            output,
         })
     }
 
@@ -67,14 +82,18 @@ impl Grade {
             return Ok(Publication::Missing);
         }
         self.original.publish(index, &self.raw)?;
-        let result = match &mut self.bands {
-            Some(pool) => pool.frame(&self.raw, &mut self.output),
-            None => self.transform.frame(&self.raw, &mut self.output),
-        };
-        if let Err(error) = result {
-            return Ok(Publication::RelayOnly(error));
+        match &mut self.output {
+            Output::Parallel(pool) => match pool.render(&self.raw) {
+                Ok(rows) => self.corrected.publish_bands(index, rows)?,
+                Err(error) => return Ok(Publication::RelayOnly(error)),
+            },
+            Output::Serial(frame) => {
+                if let Err(error) = self.transform.frame(&self.raw, frame) {
+                    return Ok(Publication::RelayOnly(error));
+                }
+                self.corrected.publish(index, frame)?;
+            }
         }
-        self.corrected.publish(index, &self.output)?;
         Ok(Publication::Pair)
     }
 }
@@ -121,7 +140,7 @@ fn stage(
             .context("missing input Flow")?,
     )?;
     let flow = fresh_id()?;
-    let mut grade = Grade::new(reader, output, flow, transform)?;
+    let mut grade = Grade::new(reader, output, flow, transform, 1)?;
     let mut original = Reader::new(output, parent.text())?;
     let mut corrected = Reader::new(output, flow.text())?;
     ensure!(
@@ -277,10 +296,7 @@ fn live(
         .prefix("replay-grade-")
         .tempdir_in("/dev/shm")?;
     Budget::practice(&File::open(out.path())?)?.check()?;
-    let mut grade = Grade::new(input, out.path(), flow, transform)?;
-    if bands > 1 {
-        grade.bands = Some(Bands::new(&grade.transform, bands)?);
-    }
+    let grade = Grade::new(input, out.path(), flow, transform, bands)?;
     println!(
         "{}",
         serde_json::json!({
@@ -497,7 +513,7 @@ mod tests {
             Clipping::SdiClip,
             Cube::new(vec![[64. / 1023.; 3]; 33 * 33 * 33].into())?,
         );
-        let mut grade = Grade::new(source, output.path(), FlowId::parse(b)?, transform)?;
+        let mut grade = Grade::new(source, output.path(), FlowId::parse(b)?, transform, 1)?;
         let mut original = Reader::new(output.path(), a)?;
         let mut corrected = Reader::new(output.path(), b)?;
         for reader in [&original, &corrected] {
@@ -546,11 +562,26 @@ mod tests {
         let mut pool = Bands::new(&transform, 7)?;
         let mut input = Arc::new(vec![0; BYTES]);
         let mut serial = vec![0; BYTES];
+        let domain = fixture_domain()?;
+        let id = fresh_id()?;
+        let mut writer = Writer::new(domain.path(), id.text())?;
+        let mut reader = Reader::new(domain.path(), id.text())?;
         let mut actual = vec![0; BYTES];
         for tick in [13, 624] {
+            assert!(writer.publish_bands(tick, [&input[..5120]]).is_err());
+            assert!(
+                writer
+                    .publish_bands(tick, [&input[..1], &input[1..]])
+                    .is_err()
+            );
+            assert!(!reader.try_read(tick, &mut actual)?);
             replay_app::fixture::generate(Arc::get_mut(&mut input).unwrap(), tick);
             transform.frame(&input, &mut serial)?;
-            pool.frame(&input, &mut actual)?;
+            writer.publish_bands(tick, pool.render(&input)?)?;
+            ensure!(
+                reader.try_read(tick, &mut actual)?,
+                "missing graded picture"
+            );
             ensure!(actual == serial, "band mismatch on {tick}");
         }
         Ok(())
@@ -573,8 +604,8 @@ mod tests {
             output.path(),
             b,
             transform,
+            7,
         )?;
-        grade.bands = Some(Bands::new(&grade.transform, 7)?);
         let mut original = Reader::new(output.path(), a.text())?;
         let mut corrected = Reader::new(output.path(), b.text())?;
         let mut raw = vec![0; BYTES];

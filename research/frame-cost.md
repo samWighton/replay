@@ -300,6 +300,18 @@ the serial transform and inject a row failure between two good pictures.
 See [processing](../docs/processing.md) for arguments. These are local
 rehearsal measurements of one transform, not a continuous service bound.
 
+Publishing the completed scanline groups directly into a single MXL
+Grain eliminates a 5,529,600-byte assembly buffer and one full-frame
+copy per publication (276.48 MB/s of copied payload at 50 Hz).
+In another 30-second window, the processor published 1,512/1,512
+pairs and the receiver sampled 1,500/1,500 with no overruns. Late
+starts fell from 224 to 36 in these two runs, with a peak of two
+periods and a worst pair finish of 55.217 ms. The removed copy is
+deterministic; the observed change in late starts is not a guaranteed
+speedup. A separate MXL readback test compared both seven-band
+publications to the serial grade and rejected incomplete and misaligned
+scanline groups before opening a Grain.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

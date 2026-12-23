@@ -48,7 +48,12 @@ static bool layout(const mxlGrainInfo *g, size_t len) {
                                   (len == 896 * 180 && g->totalSlices == 180));
 }
 
-int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t len) {
+typedef struct {
+    const uint8_t *bytes;
+    size_t len;
+} Part;
+
+static int publish(Endpoint *ep, uint64_t index, const Part *parts, size_t count, size_t len) {
     mxlGrainInfo g = {.size = sizeof(g)};
     uint8_t *payload = NULL;
     int rc = mxlFlowWriterOpenGrain(ep->writer, index, &g, &payload);
@@ -56,13 +61,34 @@ int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t le
     if (!payload || g.index != index || !layout(&g, len)) {
         rc = -3;
     } else {
-        memcpy(payload, bytes, len);
+        for (size_t i = 0; i < count; ++i) {
+            memcpy(payload, parts[i].bytes, parts[i].len);
+            payload += parts[i].len;
+        }
         g.flags = 0;
         g.validSlices = g.totalSlices;
         rc = mxlFlowWriterCommitGrain(ep->writer, &g);
     }
     if (rc) mxlFlowWriterCancelGrain(ep->writer);
     return rc;
+}
+
+int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t len) {
+    const Part part = {bytes, len};
+    return publish(ep, index, &part, 1, len);
+}
+
+int replay_publish_bands(Endpoint *ep, uint64_t index, const Part *parts, size_t count) {
+    const size_t bytes = 5120 * 1080;
+    size_t remaining = bytes;
+    if (!parts || count > 16) return -3;
+    for (size_t i = 0; i < count; ++i) {
+        if (!parts[i].bytes || !parts[i].len || parts[i].len % 5120 ||
+            parts[i].len > remaining) return -3;
+        remaining -= parts[i].len;
+    }
+    if (remaining) return -3;
+    return publish(ep, index, parts, count, bytes);
 }
 
 static bool complete(const mxlGrainInfo *g, uint64_t index, size_t len) {

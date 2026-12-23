@@ -68,12 +68,9 @@ impl Bands {
     }
 
     /// Return all input references before the caller can refill the frame,
-    /// even if one transform failed. Discard the entire output on error.
-    pub fn frame(&mut self, input: &Arc<Vec<u8>>, output: &mut [u8]) -> Result<()> {
-        ensure!(
-            input.len() == FRAME_BYTES && output.len() == FRAME_BYTES,
-            "expected 1080p v210 frame"
-        );
+    /// even if one transform failed. Only a complete frame is exposed.
+    pub fn render(&mut self, input: &Arc<Vec<u8>>) -> Result<impl Iterator<Item = &[u8]>> {
+        ensure!(input.len() == FRAME_BYTES, "expected 1080p v210 frame");
         ensure!(!self.lanes.is_empty(), "CLF workers stopped");
         for lane in &mut self.lanes {
             if lane
@@ -86,21 +83,16 @@ impl Bands {
             }
         }
         let mut result = Ok(());
-        let mut start = 0;
         for lane in &mut self.lanes {
             let Ok((bytes, status)) = lane.done.recv() else {
                 self.stop();
                 anyhow::bail!("CLF worker stopped");
             };
             lane.output = bytes;
-            let end = start + lane.output.len();
             result = result.and(status);
-            if result.is_ok() {
-                output[start..end].copy_from_slice(&lane.output);
-            }
-            start = end;
         }
-        result
+        result?;
+        Ok(self.lanes.iter().map(|lane| lane.output.as_slice()))
     }
     fn stop(&mut self) {
         self.lanes.clear();

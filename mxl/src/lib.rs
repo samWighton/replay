@@ -137,6 +137,13 @@ struct Endpoint {
     history: u64,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Part {
+    bytes: *const u8,
+    len: usize,
+}
+
 unsafe extern "C" {
     fn mxlGetFlowDef(
         instance: *mut c_void,
@@ -155,6 +162,8 @@ unsafe extern "C" {
     ) -> i32;
     fn replay_close(ep: &mut Endpoint);
     fn replay_publish(ep: &mut Endpoint, index: u64, bytes: *const u8, len: usize) -> i32;
+    fn replay_publish_bands(ep: &mut Endpoint, index: u64, parts: *const Part, count: usize)
+    -> i32;
     fn replay_read(
         ep: &mut Endpoint,
         index: u64,
@@ -413,6 +422,39 @@ impl Writer {
         ensure!(frame.len() == BYTES, "expected {BYTES} bytes");
         // The bridge copies the frame before returning and retains no slice pointer.
         check(unsafe { replay_publish(&mut self.0, index, frame.as_ptr(), frame.len()) })
+            .with_context(|| format!("publish MXL grain {index}"))
+    }
+
+    /// Copy ordered, complete v210 scanline groups directly into one
+    /// MXL Grain. No partial picture is opened for invalid partitioning.
+    pub fn publish_bands<'a>(
+        &mut self,
+        index: u64,
+        bands: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<()> {
+        ensure!(index <= MAX_CLOCK_INDEX, "invalid MXL index");
+        let mut parts = [Part {
+            bytes: std::ptr::null(),
+            len: 0,
+        }; 16];
+        let mut count = 0;
+        let mut remaining = BYTES;
+        for band in bands {
+            ensure!(
+                !band.is_empty() && band.len().is_multiple_of(5120) && band.len() <= remaining,
+                "invalid v210 band"
+            );
+            *parts.get_mut(count).context("too many bands")? = Part {
+                bytes: band.as_ptr(),
+                len: band.len(),
+            };
+            count += 1;
+            remaining -= band.len();
+        }
+        ensure!(remaining == 0, "incomplete v210 frame");
+        // SAFETY: the slices outlive this call. The bridge validates the
+        // lengths, copies in sequence, and retains no slice pointers.
+        check(unsafe { replay_publish_bands(&mut self.0, index, parts.as_ptr(), count) })
             .with_context(|| format!("publish MXL grain {index}"))
     }
 }

@@ -222,6 +222,14 @@ fn eight_full_hold_tables_wrap_and_replace_demands_without_heap_activity() {
             assert!(store.ready(tick).is_some());
             store.advance_to(tick + 1);
         }
+        for pair in stores.as_chunks::<2>().0 {
+            let expected = [
+                0..held_end,
+                held_end + tick + 1..MAX_FRAMES as u64 + tick + 1,
+            ];
+            assert!(pair[0].coverage(0..u64::MAX).eq(expected.clone()));
+            assert!(pair[0].common_coverage(&pair[1], 0..u64::MAX).eq(expected));
+        }
     }
     for store in &stores {
         store.assert_consistent();

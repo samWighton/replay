@@ -5,6 +5,8 @@
 
 use std::ops::Range;
 
+mod coverage;
+
 pub const WRITES: usize = 4;
 pub const MAX_WRITES: usize = 12;
 pub const READS: usize = 8;

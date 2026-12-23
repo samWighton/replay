@@ -26,6 +26,37 @@ the independent coverage iterator. In `window_cost` with monitoring
 and 1,800 slots, median turn time at delay 50 fell from 10.65–11.16
 to 9.43–9.46 µs. At delay 1,500 the ranges overlapped. No device I/O.
 
+## Range queries from the controller
+
+Synchronous availability queries can borrow the ordered committed
+index until a response page has been computed. A contiguous run
+needs only its endpoints. For a gap, double the search distance
+and then bisect to find the first missing tick. For two cameras,
+intersect the resulting runs, advancing whichever ends first.
+No new fields or update work are required on capture.
+
+This performs poorly with hundreds of short intervals. For example,
+alternating timestamps on opposite cameras took 42.645 µs to
+intersect directly. When a query covers more than 64 committed
+cells, has at least 64 missing ticks between them and reaches a
+17th interval, use the existing linear snapshot instead. A distant
+protected mark alone does not trigger the fallback.
+
+Release `coverage_cost` on one Ryzen 3700X thread, 1,800 cells
+per camera, one-tick camera offset, median of 31 batches of 100
+queries. Numbers include range consumption, exclude JSON and
+device I/O, and all range digests matched.
+
+| Consecutive ticks per run | One snapshot → adaptive (ns) | Intersection snapshot → adaptive (ns) |
+|---|---:|---:|
+| 1,800 | 2,186 → 115 | 4,865 → 227 |
+| 900 | 2,180 → 165 | 4,933 → 333 |
+| 50 | 2,229 → 1,189 | 5,285 → 2,514 |
+| 4 | 2,530 → 2,731 | 6,158 → 6,547 |
+| 1 | 3,477 → 3,654 | 5,297 → 5,446 |
+
+The last two workloads still pay for the fragmentation check.
+
 ## Ordered delivery windows
 
 The continuous feed supplies one unexpired window per timestamp in
@@ -200,6 +231,7 @@ Separate one-Flow check:
 
 ```sh
 cargo run --offline --locked --release -p replay-residency --example window_cost
+cargo run --offline --locked --release -p replay-residency --example coverage_cost
 ```
 
 This fills the ring, holds ten earlier pictures across wrap for 2,000

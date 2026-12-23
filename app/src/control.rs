@@ -869,10 +869,23 @@ fn common<'a>(
     let [a, b] = schedules else {
         return Err("requires --dual");
     };
-    let mut scratch = [[0; MAX_FRAMES]; 2];
-    let iter = a.storage.common(&b.storage, start..u64::MAX, &mut scratch);
     let mut entries = [[0; 2]; PAGE];
-    let coverage = page(iter, Schedule::feed_end(schedules).ok(), &mut entries);
+    let feed = Schedule::feed_end(schedules).ok();
+    let bounds = start..u64::MAX;
+    let coverage = if a.storage.fragmented(bounds.clone()) || b.storage.fragmented(bounds.clone()) {
+        let mut scratch = [[0; MAX_FRAMES]; 2];
+        page(
+            a.storage.common(&b.storage, bounds, &mut scratch),
+            feed,
+            &mut entries,
+        )
+    } else {
+        page(
+            a.storage.common_coverage(&b.storage, bounds),
+            feed,
+            &mut entries,
+        )
+    };
     json(
         response,
         &Common {
@@ -1028,10 +1041,19 @@ fn available<'a>(
     response: &'a mut [u8],
 ) -> Result<&'a str, &'static str> {
     let schedule = schedules.get(camera).ok_or("requires --dual")?;
-    let mut scratch = [0; MAX_FRAMES];
-    let iter = schedule.storage.available(start..u64::MAX, &mut scratch);
     let mut entries = [[0; 2]; PAGE];
-    let coverage = page(iter, Schedule::feed_end(schedules).ok(), &mut entries);
+    let feed = Schedule::feed_end(schedules).ok();
+    let bounds = start..u64::MAX;
+    let coverage = if schedule.storage.fragmented(bounds.clone()) {
+        let mut scratch = [0; MAX_FRAMES];
+        page(
+            schedule.storage.available(bounds, &mut scratch),
+            feed,
+            &mut entries,
+        )
+    } else {
+        page(schedule.storage.coverage(bounds), feed, &mut entries)
+    };
     json(
         response,
         &Availability {

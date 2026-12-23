@@ -1,0 +1,198 @@
+//! Rehearse just the outgoing and incoming cameras of a measured cut.
+//! The lab owns a separate clock. Never import the measured output as
+//! the result of a different scheduling decision.
+use super::{AMBER, BLUE, Context, MUTED, PANEL, PERIOD, READ, Report, View, mask, text};
+use crate::pipeline::{Setup, preflight::ProbeWindow};
+use anyhow::{Result, ensure};
+use gpui::{prelude::*, rgb};
+use replay_pipeline::rehearsal::{ArrivalTrace, FRAMES, Scenario};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::pipeline) struct WindowCut {
+    source: usize,
+    pub(in crate::pipeline) frame: usize,
+    cameras: [char; 2],
+    output_ticks: usize,
+    timely: bool,
+    skipped: bool,
+    black: bool,
+}
+
+impl WindowCut {
+    pub(in crate::pipeline) fn validate(
+        self,
+        first: u64,
+        lag: u16,
+        trace: &ArrivalTrace,
+    ) -> Result<()> {
+        ensure!(
+            self.source < super::MAX_FRAMES - READ
+                && self.source > 0
+                && self.frame < FRAMES - READ
+                && self.frame >= self.source.min(FRAMES / 2)
+                && self.frame <= self.source
+                && first > (self.source - self.frame) as u64
+                && lag <= 1503
+                && !(self.timely && (self.skipped || self.black))
+                && (!self.timely || trace[self.frame][1].is_some())
+                && (self.source + READ).is_multiple_of(25)
+                && (READ + 13..=READ + 51)
+                    .contains(&self.output_ticks.saturating_sub(usize::from(lag))),
+            "Invalid eight-camera cut window"
+        );
+        let cycle = ['A', 'C', 'E', 'G', 'B', 'D', 'F', 'H'];
+        let visit = (self.source + READ) / 25;
+        ensure!(
+            self.cameras == [cycle[(visit - 1) % 8], cycle[visit % 8]],
+            "Cut camera order disagrees with source"
+        );
+        Ok(())
+    }
+
+    pub(in crate::pipeline) fn label(self, grain: u64, lag: u16, misses: usize) -> String {
+        let [from, to] = self.cameras;
+        format!(
+            "Lab A={from} B={to} · Grain {grain} · HQ +{lag} ticks + 1 write · Proxy gaps {misses}"
+        )
+    }
+
+    pub(in crate::pipeline) fn verdict(self) -> gpui::Div {
+        let [from, to] = self.cameras;
+        let outcome = if self.skipped {
+            "skipped"
+        } else if self.black {
+            "black"
+        } else if self.timely {
+            "on time"
+        } else {
+            "late"
+        };
+        text(
+            format!(
+                "Measured · Synthetic {from} → {to} at source {} · +{:.2} s · Programme {outcome}",
+                self.source,
+                self.output_ticks as f64 / 50.
+            ),
+            if self.timely { super::MINT } else { AMBER },
+        )
+    }
+}
+
+impl Report {
+    fn cut_start(&self, i: usize) -> Result<usize> {
+        ensure!(
+            self.grade.camera_cycle.is_some()
+                && self.first_grain.is_some()
+                && self.frames >= FRAMES,
+            "Need 200+ pictures and eight-camera rotation"
+        );
+        ensure!(
+            i > 0 && i < self.frames - READ && self.grade.camera(i - 1) != self.grade.camera(i),
+            "Choose the first source of a camera change"
+        );
+        let start = i.saturating_sub(FRAMES / 2).min(self.frames - FRAMES);
+        // Only the last capture completion across all shards is known.
+        // An overrun cannot be attributed to either chosen angle.
+        ensure!(
+            self.capture_finish_us.samples[start..start + FRAMES]
+                .iter()
+                .all(|&t| t < PERIOD),
+            "Capture overrun in cut window"
+        );
+        Ok(start)
+    }
+
+    pub(in crate::pipeline) fn rehearsal(&self, i: usize) -> Result<Setup> {
+        let start = self.cut_start(i)?;
+        let at = i - start;
+        let cameras = [self.grade.camera(i - 1), self.grade.camera(i)];
+        let selected = (1 << cameras[0]) | (1 << cameras[1]);
+        let p = &self.grade.programme;
+        let ticks = self.programme_delay();
+        let probe = ProbeWindow {
+            first_grain: self.first_grain.unwrap() + start as u64,
+            capture_lag: self.mxl_lag.try_into()?,
+            proxy_misses: (start..start + FRAMES)
+                .filter(|&j| mask(&self.desk.missing_masks, j) & selected != 0)
+                .count(),
+            rotation: Some(WindowCut {
+                source: i,
+                frame: at,
+                cameras: [self.grade.angle(i - 1), self.grade.angle(i)],
+                output_ticks: ticks,
+                skipped: p.offset_us[i].is_none(),
+                black: p.black_staged.binary_search(&i).is_ok(),
+                timely: p.offset_us[i].is_some_and(|t| t < PERIOD)
+                    && p.black_staged.binary_search(&i).is_err(),
+            }),
+        };
+        let trace = Box::new(std::array::from_fn(|j| {
+            let gaps = mask(&self.missing_masks, start + j);
+            cameras.map(|camera| (gaps & (1 << camera) == 0).then_some(probe.capture_lag + 1))
+        }));
+        probe.validate(Some(&trace))?;
+        Ok(Setup {
+            draft: Scenario {
+                at,
+                arrival: 0,
+                stall: 0,
+                delay_seconds: ticks.div_ceil(50).clamp(10, 30).try_into()?,
+                ..Scenario::default()
+            },
+            trace: Some(trace),
+            inspect: Some(at),
+            probe: Some(probe),
+        })
+    }
+}
+
+impl View {
+    pub(super) fn rehearse(&mut self, cx: &mut Context<Self>) {
+        let source = self.slot - self.report.delay(self.anchor);
+        if let Ok(setup) = self.report.rehearsal(source) {
+            self.failed_open = crate::pipeline::window(cx, setup, None).is_err();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn cut_action(&self, source: usize, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let r = &self.report;
+        if r.grade.camera_cycle.is_none() || r.frames < FRAMES || r.first_grain.is_none() {
+            return None;
+        }
+        if source == 0
+            || source >= r.frames - READ
+            || r.grade.camera(source) == r.grade.camera(source - 1)
+        {
+            return Some(text("J · Select cut to rehearse", MUTED).into_any_element());
+        }
+        if r.cut_start(source).is_err() {
+            return Some(text("Capture overrun · No test", AMBER).into_any_element());
+        }
+        let label = if self.failed_open {
+            "R · Retry opening test".to_string()
+        } else {
+            format!(
+                "R  Test {} → {} cut ›",
+                r.grade.angle(source - 1),
+                r.grade.angle(source)
+            )
+        };
+        Some(
+            text(label, BLUE)
+                .id(("test-cut", source))
+                .cursor_pointer()
+                .px_2()
+                .bg(rgb(PANEL))
+                .hover(|e| e.bg(rgb(0x25435b)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if source == v.slot - v.report.delay(v.anchor) {
+                        v.rehearse(cx);
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+}

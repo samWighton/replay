@@ -950,6 +950,40 @@ The overlap JPEG p99 was 10.315 ms and peak 16.003 ms; the latter
 does not imply all cameras were delivered. The incomplete set
 itself finished in 13.165 ms with two fewer pictures to encode.
 
+### Test one camera change in the pipeline lab
+
+In an eight-angle `replay-window-2` report, **J** selects a cut and
+**C** finds a missed one. **R** or **Test G → B cut** opens a separate
+200-frame offline simulation for that transition. The selected lane's
+source determines the cut even on the release clock. The original
+inspector stays open. Equivalent CLI for the first G → B switch:
+
+```sh
+replay-desk --pipeline --window eight.json --rehearse 88 --json
+replay-desk --pipeline --window eight.json --rehearse 88 --test-json > cut.json
+replay-desk --pipeline --test cut.json --sweep
+```
+
+Pass a zero-based **source**, not an absolute Grain or a release turn.
+The window centres the cut where possible and slides inward at either
+end. It needs at least 200 inputs, a known first Grain, and no capture
+overruns in those 200 ticks: the aggregate maximum does not identify
+which cameras arrived before the boundary. Confirmed HQ gaps remain
+absent. Each other HQ input is modelled at capture lag plus one assumed
+write tick. The proxy count is the number of ticks missing either of
+these two JPEG samples. It does not affect simulated HQ availability.
+
+The outgoing camera becomes lab **A**, the incoming camera lab **B**.
+The test holds A until the change and B afterwards; it does not replay
+the other six cameras or subsequent cuts. Delay starts at the measured
+presentation delay rounded up to a whole second and limited to 10–30 s.
+The read, render and edit budgets are lab assumptions with no added
+stall. The original cut's outcome and delay are retained separately in
+`probe.rotation`, along with the source index, corresponding test frame
+and camera letters. A skipped output can therefore pass this input-only
+simulation; the actual skipped Grain still failed. **Copy test** retains
+the trace and origin; copying a recipe alone does not.
+
 ### Check the programme clock independently of the grade
 
 To study contention, use `--programme --programme-phase-us N` to
@@ -980,6 +1014,17 @@ reducing p95 write duration by 76%. However, the worst verification
 left only 2.249 ms before the next presentation boundary versus
 7.631 ms unshifted. +8 ms overlapped the HQ copies and made p95 worse
 on both paths. Keep the earliest start as the default.
+
+A five-minute +12 ms follow-up passed all 120,000 HQ captures,
+29,976 reads, 15,000 JPEG sets, 14,988 programme pictures and 599
+changes. The programme write took 0.481 ms p95 and publication peaked
+at +14.877 ms. But at release turn 11,936, source 11,436 published
+at +13.164 ms and finished readback at +19.999 ms. The next stage
+began at +20.000 ms relative to that boundary. On that same turn,
+HQ source 11,464 finished capture at +19.875 ms; H took 10.588 ms
+wall for 1.192 ms of thread CPU. These are coincident tails, not
+evidence of causation. A faster median write does not justify giving
+up the 12 ms of recovery time.
 
 Append `--programme-slip-us 20000` **after** `--programme` for a
 deliberately late output at every camera change. This is a synthetic

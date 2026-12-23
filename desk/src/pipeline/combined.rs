@@ -9,8 +9,10 @@ use gpui::{
 use serde::Deserialize;
 use std::{io::Read, path::Path};
 
+mod cut;
 mod payload;
 mod presentation;
+pub(super) use cut::WindowCut;
 
 const READ: usize = 12;
 const PAGE: usize = 150;
@@ -20,7 +22,7 @@ const REPORT_LIMIT: usize = 4 * 1024 * 1024;
 const PERIOD: u64 = 20_000;
 
 #[derive(Deserialize)]
-struct Report {
+pub(super) struct Report {
     #[serde(skip)]
     release: bool,
     schema: String,
@@ -1168,6 +1170,7 @@ impl Report {
 }
 
 struct View {
+    failed_open: bool,
     miss_index: usize,
     rate: usize,
     traffic: usize,
@@ -2057,6 +2060,7 @@ impl Render for View {
                 if e.keystroke.key=="y" && !e.is_held {v.cycle_traffic(cx);return;}
                 if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
                 if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
+                if e.keystroke.key=="r" && !e.is_held && e.keystroke.modifiers==Default::default() {v.rehearse(cx);return;}
                 if matches!(e.keystroke.key.as_str(),"o"|"j") && e.is_held {return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
@@ -2065,20 +2069,25 @@ impl Render for View {
                     v.slot=slot;v.anchor=lane;cx.notify();
                 }
             }))
-            .child(body.child(text(format!("Height: share of deadline   ·   Grade {} ms, others 20 ms   ·   Amber: fault   ·   Grey: unscheduled",r.grade.budget_us/1000),MUTED))
+            .child(body.child(row().flex_wrap().child(text(format!("Height: % of deadline · Grade {} ms, others 20 ms · Amber fault · Grey idle",r.grade.budget_us/1000),MUTED)).children(self.cut_action(follow,cx)))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   ↑ ↓ lane   ·   W lane peak   ·   M least spare time   ·   PgUp / PgDn"} else {"← → inspect   ·   ↑ ↓ lane   ·   W peak   ·   N next lane fault run   ·   M next fault"},BLUE))
                     .child(format!("{}–{}",start,(start+PAGE).min(n)-1))))
     }
 }
 
-pub(super) fn open(path: &Path) -> Result<()> {
+pub(super) fn load(path: &Path) -> Result<Report> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(REPORT_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= REPORT_LIMIT, "Window report exceeds 4 MiB");
-    let mut report: Report = serde_json::from_slice(&bytes)?;
+    let report: Report = serde_json::from_slice(&bytes)?;
     report.validate()?;
+    Ok(report)
+}
+
+pub(super) fn open(path: &Path) -> Result<()> {
+    let mut report = load(path)?;
     let output = report.grade.programme.continuity();
     let axis = Axis::new(&report);
     let (slot, anchor) = if output.longest > 0 {
@@ -2095,7 +2104,12 @@ pub(super) fn open(path: &Path) -> Result<()> {
     report.release = false;
     Application::new().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(900.), px(640.)), cx);
-        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -2105,6 +2119,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    failed_open: false,
                     miss_index: 0,
                     rate: 2,
                     traffic: 0,
@@ -2127,6 +2142,43 @@ pub(super) fn open(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_lab_uses_exact_outgoing_and_incoming_masks_and_preserves_the_probe_origin() {
+        let mut r = fixture();
+        assert!(r.rehearsal(13).is_err());
+        r.first_grain = Some(1000);
+        r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+        // At source 88 the rotation changes from G to B. A missing
+        // C or an absent JPEG must not remove either production Grain.
+        r.missing_masks = vec![(87, 64), (88, 2), (89, 4)];
+        r.desk.missing_masks = vec![(85, 4), (89, 66)];
+        r.grade.programme.black_staged = vec![87, 88];
+        let setup = r.rehearsal(88).unwrap();
+        assert_eq!(setup.inspect, Some(88));
+        let probe = setup.probe.unwrap();
+        assert_eq!(probe.first_grain, 1000);
+        assert_eq!(probe.proxy_misses, 1);
+        assert!(probe.label(88).contains("A=G B=B"));
+        let trace = setup.trace.as_deref().unwrap();
+        assert_eq!(
+            &trace[87..90],
+            &[[None, Some(2)], [Some(2), None], [Some(2), Some(2)]]
+        );
+        let model = setup.draft.run_with(Some(trace)).unwrap();
+        assert_eq!(model.misses, 2);
+        // It is impossible to import a successful cut at a missing
+        // incoming HQ Grain, even from an edited portable test.
+        let mut altered = serde_json::to_value(probe).unwrap();
+        altered["rotation"]["timely"] = true.into();
+        let changed: crate::pipeline::preflight::ProbeWindow =
+            serde_json::from_value(altered).unwrap();
+        assert!(changed.validate(Some(trace)).is_err());
+        assert!(r.rehearsal(89).is_err());
+        assert!(r.rehearsal(188).is_err());
+        r.capture_finish_us.samples[0] = PERIOD;
+        assert!(r.rehearsal(88).is_err());
+    }
 
     fn fixture() -> Report {
         let timing = || Timing {

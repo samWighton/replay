@@ -256,7 +256,11 @@ impl Lab {
     fn restore(&mut self, draft: Scenario) {
         self.notice = None;
         self.sweep.invalidate();
-        self.inspect = None;
+        // Editing a timing assumption must not silently move away from
+        // the inspected Grain in an imported timing trace.
+        if self.probe.is_none() {
+            self.inspect = None;
+        }
         self.model = Model::new(draft, self.trace.as_deref());
         self.draft = draft;
     }
@@ -772,13 +776,28 @@ impl Render for Lab {
             .child(div().p_4().flex().flex_col().gap_3()
                 .child(self.header(cx))
                 .children(self.sample.as_ref().and_then(|m| m.controls(cx)))
-                .when_some(self.probe,|el,p|el.child(text(p.label(self.inspect.unwrap_or(s.at)),BLUE)))
+                .when_some(self.probe,|el,p|el.child(row().flex_wrap()
+                    .child(text(p.label(self.inspect.unwrap_or(s.at)),BLUE))
+                    .when_some(p.rotation,|el,cut|el.child(text(format!("Inspect original cut · {} ›",cut.frame),BLUE)
+                        .id("original-cut").px_2().bg(rgb(PANEL)).cursor_pointer()
+                        .hover(|el|el.bg(rgb(0x25435b)))
+                        .on_click(cx.listener(move|lab,_,_,cx| {
+                            lab.inspect=Some(cut.frame);
+                            cx.notify();
+                        }))))))
                 .when(self.trace.is_some() && self.probe.is_none(), |el| el.child(text("A/B arrival trace added to HQ arrival   ·   Copy recipe excludes trace", BLUE)))
                 .child(if let Some(sample) = &mut self.sample {
                     sample.panel(s, self.model.as_ref(), self.inspect, width, cx)
-                } else { div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
-                    .child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
-                    .child(format!("HQ    →    Store    →    {} {span}    →    Render    →    Programme +{} s", value(s, 5), s.delay_seconds)) })
+                } else {
+                    let panel=div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1();
+                    if let Some(cut)=self.probe.and_then(|p|p.rotation) {
+                        panel.child(cut.verdict())
+                            .child(format!("Simulation · {} {span} · Programme +{} s · Capture gaps only, no original output stalls",value(s,5),s.delay_seconds))
+                    } else {
+                        panel.child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
+                            .child(format!("HQ    →    Store    →    {} {span}    →    Render    →    Programme +{} s", value(s, 5), s.delay_seconds))
+                    }
+                })
                 .child(if compact {
                     div().flex().flex_col().gap_3().child(report.flex_none()).child(self.inspector(true, cx))
                 } else {

@@ -724,6 +724,14 @@ and desk lanes. It shows local processing and publication, with an
 explicit fault for black even when readback succeeded. The two-input
 `--paced` inspector below instead includes timed edits and returns.
 
+For an eight-angle rotation, select a camera change with **J** or a
+missed cut with **C**, then **R** to [test that pair in a separate
+lab](../research/eight-camera.md#test-one-camera-change-in-the-pipeline-lab).
+The lab models a single cut with the measured capture gaps. It does
+not reproduce the original load or output stalls. A simulated success
+does not overturn the measured verdict. Timing changes keep the same
+inspected Grain; **Esc** closes the frame detail for sweep results.
+
 To compete with eight proxy inputs on the same CPU, build the example
 with the bridge encoder. `--proxy-lanes` accepts 2, 4 or 8 independent
 workers; the number of inputs stays at eight.

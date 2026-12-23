@@ -38,13 +38,17 @@ fn lag_limit(history: Option<[usize; 2]>, offset: usize, reported: usize) -> usi
 #[derive(Clone, Copy, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProbeWindow {
-    first_grain: u64,
-    capture_lag: u16,
-    proxy_misses: usize,
+    pub(super) first_grain: u64,
+    pub(super) capture_lag: u16,
+    pub(super) proxy_misses: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) rotation: Option<super::combined::WindowCut>,
 }
 
 impl ProbeWindow {
     pub fn validate(self, trace: Option<&ArrivalTrace>) -> Result<()> {
+        let trace =
+            trace.ok_or_else(|| anyhow::anyhow!("Probe window requires an arrival trace"))?;
         ensure!(
             (1..=1800).contains(&self.capture_lag)
                 && self
@@ -52,16 +56,26 @@ impl ProbeWindow {
                     .checked_add(FRAMES as u64 + u64::from(self.capture_lag))
                     .is_some()
                 && self.proxy_misses <= FRAMES
-                && trace.is_some_and(|t| t
+                && trace
                     .iter()
                     .flatten()
                     .flatten()
-                    .all(|&n| n == self.capture_lag + 1)),
+                    .all(|&n| n == self.capture_lag + 1),
             "Invalid simulated probe window"
         );
+        if let Some(cut) = self.rotation {
+            cut.validate(self.first_grain, self.capture_lag, trace)?;
+        }
         Ok(())
     }
     pub fn label(self, slot: usize) -> String {
+        if let Some(cut) = self.rotation {
+            return cut.label(
+                self.first_grain + slot as u64,
+                self.capture_lag,
+                self.proxy_misses,
+            );
+        }
         format!(
             "Grain {}   ·   HQ sample +{} ms   ·   Assumed write 20 ms   ·   Proxy misses: {} (outside model)",
             self.first_grain + slot as u64,
@@ -243,6 +257,7 @@ impl Report {
         ensure!(slot < s.frames, "Frame outside input sample");
         let start = slot.saturating_sub(FRAMES / 2).min(s.frames - FRAMES);
         let probe = ProbeWindow {
+            rotation: None,
             first_grain: s.first_grain + start as u64,
             capture_lag: self.capture_lag.try_into()?,
             proxy_misses: (start..start + FRAMES)

@@ -210,14 +210,16 @@ pub fn run(args: &[OsString]) -> Result<()> {
 
 fn settings(args: &[OsString], fixture: Option<&mut sample::Fixture>) -> Result<Setup> {
     if let [flag, file, action, slot] = args
-        && flag == "--inputs"
+        && (flag == "--inputs" || flag == "--window")
         && action == "--rehearse"
     {
         anyhow::ensure!(fixture.is_none(), "Probe rehearsals have no media fixture");
-        return preflight::rehearsal(
-            file.as_ref(),
-            slot.to_str().context("Expected cut frame")?.parse()?,
-        );
+        let frame = slot.to_str().context("Expected cut frame")?.parse()?;
+        return if flag == "--window" {
+            super::combined::load(file.as_ref())?.rehearsal(frame)
+        } else {
+            preflight::rehearsal(file.as_ref(), frame)
+        };
     }
     if let [flag, file] = args
         && flag == "--test"

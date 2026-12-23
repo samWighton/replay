@@ -1290,16 +1290,22 @@ impl Schedule {
                 return Err("too many requirements");
             }
             let delay = self.delay as u64;
-            let std::ops::Range { start, end } = self.feed_window();
-            self.append(
-                Clip {
-                    start,
-                    end,
-                    at: start + delay,
-                    speed: Speed::Normal,
-                },
-                self.feed_lookahead(),
-            )?;
+            let lead = self.feed_lookahead() - 1;
+            let feed = self.feed_window();
+            // Each feed Grain owns exactly one output tick. Check the
+            // exclusive end once before filling the reserved suffix.
+            feed.end.checked_add(delay).ok_or("feed time overflow")?;
+            self.plan.extend(feed.map(|source| {
+                let due = source + delay;
+                Requirement {
+                    source,
+                    window: Window {
+                        earliest: due.saturating_sub(lead),
+                        deadline: Some(due),
+                        expiry: due + 1,
+                    },
+                }
+            }));
         }
         Ok(())
     }

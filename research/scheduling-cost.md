@@ -93,6 +93,15 @@ medians of 15.97–18.08 → 13.33–13.59 µs and burst medians of
 before and 54.08–71.09 µs after. The trials cover local scheduling
 with immediate completions; disk latency remains unmeasured here.
 
+On a rebuild, `Schedule` now fills the reserved feed suffix directly
+from the source range. Each Grain has one deadline at source plus
+delay and expires one tick later. The two edited timelines still
+use the general clip calculation for their speed and position.
+With 1,500 ticks of delay, mixed medians across both orders were
+13.33–14.61 → 12.40–12.62 µs and bursts 48.58–55.63 → 45.26–45.75
+µs. Burst p99 was 60.64–103.74 → 50.21–50.91 µs. Allocation tests
+also passed with the preallocated plan.
+
 ## Committed coverage at the feed boundary
 
 For the sorted committed slots below an exclusive feed end, the distance

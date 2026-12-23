@@ -19,6 +19,8 @@ use history::Index;
 pub(super) use history::MAX_CLIP;
 #[path = "link.rs"]
 mod link;
+#[path = "memory.rs"]
+mod memory;
 #[path = "page_faults.rs"]
 mod page_faults;
 #[path = "phasing.rs"]
@@ -1253,7 +1255,7 @@ fn failed_setup_releases_other_shards_without_a_first_grain() {
     drop(Start::new(&mut starts));
     thread::scope(|s| {
         let waiting = s.spawn(move || first.ready());
-        assert!(start_clock(starts).is_err());
+        assert!(start_clock(starts, || Ok(())).is_err());
         assert!(waiting.join().unwrap().is_err());
     });
 }
@@ -1267,18 +1269,39 @@ fn all_shards_receive_the_same_future_epoch_after_setup() {
         let left = s.spawn(move || a.ready().unwrap());
         let right = s.spawn(move || b.ready().unwrap());
         let earliest = now() + 75;
-        let base = start_clock(starts).unwrap();
+        let (base, ()) = start_clock(starts, || Ok(())).unwrap();
         assert!(base >= earliest);
         assert_eq!(left.join().unwrap(), base);
         assert_eq!(right.join().unwrap(), base);
     });
 }
 
-fn start_clock(starts: Vec<Receiver<SyncSender<u64>>>) -> Result<u64> {
+#[test]
+fn admission_failure_releases_every_ready_shard_without_an_epoch() {
+    let mut starts = vec![];
+    let a = Start::new(&mut starts);
+    let b = Start::new(&mut starts);
+    thread::scope(|s| {
+        let left = s.spawn(move || a.ready());
+        let right = s.spawn(move || b.ready());
+        let result = start_clock(starts, || -> Result<()> {
+            anyhow::bail!("insufficient memory")
+        });
+        assert_eq!(result.unwrap_err().to_string(), "insufficient memory");
+        assert!(left.join().unwrap().is_err());
+        assert!(right.join().unwrap().is_err());
+    });
+}
+
+fn start_clock<T>(
+    starts: Vec<Receiver<SyncSender<u64>>>,
+    admit: impl FnOnce() -> Result<T>,
+) -> Result<(u64, T)> {
     let starts = starts
         .into_iter()
         .map(|rx| rx.recv())
         .collect::<Result<Vec<_>, _>>()?;
+    let setup = admit()?;
     // Leave room for startup, every source and the programme tail.
     const REQUIRED: u64 =
         75 + super::MAX_OFFSET + 3 + (super::MAX_TURNS + DELAY + super::MAX_GRADE_LEAD) as u64 + 2;
@@ -1291,7 +1314,7 @@ fn start_clock(starts: Vec<Receiver<SyncSender<u64>>>) -> Result<u64> {
     for tx in starts {
         tx.send(base)?;
     }
-    Ok(base)
+    Ok((base, setup))
 }
 
 struct Delivery {
@@ -1479,7 +1502,7 @@ pub(super) fn trial(
     let mut pool = grading
         .map(|config| grade::Pool::new(mode, count, config, phase))
         .transpose()?;
-    let (first_grain, setup_us) = thread::scope(|scope| -> Result<_> {
+    let (first_grain, setup_us, memory) = thread::scope(|scope| -> Result<_> {
         let mut tasks = Vec::new();
         let mut proxy_tasks = Vec::new();
         let mut starts =
@@ -1509,7 +1532,7 @@ pub(super) fn trial(
             let job = move || shard(domain, first, width, count, lag, phase, publisher);
             tasks.push(scope.spawn(job));
         }
-        let base = start_clock(starts)?;
+        let (base, memory) = start_clock(starts, memory::Setup::sample)?;
         let setup_us = started.elapsed().as_micros();
         if let Some(p) = &mut pool {
             p.play(base, lag + phase.extra as u64, count)?;
@@ -1522,7 +1545,7 @@ pub(super) fn trial(
         for task in tasks {
             histories.push(all.join(task, width, phase)?);
         }
-        Ok((base, setup_us))
+        Ok((base, setup_us, memory))
     })?;
     all.finish(pool, histories, phase, &mut desk_rows, first_grain)?;
     report(
@@ -1530,7 +1553,7 @@ pub(super) fn trial(
         workers,
         lag,
         phase,
-        (first_grain, setup_us, all),
+        (first_grain, setup_us, memory, all),
         proxy_finish,
         desk.map(|us| (us, desk_rows)),
     )
@@ -1541,7 +1564,7 @@ fn report(
     workers: usize,
     lag: u64,
     phase: Phase<'_>,
-    (first_grain, setup_us, combined): (u64, u128, Shard),
+    (first_grain, setup_us, memory, combined): (u64, u128, memory::Setup, Shard),
     proxy_finish: Option<Vec<u64>>,
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
@@ -1609,6 +1632,7 @@ fn report(
         "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
     });
     report["prefault_hq"] = phase.prefault_hq.into();
+    report["setup_memory"] = serde_json::to_value(memory)?;
     report["latest_proxy"] = phase.latest_proxy.into();
     println!("{}", report_size::encode(report));
     ensure!(clean, "MXL window missed media or timing");

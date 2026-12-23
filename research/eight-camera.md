@@ -1953,6 +1953,16 @@ faults. Even with private writer prefault enabled, publisher turn
 1 reached +22.276 ms with 1,106 and 1,004 major faults on E/F.
 Touching pages ahead of time does not guarantee residency.
 
+`setup_memory` samples Linux `MemAvailable`, process `VmRSS` and
+`VmSwap` in KiB after the camera workers report ready and before
+choosing an MXL epoch. Missing readings are null. Set
+`REPLAY_WINDOW_MIN_AVAILABLE_MIB=1024` to require, for example,
+1 GiB of estimated available host memory and zero swapped private
+anonymous memory at that instant. Missing admission readings also
+refuse the start. This check cannot detect every swapped shared
+page, reserve memory, or predict subsequent pressure. Keep the
+separate preflight capacity check before allocating any rings.
+
 With B:17:F at half speed, the cut landed on the second presentation
 of picture 135. The 727-turn trial delivered all 715 outputs and
 returns but failed capture turn 157: C/D finished at +30.269 ms

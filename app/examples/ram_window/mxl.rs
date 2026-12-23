@@ -163,8 +163,17 @@ struct Transfer {
     first: usize,
     start: u64,
     through: [u64; CAMERAS],
+    cpu: [u64; CAMERAS],
     // Only the two members of the selected pair perform delayed reads.
     read_start: [Option<u64>; 2],
+}
+
+// CPU time excludes periods when this thread was off core. Keep the
+// CPU interval inside the wall interval, including the delayed read.
+fn thread_us() -> u64 {
+    use rustix::time::{ClockId, clock_gettime};
+    let t = clock_gettime(ClockId::ThreadCPUTime);
+    t.tv_sec.cast_unsigned() * 1_000_000 + t.tv_nsec.cast_unsigned() / 1_000
 }
 
 impl Transfer {
@@ -175,7 +184,8 @@ impl Transfer {
             ..Self::default()
         })
     }
-    fn mark(&mut self, local: usize, index: u64) -> Result<()> {
+    fn mark(&mut self, local: usize, index: u64, cpu_start: u64) -> Result<()> {
+        self.cpu[local] = thread_us().saturating_sub(cpu_start);
         self.through[local] = publication_offset_us(index)?;
         Ok(())
     }
@@ -199,7 +209,8 @@ fn transfers(rows: Vec<Transfer>, width: usize) -> serde_json::Value {
         .map(|i| {
             let t = &rows[i];
             serde_json::json!({"source":i,"first_camera":t.first,"start_us":t.start,
-            "through_us":&t.through[..width],"read_start_us":t.read_start})
+            "through_us":&t.through[..width],"step_cpu_us":&t.cpu[..width],
+            "read_start_us":t.read_start})
         })
         .collect::<Vec<_>>()
         .into();
@@ -216,6 +227,7 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
             t.start = if first == 0 { 8_000 } else { 4_000 };
             t.through[0] = t.start + 3_000;
             t.through[1] = 19_960 + i as u64 + first as u64;
+            t.cpu[1] = 2000 + first as u64;
         }
         all.merge(s);
     }
@@ -225,7 +237,7 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
     assert_eq!(slow.len(), 32);
     assert_eq!(
         slow[0],
-        serde_json::json!({"first_camera":2,"source":39,"start_us":4000,"through_us":[7000,20001],"read_start_us":[null,null]})
+        serde_json::json!({"first_camera":2,"source":39,"start_us":4000,"through_us":[7000,20001],"step_cpu_us":[0,2002],"read_start_us":[null,null]})
     );
     assert_eq!(slow[31]["source"], 8);
 }
@@ -357,10 +369,11 @@ fn shard(
                 wake(index + lag, phase.capture)?;
                 let mut transfer = Transfer::begin(first, index + lag)?;
                 for (local, input) in inputs.iter_mut().enumerate() {
+                    let cpu_start = thread_us();
                     if !input.receive(tick, index, lag, grade.as_ref(), &mut transfer)? {
                         gaps[tick] |= 1 << input.camera.id;
                     }
-                    transfer.mark(local, index + lag)?;
+                    transfer.mark(local, index + lag, cpu_start)?;
                 }
                 captured[tick] = transfer;
             }
@@ -379,8 +392,9 @@ fn shard(
             let source = publisher.prepare(first, tick, index, phase.publish)?;
             *finish = Transfer::begin(first, index)?;
             for (local, (frame, writer)) in source.iter().zip(&mut outputs).enumerate() {
+                let cpu_start = thread_us();
                 writer.publish(index, frame)?;
-                finish.mark(local, index)?;
+                finish.mark(local, index, cpu_start)?;
             }
         }
         let (captured, gaps, histories) = consumer

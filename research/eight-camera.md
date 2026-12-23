@@ -530,6 +530,17 @@ not the median cost across all reads. The second loan run passed all
 JPEG set and its publication peak left only 37 µs. The captures gained
 margin without demonstrating robust service across the system.
 
+A subsequent uninterrupted five-minute loan run also used the faster
+vertical v210 proxy sums. All 120,000 captures, 29,976 delayed reads,
+128 surviving cells and 14,988 graded programme outputs passed their
+content checks. Grade p95/peak was 183.390/256.297 ms; programme
+publication peaked at 3.680 ms. **Combined acceptance failed** on five
+release turns. At turn 3,624 both A/B publication and A/B capture were
+late; D was missing from the next JPEG set. One more publication and
+two other captures were late. The slowest capture (23.076 ms) started
+at +13.865 ms and did not perform a delayed read. A five-minute
+programme pass can coexist with an impaired operator view.
+
 ### Private grade and programme deadlines
 
 The first 12 turns fill local history. Thus 1,500 turns require
@@ -821,8 +832,22 @@ before their history copies (even camera then odd); null means no such
 read on this shard. A turn `i` reads **source `i−12`**, so use that
 source's missing mask, not the mask for the new capture. The desk checks
 this and shows the read portion when it falls in the longest step.
-An interval can include time descheduled; these are not
-isolated memory-copy benchmarks. A different shard can win on every turn.
+`step_cpu_us` measures each camera operation separately with Linux
+`CLOCK_THREAD_CPUTIME_ID`. Unlike `through_us`, these are durations,
+not cumulative offsets. The desk pairs the longest wall step with that
+same step's CPU time. A large difference points to time off CPU, which
+can include blocking and preemption. A close match still includes
+memory stalls and work inside the SDK. Neither isolates memory-copy
+cost. Older reports omit CPU time. A different shard can win on every turn.
+
+In a 3,000-turn loan trial (same timing as the five-minute run), the
+late capture at source 423 finished at 20.691 ms. Its C/D shard started
+at 4.068 ms and used 6.449 ms of thread CPU over 16.623 ms elapsed.
+D alone used 2.669 ms CPU over 12.387 ms. Late publication at source
+1,342 took 3.996 ms CPU over 17.032 ms on G/H. Both missed deadlines
+with more than 10 ms outside measured thread CPU. Two JPEG sets were
+late and another lacked G/H, despite 2,988 timely programme outputs.
+This motivates testing scheduling separately from copy throughput.
 
 Use **T** or click the time-axis label to align by **scheduled release
 tick**. The blue lane name identifies the observation that stays selected.
@@ -841,9 +866,12 @@ time. The counter counts distinct frames or release turns on the
 selected axis. A grade miss and the resulting black picture affect
 one source frame, but their deadlines occur on different turns.
 
-Click a frame or step with ←/→. **M** advances to the next affected
+Click a frame or step with ←/→. Use ↑/↓ to select a scheduled lane.
+Stepping holds that lane while it has a scheduled observation. **W**
+finds its largest measured duration even if its badge shows a fault
+count. Missing durations are excluded. **M** advances to the next affected
 source across pages or the least spare time in a passing run.
-Click a lane's fault count to jump to its next run of faults, or its
+Click a lane's fault count or press **N** on the selected lane to jump to its next run of faults, or its
 peak value to locate that picture. Page Up/Down move 150 pictures. Check the input
 letter and original Grain before diagnosing the grade. Black staged
 and skipped are distinct: a skipped output never reached the receiver.

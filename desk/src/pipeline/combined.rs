@@ -53,10 +53,28 @@ struct Transfer {
     first_camera: usize,
     start_us: u64,
     through_us: Vec<u64>,
+    step_cpu_us: Option<Vec<u64>>,
     read_start_us: [Option<u64>; 2],
 }
 
 impl Transfer {
+    fn valid_cpu(&self) -> bool {
+        let Some(cpu) = &self.step_cpu_us else {
+            return true;
+        };
+        let starts = std::iter::once(&self.start_us).chain(&self.through_us);
+        // Independent clocks have microsecond quantisation and may
+        // differ slightly in rate. Reject impossible intervals.
+        cpu.len() == self.through_us.len()
+            && starts
+                .zip(&self.through_us)
+                .zip(cpu)
+                .all(|((&start, &end), &used)| {
+                    let wall = end - start;
+                    used <= wall.saturating_add(2 + wall / 1000)
+                })
+    }
+
     fn reads_match(&self, gaps: Option<&[(usize, u8)]>) -> bool {
         let Some((source, gaps)) = self.source.checked_sub(READ).zip(gaps) else {
             return self.read_start_us == [None, None];
@@ -100,6 +118,7 @@ impl Timing {
                         && t.through_us.is_sorted()
                         && t.start_us <= t.through_us[0]
                         && t.through_us.last() == Some(&self.samples[i])
+                        && t.valid_cpu()
                         && t.reads_match(gaps)
                 }),
             "Invalid HQ transfer breakdown"
@@ -133,6 +152,9 @@ impl Timing {
             longest.1 as f64 / 1000.
         );
         let id = t.first_camera + longest.0;
+        if let Some(cpu) = &t.step_cpu_us {
+            line.push_str(&format!(" ({:.3} ms CPU)", cpu[longest.0] as f64 / 1000.));
+        }
         if t.source >= READ
             && pair(t.source - READ) == id / 2 * 2
             && let Some(start) = t.read_start_us[id % 2]
@@ -267,12 +289,14 @@ impl Point {
                 }
                 .to_owned()
             },
-            |v| {
-                format!(
-                    "{:.3} ms{}",
+            |v| match v.cmp(&self.budget) {
+                std::cmp::Ordering::Less => format!("{:.3} ms", v as f64 / 1000.),
+                std::cmp::Ordering::Equal => format!("{:.3} ms · Deadline hit", v as f64 / 1000.),
+                std::cmp::Ordering::Greater => format!(
+                    "{:.3} ms · {:.3} ms over",
                     v as f64 / 1000.,
-                    if v >= self.budget { " late" } else { "" }
-                )
+                    (v - self.budget) as f64 / 1000.
+                ),
             },
         );
         if self.missing != 0 {
@@ -605,6 +629,48 @@ struct Axis {
     peaks: [Option<(usize, u64)>; 6],
 }
 impl Axis {
+    fn navigate(
+        &self,
+        report: &Report,
+        slot: usize,
+        lane: usize,
+        key: &str,
+    ) -> Option<(usize, usize)> {
+        let last = report.width() - 1;
+        let next = match key {
+            "left" => slot.saturating_sub(1),
+            "right" => (slot + 1).min(last),
+            "pageup" => slot.saturating_sub(PAGE),
+            "pagedown" => (slot + PAGE).min(last),
+            "home" => 0,
+            "end" => last,
+            "m" => {
+                let i = self.next(report, slot);
+                return Some((i, report.anchor(i)));
+            }
+            "w" => return self.peaks[lane].map(|(i, _)| (i, lane)),
+            "n" => return Some((report.next_run(lane, slot), lane)),
+            "up" => {
+                return (0..lane)
+                    .rev()
+                    .find(|&l| report.point(l, slot).is_some())
+                    .map(|l| (slot, l));
+            }
+            "down" => {
+                return (lane + 1..6)
+                    .find(|&l| report.point(l, slot).is_some())
+                    .map(|l| (slot, l));
+            }
+            _ => return None,
+        };
+        let lane = if report.point(lane, next).is_some() {
+            lane
+        } else {
+            report.anchor(next)
+        };
+        Some((next, lane))
+    }
+
     fn next(&self, report: &Report, slot: usize) -> usize {
         if report.clean {
             return self.closest;
@@ -786,7 +852,7 @@ impl View {
             plot = plot.child(
                 div()
                     .id((NAMES[lane], i))
-                    .flex_1()
+                    .w(gpui::relative(1. / PAGE as f32))
                     .flex()
                     .flex_col()
                     .justify_end()
@@ -926,6 +992,19 @@ impl Render for View {
         } else {
             format!("Publish +{} / Capture +{capture} µs", r.hq_phase_us)
         };
+        // Validation proves that every late or absent grade staged black.
+        // Timely results can also miss the handoff. Staging does not
+        // establish publication when transport skipped a tick.
+        let black = p.black_staged.len();
+        let misses = r.grade.missing.len() + r.grade.late.len();
+        let substitutions = if misses == black {
+            format!("{misses} grade misses → {black} black staged")
+        } else {
+            format!(
+                "{black} black staged · {misses} grade misses, {} handoff misses",
+                black - misses
+            )
+        };
         let axis = if r.release {
             "T   Release time → source".to_owned()
         } else {
@@ -934,9 +1013,10 @@ impl Render for View {
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
             .child(self.continuity(cx))
+            .when(black>0,|el|el.child(text(substitutions,AMBER)))
             .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} workers  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
-                .child(format!("MXL: {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",p.read_back,p.black_staged.len(),p.skipped,p.late)))
+                .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
             .child(row().flex_wrap().child(text(axis,BLUE).id("clock-axis").cursor_pointer()
                 .hover(|el|el.bg(rgb(PANEL))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx))))
@@ -952,15 +1032,12 @@ impl Render for View {
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
                 }
-                let n=v.report.width();
-                v.slot=match e.keystroke.key.as_str(){
-                    "left"=>v.slot.saturating_sub(1),"right"=>(v.slot+1).min(n-1),
-                    "pageup"=>v.slot.saturating_sub(PAGE),"pagedown"=>(v.slot+PAGE).min(n-1),
-                    "home"=>0,"end"=>n-1,"m"=>v.axis.next(&v.report,v.slot),_=>return
-                };v.anchor=v.report.anchor(v.slot);cx.notify();
+                if let Some((slot,lane))=v.axis.navigate(&v.report,v.slot,v.anchor,&e.keystroke.key){
+                    v.slot=slot;v.anchor=lane;cx.notify();
+                }
             }))
             .child(body.child(text(format!("Height: share of each deadline   ·   Grade {} ms, others 20 ms   ·   Amber: fault   ·   Grey: no output",r.grade.budget_us/1000),MUTED))
-                .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   M least spare time   ·   Click peak   ·   Page Up / Down"} else {"← → inspect   ·   M next fault   ·   Click peak or fault count   ·   Page Up / Down"},BLUE))
+                .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   ↑ ↓ lane   ·   W lane peak   ·   M least spare time   ·   PgUp / PgDn"} else {"← → inspect   ·   ↑ ↓ lane   ·   W peak   ·   N next lane fault run   ·   M next fault"},BLUE))
                     .child(format!("{}–{}",start,(start+PAGE).min(n)-1))))
     }
 }
@@ -1086,6 +1163,22 @@ mod tests {
     }
 
     #[test]
+    fn inspection_tracks_the_chosen_camera_stage_until_it_is_unscheduled() {
+        let mut r = fixture();
+        r.capture_finish_us.samples[51] = 21000;
+        r.release = true;
+        let axis = Axis::new(&r);
+        assert_eq!(r.point(3, 52).unwrap().label(), "21.000 ms · 1.000 ms over");
+        assert_eq!(axis.navigate(&r, 50, 2, "down"), Some((50, 3)));
+        assert_eq!(axis.navigate(&r, 50, 3, "w"), Some((52, 3)));
+        assert_eq!(axis.navigate(&r, 52, 3, "left"), Some((51, 3)));
+        assert_eq!(axis.navigate(&r, 51, 3, "home"), Some((0, r.anchor(0))));
+        let last = r.width() - 1;
+        assert_eq!(axis.navigate(&r, 51, 3, "end"), Some((last, 5)));
+        assert_eq!(axis.navigate(&r, last, 5, "up"), None);
+    }
+
+    #[test]
     fn transfer_breakdown_requires_same_peak_and_valid_shard() {
         let mut r = fixture();
         let t = &mut r.capture_finish_us;
@@ -1103,6 +1196,7 @@ mod tests {
                     first_camera: 4,
                     start_us: 500,
                     through_us: vec![1500, t.samples[i]],
+                    step_cpu_us: None,
                 })
                 .collect(),
         );
@@ -1112,7 +1206,13 @@ mod tests {
         assert!(t.detail(51, "Capture").unwrap().contains("read 7.999 ms"));
         assert!(t.detail(51, "Capture").unwrap().contains("F 18.499 ms"));
         assert!(t.detail(32, "Capture").is_none());
+        t.slowest_shards.as_mut().unwrap()[0].step_cpu_us = Some(vec![900, 8100]);
+        t.check_transfers(2, Some(&[])).unwrap();
+        assert!(t.detail(51, "Capture").unwrap().contains("8.100 ms CPU"));
+        t.slowest_shards.as_mut().unwrap()[0].step_cpu_us = Some(vec![1100, 8100]);
+        assert!(t.check_transfers(2, Some(&[])).is_err());
         let peak = &mut t.slowest_shards.as_mut().unwrap()[0];
+        peak.step_cpu_us = None;
         peak.through_us[1] -= 1;
         assert!(t.check_transfers(2, Some(&[])).is_err());
         let peak = &mut t.slowest_shards.as_mut().unwrap()[0];

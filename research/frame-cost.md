@@ -231,6 +231,13 @@ averaged (ms):
 | Small v210 | 0.421 → 0.327 | 0.418 → 0.325 |
 | Small v210 to RGB (unchanged) | 0.301 → 0.303 | 0.301 → 0.299 |
 
+Moving the division by 1,023 from RGB conversion to the contiguous
+display quantisation loop preserved the rounding tests but cost time.
+Across four alternating 40-frame medians, small v210 to RGB went
+from 0.302 to 0.341 ms wide and 0.302 to 0.339 ms isolation.
+Full-frame RGB thumbnails went from 0.580 to 0.611 and 0.580 to
+0.609 ms respectively. Keep normalisation with colour conversion.
+
 ## Picture bridge: pair latency
 
 ```sh

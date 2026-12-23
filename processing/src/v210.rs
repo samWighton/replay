@@ -876,6 +876,24 @@ mod tests {
     }
 
     #[test]
+    fn display_normalisation_preserves_half_code_boundaries() {
+        for code in 0..=255u16 {
+            let channel = (f32::from(code) + 0.5) * (876. / 255.) + 64.;
+            for c in [
+                channel.next_down(),
+                channel,
+                channel.next_up(),
+                -1024.,
+                2048.,
+            ] {
+                let v = c / 1023.;
+                let expected = ((v * 1023. - 64.) * (255. / 876.)).round().clamp(0., 255.);
+                assert_eq!(f32::from(display_byte(v)), expected);
+            }
+        }
+    }
+
+    #[test]
     fn packed_thumbnail_matches_full_row_reference_including_noisy_padding() {
         let mut seed = 321u32;
         let mut src = vec![0; FRAME_BYTES];

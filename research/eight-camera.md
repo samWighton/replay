@@ -24,6 +24,85 @@ QoS engineering. [EFA traffic cannot cross AZs or VPCs](https://docs.aws.amazon.
 Multi-AZ orchestration does not change that. Replay currently uses a
 [pinned local SDK](../mxl/native/CMakeLists.txt), not a deployed fabric.
 
+## Local eight-input storage screen
+
+`disk_window` tests one candidate storage path separately from the
+volatile MXL and processing trials. It uses the recorder's `Store`,
+`Ring` and eight independent `Residency` instances. Use an existing
+recording directory on the device being tested. Each invocation
+preallocates an anonymous 2,831,155,200-byte direct-I/O ring and
+enforces the 20 GB free-space reserve before, during and after the run.
+At full rate **100 turns write 4.42 GB** even though each angle wraps
+at 64 slots. Nothing is retained after exit.
+
+```sh
+cargo build --release --locked -p replay-app --example disk_window
+target/release/examples/disk_window recordings 100 6 4
+```
+
+Arguments are directory, 50–250 turns, read lead and write slots per
+camera. Lead zero is a capture-only control. Four write slots leave
+16 registered read buffers for a lead of 1–6 ticks. Five leave eight
+for 1–4 ticks. The shared pool always fits 48 frames (265,420,800 B).
+Every 20 ms, attempt eight full 5,529,600-byte writes. With reads
+enabled, deliver two pictures from 12 ticks earlier, switching pairs
+every 25 turns. The two read windows share physical read buffers in
+earliest-source order. A busy buffer stays owned until completion,
+even after its delivery has expired.
+
+The registered buffers are prefilled. Each write stamps the source,
+camera and block number into every 4 KiB block. Every delivered read
+checks all 1,350 stamps. This excludes the cost of copying real inbound
+media, encoding proxies and grading. It checks block identity rather
+than every payload byte. Times include userspace queueing and
+completion service, not just device latency. `submit_us` is the time
+from the scheduled boundary through submission, not write completion.
+The report distinguishes admission gaps, absent deliveries and reads
+observed complete only after the boundary. Any of those, or a submission
+pass reaching 20 ms, fails the screen. The last write burst drains
+separately; compare `elapsed_us`, `drain_us` and the number of pending
+writes before each burst when interpreting a short pass.
+
+On the WDS500G3X0C with Btrfs NOCOW, the first 100-turn screen at
+six ticks of read lead and four writes per camera lost 16/800 captures.
+All seven missing reads out of 176 were of those absent pictures.
+The other 169 reads passed. The worst submission pass was just
+0.483 ms but write completion p95 was 78.482 ms and maximum 91.590 ms.
+Read p95 was 8.810 ms and maximum 11.984 ms. The first two failures
+were G and H at source 56, **before** the first wrap. A clean
+volatile programme rehearsal does not qualify this drive for recording.
+
+Three subsequent 100-turn screens ran in this order. The capture-only
+control has no read demand. Both mixed runs used three ticks of lead.
+
+| Writes per angle | Captures | Reads on time | Write p95 / peak (ms) | Read p95 / peak (ms) | Final drain (ms) |
+|---|---:|---:|---:|---:|---:|
+| 5, capture only | 800/800 | — | 18.428 / 20.937 | — | 20.524 |
+| 4, mixed | 782/800 | 170/176 | 80.671 / 91.443 | 10.077 / 14.550 | 56.871 |
+| 5, mixed | 463/800 | 48/176 | 292.111 / 360.264 | 123.079 / 130.248 | 243.794 |
+
+All six absent deliveries in the first mixed run matched capture gaps.
+In the second, **59 of 128 absent deliveries** were for admitted
+captures. Only 68 reads completed, 20 too late to use. Before burst
+75 the three runs had 1, 22 and 39 writes pending respectively. Even
+the worst submission pass stayed below 0.76 ms. The third run had no
+evictions. The drive's state was not reset between trials, so the
+deeper queue alone cannot be blamed. Neither depth passed mixed I/O;
+do not tune away capture gaps by counting reads only when submitted.
+
+The [WD_BLACK SN750 product brief, p. 2](https://products.wdc.com/library/SpecSheet/ENG/02-05-WW-04-00054.pdf)
+lists the 500 GB model at up to 2,600 MB/s sequential write (one
+thread, queue depth 32) and 300 TBW. Eight inputs alone need 85.1%
+of that peak before reads or filesystem overhead. At 7.962624 TB/h
+the nominal endurance allowance equals just 37.7 hours of capture
+from new. This compares host byte counts with a client-workload
+rating, not a prediction of failure time. Shorten the ring to save
+space, not wear. For a venue running 200 three-hour events a year
+for five years, allow **23.89 PB of host writes per recording path**
+before rehearsals. Four balanced two-camera drives would each see
+5.97 PB. Check both aggregate endurance and worst-case read placement:
+one drive may serve both selected cameras while recording its pair.
+
 ## Scale by reducing crossings
 
 * One tightly packed v210 camera is 5,529,600 B × 50 = 276.48 MB/s.
@@ -1254,6 +1333,16 @@ was 1,870,794,581 bytes. The FIFO model needed 75 Mbit/s for every
 20 ms deadline, with just 86 µs to spare, or 50 Mbit/s for 40 ms.
 At 100 Mbit/s the peak was 17.476 ms. This is one local pass with
 synthetic publication timing, no disk and no actual network link.
+
+The same binary with 30 s delay (HQ offset 1,470, lag 1,472) failed
+one JPEG set in 15,000. All 14,988 programme pictures, 120,000 HQ
+captures, 29,976 reads and 128 surviving cells passed. F at source
+7,091 returned `pending` at +12.148 ms. Publication began at +12.756
+and finished at +12.779 ms. Rendering took 8.821 ms elapsed but
+2.122 ms thread CPU. No partial-header rechecks were needed. This is
+a separate failure mode: a second header check cannot recover a picture
+not yet published. Peak HQ capture was 19.703 ms, only 0.297 ms clear.
+All six lanes were scheduled together for 13,500 turns (270 s).
 
 ### Following a picture in the inspector
 

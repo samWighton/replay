@@ -1,12 +1,19 @@
 # Eight cameras: where to put the machines
 
-23 December 2026 · design and public prices, not throughput measurements
+23 December 2026 · local measurements, architecture and public prices
 
 **Start with the pictures at the venue.** Keep capture, NVMe, proxy generation
 and the programme render together if possible. Send the desk small pictures and
 timestamped decisions. For a cloud production, put that same group close to the
 contribution decoders. Neither design needs RDMA to the desk. A second site
 should have its own inputs, not depend on remotely reading the first site's RAM.
+
+**The current limit is recording.** The live recorder supports two
+angles. The [eight-camera volatile trial](#five-minutes-with-a-bounded-programme-return)
+passed five minutes of local MXL, grading and confidence monitoring at
+30 s delay using regenerated HQ pictures. The [separate disk test](#local-eight-input-storage-screen)
+failed mixed capture and replay reads on the single client NVMe.
+No hourly price below is an accepted eight-camera production configuration.
 
 ## What has actually been demonstrated?
 
@@ -1386,6 +1393,27 @@ JPEG finished locally at +19.089 ms. Even without queueing it reached
 all three cases. A local pass does not guarantee transmission margin.
 
 ### Five minutes with a bounded Programme return
+
+Reproduce the load with eight v210 loops (`A.v210` through `H.v210`,
+eight frames each), two different supported CLF ProcessLists and the
+native JPEG build. The measured run used a 33³ base and 65³ alternate
+look. The glibc threshold is local to this experiment.
+
+```sh
+cargo build --release --locked -p replay-app --features native-jpeg --example ram_window
+REPLAY_WINDOW_RUNQUEUE=1 GLIBC_TUNABLES=glibc.cpu.x86_non_temporal_threshold=1048576 \
+  target/release/examples/ram_window 4 15000 --mxl 1472 \
+  --offset 1470 --paired-clips loops --hq-phase-us 4000 \
+  --proxy-shards 8 --desk-us 2000:12000 \
+  --grade 4 base.clf --look 2488:12488 other.clf --revise-after 8 --cancel-drafts \
+  --quiet-us 5000 --grade-lead 15 --loan --programme \
+  --return-us 2000:12000 --proof 2488 > seven.json
+replay-desk --pipeline --window seven.json
+```
+
+For 10 s use `--mxl 472 --offset 470`. Keep the report even on a failed
+timing verdict. [Inspect a cut and compare clocks](../docs/delayed-production.md#see-what-the-rehearsal-actually-published)
+before changing the lead or sacrificing a monitoring lane.
 
 The 30 s delay run starting at +2 ms and waiting until +12 ms passed
 all seven local lanes. The same four HQ shards, eight proxy shards,

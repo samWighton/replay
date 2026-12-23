@@ -102,7 +102,12 @@ playout uses production-quality media. An **optional cloud archive** would
 extend the available footage, including recordings uploaded directly by
 remote cameras. Local operation requires no cloud services.
 See [eight-camera infrastructure and costs](research/eight-camera.md)
-for proposed scaling options and their limits.
+for proposed scaling options and their limits. The
+[seven-lane rehearsal](research/eight-camera.md#five-minutes-with-a-bounded-programme-return)
+checks eight synthetic inputs, a timed look change, Programme and the
+independent monitoring return. It regenerates delayed HQ media in RAM.
+The [mixed NVMe screen](research/eight-camera.md#local-eight-input-storage-screen)
+tests recording separately.
 
 We use the [AMWA NMOS identity and timing model](https://specs.amwa.tv/ms-04/)
 to distinguish content (a **Source**) from a particular timed expression

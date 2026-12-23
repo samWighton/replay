@@ -90,3 +90,44 @@ The worst observation was 828.81 µs between bursts. The maximum-delay feed
 without edits measured 200.42 µs p99. This run took 2.29 s. The edit burst
 p99 was 2.26% of one 20 ms period. These are **scheduling** costs, not
 the time left for the picture processor: I/O, publication and IPC are absent.
+
+### Source-ordered storage index, 23 December
+
+The residency table now keeps a sorted list of committed slot numbers:
+two bytes per disk slot, at most 3,600 bytes per Flow, reserved at setup.
+There is no duplicate timestamp or media payload. A write reservation
+removes the evicted slot immediately. Only successful write completion
+inserts the replacement, in source order even when completions reorder.
+An outstanding read stays indexed but cannot be evicted or dispatched
+again. Dispatch walks the active windows and looks up eligible sources
+instead of searching the plan once per recorded cell. Occupancy walks
+the two ordered lists together.
+
+Same scheduling test as above, using the previous cached release binary
+then the indexed build. Times in **µs per dual-camera turn**:
+
+| Slots | Delay | Work | Before p50 / p99 | Indexed p50 / p99 |
+| ---: | ---: | --- | ---: | ---: |
+| 300 | 12 | Feed | 8.12 / 11.66 | 0.92 / 1.15 |
+| 1,800 | 12 | Feed | 44.02 / 54.80 | 1.01 / 1.24 |
+| 1,800 | 1,796 | Feed | 182.77 / 215.34 | 42.47 / 49.01 |
+| 1,800 | 1,500 | Between bursts | 257.38 / 311.21 | 86.24 / 92.92 |
+| 1,800 | 1,500 | Edit burst | 400.38 / 443.96 | 269.70 / 286.15 |
+
+Separate one-Flow check:
+
+```sh
+cargo run --offline --locked --release -p replay-residency --example window_cost
+```
+
+This fills the ring, holds ten earlier pictures across wrap for 2,000
+ticks, and measures 3,000 turns with 12 write and 12 read buffers, six
+read ticks, immediate completions and an optional set of coverage queries.
+In a direct `rustc -O` comparison with the pre-index `c93da5e` source,
+all six dispatch/eviction digests matched. At 1,800 slots and delay 1,500
+with queries, two baseline medians were 116.2 and 113.4 µs versus 25.6
+and 26.1 µs indexed. This saves coordinator work; it cannot reduce an
+outstanding NVMe transfer's service time. The serial allocation check
+also passed. A separate test compares 1,200 reversed write completions,
+including failures, with an independent ordered set while holds and a
+cancelled read pin old pictures.

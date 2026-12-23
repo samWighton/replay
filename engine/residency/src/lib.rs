@@ -111,6 +111,15 @@ enum Cell {
     Reading(u64),
 }
 
+impl Cell {
+    fn committed(self) -> u64 {
+        match self {
+            Self::Recorded(source) | Self::Reading(source) => source,
+            Self::Empty | Self::Writing => unreachable!("uncommitted slot in source index"),
+        }
+    }
+}
+
 pub struct Residency {
     holds: Vec<Hold>,
     disk: Box<[Cell]>,
@@ -122,7 +131,9 @@ pub struct Residency {
     idle: bool,
     next: u64,
     last_capture: Option<u64>,
-    stored: usize,
+    // Committed disk slot numbers in source order, including active reads.
+    // The disk table remains the only owner of each slot's timestamp.
+    by_source: Vec<u16>,
     evicted: u64,
     recent_evictions: [(u64, u64); EVICTION_HISTORY],
 }
@@ -170,7 +181,7 @@ impl Residency {
             idle: true,
             next: 0,
             last_capture: None,
-            stored: 0,
+            by_source: Vec::with_capacity(frames),
             evicted: 0,
             recent_evictions: [(0, 0); EVICTION_HISTORY],
         }
@@ -182,29 +193,38 @@ impl Residency {
         self.buffers.len() - self.writes
     }
     pub fn stored(&self) -> usize {
-        self.stored
+        self.by_source.len()
     }
     fn evictable(&self, source: u64) -> bool {
         lookup(&self.active, source).is_none() && !held(&self.holds, source)
     }
     pub fn occupancy(&self) -> Occupancy {
-        let mut used = Occupancy::default();
-        for &cell in &self.disk {
-            match cell {
-                Cell::Empty => used.empty += 1,
-                Cell::Writing => used.writing += 1,
-                Cell::Recorded(n) | Cell::Reading(n) => {
-                    match (held(&self.holds, n), lookup(&self.active, n).is_some()) {
-                        (true, true) => used.held_and_demanded += 1,
-                        (true, false) => used.held_only += 1,
-                        (false, true) => used.demanded_only += 1,
-                        (false, false) if matches!(cell, Cell::Reading(_)) => used.io_only += 1,
-                        (false, false) => {
-                            used.evictable += 1;
-                            used.oldest_evictable =
-                                Some(used.oldest_evictable.map_or(n, |old| old.min(n)));
-                        }
-                    }
+        let writing = self.writing();
+        let mut used = Occupancy {
+            writing,
+            empty: self.disk.len() - self.stored() - writing,
+            ..Occupancy::default()
+        };
+        // Both streams are ordered. Advance past all earlier windows,
+        // counting a Grain only once even with several future uses.
+        let mut plan = self.active.as_slice();
+        for &slot in &self.by_source {
+            let cell = self.disk[usize::from(slot)];
+            let n = cell.committed();
+            while plan.first().is_some_and(|r| r.source < n) {
+                plan = &plan[1..];
+            }
+            match (
+                held(&self.holds, n),
+                plan.first().is_some_and(|r| r.source == n),
+            ) {
+                (true, true) => used.held_and_demanded += 1,
+                (true, false) => used.held_only += 1,
+                (false, true) => used.demanded_only += 1,
+                (false, false) if matches!(cell, Cell::Reading(_)) => used.io_only += 1,
+                (false, false) => {
+                    used.evictable += 1;
+                    used.oldest_evictable.get_or_insert(n);
                 }
             }
         }
@@ -230,8 +250,8 @@ impl Residency {
         }
         used.protected =
             used.held_only + used.demanded_only + used.held_and_demanded + used.io_only;
-        assert_eq!(used.evictable + used.protected, self.stored);
-        assert_eq!(used.empty + used.writing + self.stored, self.disk.len());
+        assert_eq!(used.evictable + used.protected, self.stored());
+        assert_eq!(used.empty + used.writing + self.stored(), self.disk.len());
         assert_eq!(used.writing + used.reading + used.retired, self.inflight());
         used
     }
@@ -347,7 +367,9 @@ impl Residency {
         let extra = if self.holds.is_empty() {
             0
         } else {
-            self.resident_ticks()
+            self.by_source
+                .iter()
+                .map(|&i| self.tick(i))
                 .filter(|&n| held(&self.holds, n) && lookup(plan, n).is_none())
                 .count()
         };
@@ -392,37 +414,40 @@ impl Residency {
             Buffer::Free | Buffer::Ready(_) | Buffer::Failed(_) => None,
         }
     }
-    fn resident_ticks(&self) -> impl Iterator<Item = u64> + '_ {
-        self.disk.iter().filter_map(|cell| match *cell {
-            Cell::Recorded(n) | Cell::Reading(n) => Some(n),
-            Cell::Empty | Cell::Writing => None,
-        })
+    fn tick(&self, slot: u16) -> u64 {
+        self.disk[usize::from(slot)].committed()
+    }
+    fn before(&self, source: u64) -> usize {
+        self.by_source.partition_point(|&i| self.tick(i) < source)
+    }
+    fn find(&self, source: u64) -> Option<usize> {
+        let &slot = self.by_source.get(self.before(source))?;
+        (self.tick(slot) == source).then_some(usize::from(slot))
     }
     pub fn contains(&self, source: u64) -> bool {
-        self.resident_ticks().any(|n| n == source)
+        self.find(source).is_some()
     }
     pub fn newest(&self) -> Option<u64> {
-        self.resident_ticks().max()
+        self.by_source.last().map(|&i| self.tick(i))
     }
     pub fn recorded(&self, range: Range<u64>) -> bool {
-        let covered = self.resident_ticks().filter(|n| range.contains(n)).count();
-        range.end.checked_sub(range.start) == Some(covered as u64)
+        range.start <= range.end
+            && range.end - range.start == (self.before(range.end) - self.before(range.start)) as u64
     }
 
     /// Longest uninterrupted committed run ending exactly at `end`
     /// (exclusive). Bound the reverse index by physical capacity even
     /// when the timeline is sparse or old pictures are held across wraps.
     pub fn recorded_suffix(&self, end: u64) -> Range<u64> {
-        let mut present = [false; MAX_FRAMES];
-        let start = end.saturating_sub(self.disk.len() as u64);
-        for n in self.resident_ticks().filter(|n| (start..end).contains(n)) {
-            present[usize::try_from(end - 1 - n).expect("bounded by disk slots")] = true;
+        let mut start = end;
+        for &slot in self.by_source[..self.before(end)].iter().rev() {
+            let n = self.tick(slot);
+            if n + 1 != start {
+                break;
+            }
+            start = n;
         }
-        let count = present[..self.disk.len()]
-            .iter()
-            .take_while(|&&v| v)
-            .count();
-        end - count as u64..end
+        start..end
     }
 
     /// Snapshot maximal half-open recorded ranges in source-time order.
@@ -465,15 +490,14 @@ impl Residency {
     }
 
     fn sorted<'a>(&self, range: Range<u64>, scratch: &'a mut [u64; MAX_FRAMES]) -> &'a mut [u64] {
-        let mut count = 0;
-        for n in self.resident_ticks().filter(|n| range.contains(n)) {
-            scratch[count] = n;
-            count += 1;
+        if range.is_empty() {
+            return &mut scratch[..0];
         }
-        assert!(count <= self.stored);
-        let ticks = &mut scratch[..count];
-        ticks.sort_unstable();
-        ticks
+        let slots = &self.by_source[self.before(range.start)..self.before(range.end)];
+        for (&slot, tick) in slots.iter().zip(scratch.iter_mut()) {
+            *tick = self.tick(slot);
+        }
+        &mut scratch[..slots.len()]
     }
 
     fn runs(ticks: &[u64]) -> impl Iterator<Item = Range<u64>> + '_ {
@@ -620,6 +644,12 @@ impl Residency {
     pub fn write_buffer(&self) -> Option<usize> {
         self.free(0..self.writes)
     }
+    fn writing(&self) -> usize {
+        self.buffers[..self.writes]
+            .iter()
+            .filter(|b| matches!(b, Buffer::Busy(_)))
+            .count()
+    }
 
     pub fn capture(&mut self, source: u64) -> Option<Request> {
         self.capture_with_eviction(source)
@@ -632,24 +662,18 @@ impl Residency {
         assert!(self.last_capture.is_none_or(|last| source > last));
         self.last_capture = Some(source);
         let buffer = self.write_buffer()?;
-        let mut candidate = None;
-        let mut oldest = u64::MAX;
-        for (i, cell) in self.disk.iter().enumerate() {
-            match *cell {
-                Cell::Empty => {
-                    candidate = Some(i);
-                    break;
-                }
-                Cell::Recorded(n) if n < oldest && self.evictable(n) => {
-                    candidate = Some(i);
-                    oldest = n;
-                }
-                _ => {}
-            }
-        }
-        let disk = candidate?;
+        let disk = if self.stored() + self.writing() < self.disk.len() {
+            self.disk
+                .iter()
+                .position(|c| matches!(c, Cell::Empty))
+                .expect("missing empty cell")
+        } else {
+            let index = self.by_source.iter().position(|&slot| {
+                matches!(self.disk[usize::from(slot)], Cell::Recorded(n) if self.evictable(n))
+            })?;
+            usize::from(self.by_source.remove(index))
+        };
         let evicted = if let Cell::Recorded(previous) = self.disk[disk] {
-            self.stored -= 1;
             let slot = usize::try_from(self.evicted % EVICTION_HISTORY as u64)
                 .expect("bounded eviction slot");
             self.recent_evictions[slot] = (previous, source);
@@ -670,20 +694,19 @@ impl Residency {
     }
     fn read_candidates(&self) -> impl Iterator<Item = (usize, u64, Window)> + '_ {
         // Reading cells (including cancelled I/O) are never candidates.
-        self.disk.iter().enumerate().filter_map(|(i, cell)| {
-            let Cell::Recorded(source) = *cell else {
-                return None;
-            };
-            let window = lookup(&self.active, source)?;
-            if !window.contains(self.next)
-                || self.buffers[self.writes..]
-                    .iter()
-                    .any(|b| matches!(b,Buffer::Ready(r)|Buffer::Failed(r) if r.source==source))
-            {
-                return None;
-            }
-            Some((i, source, window))
-        })
+        self.active
+            .iter()
+            .filter_map(|&Requirement { source, window }| {
+                if !window.contains(self.next)
+                    || self.buffers[self.writes..]
+                        .iter()
+                        .any(|b| matches!(b,Buffer::Ready(r)|Buffer::Failed(r) if r.source==source))
+                {
+                    return None;
+                }
+                let i = self.find(source)?;
+                matches!(self.disk[i], Cell::Recorded(_)).then_some((i, source, window))
+            })
     }
 
     fn priority(&(_, source, w): &(usize, u64, Window)) -> (u64, u64, u64) {
@@ -780,13 +803,20 @@ impl Residency {
         } else {
             assert!(matches!(*cell, Cell::Writing));
             *cell = if ok {
-                self.stored += 1;
                 Cell::Recorded(req.source)
             } else {
                 Cell::Empty
             };
+            if ok {
+                // Completions can arrive in any order. The newly committed
+                // slot was removed from the index before issuing this write.
+                let pos = self.before(req.source);
+                assert!(self.stored() < self.disk.len());
+                self.by_source
+                    .insert(pos, u16::try_from(req.disk).expect("bounded slot"));
+            }
         }
-        assert!(self.stored <= self.disk.len());
+        assert!(self.stored() <= self.disk.len());
         req
     }
     pub fn ready(&self, source: u64) -> Option<usize> {
@@ -912,9 +942,15 @@ impl Residency {
             }
         }
         assert_eq!(kernel, self.inflight());
-        assert_eq!(n, self.stored);
+        assert_eq!(n, self.stored());
         ticks[..n].sort_unstable();
         assert!(ticks[..n].windows(2).all(|p| p[0] < p[1]));
+        assert!(
+            self.by_source
+                .iter()
+                .map(|&i| self.tick(i))
+                .eq(ticks[..n].iter().copied())
+        );
         self.assert_owners();
     }
 

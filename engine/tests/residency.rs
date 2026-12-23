@@ -17,6 +17,74 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn committed_index_tracks_reordered_writes_failures_and_old_holds_at_wrap() {
+    let mut store = Residency::with_buffers(32, 12, 12);
+    let mut expected = std::collections::BTreeSet::new();
+    let mut scratch = [0; MAX_FRAMES];
+    for n in 0..32 {
+        record(&mut store, n);
+        expected.insert(n);
+    }
+    store
+        .hold(Hold {
+            start: 2,
+            end: 7,
+            until: 5000,
+        })
+        .unwrap();
+    store.replace(&[need(9, 0, None, 5000)]).unwrap();
+    let read = store.prefetch().unwrap();
+    store.replace(&[]).unwrap();
+    for batch in 0..100 {
+        let mut writes = Vec::new();
+        for n in 0..12 {
+            let source = 32 + batch * 13 + n;
+            let (write, evicted) = store.capture_with_eviction(source).unwrap();
+            if expected.len() + writes.len() == 32 {
+                let oldest = *expected
+                    .iter()
+                    .find(|&&s| !(2..7).contains(&s) && s != 9)
+                    .unwrap();
+                assert_eq!(evicted, Some(oldest));
+                expected.remove(&oldest);
+            } else {
+                assert_eq!(evicted, None);
+            }
+            writes.push(write);
+        }
+        for write in writes.into_iter().rev() {
+            let success = write.source % 7 != 0;
+            store.complete(write.buffer, success);
+            if success {
+                expected.insert(write.source);
+            }
+            store.assert_consistent();
+            assert_eq!(store.newest().as_ref(), expected.last());
+            assert_eq!(store.stored(), expected.len());
+            assert!(
+                store
+                    .available(0..u64::MAX, &mut scratch)
+                    .flatten()
+                    .eq(expected.iter().copied())
+            );
+            let used = store.occupancy();
+            assert_eq!((used.held_only, used.io_only), (5, 1));
+            assert_eq!(
+                used.oldest_evictable,
+                expected
+                    .iter()
+                    .copied()
+                    .find(|&s| !(2..7).contains(&s) && s != 9)
+            );
+        }
+    }
+    store.complete(read.buffer, true);
+    assert_eq!(store.occupancy().oldest_evictable, Some(9));
+    store.advance_to(5000);
+    assert_eq!(store.occupancy().oldest_evictable, Some(2));
+}
+
+#[test]
 fn last_flow_refusal_keeps_ready_and_inflight_owners_on_all_eight_flows() {
     let mut stores: [_; 8] = std::array::from_fn(|_| {
         let mut s = Residency::new(WRITES + 2);

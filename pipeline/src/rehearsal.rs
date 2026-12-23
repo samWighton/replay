@@ -50,6 +50,8 @@ pub struct Scenario {
     pub read_ticks: u8,
     /// Elapsed ticks from accepting a picture to returning its result.
     pub render_ticks: u8,
+    /// Independent immutable processor inputs retained in start order.
+    pub reuse: u8,
 }
 
 impl Default for Scenario {
@@ -66,6 +68,7 @@ impl Default for Scenario {
             arrival: 50,
             read_ticks: 1,
             render_ticks: 1,
+            reuse: 0,
         }
     }
 }
@@ -80,6 +83,8 @@ pub struct Outcome {
     pub finished: Option<u64>,
     /// Start and input of the discarded original, never the revised job.
     pub superseded: Option<(u64, crate::Grain)>,
+    /// A processor-owned input matched the revised HQ Grain at edit time.
+    pub reused: bool,
     /// Ticks with HQ resident but no remaining render start capacity.
     pub capacity_wait: u64,
     /// Ticks with capacity but no free private output buffer.
@@ -167,6 +172,7 @@ impl Scenario {
             || self.stall > 25
             || !(1..=16).contains(&self.read_ticks)
             || !(1..=16).contains(&self.render_ticks)
+            || self.reuse > 16
             || self.at >= self.end
             || self.end > FRAMES
             || self.notice > 60
@@ -230,6 +236,7 @@ impl Scenario {
             started: None,
             finished: None,
             superseded: None,
+            reused: false,
             capacity_wait: 0,
             pool_wait: 0,
         })
@@ -244,10 +251,13 @@ impl Scenario {
     ) -> Result<usize, Refusal> {
         let start = frames[self.at].plan.decision.presentation;
         let invalidated = pool.invalidate(start..start + (self.end - self.at) as u64);
+        let retained = recent_inputs(frames, self.reuse);
         for (i, frame) in frames.iter_mut().enumerate().take(self.end).skip(self.at) {
+            let revised = self.frame(i, true, tick, inputs)?;
             *frame = Outcome {
                 superseded: frame.started.map(|start| (start, frame.plan.production)),
-                ..self.frame(i, true, tick, inputs)?
+                reused: retained.contains(&revised.plan.production),
+                ..revised
             };
         }
         Ok(invalidated)
@@ -334,6 +344,28 @@ impl Scenario {
     }
 }
 
+/// One edit per rehearsal. Reconstruct the processor FIFO at that boundary
+/// from actual starts, including work outside the insert. Dispatch breaks
+/// ties by frame index. Hits are pinned for the revised worker; no result
+/// pixels or storage buffers are reused here.
+fn recent_inputs(frames: &[Outcome], count: u8) -> Vec<crate::Grain> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut starts: Vec<_> = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((f.started?, i)))
+        .collect();
+    starts.sort_unstable();
+    starts
+        .into_iter()
+        .rev()
+        .take(usize::from(count))
+        .map(|(_, i)| frames[i].plan.production)
+        .collect()
+}
+
 fn dispatch(
     tick: u64,
     frames: &mut [Outcome],
@@ -344,7 +376,10 @@ fn dispatch(
     let mut started = 0;
     for (index, frame) in frames.iter_mut().enumerate() {
         let plan = frame.plan;
-        if plan.delivery < tick || frame.started.is_some() || !inputs.ready(plan.production) {
+        if plan.delivery < tick
+            || frame.started.is_some()
+            || !(frame.reused || inputs.ready(plan.production))
+        {
             continue;
         }
         frame.resident.get_or_insert(tick);

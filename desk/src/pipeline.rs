@@ -12,7 +12,7 @@ pub use recipe::run;
 
 const PANEL: u32 = 0x172331;
 const BLUE: u32 = 0x87caff;
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 10] = [
     "HQ arrival",
     "Output delay",
     "Render ahead",
@@ -22,8 +22,9 @@ const FIELDS: [&str; 9] = [
     "Edit notice",
     "Read time",
     "Render time",
+    "Retain HQ inputs",
 ];
-const HELP: [&str; 9] = [
+const HELP: [&str; 10] = [
     "Time from capture to recorded HQ. Proxy delivery runs independently.",
     "Time from capture to transmission. More delay allows later HQ arrivals.",
     "Maximum prepared lead. Each extra frame costs 5.53 MB per output.",
@@ -33,6 +34,7 @@ const HELP: [&str; 9] = [
     "Allow read and render time plus one frame for handoff.",
     "Each read occupies one of eight slots per camera until consumed.",
     "Time for one picture. Capacity sets how often new pictures can start.",
+    "Keep recent processor inputs for grade changes. Each slot costs 5.53 MB.",
 ];
 
 struct Lab {
@@ -122,6 +124,7 @@ fn adjust(s: &mut Scenario, field: usize, up: bool) {
         6 => s.notice = step(s.notice, 1, 0, 60),
         7 => s.read_ticks = step(s.read_ticks, 1, 1, 16),
         8 => s.render_ticks = step(s.render_ticks, 1, 1, 16),
+        9 => s.reuse = step(s.reuse, 1, 0, 16),
         _ => unreachable!(),
     }
 }
@@ -143,6 +146,9 @@ fn value(s: Scenario, field: usize) -> String {
         6 => format!("{} frames", s.notice),
         7 => format!("{} ms", u16::from(s.read_ticks) * 20),
         8 => format!("{} ms", u16::from(s.render_ticks) * 20),
+        9 if s.reuse == 0 => "Off".into(),
+        9 if s.reuse == 1 => "1 slot".into(),
+        9 => format!("{} slots", s.reuse),
         _ => unreachable!(),
     }
 }
@@ -385,10 +391,11 @@ fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
             "Below output rate. Try at least 50 fps."
         } else if report.frames.iter().any(|f| {
             f.miss().is_some()
+                && !f.reused
                 && f.superseded
                     .is_some_and(|(_, grain)| grain == f.plan.production)
         }) {
-            "Grade needed HQ again. Press L to compare shorter and longer leads."
+            "Grade needed HQ again. Try retaining inputs or compare leads with L."
         } else if read > 0 {
             "Shorten reads or reduce contention."
         } else if s.capacity_fps < 100 && s.ahead >= s.stall {
@@ -474,6 +481,13 @@ fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>
             ),
             MUTED,
         ))
+        .when(s.reuse > 0, |el| {
+            let hits = report.frames.iter().filter(|f| f.reused).count();
+            el.child(text(format!(
+                "Processor inputs: {:.1} MB reserved   ·   {hits} reused",
+                f64::from(s.reuse) * 5.5296
+            ), if hits == 0 { MUTED } else { BLUE }))
+        })
         .child(text(
             "Click to edit   ·   [ ] nudge   ·   Shift-click to inspect\nM next miss   ·   , . step",
             BLUE,
@@ -538,7 +552,9 @@ fn inspection(panel: gpui::Div, report: &Report, i: usize, cx: &Context<Lab>) ->
             tick(f.finished)
         ))
         .when_some(f.superseded, |el, (start, grain)| {
-            let input = if f.plan.production == grain {
+            let input = if f.reused {
+                "Reused HQ input"
+            } else if f.plan.production == grain {
                 "Same HQ requested again"
             } else {
                 "Changed input"

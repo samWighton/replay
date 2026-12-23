@@ -103,7 +103,7 @@ impl Inputs {
         }
         for frame in frames {
             let p = frame.plan;
-            if frame.started.is_none() && p.delivery >= tick {
+            if !frame.reused && frame.started.is_none() && p.delivery >= tick {
                 // Fixed service time: a late start cannot catch up.
                 let mut demand = p.demand();
                 demand.window.expiry = p.delivery + 1;

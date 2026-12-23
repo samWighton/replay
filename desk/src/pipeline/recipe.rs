@@ -114,6 +114,7 @@ fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
                 "started": f.started, "finished": f.finished,
                 "superseded_start": f.superseded.map(|(start, _)| start),
                 "superseded_hq_flow": f.superseded.map(|(_,grain)| grain.flow),
+                "reused_input": f.reused,
                 "capacity_wait": f.capacity_wait,
                 "pool_wait": f.pool_wait,
                 "handoff_due": p.render_by, "presentation": p.decision.presentation
@@ -123,6 +124,7 @@ fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
     Ok(json!({
         "offline": true, "recipe": s.to_string(), "status": "simulated", "hz": 50,
         "edit_at": s.at, "misses": report.misses, "discarded": report.invalidated,
+        "retained_slots": s.reuse, "reused_inputs": report.frames.iter().filter(|f| f.reused).count(),
         "return_at": (s.end < FRAMES).then_some(s.end),
         "return_handoff": report.frames.get(s.end).map(|f| f.picture() == Some(Picture::Original)),
         "edit_handoff": report.frames[s.at].revised_output() == Some(s.change),

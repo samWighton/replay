@@ -60,6 +60,47 @@ fn a_grade_can_require_a_second_read_just_as_render_capacity_stalls() {
 }
 
 #[test]
+fn retained_processor_inputs_are_fifo_and_cannot_cross_flows_or_waive_notice() {
+    let code = "DMFP4:10:50:8:20:57:9:grade:73:15:5:101:2";
+    let s: Scenario = code.parse().unwrap();
+    assert_eq!(s.to_string(), code);
+    for reuse in [0, 1, 2] {
+        let report = Scenario { reuse, ..s }.run().unwrap();
+        assert_eq!(report.misses, usize::from(2 - reuse));
+        assert_eq!(report.invalidated, 2);
+        for (i, frame) in report.frames.iter().enumerate() {
+            assert_eq!(frame.reused, (75 - usize::from(reuse)..75).contains(&i));
+            if frame.reused {
+                assert_eq!(frame.started, Some(558));
+                assert_eq!(frame.finished, Some(563));
+                assert_eq!(frame.revised_output(), Some(Change::Grade));
+            }
+        }
+    }
+    let mut trace = [[Some(0); 2]; FRAMES];
+    trace[73][1] = None;
+    let cut = Scenario {
+        change: Change::GradedCut,
+        ..s
+    }
+    .run_with(Some(&trace))
+    .unwrap();
+    assert!(cut.frames.iter().all(|f| !f.reused));
+    assert_eq!(cut.frames[73].picture(), None);
+    assert_eq!(
+        Scenario { notice: 13, ..s }.run().unwrap_err(),
+        Refusal::Late
+    );
+    for reuse in [0, 17] {
+        assert!(
+            format!("DMFP4:10:50:8:20:57:9:grade:73:15:5:101:{reuse}")
+                .parse::<Scenario>()
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn portable_edits_apply_exactly_at_both_edges_and_inside_a_stall() {
     for at in [0, 35, 199] {
         let s = Scenario {

@@ -9,7 +9,9 @@ impl fmt::Display for Scenario {
             Change::Grade => "grade",
             Change::GradedCut => "cut-grade",
         };
-        let version = if self.end < FRAMES {
+        let version = if self.reuse > 0 {
+            "DMFP4"
+        } else if self.end < FRAMES {
             "DMFP3"
         } else if self.render_ticks == 1 {
             "DMFP1"
@@ -28,11 +30,14 @@ impl fmt::Display for Scenario {
             self.at,
             self.notice
         )?;
-        if self.render_ticks != 1 || self.end < FRAMES {
+        if version != "DMFP1" {
             write!(f, ":{}", self.render_ticks)?;
         }
-        if self.end < FRAMES {
+        if self.end < FRAMES || self.reuse > 0 {
             write!(f, ":{}", self.end)?;
+        }
+        if self.reuse > 0 {
+            write!(f, ":{}", self.reuse)?;
         }
         Ok(())
     }
@@ -51,7 +56,8 @@ impl FromStr for Scenario {
             Some("DMFP1") => 1,
             Some("DMFP2") => 2,
             Some("DMFP3") => 3,
-            _ => return Err("Expected a DMFP1, DMFP2 or DMFP3 pipeline code"),
+            Some("DMFP4") => 4,
+            _ => return Err("Expected a DMFP1–DMFP4 pipeline code"),
         };
         let mut next = || parts.next().ok_or("Missing pipeline field");
         let scenario = Self {
@@ -74,10 +80,15 @@ impl FromStr for Scenario {
             } else {
                 1
             },
-            end: if version == 3 {
+            end: if version >= 3 {
                 next()?.parse().map_err(|_| "Invalid return frame")?
             } else {
                 FRAMES
+            },
+            reuse: if version == 4 {
+                next()?.parse().map_err(|_| "Invalid processor retention")?
+            } else {
+                0
             },
         };
         scenario

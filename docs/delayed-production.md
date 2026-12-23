@@ -152,6 +152,33 @@ revised worker starts at 558. The JSON records `superseded_start` and
 count eligible ticks **after residency** without a worker start or a
 private result slot, respectively. They exclude time waiting for reads.
 
+### Can the processor reuse an input after a grade change?
+
+Set **Retain HQ inputs** to one, then two. In the same frame-73
+rehearsal, two immutable input slots (11,059,200 bytes of v210 payload)
+reduce the simulated misses from two to zero. One slot retains only
+frame 74 and leaves one miss. With both, the revised jobs start at 558
+and finish at 563. The invalidated renders are still discarded.
+
+```sh
+replay-desk --pipeline DMFP4:10:50:8:20:57:9:grade:73:15:5:101:2 --json
+```
+
+`DMFP4` appends a processor input count (1–16) to the DMFP3 fields.
+Use return frame 200 for no return. Off uses earlier codes. The model
+reconstructs the last N actual starts at the edit, in dispatch order,
+including starts beyond the insert. Only exact production Flow and
+timestamp matches may skip the second storage read. `reused_input`
+marks each hit; `resident` then means available from the processor at
+edit time. A hit stays pinned until consumed or expired. A cut to B
+cannot borrow A, and admission still assumes cold reads.
+
+This is a single-edit simulation, not a live cache. It assumes immutable
+input references can be shared with an outstanding worker. It does not
+charge extra copy bandwidth or allocate real picture payloads. The
+recorder releases read buffers as before. The optional HQ export grades
+the selected fixture from source, not from a cancelled job's pixels.
+
 **Click the chart** to move the cut or grade change. The white line marks
 the first revised frame. Use **[** / **]** to nudge by one frame (Shift
 for ten). The presentation clock stays fixed while the model recalculates

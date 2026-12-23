@@ -230,6 +230,9 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
+    pub(super) fn request_turn(&self, entry: usize, delay: usize) -> usize {
+        (self.first_change.unwrap_or(entry) + delay).saturating_sub(self.notice as usize)
+    }
     fn difference(&self, i: usize) -> Option<(char, char)> {
         let camera = |(a, k, b): Cut, last: Option<(usize, usize)>| {
             let id = if i < k {

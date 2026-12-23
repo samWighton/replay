@@ -19,6 +19,8 @@ use history::Index;
 pub(super) use history::MAX_CLIP;
 #[path = "link.rs"]
 mod link;
+#[path = "mark_audit.rs"]
+mod mark_audit;
 #[path = "memory.rs"]
 mod memory;
 #[path = "page_faults.rs"]
@@ -488,6 +490,7 @@ impl Transfer {
 }
 
 struct Shard {
+    audits: mark_audit::Checks,
     mark_us: [Option<u64>; CAMERAS],
     partner_views: usize,
     // Latest completion of a capture attempt, before its own delayed
@@ -537,7 +540,7 @@ impl Shard {
                     self.mark_us[input.camera.id] = Some(publication_offset_us(release)?);
                 }
                 if let Some(gate) = grade.and_then(|tx| tx.gate.as_ref()) {
-                    if decision && input.index.marked() {
+                    if phase.audit.is_none() && decision && input.index.marked() {
                         gate.confirm(input.camera.id);
                     }
                     if tick as u64 == gate.first_change() + (phase.extra + DELAY) as u64 {
@@ -553,6 +556,11 @@ impl Shard {
             {
                 input.dispatch(read, tick, release, grade, &mut transfer)?;
             }
+            if !phase.capture_first
+                && let Some(plan) = phase.audit
+            {
+                self.audits.check(plan, input, tick, release, grade)?;
+            }
             transfer.mark(local, release, accounting, start)?;
         }
         if phase.capture_first {
@@ -565,6 +573,9 @@ impl Shard {
                 let start = accounting.begin();
                 if let Some(read) = tick.checked_sub(phase.extra) {
                     input.dispatch(read, tick, release, grade, &mut transfer)?;
+                }
+                if let Some(plan) = phase.audit {
+                    self.audits.check(plan, input, tick, release, grade)?;
                 }
                 transfer.mark(width + local, release, accounting, start)?;
             }
@@ -590,6 +601,7 @@ impl Shard {
     }
     fn empty(count: usize) -> Self {
         Self {
+            audits: mark_audit::Checks::default(),
             mark_us: [None; CAMERAS],
             partner_views: 0,
             ingest: vec![0; count],
@@ -607,6 +619,7 @@ impl Shard {
         }
     }
     fn merge(&mut self, s: Self, width: usize, phase: Phase<'_>) {
+        self.audits.merge(s.audits);
         for (dest, stamp) in self.mark_us.iter_mut().zip(s.mark_us) {
             if let Some(stamp) = stamp {
                 assert!(dest.replace(stamp).is_none());
@@ -828,6 +841,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub(super) audit: Option<mark_audit::Plan>,
     pub mark_after: usize,
     pub rolling_loans: bool,
     pub share_grades: bool,
@@ -1017,13 +1031,22 @@ fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
 }
 
 impl Phase<'_> {
+    pub(super) fn audit_mark(&mut self) -> Result<()> {
+        self.audit = Some(mark_audit::Plan::new(*self)?);
+        Ok(())
+    }
     fn report_experiments(
         self,
         report: &mut serde_json::Value,
         partner_views: usize,
         mark_us: [Option<u64>; CAMERAS],
         memory: memory::Setup,
+        audits: mark_audit::Checks,
+        held: u8,
     ) -> Result<()> {
+        if let Some(plan) = self.audit {
+            report["mark_audit"] = audits.report(plan, held)?;
+        }
         report["prefault_hq"] = self.prefault_hq.into();
         report["partner_views"] = self.view_partner.then_some(partner_views).into();
         report["latest_proxy"] = self.latest_proxy.into();
@@ -1235,6 +1258,23 @@ struct History {
     rings: Vec<(Camera, Index)>,
 }
 
+fn verify_slot(
+    index: &mut Index,
+    camera: &Camera,
+    source: usize,
+    now: usize,
+    reference: &[u8],
+) -> Result<bool> {
+    index.read(source, now, |slot| {
+        ensure!(
+            Camera::matches(&camera.ring[slot], source, camera.id, Some(reference)),
+            "retained byte mismatch at {}/{source}",
+            camera.id
+        );
+        Ok(())
+    })
+}
+
 impl History {
     fn reclaimed(histories: &[Self]) -> usize {
         histories
@@ -1260,14 +1300,8 @@ impl History {
         for (camera, mut index) in self.rings {
             let id = camera.id;
             let check = |index: &mut Index, source: usize| {
-                index.read(source, count + phase.extra, |slot| {
-                    let reference = &self.sources[source % self.sources.len()][id - self.first];
-                    ensure!(
-                        Camera::matches(&camera.ring[slot], source, id, Some(reference)),
-                        "retained byte mismatch at {id}/{source}"
-                    );
-                    Ok(())
-                })
+                let reference = &self.sources[source % self.sources.len()][id - self.first];
+                verify_slot(index, &camera, source, count + phase.extra, reference)
             };
             if index.marked() {
                 for source in phase.mark() {
@@ -1367,6 +1401,9 @@ fn shard(
         let references = publisher.references(width, phase.check_reads);
         let pair_start = 2 * (first / width);
         let mut result = Shard::empty(count);
+        if let Some(plan) = phase.audit {
+            result.audits.reserve(plan, width);
+        }
         let mut published = std::mem::take(&mut result.published);
         let mut losses = std::mem::take(&mut result.losses);
         result.drain.reserve_exact(phase.extra);
@@ -1724,6 +1761,9 @@ pub(super) fn trial(
     let proxy_count = phase.proxy_shards.unwrap_or(workers);
     let proxy_width = CAMERAS / proxy_count;
     let mut all = Shard::empty(count);
+    if let Some(plan) = phase.audit {
+        all.audits.reserve(plan, CAMERAS);
+    }
     let mut histories = Vec::with_capacity(workers);
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, proxy_count);
@@ -1785,6 +1825,10 @@ pub(super) fn trial(
     )
 }
 
+fn missing_masks(gaps: &[u8]) -> Vec<(usize, &u8)> {
+    gaps.iter().enumerate().filter(|(_, g)| **g != 0).collect()
+}
+
 fn report(
     mode: Mode,
     workers: usize,
@@ -1795,6 +1839,7 @@ fn report(
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
     let Shard {
+        audits,
         mark_us,
         partner_views,
         ingest,
@@ -1812,11 +1857,7 @@ fn report(
     } = combined;
     cuts.sort_unstable_by_key(|c| c.source);
     let count = gaps.len();
-    let missing = gaps
-        .iter()
-        .enumerate()
-        .filter(|(_, g)| **g != 0)
-        .collect::<Vec<_>>();
+    let missing = missing_masks(&gaps);
     let drops = handoff::sparse(&losses);
     let clean = missing.is_empty()
         && drops.is_empty()
@@ -1859,7 +1900,7 @@ fn report(
         "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
         "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
     });
-    phase.report_experiments(&mut report, partner_views, mark_us, memory)?;
+    phase.report_experiments(&mut report, partner_views, mark_us, memory, audits, held)?;
     println!("{}", report_size::encode(report));
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

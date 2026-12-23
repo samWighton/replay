@@ -961,6 +961,9 @@ fn experiment_flags(
     );
     phase.rolling_loans =
         std::env::var_os("REPLAY_WINDOW_ROLLING_LOANS").as_deref() == Some("1".as_ref());
+    if std::env::var_os("REPLAY_WINDOW_AUDIT_MARK").as_deref() == Some("1".as_ref()) {
+        phase.audit_mark()?;
+    }
     ensure!(
         !phase.rolling_loans || (phase.mark_after > 0 && loan),
         "rolling loans require --mark-after and --loan"

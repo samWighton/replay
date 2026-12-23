@@ -415,6 +415,20 @@ impl View {
                 .report
                 .gap_detail(self.report.grade.camera(trace.output), trace.capture);
             format!("{camera} replay {picture} unavailable · {gap} · Entire {camera} mark rejected")
+        } else if let Some((tick, us)) = self
+            .report
+            .audit_receipt(trace.capture, self.report.grade.camera(trace.output))
+        {
+            let when = self
+                .report
+                .retrospective_mark
+                .as_ref()
+                .map_or(String::new(), |mark| {
+                    format!(" · Mark +{} ms", mark.after * 20)
+                });
+            format!(
+                "{camera} replay {picture}{when} · Full HQ rechecked at capture {tick} in {us} µs"
+            )
         } else if let Some(mark) = &self.report.retrospective_mark {
             let us = mark.finish_us[self.report.grade.camera(trace.output)];
             format!(

@@ -2520,6 +2520,31 @@ were 13.924 / 13.042 / 12.918 / 13.802 ms and p95 was 14.854 /
 15.952 / 15.077 ms) do not establish a tail improvement. Whole
 process CPU ranged from 254.34 to 257.64 s. Keep this optional.
 
+**Full checks before a recut.** `REPLAY_WINDOW_AUDIT_MARK=1` adds
+live, synchronous full-picture comparisons after a ring rotation.
+Each capture shard reads back the protected originals through the
+same residency index. Only the last successful check of an angle
+confirms that angle to the recut gate. The check schedule starts
+at the exclusive mark end plus the ring length. Space the checks
+for a given camera by eight, four, two or one ticks, choosing the
+widest spacing that fits before the request and first dispatch.
+The last capture check and complete-turn timings still include
+any earlier work on the same shard. This is additional load.
+
+In an 800-turn native Take with originals 100–124, all eight
+angles held at capture 163. Turns 189–388 rechecked 200 originals
+(1,105,920,000 bytes) in addition to the 1,576 ordinary deliveries
+(8,714,649,600 bytes). Median/p95/peak recheck time was
+1.648/2.594/2.948 ms. The slowest complete turn during those
+checks finished at +14.612 ms, compared with +15.521 ms overall.
+The run passed. With H100 omitted the operator kept the original
+edit. With A100 omitted a Take avoided black. Both fault injections
+rechecked exactly 175 pictures, excluded the affected camera and
+failed aggregate acceptance. All three delivered 788 Programme
+pictures and returns, and the 70 replay JPEGs matched the
+corresponding earlier edits. Native **H** navigation returned to
+the same pixels after showing the recheck time for B100.
+
 **One external choice.** A separate local process received the
 prepared B:5:F:69:A → B:5:F:65:H edit over a Unix datagram with
 500 ms of notice. A take and a keep both passed. A stale dispatch

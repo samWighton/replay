@@ -14,6 +14,7 @@ mod drops;
 mod held;
 mod joint;
 mod look;
+mod mark_audit;
 mod monitor;
 mod payload;
 mod phasing;
@@ -67,6 +68,7 @@ pub(super) struct Report {
     verified_read_bytes: Option<u64>,
     held_camera_mask: Option<u8>,
     retrospective_mark: Option<held::Retrospective>,
+    mark_audit: Option<mark_audit::Audit>,
     replay_start: Option<usize>,
     replay_source: Option<usize>,
     omit_hq: Option<(usize, usize)>,
@@ -1222,6 +1224,9 @@ impl Report {
             },
         );
         let checks = match (self.held_camera_mask, &self.retrospective_mark) {
+            (Some(mask), _) if self.mark_audit.is_some() => {
+                format!("HQ rechecked {}/8 · H details", mask.count_ones())
+            }
             (Some(mask), Some(mark)) => format!(
                 "Held {}/8 · Mark +{} ms",
                 mask.count_ones(),
@@ -1672,6 +1677,7 @@ impl Report {
             self.valid_distribution() && self.valid_capture_order(),
             "Invalid per-shard HQ timing"
         );
+        ensure!(self.valid_audit(), "Inconsistent retained HQ checks");
         self.validate_output(n - READ)?;
         ensure!(
             self.valid_joint_link(),
@@ -3254,6 +3260,7 @@ mod tests {
             verified_read_bytes: None,
             held_camera_mask: None,
             retrospective_mark: None,
+            mark_audit: None,
             omit_hq: None,
             replay_start: None,
             replay_source: None,

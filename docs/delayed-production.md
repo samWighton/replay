@@ -963,6 +963,25 @@ from the scheduled capture boundary and include the check for an
 incomplete angle. The held mask says which checks succeeded. Use
 **H** on a replay picture to see when its original was protected.
 
+**Recheck every held angle.** Set `REPLAY_WINDOW_AUDIT_MARK=1` with
+`--replay-at` to compare every protected original against its source
+fixture after another full ring of captures. This includes shots that
+never reach Programme. A recut can use an angle only once its entire
+mark passes. An incomplete angle stays excluded. A missing protected
+slot or a byte mismatch fails the rehearsal.
+
+The `mark_audit` object records the first capture turn, stride, total
+verified bytes and `[turn, camera, begin_us, finish_us]` per picture.
+Offsets start at the scheduled capture boundary. These synchronous
+checks count against the same 20 ms capture deadline. Their bytes are
+separate from `verified_read_bytes`. For originals 100–124 in 64 slots,
+checks start on turn 189. With stride eight, turn 189 checks A100,
+190 checks B100 and 388 checks H124. A shorter interval before the
+decision or dispatch can require multiple checks per turn.
+Press **H** to see the recheck turn and duration for the selected
+original. The evidence covers the rehearsal's retained bytes and stamps;
+it cannot authenticate the original scene.
+
 When a camera proxy is missing, the comparison shows how many
 original samples are missing and how many outputs they affect on
 that angle. Press **C** or click the link in the empty picture to

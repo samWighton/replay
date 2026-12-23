@@ -675,12 +675,12 @@ mod tests {
         assert_eq!(c.spot.as_ref().unwrap().tick, 17);
         c.load_spot(&code(19), &s);
         let (mark, g) = c.shortcut("p", &s).unwrap();
-        c.finish(
+        assert!(c.finish(
             100,
             &mark,
             g,
             Ok(br#"{"cameras":2,"start":10,"end":20,"until":3030}"#.to_vec()),
-        );
+        ));
         c.observe(Some(&s));
         assert!(c.spot.is_none() && c.shortcut("p", &s).is_none());
         assert_eq!(c.other_spots.len(), 3);

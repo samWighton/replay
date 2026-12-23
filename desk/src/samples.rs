@@ -6,9 +6,12 @@ use std::{collections::VecDeque, sync::Arc};
 
 // Remote decoding supplies one fixed-size BGRA frame per proxy.
 const MAX_PAIRS: usize = 50;
-// One rolling history plus one frozen selection. An open review shares
-// the pinned images; neither bank owns recorder storage.
-const _: () = assert!(2 * MAX_PAIRS * 2 * PROXY_BYTES <= 48 * 1024 * 1024);
+pub(crate) const MAX_MOMENTS: usize = 4;
+const PER_MOMENT: usize = 2;
+// One rolling history, one frozen selection and two pairs per reminder.
+// Reviews share the pin; none of these images owns recorder storage.
+const _: () =
+    assert!((2 * MAX_PAIRS + MAX_MOMENTS * PER_MOMENT) * 2 * PROXY_BYTES <= 48 * 1024 * 1024);
 
 struct Pair {
     tick: u64,
@@ -54,6 +57,34 @@ pub(crate) struct Samples {
     edge: Option<u64>,
     pairs: VecDeque<Arc<Pair>>,
     pinned: Option<Pinned>,
+    moments: Vec<Moment>,
+    accepted: Option<[u64; 3]>,
+}
+
+struct Moment {
+    tick: u64,
+    pairs: VecDeque<Arc<Pair>>,
+}
+
+impl Moment {
+    fn observe(&mut self, pair: &Arc<Pair>) {
+        // Keep the last two observed pairs inside even the shortest
+        // possible mark. Never fill a hole with a later picture.
+        if self
+            .tick
+            .checked_sub(pair.tick)
+            .is_none_or(|age| age >= crate::preview::LENGTHS[0].0)
+        {
+            return;
+        }
+        if self.pairs.back().is_some_and(|p| p.tick == pair.tick) {
+            self.pairs.pop_back();
+        }
+        if self.pairs.len() == PER_MOMENT {
+            self.pairs.pop_front();
+        }
+        self.pairs.push_back(pair.clone());
+    }
 }
 
 struct Pinned {
@@ -82,6 +113,8 @@ impl Samples {
         if reset {
             self.pairs.clear();
             self.pinned = None;
+            self.moments.clear();
+            self.accepted = None;
         }
         self.epoch = s.inspection.epoch;
         self.inputs = inputs;
@@ -98,6 +131,9 @@ impl Samples {
             self.pairs.pop_front();
         }
         let pair = Arc::new(pair);
+        for moment in &mut self.moments {
+            moment.observe(&pair);
+        }
         // A repeated tick can deliver an image that was previously absent.
         // An already open comparison keeps its own original sample list.
         if let Some(pin) = &mut self.pinned
@@ -118,6 +154,34 @@ impl Samples {
             .filter(move |pair| (start..end).contains(&pair.tick))
     }
 
+    pub(crate) fn track_moments(&mut self, ticks: impl Iterator<Item = u64> + Clone) {
+        self.moments.retain(|m| ticks.clone().any(|t| t == m.tick));
+        for tick in ticks {
+            if self.moments.len() == MAX_MOMENTS || self.moments.iter().any(|m| m.tick == tick) {
+                continue;
+            }
+            let mut moment = Moment {
+                tick,
+                pairs: VecDeque::with_capacity(PER_MOMENT),
+            };
+            for pair in &self.pairs {
+                moment.observe(pair);
+            }
+            self.moments.push(moment);
+        }
+    }
+
+    pub(crate) fn moment_count(&self, tick: u64) -> usize {
+        self.moments
+            .iter()
+            .find(|m| m.tick == tick)
+            .map_or(0, |m| m.pairs.len())
+    }
+
+    pub(crate) fn accepted_moment(&mut self, mark: [u64; 3]) {
+        self.accepted = Some(mark);
+    }
+
     fn retained(&self, mark: [u64; 3]) -> Option<&Pinned> {
         self.pinned.as_ref().filter(|p| p.mark == mark)
     }
@@ -136,7 +200,7 @@ impl Samples {
     pub(crate) fn comparison_hint(&self, mark: [u64; 3]) -> String {
         let n = self.sample_count(mark);
         if n == 0 {
-            "No A/B samples".into()
+            "No pairs for this mark".into()
         } else {
             format!("J · Compare · {n}/{} mark frames", mark[1] - mark[0])
         }
@@ -145,10 +209,26 @@ impl Samples {
     /// Only an exact, locally selected and still confirmed hold retains
     /// its samples. Never extend their lifetime via a newer overlapping mark.
     pub(crate) fn retain_mark(&mut self, mark: Option<[u64; 3]>) {
+        let accepted = self.accepted.take();
         if self.pinned.as_ref().map(|p| p.mark) != mark {
-            self.pinned = mark.map(|mark| Pinned {
-                mark,
-                pairs: self.recent(mark).cloned().collect(),
+            self.pinned = mark.map(|mark| {
+                let mut pairs: Vec<_> = self.recent(mark).cloned().collect();
+                if accepted == Some(mark)
+                    && let Some(m) = self
+                        .moments
+                        .iter()
+                        .find(|m| m.tick.checked_add(1) == Some(mark[1]))
+                {
+                    for pair in &m.pairs {
+                        if pairs.len() < MAX_PAIRS
+                            && (mark[0]..mark[1]).contains(&pair.tick)
+                            && let Err(i) = pairs.binary_search_by_key(&pair.tick, |p| p.tick)
+                        {
+                            pairs.insert(i, pair.clone());
+                        }
+                    }
+                }
+                Pinned { mark, pairs }
             });
         }
     }
@@ -698,6 +778,77 @@ mod tests {
     }
 
     #[test]
+    fn queued_moment_keeps_only_recent_matched_pairs_until_exact_confirmation() {
+        let mut s = Samples::default();
+        s.observe(Some(&snapshot(0)));
+        s.track_moments([15, 25, 35, 45].into_iter());
+        for tick in 1..120 {
+            let mut state = snapshot(tick);
+            if tick == 15 {
+                state.preview_output = None;
+            }
+            s.observe(Some(&state));
+        }
+        for end in [15, 25, 35, 45] {
+            assert_eq!(s.moment_count(end), 2);
+            assert!(s.review([end - 9, end + 1, 1000]).is_none());
+        }
+        let mark = [6, 16, 1000];
+        s.accepted_moment(mark);
+        s.retain_mark(Some(mark));
+        s.track_moments([25, 35, 45].into_iter());
+        let review = s.review(mark).unwrap();
+        assert_eq!(
+            review.pairs.iter().map(|p| p.tick).collect::<Vec<_>>(),
+            [13, 14]
+        );
+        assert_eq!(s.moment_count(15), 0);
+        s.accepted_moment([16, 26, 1000]);
+        s.retain_mark(Some([16, 26, 1001]));
+        assert!(s.review([16, 26, 1001]).is_none());
+        s.retain_mark(Some([16, 26, 1000]));
+        assert!(s.review([16, 26, 1000]).is_none());
+        s.observe(None);
+        assert_eq!(s.moment_count(45), 0);
+    }
+
+    #[test]
+    fn reminder_pairs_do_not_cross_a_flow_change_or_clock_rewind() {
+        for rewind in [false, true] {
+            let mut s = Samples::default();
+            s.observe(Some(&snapshot(8)));
+            s.track_moments([10].into_iter());
+            assert_eq!(s.moment_count(10), 1);
+            s.accepted_moment([1, 11, 1000]);
+            let mut next = snapshot(if rewind { 7 } else { 9 });
+            if !rewind {
+                next.inputs[1].as_mut().unwrap().flow = "replacement".into();
+            }
+            next.preview_output = None;
+            assert!(s.observe(Some(&next)));
+            s.retain_mark(Some([1, 11, 1000]));
+            assert_eq!(s.moment_count(10), 0);
+            assert!(s.review([1, 11, 1000]).is_none());
+        }
+    }
+
+    #[test]
+    fn pasting_after_feed_reuses_pairs_without_duplicates_or_future_frames() {
+        let mut s = Samples::default();
+        for tick in 0..25 {
+            s.observe(Some(&snapshot(tick)));
+        }
+        s.track_moments([10].into_iter());
+        assert_eq!(s.moment_count(10), 2);
+        let mark = [1, 11, 200];
+        s.accepted_moment(mark);
+        s.retain_mark(Some(mark));
+        let review = s.review(mark).unwrap();
+        assert_eq!(review.pairs.len(), 10);
+        assert_eq!(review.pairs.last().unwrap().tick, 10);
+    }
+
+    #[test]
     fn standby_browses_only_the_parked_range_and_cannot_edit_or_recue() {
         let mut samples = Samples::default();
         for tick in [10, 12, 16, 18, 19] {
@@ -895,7 +1046,7 @@ mod tests {
         assert!(samples.review([1, 8, 3001]).is_none());
         samples.retain_mark(None);
         assert!(samples.review(mark).is_none());
-        assert_eq!(samples.comparison_hint(mark), "No A/B samples");
+        assert_eq!(samples.comparison_hint(mark), "No pairs for this mark");
     }
 
     #[test]

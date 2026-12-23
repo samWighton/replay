@@ -1038,6 +1038,14 @@ impl Controls {
         self.message = "No matched A/B samples for this mark · preview remains available".into();
     }
 
+    pub(super) fn comparison_interrupted(&mut self) {
+        if !self.pending && self.uncertain.is_none() {
+            self.message =
+                "Monitor interrupted · Comparison closed · Check mark and trim before cueing"
+                    .into();
+        }
+    }
+
     fn camera_action(&self, s: &Snapshot, index: usize) -> Option<Action> {
         let mut action = self.recipe.action(s, index)?;
         if let Action::Transport(Transport::Park {
@@ -1090,6 +1098,10 @@ impl Controls {
         Some(format!("{kind} {}", crate::operator::pictures(start, end)))
     }
 
+    pub(super) fn moment_ticks(&self) -> impl Iterator<Item = u64> + Clone + '_ {
+        self.spot.iter().chain(&self.other_spots).map(|s| s.tick)
+    }
+
     fn load_spot(&mut self, text: &str, s: &Snapshot) {
         let Some(spot) = crate::spot::Spot::parse(text, s) else {
             self.message = if self.spot.is_some() {
@@ -1112,7 +1124,9 @@ impl Controls {
                 .position(|old| old.tick == spot.tick && old.matches(s))
             {
                 self.other_spots.remove(i).unwrap()
-            } else if self.other_spots.len() + usize::from(self.spot.is_some()) >= 4 {
+            } else if self.other_spots.len() + usize::from(self.spot.is_some())
+                >= crate::samples::MAX_MOMENTS
+            {
                 self.message = "Four local moments · Dismiss one before pasting another".into();
                 return;
             } else {
@@ -1347,18 +1361,20 @@ impl Controls {
 
     /// The picture loop is the only writer of the monitor snapshot. An
     /// edit completion invalidates in-flight samples, never their textures.
+    /// Return true only for a confirmed mark that consumed a local
+    /// reminder. Its comparison samples still require a matching hold.
     fn finish(
         &mut self,
         epoch: u64,
         action: &Action,
         guard: Guard,
         result: anyhow::Result<Vec<u8>>,
-    ) {
+    ) -> bool {
         self.pending = false;
         self.retire_actions();
         self.generation += 1;
         if self.epoch != Some(epoch) {
-            return;
+            return false;
         }
         if let Err(e) = &result
             && self.path.remote.is_some()
@@ -1366,10 +1382,14 @@ impl Controls {
             self.link = Link::Lost(format!("{e:#}"));
         }
         self.refresh = true;
+        let mut marked_moment = false;
         let (message, uncertain) = match result {
             Ok(reply) => match action.receipt(&reply, guard) {
                 Some(msg) => {
                     if let Action::Transport(Transport::Mark(mark)) = action {
+                        marked_moment = self
+                            .moment_ticks()
+                            .any(|t| t.checked_add(1) == Some(mark[1]));
                         self.other_spots
                             .retain(|spot| spot.tick.checked_add(1) != Some(mark[1]));
                         if self
@@ -1408,6 +1428,7 @@ impl Controls {
         } else {
             message
         };
+        marked_moment
     }
 
     pub fn view(
@@ -1523,8 +1544,14 @@ impl Controls {
                     "Choose Replay or Cue mark".to_string()
                 } else if let Some((action, guard)) = self.shortcut("p", s) {
                     line = line.child(button("P · Mark moment", action, guard));
+                    let count = samples.moment_count(spot.tick);
+                    let pairs = match count {
+                        0 => "No local pairs",
+                        1 => "1 local pair",
+                        _ => "2 local pairs",
+                    };
                     format!(
-                        "Both angles   ·   {}–{}",
+                        "Both angles   ·   {}–{}   ·   {pairs}",
                         spot.tick + 1 - self.recipe.frames(),
                         spot.tick
                     )
@@ -1778,7 +1805,7 @@ impl Controls {
                     if recipe.mode != Mode::Recall {
                         let prefix = match recipe.mode {
                             Mode::Freeze => "Hold",
-                            Mode::Park => "Next M",
+                            Mode::Park => "New mark",
                             _ => "Last",
                         };
                         row = row.child(option(
@@ -1927,6 +1954,7 @@ impl Desk {
             .and_then(|item| item.text())
             .unwrap_or_default();
         c.load_spot(&text, s);
+        self.samples.track_moments(c.moment_ticks());
         cx.stop_propagation();
         cx.notify();
     }
@@ -1945,6 +1973,7 @@ impl Desk {
             && c.menu.is_none()
             && c.spot.take().is_some()
         {
+            self.samples.track_moments(c.moment_ticks());
             c.retire_actions();
             c.message = if c.other_spots.is_empty() {
                 "Moment dismissed".into()
@@ -2062,7 +2091,11 @@ impl Desk {
                 .await;
             let _ = this.update(cx, |desk, cx| {
                 if let Some(c) = &mut desk.controls {
-                    c.finish(epoch, &action, guard, result);
+                    if c.finish(epoch, &action, guard, result)
+                        && let Action::Transport(Transport::Mark(mark)) = action
+                    {
+                        desk.samples.accepted_moment(mark);
+                    }
                     cx.notify();
                 }
             });

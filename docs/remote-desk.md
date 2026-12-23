@@ -330,14 +330,22 @@ move the local cursor, including when inspecting a parked cue.
 Only matching source ticks from both delayed feeds are retained, in A/B
 order regardless of routing. The **J** hint counts paired frames across
 the full mark; the open review shows coverage of the selected trim.
-**No A/B samples** does not prevent cueing recorded footage.
-The desk keeps up to 50 recent pairs and
-retains up to 50 for one pinned mark (under 48 MiB of decoded pixels
-combined). Reopening **J** after Roll can therefore show the original
+**No pairs for this mark** does not prevent cueing recorded footage.
+The desk keeps up to 50 recent pairs and retains up to 50 for one
+pinned mark. Each of four waiting camera moments can also keep the
+last two matched pairs from its final ten source frames, under 48 MiB
+of decoded pixels combined. This lets a waiting moment survive the
+rolling cache even while another mark is pinned. These are local
+comparison pictures, not a recording or a hold. They join the pin
+only after a successful mark receipt and confirmation of the exact
+range and expiry. A gap never substitutes a different tick.
+Reopening **J** after Roll can therefore show the original
 samples after newer pictures fill the rolling cache. The pin retains
 pictures, not discarded trim changes. Changing the selected mark, losing
 confirmation of the hold or interrupting monitoring clears that retained
-set. No cache can recover a sample the desk never received. Where a proxy
+set. If monitoring interrupts comparison, the desk closes it and
+discards the draft. Check the mark and confirmed trim before cueing.
+No cache can recover a sample the desk never received. Where a proxy
 is missing, both returns show the same camera, or the mark predates the
 cache, some or all samples can be absent. **Set In** and **Set Out** (**I/O**)
 select the displayed first and last pictures, both included. **Reset** (**R**) restores the full mark.

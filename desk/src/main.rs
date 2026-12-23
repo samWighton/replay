@@ -662,10 +662,14 @@ struct Desk {
 
 impl Desk {
     fn interrupt_monitor(&mut self, cx: &mut Context<Self>) {
+        let comparing = self.reviewing.is_some();
         self.samples.observe(None);
         self.close_review(cx);
         if let Some(c) = &mut self.controls {
             c.observe(None);
+            if comparing {
+                c.comparison_interrupted();
+            }
         }
         cx.notify();
     }
@@ -726,6 +730,7 @@ impl Desk {
             if let Ok(s) = &state {
                 let reset = self.samples.observe(Some(s));
                 self.samples.retain_mark(c.pinned_mark(s));
+                self.samples.track_moments(c.moment_ticks());
                 if self
                     .reviewing
                     .as_ref()

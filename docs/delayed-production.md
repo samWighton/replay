@@ -869,6 +869,16 @@ The recorder snapshots this mask before sending the offer and uses
 the same snapshot for admission and the recut receipt. A later
 confirmation cannot enable a camera while the operator is deciding.
 
+`comparison.timing` supplies the presentation count per original
+(`repeats`: 1, 2 or 4) and optional slow-motion `section` as a pair
+of offsets within the mark, end exclusive. The desk reconstructs
+the insert and rejects a different output count or a still from
+the wrong original. **¼× 2/4** means the first change occurs on
+the second of four presentations of that picture. Normal-speed
+handles show **1×**. Older offers without timing have no speed label.
+After acknowledgement the header counts down to the scheduled
+picture. The independent monitor confirms what actually returned.
+
 With the comparison enabled, `output_grain` identifies the first
 affected Programme presentation. During a decision the header
 estimates time to or since the scheduled replay entry. A suffix

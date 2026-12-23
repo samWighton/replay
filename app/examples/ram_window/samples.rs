@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 pub(super) const PREVIEW_CAP: usize = 44 * 1024;
 
 pub(super) struct Comparison {
-    mark: std::ops::Range<u64>,
+    replay: replay_pipeline::Insert,
     first_missing: [OnceLock<u64>; 8],
     pub observed: OnceLock<Observation>,
     pub insert: OnceLock<InsertReturns>,
@@ -41,7 +41,7 @@ impl Comparison {
         let source = usize::try_from(insert.timestamp(p.first_change).unwrap()).unwrap();
         let read = usize::try_from(p.first_change).unwrap() + DELAY;
         Self {
-            mark: insert.recorded(),
+            replay: insert,
             first_missing: Default::default(),
             observed: OnceLock::new(),
             insert: OnceLock::new(),
@@ -52,7 +52,7 @@ impl Comparison {
     }
 
     pub fn missing(&self, camera: usize, tick: usize) {
-        if self.mark.contains(&(tick as u64)) {
+        if self.replay.recorded().contains(&(tick as u64)) {
             let _ = self.first_missing[camera].set(tick as u64);
         }
     }
@@ -63,8 +63,10 @@ impl Comparison {
             .each_ref()
             .map(|cell| cell.get().map(|bytes| STANDARD.encode(bytes)));
         let gaps = self.first_missing.each_ref().map(OnceLock::get);
+        let mark = self.replay.recorded();
         serde_json::json!({"output_grain":output_grain,"source":self.source,"cameras":self.cameras,
-            "jpeg_base64":images,"insert_returns":true,"mark":[self.mark.start,self.mark.end],"first_missing":gaps})
+            "timing":{"repeats":self.replay.speed().repeats(),"section":self.replay.section()},
+            "jpeg_base64":images,"insert_returns":true,"mark":[mark.start,mark.end],"first_missing":gaps})
     }
 
     pub fn feedback(&self, dispatch: u64, output: u64) -> Option<serde_json::Value> {
@@ -191,6 +193,10 @@ fn decision_pairs_use_the_exact_repeat_and_keep_proof_independent() {
     let proposal = super::recut::Proposal::parse("B:97:F:1", old, replay).unwrap();
     let pair = Arc::new(Comparison::new(proposal, replay));
     assert_eq!((pair.source, pair.cameras), (124, [1, 5]));
+    assert_eq!(
+        pair.packet(700)["timing"],
+        serde_json::json!({"repeats":4,"section":null})
+    );
     for (id, tick) in [(5, 99), (1, 150), (5, 100), (5, 122), (7, 149)] {
         pair.missing(id, tick);
     }

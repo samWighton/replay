@@ -69,6 +69,18 @@ fn local_offer_checks_every_shot_before_display() {
     );
     assert_eq!(o.entry_timing(980_000), Some("Scheduled entry now".into()));
     assert_eq!(
+        o.change_timing(4_000_001),
+        Some("Picture scheduled in 1.3 s".into())
+    );
+    assert_eq!(
+        o.change_timing(5_300_001),
+        Some("Picture scheduled in <0.1 s".into())
+    );
+    assert_eq!(
+        o.change_timing(5_320_001),
+        Some("Awaiting Programme return".into())
+    );
+    assert_eq!(
         o.entry_timing(400_000),
         Some("0.5 s past scheduled entry".into())
     );
@@ -226,13 +238,34 @@ impl Offer {
             format!("{seconds:.1} s past scheduled entry")
         })
     }
-    fn prompt(&self, left: u64) -> (String, u32) {
-        // Rounding up gives the operator time they may not have.
-        let time = if left < 100_000 {
+    fn change_at(&self) -> Option<u64> {
+        let lead = self
+            .comparison
+            .as_ref()?
+            .output_grain?
+            .checked_sub(self.dispatch_grain)?;
+        self.deadline_mono_us.checked_add(lead.checked_mul(20_000)?)
+    }
+
+    fn change_timing(&self, clock: u64) -> Option<String> {
+        let left = self.change_at()?.saturating_sub(clock);
+        Some(if left == 0 {
+            "Awaiting Programme return".into()
+        } else {
+            format!("Picture scheduled in {}", Self::countdown(left))
+        })
+    }
+
+    // Rounding up gives the operator time they may not have.
+    fn countdown(left: u64) -> String {
+        if left < 100_000 {
             "<0.1 s".to_string()
         } else {
             format!("{}.{} s", left / 1_000_000, (left / 100_000) % 10)
-        };
+        }
+    }
+    fn prompt(&self, left: u64) -> (String, u32) {
+        let time = Self::countdown(left);
         match (
             !self.missing(false).is_empty(),
             !self.missing(true).is_empty(),
@@ -569,12 +602,15 @@ impl View {
                     let sampled = v.returned.is_some();
                     v.state = v.receive();
                     // Distinguish the final fraction from an expired offer.
-                    let left = v.remaining();
+                    let pending = v.awaiting_change();
+                    let left = pending
+                        .and_then(Offer::change_at)
+                        .map_or_else(|| v.remaining(), |t| t.saturating_sub(now()));
                     let tenth = left / 100_000 + u64::from(left > 0);
                     if before != v.state
                         || sampled != v.returned.is_some()
                         || v.coverage.is_some()
-                        || v.state == State::Open && tenth != last_tenth
+                        || (v.state == State::Open || pending.is_some()) && tenth != last_tenth
                     {
                         cx.notify();
                     }
@@ -591,6 +627,14 @@ impl View {
             }
         })
         .detach();
+    }
+
+    fn awaiting_change(&self) -> Option<&Offer> {
+        if self.returned.is_none() && self.pending_return() {
+            self.offer.as_ref()
+        } else {
+            None
+        }
     }
 
     fn pending_return(&self) -> bool {
@@ -638,7 +682,8 @@ impl Render for View {
             .offer
             .as_ref()
             .filter(|_| enabled)
-            .and_then(|o| o.entry_timing(left));
+            .and_then(|o| o.entry_timing(left))
+            .or_else(|| self.awaiting_change()?.change_timing(now()));
         let mut page = div()
             .size_full()
             .bg(rgb(0x0e1722))
@@ -686,6 +731,7 @@ impl Render for View {
             page = page.child(div().text_lg().child(detail));
             if let Some(pair) = &o.comparison {
                 page = page.child(pair.render(
+                    o,
                     self.returned.as_ref(),
                     enabled.then(|| o.missing(true).is_empty()),
                 ));

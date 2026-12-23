@@ -7,7 +7,14 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 #[derive(Deserialize)]
+struct Timing {
+    repeats: u64,
+    section: Option<(u64, u64)>,
+}
+
+#[derive(Deserialize)]
 pub(super) struct Pair {
+    timing: Option<Timing>,
     mark: Option<(u64, u64)>,
     first_missing: Option<[Option<u64>; 8]>,
     pub output_grain: Option<u64>,
@@ -76,6 +83,43 @@ fn pictures<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Pair {
+    // Derive the repeat from the actual edit boundary. A valid timestamp
+    // somewhere else inside the held mark is not sufficient.
+    fn position(&self, o: &Offer) -> Option<(u64, u64)> {
+        use replay_pipeline::{Insert, ReplaySpeed};
+        let timing = self.timing.as_ref()?;
+        let (start, end) = self.mark?;
+        let speed = match timing.repeats {
+            1 => ReplaySpeed::Normal,
+            2 => ReplaySpeed::Half,
+            4 => ReplaySpeed::Quarter,
+            _ => return None,
+        };
+        let (a, b) = timing.section.unwrap_or((0, end.checked_sub(start)?));
+        let replay = Insert::with_section(start..end, o.entry, speed, a..b)?;
+        if replay.section() != timing.section
+            || replay.presentation().end != o.entry.checked_add(o.outputs)?
+        {
+            return None;
+        }
+        let outputs = replay.presentations(self.source)?;
+        outputs.contains(&o.first_change).then(|| {
+            (
+                o.first_change - outputs.start + 1,
+                outputs.end - outputs.start,
+            )
+        })
+    }
+
+    fn speed_label(&self, o: &Offer) -> String {
+        match self.position(o) {
+            Some((n, 4)) => format!(" · ¼× {n}/4"),
+            Some((n, 2)) => format!(" · ½× {n}/2"),
+            Some(_) => " · 1×".into(),
+            None => String::new(),
+        }
+    }
+
     pub(super) fn gap(&self, camera: u8) -> Option<u64> {
         self.first_missing?[usize::from(camera)]
     }
@@ -100,6 +144,7 @@ impl Pair {
     pub(super) fn matches(&self, o: &Offer) -> bool {
         self.source < o.entry
             && self.valid_mark(o)
+            && (self.timing.is_none() || self.position(o).is_some())
             && self
                 .output_grain
                 .is_none_or(|g| (13..=51).contains(&g.saturating_sub(o.dispatch_grain)))
@@ -160,10 +205,12 @@ impl Pair {
 
     pub(super) fn render(
         &self,
+        offer: &Offer,
         returned: Option<&Return>,
         choice: Option<bool>,
     ) -> impl IntoElement {
         let mut row = div().flex().justify_between().px_4();
+        let speed = self.speed_label(offer);
         for (i, label) in ["Original", "Proposed"].into_iter().enumerate() {
             let frame = div()
                 .w(px(320.))
@@ -186,7 +233,7 @@ impl Pair {
                 };
                 (
                     &self.jpeg_base64[id],
-                    format!("{label}  ·  {camera}  ·  Camera proxy #{}", self.source),
+                    format!("{label}  ·  {camera} proxy #{}{speed}", self.source),
                     color,
                     "Camera proxy unavailable",
                 )
@@ -211,9 +258,59 @@ impl Pair {
 }
 
 #[test]
+fn comparison_binds_the_first_change_to_its_repeat_and_speed_handles() {
+    use serde_json::json;
+    let mut offer: Offer = serde_json::from_value(json!({
+        "held":255,"dispatch_grain":1000,"deadline_mono_us":5000001,
+        "entry":547,"outputs":70,"first_change":553,
+        "previous":[1,553,5],"requested":[1,554,7]
+    }))
+    .unwrap();
+    let packet = json!({
+        "mark":[100,125],"first_missing":[null,null,null,null,null,null,null,null],
+        "source":105,"cameras":[5,1],"jpeg_base64":[null,null],
+        "timing":{"repeats":4,"section":[5,20]}
+    });
+    let read = |value| serde_json::from_value::<Pair>(value).unwrap();
+    let pair = read(packet.clone());
+    assert!(pair.matches(&offer));
+    assert_eq!(pair.speed_label(&offer), " · ¼× 2/4");
+    for (key, value) in [
+        ("source", json!(106)),
+        ("timing", json!({"repeats":4,"section":[4,20]})),
+        ("timing", json!({"repeats":4,"section":[8,23]})),
+        ("timing", json!({"repeats":3,"section":[5,20]})),
+        ("timing", json!({"repeats":4})),
+        ("mark", json!(null)),
+    ] {
+        let mut bad = packet.clone();
+        bad[key] = value;
+        assert!(!read(bad).matches(&offer));
+    }
+    for (at, source, repeats, outputs, expected) in [
+        (551, 104, 4, 70, " · 1×"),
+        (611, 119, 4, 70, " · ¼× 4/4"),
+        (612, 120, 4, 70, " · 1×"),
+        (553, 105, 2, 40, " · ½× 2/2"),
+    ] {
+        let mut p = packet.clone();
+        p["source"] = source.into();
+        p["timing"]["repeats"] = repeats.into();
+        offer.outputs = outputs;
+        offer.previous.1 = at;
+        offer.requested.1 = at + 1;
+        offer.first_change = at;
+        let pair = read(p);
+        assert!(pair.matches(&offer));
+        assert_eq!(pair.speed_label(&offer), expected);
+    }
+}
+
+#[test]
 fn feedback_binds_dispatch_output_and_verified_original() {
     use serde_json::json;
     let pair = Pair {
+        timing: None,
         mark: None,
         first_missing: None,
         insert_returns: true,

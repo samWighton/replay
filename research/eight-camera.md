@@ -3309,6 +3309,17 @@ failed combined acceptance as expected. All five runs verified
 512 HQ slots and delivered 788 returns. JPEG completion on the
 selection turn was +4.168 to +4.505 ms.
 
+The native local controller subsequently exercised both edits
+of original 105 with a five-second decision window. Both displayed
+the second quarter-speed presentation and passed with 788 returns.
+Stalling F105 removed exactly the Keep still while Take retained
+the same independent replay JPEGs. A normal-speed handle and an
+H100 HQ omission tested the same display with a different cut.
+All available comparison and return stills checked in these five
+runs had mean absolute RGB error under 0.012 levels against the
+decoded evidence. An earlier start was refused before selecting
+an epoch with 738,764 KiB of anonymous memory swapped.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

@@ -58,11 +58,27 @@ pub(super) fn estimate(mut replies: Vec<Reply>, rows: &[Desk]) -> Value {
     let mut finish = vec![0; rows.len()];
     let rates = [50, 75, 100, 150, 250].map(|mbps| {
         simulate(&replies, mbps, &mut finish);
+        // Keep the earliest exact maximum before percentile sorting.
+        // Simultaneous final releases from a set form one batch; their
+        // order inside this timestamp is not measured.
+        let peak = finish.iter().copied().max().unwrap();
+        let source = finish.iter().position(|&v| v == peak).unwrap();
+        let ready = rows[source].finish;
+        let batch_bits: u64 = replies
+            .iter()
+            .filter(|r| r.tick == source && r.release_us == source as u64 * 20_000 + ready)
+            .map(|r| r.bits)
+            .sum();
         finish.sort_unstable();
         let n = finish.len();
         let late = |budget: u64| n - finish.partition_point(|&v| v < budget * mbps);
         json!({
             "mbps": mbps,
+            "peak": {
+                "source":source,
+                "batch_bits":batch_bits,
+                "queued_bits":peak - ready * mbps - batch_bits
+            },
             "late_20ms": late(20_000),
             "late_40ms": late(40_000),
             "p95_us": finish[(95*n).div_ceil(100)-1].div_ceil(mbps),
@@ -85,8 +101,44 @@ fn missing_jpeg_suppresses_the_estimate_instead_of_lowering_the_rate() {
     assert_eq!(report["rates"][0]["late_20ms"], 1);
     assert_eq!(report["rates"][0]["late_40ms"], 0);
     assert_eq!(report["minimum_20ms_mbps"], 51);
+    assert_eq!(
+        report["rates"][0]["peak"],
+        json!({"source":0,"batch_bits":500000,"queued_bits":0})
+    );
     rows[0].gaps = 128;
     assert!(estimate_one(&rows).is_null());
+}
+
+#[test]
+fn peak_charges_backlog_and_simultaneous_replies_to_their_own_source() {
+    let rows = [
+        Desk {
+            finish: 19_000,
+            ..Desk::default()
+        },
+        Desk {
+            finish: 500,
+            ..Desk::default()
+        },
+    ];
+    let replies = [
+        (0, 19_000, 500_000),
+        (1, 20_500, 60_000),
+        (1, 20_500, 1_000_000),
+    ]
+    .map(|(tick, release_us, bits)| Reply {
+        tick,
+        release_us,
+        bits,
+    });
+    let report = estimate(replies.into(), &rows);
+    // 50 Mbit/s sends 75,000 bits before the second set arrives.
+    assert_eq!(
+        report["rates"][0]["peak"],
+        json!({"source":1,"batch_bits":1060000,"queued_bits":425000})
+    );
+    assert_eq!(report["rates"][0]["max_us"], 30200);
+    assert_eq!(report["rates"][4]["peak"]["source"], 0);
 }
 
 #[test]

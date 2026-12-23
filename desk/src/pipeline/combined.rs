@@ -182,7 +182,16 @@ struct Desk {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProxyStatus {
+    Empty,
+    Pending,
+    Rejected,
+}
+
+#[derive(Deserialize)]
 struct ProxyMiss {
+    status: Option<ProxyStatus>,
     source: usize,
     camera: usize,
     render_start_us: u64,
@@ -677,7 +686,11 @@ impl Report {
                     .desk
                     .payload_model
                     .as_ref()
-                    .is_none_or(|model| model.valid(n, self.desk.complete_sets))
+                    .is_none_or(|model| model.valid(
+                        n,
+                        self.desk.complete_sets,
+                        &self.desk.finish_us.samples
+                    ))
                 && self.desk.complete_sets == n - self.desk.missing_masks.len(),
             "Inconsistent delivery counts"
         );
@@ -962,6 +975,20 @@ impl Report {
 }
 
 impl View {
+    fn link_peak(&self) -> Option<(usize, String, bool)> {
+        if self.anchor != 1 {
+            return None;
+        }
+        self.report.desk.payload_model.as_ref()?.peak(self.rate)
+    }
+
+    fn jump_link(&mut self, cx: &mut Context<Self>) {
+        if let Some((source, ..)) = self.link_peak() {
+            self.slot = source;
+            cx.notify();
+        }
+    }
+
     fn cycle_link(&mut self, cx: &mut Context<Self>) {
         if self.anchor != 1 {
             return;
@@ -990,8 +1017,14 @@ impl View {
             let m = &misses[self.miss_index % misses.len()];
             let ms = |v: u64| v as f64 / 1000.;
             let cam = char::from(b'A' + m.camera as u8);
+            let status = match m.status {
+                Some(ProxyStatus::Empty) => "empty ring",
+                Some(ProxyStatus::Pending) => "pending",
+                Some(ProxyStatus::Rejected) => "rejected",
+                None => "missing",
+            };
             let summary = format!(
-                "{cam} missing · Read {:.3}–{:.3} ms · Publish {:.3}–{:.3} ms",
+                "{cam} {status} · Read {:.3}–{:.3} ms · Publish {:.3}–{:.3} ms",
                 ms(m.check_us),
                 ms(m.miss_us),
                 ms(m.publish_start_us),
@@ -1011,14 +1044,36 @@ impl View {
         }
         if let Some(model) = &desk.payload_model {
             let tip = model.tip();
-            return text(model.summary(self.rate), BLUE)
-                .id("jpeg-link")
-                .cursor_pointer()
-                .bg(rgb(PANEL))
-                .px_2()
-                .hover(|el| el.bg(rgb(0x25435b)))
-                .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
-                .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)))
+            let rate = self.rate;
+            let summary = text(
+                model.summary(rate, self.slot, desk.finish_us.samples[self.slot]),
+                BLUE,
+            )
+            .id("jpeg-link")
+            .cursor_pointer()
+            .bg(rgb(PANEL))
+            .px_2()
+            .hover(|el| el.bg(rgb(0x25435b)))
+            .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
+            .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)));
+            return row()
+                .flex_wrap()
+                .child(summary)
+                .when_some(self.link_peak(), |el, (_, label, late)| {
+                    el.child(
+                        text(label, if late { AMBER } else { BLUE })
+                            .id("jpeg-peak")
+                            .cursor_pointer()
+                            .bg(rgb(PANEL))
+                            .px_2()
+                            .hover(|el| el.bg(rgb(0x25435b)))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if v.rate == rate {
+                                    v.jump_link(cx)
+                                }
+                            })),
+                    )
+                })
                 .into_any_element();
         }
         let missing = self.report.frames - desk.complete_sets;
@@ -1371,6 +1426,7 @@ impl Render for View {
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
                 if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
                 if e.keystroke.key=="l" && !e.is_held {v.cycle_link(cx);return;}
+                if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
                 if e.keystroke.key=="o" && e.is_held {return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
@@ -1591,6 +1647,7 @@ mod tests {
         r.desk.missing_masks = vec![(25, 0b10000100)];
         r.desk.complete_sets -= 1;
         let miss = |camera| ProxyMiss {
+            status: None,
             source: 25,
             camera,
             render_start_us: 100,

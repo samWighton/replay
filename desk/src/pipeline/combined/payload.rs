@@ -11,11 +11,36 @@ pub(super) struct Model {
 
 #[derive(Deserialize)]
 struct Rate {
+    peak: Option<Peak>,
     mbps: u64,
     late_20ms: usize,
     late_40ms: usize,
     p95_us: u64,
     max_us: u64,
+}
+
+#[derive(Deserialize)]
+struct Peak {
+    source: usize,
+    batch_bits: u64,
+    queued_bits: u64,
+}
+
+impl Peak {
+    fn valid(&self, rate: &Rate, ready: &[u64]) -> bool {
+        let Some(&release) = ready.get(self.source) else {
+            return false;
+        };
+        if self.batch_bits == 0 || !self.batch_bits.is_multiple_of(8) {
+            return false;
+        }
+        let finish = u128::from(release) * u128::from(rate.mbps)
+            + u128::from(self.batch_bits)
+            + u128::from(self.queued_bits);
+        finish.div_ceil(u128::from(rate.mbps)) == u128::from(rate.max_us)
+            && (finish >= 20_000 * u128::from(rate.mbps)) == (rate.late_20ms > 0)
+            && (finish >= 40_000 * u128::from(rate.mbps)) == (rate.late_40ms > 0)
+    }
 }
 impl Rate {
     // Durations round up. An exact 20000 in the report might represent
@@ -33,10 +58,11 @@ impl Rate {
 }
 
 impl Model {
-    pub(super) fn valid(&self, frames: usize, complete: usize) -> bool {
+    pub(super) fn valid(&self, frames: usize, complete: usize, ready: &[u64]) -> bool {
         let near = self.minimum_20ms_mbps.unwrap_or(1001);
         let far = self.minimum_40ms_mbps.unwrap_or(1001);
         complete == frames
+            && ready.len() == frames
             && (1..=near).contains(&far)
             && self.minimum_20ms_mbps.is_none_or(|v| v <= 1000)
             && self.minimum_40ms_mbps.is_none_or(|v| v <= 1000)
@@ -46,6 +72,7 @@ impl Model {
                 .zip([50, 75, 100, 150, 250])
                 .all(|(r, mbps)| {
                     r.mbps == mbps
+                        && r.peak.as_ref().is_none_or(|p| p.valid(r, ready))
                         && r.late_40ms <= r.late_20ms
                         && r.late_20ms <= frames
                         && r.p95_us > 0
@@ -63,10 +90,32 @@ impl Model {
             })
     }
 
-    pub(super) fn summary(&self, index: usize) -> String {
+    pub(super) fn peak(&self, index: usize) -> Option<(usize, String, bool)> {
         let r = &self.rates[index % self.rates.len()];
+        let p = r.peak.as_ref()?;
+        Some((
+            p.source,
+            format!("K  Peak {:.3} ms ›", r.max_us as f64 / 1000.),
+            r.late_20ms > 0,
+        ))
+    }
+
+    pub(super) fn summary(&self, index: usize, source: usize, ready: u64) -> String {
+        let r = &self.rates[index % self.rates.len()];
+        if let Some(p) = &r.peak
+            && p.source == source
+        {
+            let ms = |bits: u64| bits as f64 / r.mbps as f64 / 1000.;
+            return format!(
+                "L  Model {} Mbit/s ›   ·   Ready {:.3} + queue {:.3} + batch {:.3} ms",
+                r.mbps,
+                ready as f64 / 1000.,
+                ms(p.queued_bits),
+                ms(p.batch_bits)
+            );
+        }
         format!(
-            "L  Model {} Mbit/s ›   ·   Last bit p95 {:.2} ms   ·   Sets late: {} at 20 ms, {} at 40 ms",
+            "L  Model {} Mbit/s ›   ·   p95 {:.2} ms   ·   Late: {} at 20 ms, {} at 40 ms",
             r.mbps,
             r.p95_us as f64 / 1000.,
             r.late_20ms,
@@ -93,6 +142,7 @@ mod tests {
             minimum_20ms_mbps: Some(100),
             minimum_40ms_mbps: Some(50),
             rates: [50, 75, 100, 150, 250].map(|mbps| Rate {
+                peak: None,
                 mbps,
                 late_20ms: usize::from(mbps < 100),
                 late_40ms: 0,
@@ -100,12 +150,26 @@ mod tests {
                 max_us: 20000,
             }),
         };
-        assert!(model.valid(150, 150));
-        assert!(!model.valid(150, 149));
+        let ready = [10_000; 150];
+        assert!(model.valid(150, 150, &ready));
+        assert!(!model.valid(150, 149, &ready));
+        model.rates[2].peak = Some(Peak {
+            source: 149,
+            batch_bits: 900000,
+            queued_bits: 99999,
+        });
+        assert!(model.valid(150, 150, &ready));
+        model.rates[2].peak.as_mut().unwrap().queued_bits += 1;
+        assert!(!model.valid(150, 150, &ready));
+        let p = model.rates[2].peak.as_mut().unwrap();
+        p.queued_bits -= 1;
+        p.source = 150;
+        assert!(!model.valid(150, 150, &ready));
+        model.rates[2].peak = None;
         model.rates[2].max_us = 20001;
-        assert!(!model.valid(150, 150));
+        assert!(!model.valid(150, 150, &ready));
         model.rates[2].max_us = 20000;
         model.minimum_20ms_mbps = None;
-        assert!(!model.valid(150, 150));
+        assert!(!model.valid(150, 150, &ready));
     }
 }

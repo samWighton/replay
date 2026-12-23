@@ -107,6 +107,18 @@ impl ProxyWriter {
     }
 }
 
+/// What the exact-index copy observed. A pending read can return before
+/// the caller's cutoff. None of these statuses establishes permanent loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxySample {
+    Complete,
+    Empty,
+    Pending,
+    /// Too old, invalid, incomplete or changed during the copy.
+    Rejected,
+}
+
 impl ProxyReader {
     pub fn new(domain: &Path, pair: ProxyPair) -> Result<Self> {
         let ep = Endpoint::open_video(domain, pair.proxy.text(), None, true)?;
@@ -123,6 +135,17 @@ impl ProxyReader {
     /// samples immediately. A timeout does not imply permanent loss.
     /// The copy, validation and scheduling overhead are additional.
     pub fn read_for(&mut self, index: u64, frame: &mut [u8], budget: Duration) -> Result<bool> {
+        Ok(self.sample_for(index, frame, budget)? == ProxySample::Complete)
+    }
+
+    /// As `read_for`, with the final bridge status from the same call.
+    /// Only `Complete` makes the supplied frame usable.
+    pub fn sample_for(
+        &mut self,
+        index: u64,
+        frame: &mut [u8],
+        budget: Duration,
+    ) -> Result<ProxySample> {
         ensure!(
             index <= super::MAX_CLOCK_INDEX
                 && frame.len() == PROXY_BYTES
@@ -153,8 +176,10 @@ impl ProxyReader {
                     );
                     remaining = budget.saturating_sub(start.elapsed());
                 }
-                (-5..=-3, _) => return Ok(false),
-                _ => return check(rc).map(|()| true),
+                (-5, _) => return Ok(ProxySample::Pending),
+                (-4, _) => return Ok(ProxySample::Empty),
+                (-3, _) => return Ok(ProxySample::Rejected),
+                _ => return check(rc).map(|()| ProxySample::Complete),
             }
         }
     }
@@ -196,7 +221,10 @@ fn proxy_is_exact_and_cannot_attach_as_production() -> Result<()> {
     let t = super::now();
     let mut output = vec![0; PROXY_BYTES];
     let input = vec![71; PROXY_BYTES];
-    assert!(!reader.try_read(t, &mut output)?);
+    assert_eq!(
+        reader.sample_for(t, &mut output, Duration::ZERO)?,
+        ProxySample::Pending
+    );
     assert!(writer.publish(t, &input[1..]).is_err());
     writer.publish(t, &input)?;
     assert!(reader.try_read(t, &mut output)?);
@@ -206,9 +234,15 @@ fn proxy_is_exact_and_cannot_attach_as_production() -> Result<()> {
             .read_for(t, &mut output, Duration::from_millis(21))
             .is_err()
     );
-    assert!(!reader.read_for(t + 1, &mut output, Duration::from_millis(1))?);
+    assert_eq!(
+        reader.sample_for(t + 1, &mut output, Duration::from_millis(1))?,
+        ProxySample::Pending
+    );
     writer.publish(t + 2, &input)?;
-    assert!(!reader.try_read(t + 1, &mut output)?);
+    assert_eq!(
+        reader.sample_for(t + 1, &mut output, Duration::ZERO)?,
+        ProxySample::Rejected
+    );
     writer.publish(t + 10, &input)?;
     assert!(!reader.try_read(t, &mut output)?);
     Ok(())

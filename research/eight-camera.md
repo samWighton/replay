@@ -980,6 +980,24 @@ This is one pass in two at this copy setting, with a 15 ms sampler
 cutoff, short volatile history and local loopback. It does not
 establish repeatability, a 12 ms bridge cutoff or network delivery.
 
+Repeat at the bridge's +12 ms cutoff (desk starts at +2 ms), with
+four 60-second trials in 4/6/6/4 ms HQ phase order. Both HQ lanes
+move together. Each phase passed once and missed one JPEG set once.
+All 11,952 graded programme pictures were timely. Pooled p95 offsets:
+
+| HQ phase | Proxy verified | JPEG | HQ publish | HQ capture | Grade |
+|---|---:|---:|---:|---:|---:|
+| 4 ms | 5.735 | 9.688 | 10.767 | 10.834 | 91.186 |
+| 6 ms | 4.578 | 8.278 | 12.869 | 12.960 | 93.993 |
+
+At 4 ms, H source 502 returned unavailable at +12.097 ms, before
+publication began at +14.750 ms. At 6 ms, G source 606 returned
+unavailable at +2.113 ms despite almost 10 ms left. Its read interval
+(2.082–2.113 ms) overlapped publication (2.027–2.098 ms). These
+timestamps alone do not identify the SDK status. The later phase
+improved typical proxy times but left only 1.012 ms of capture margin
+at the worst turn. Keep 4 ms for comparison.
+
 ### Following a picture in the inspector
 
 Use **T** or click the time-axis label to align by **scheduled release
@@ -1066,6 +1084,23 @@ Hover for the minimum whole rates. A missing set suppresses the model;
 **N** then visits JPEG incidents. The local verdict and the measured
 lane timings do not change when the model rate changes.
 
+On reports with peak evidence, **K** or the model's peak time selects
+the source whose last bit would finish furthest from its own boundary.
+**W** still goes to the slowest local JPEG set. The two can differ.
+At the model peak the desk shows the measured ready time of the last
+shard, the modelled queue ahead of it and the service time for the
+last batch. Replies from that set released in the same final µs count
+as one batch. Queue includes any unfinished earlier replies, including
+from prior sets. These three numbers round independently; the amber
+peak uses the exact 20 ms comparison. Move one frame to see totals.
+
+In a 500-set run the slowest local JPEG set was 494 (12.497 ms).
+At 100 Mbit/s the worst modelled set was 297: ready at 9.156 ms,
+5.489 ms queued and 2.414 ms to send the last batch, finishing
+at 17.059 ms. At 50 Mbit/s that same set finished at 27.072 ms.
+All 500 local sets passed, but at 50 Mbit/s every set missed the
+20 ms model deadline. None missed 40 ms.
+
 `desk.miss_checks` retains the first 32 failed **camera** checks in
 source then camera order. For these, the inspector shows that camera's
 exact read and publication intervals in ms from the source boundary.
@@ -1074,6 +1109,10 @@ in JSON marks the start of downsampling. These are times around API
 calls. If the read returned before publication began, that check could
 not have seen the new picture. Overlapping calls do not locate the
 instant of commitment. This instrumentation does not retry a miss.
+Newer observations include the final exact-index bridge `status`:
+`empty` means no head yet, `pending` means too early or timed out,
+and `rejected` covers an expired, invalid, incomplete or changed
+picture. These describe the read itself, not subsequent availability.
 
 A deliberately short 2–3 ms sampling window over 250 turns produced
 373 missing cameras across 210 sets. Of the first 32 missing cameras,

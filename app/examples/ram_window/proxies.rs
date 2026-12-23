@@ -74,6 +74,7 @@ pub(super) struct Miss {
     pub camera: usize,
     check_us: u64,
     miss_us: u64,
+    status: replay_mxl::ProxySample,
     #[serde(flatten)]
     production: Production,
 }
@@ -131,12 +132,14 @@ fn sample(
             } else {
                 end.saturating_sub(check_us)
             };
-            if !reader.read_for(index, buf, std::time::Duration::from_micros(budget))? {
+            let status = reader.sample_for(index, buf, std::time::Duration::from_micros(budget))?;
+            if status != replay_mxl::ProxySample::Complete {
                 row.gaps |= 1 << (first + i);
                 if misses.len() < KEEP {
                     misses.push(Miss {
                         source: tick,
                         camera: first + i,
+                        status,
                         check_us,
                         miss_us: publication_offset_us(index)?,
                         production: Production::default(),

@@ -421,8 +421,11 @@ fn pack(row: &[f32], dst: &mut [u8], clipping: &Clipping) {
         let mut bits = 0;
         for (i, v) in triple.iter().enumerate() {
             let (min, max) = limits[(n + i) % 2];
+            // Integer clip limits commute with rounding. Doubling is exact
+            // in [0,1023]; keep the half-code bit then round up in integers.
+            // Adding 0.5 in f32 would misround the float just below 0.5.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let code = v.round().clamp(min, max) as u32;
+            let code = ((v.clamp(min, max) * 2.) as u32).div_ceil(2);
             bits |= code << (10 * i);
         }
         word.copy_from_slice(&bits.to_le_bytes());
@@ -752,6 +755,43 @@ mod tests {
         assert_eq!(&proxy[..4], &[0, 0, 255, 255]);
         assert_eq!(&proxy[PROXY_BYTES - 4..], &[128, 128, 128, 255]);
         assert!(thumbnail(&frame[1..], &mut proxy).is_err());
+    }
+
+    #[test]
+    fn packed_half_codes_match_round_then_clip_in_both_chroma_phases() {
+        let mut row = [0.; WIDTH * 2];
+        let mut bytes = [0; ROW_BYTES];
+        let mut decoded = [0.; WIDTH * 2];
+        for mode in [
+            Clipping::NoClip,
+            Clipping::SdiClip,
+            Clipping::NarrowClip,
+            Clipping::EbuR103Clip,
+        ] {
+            let [y, c] = mode.limits();
+            for phase in 0..3 {
+                for (code, pair) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let half = f32::from(u16::try_from(code).unwrap()) + 0.5;
+                    pair.fill(match phase {
+                        0 => half.next_down(),
+                        1 => half,
+                        _ => half.next_up(),
+                    });
+                }
+                row[2048..2052].copy_from_slice(&[f32::MIN, f32::MIN, f32::MAX, f32::MAX]);
+                pack(&row, &mut bytes, &mode);
+                unpack(&bytes, &mut decoded);
+                for (i, (&input, &actual)) in row.iter().zip(&decoded).enumerate() {
+                    let (lo, hi) = [c, y][i % 2];
+                    let expected = input.round().clamp(f32::from(lo), f32::from(hi));
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected.to_bits(),
+                        "{mode:?} code {input}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

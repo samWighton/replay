@@ -357,3 +357,31 @@ were about 431 and 328 ms with refill versus 51 and 59 ms without.
 control with refill passed both: no between-tick starts, 77.77 ms
 job p95, 16.06 ms proxy peak. Keep the private scheduling decision
 independent of public release and measure camera returns under load.
+
+### Reducing the cost of the 10-bit boundary
+
+For finite v210 code values, clamp to the integer output limits first,
+double exactly, truncate and round the resulting integer up on division
+by two. This retains ties-away-from-zero after clipping. Tested each
+half-code and the floats immediately on either side in all four modes
+for both luma and chroma. Both full frames matched prior graded bytes.
+
+Compared against `14e2a52` with `frame_cost`, two passes reversing
+binary order. Means in ms, 40 frames per cell per pass:
+
+| Fixture | Serial before → after | Four bands | Eight bands |
+|---|---|---|---|
+| Correction 33³ | 64.32 → 56.67 | 17.06 → 15.30 | 12.05 → 7.95 |
+| Correction 33³ reversed | 63.85 → 56.70 | 17.17 → 15.40 | 11.76 → 10.24 |
+| Highlights 65³ | 65.18 → 58.07 | 17.34 → 15.73 | 12.10 → 8.54 |
+| Highlights 65³ reversed | 65.03 → 58.83 | 17.28 → 15.51 | 12.30 → 9.58 |
+
+Repeated the four 30-second two-stage trials above after changing
+packing. **All 6,000 HQ handoffs verified**, with no verification
+overruns and at least 315 ms remaining at grade completion. HQ job
+p95 ranged from 157.72 to 161.02 ms. Tick-only runs had two and four
+proxy sets over 20 ms (23.17 and 27.24 ms peaks). Both refill runs
+passed both budgets (13.13 and 18.97 ms peaks), with just 38 and 66
+between-tick starts. No skipped pictures. These few outliers cannot
+establish whether dispatch mode affects proxy timing. This is still
+warm repeated footage, no interruptions, no live I/O or transport.

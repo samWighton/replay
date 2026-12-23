@@ -145,7 +145,14 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let (args, phase) = match args.as_slice() {
+    let (args, desk) = match args.as_slice() {
+        [rest @ .., flag, n] if flag == "--desk-us" => {
+            let (start, end) = n.split_once(':').unwrap_or((n, n));
+            (rest, Some((start.parse::<u64>()?, end.parse::<u64>()?)))
+        }
+        rest => (rest, None),
+    };
+    let (args, phase) = match args {
         [rest @ .., flag, n] if flag == "--hq-phase-us" => (rest, n.parse::<u64>()?),
         rest => (rest, 0),
     };
@@ -158,7 +165,9 @@ fn main() -> Result<()> {
         rest => (rest, None),
     };
     let [workers, count] = args else {
-        anyhow::bail!("usage: ram_window WORKERS TURNS [--mxl LAG [--paired] [--hq-phase-us N]]")
+        anyhow::bail!(
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired] [--hq-phase-us N] [--desk-us START[:UNTIL]]]"
+        )
     };
     let workers = workers.parse()?;
     let count = count.parse()?;
@@ -166,10 +175,16 @@ fn main() -> Result<()> {
         matches!(workers, 1 | 2 | 4 | 8) && (100..=3000).contains(&count),
         "expected 1/2/4/8 workers and 100–3000 turns"
     );
+    if let Some((us, end)) = desk {
+        ensure!(
+            cfg!(feature = "bridge") && paired && us <= end && end < 20_000,
+            "--desk-us requires bridge, --paired and 0 <= START <= UNTIL < 20000 us"
+        );
+    }
     if let Some(lag) = lag {
         ensure!((1..=3).contains(&lag), "expected MXL lag 1–3");
         ensure!(phase <= 10_000, "expected HQ phase of 0–10000 us");
-        return mxl::trial(workers, count, lag, paired, phase);
+        return mxl::trial(workers, count, lag, paired, phase, desk);
     }
     ensure!(!paired && phase == 0, "timing options require --mxl LAG");
     let mut cameras = (0..CAMERAS).map(Camera::new).collect::<Vec<_>>();

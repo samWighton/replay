@@ -3,7 +3,10 @@
 use super::{Endpoint, FlowId, check, definition_for, replay_publish, replay_read};
 use anyhow::{Result, ensure};
 use serde_json::json;
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub const PROXY_BYTES: usize = 896 * 180;
 pub(super) const OFFSET: &str = "replay:publication-offset-ticks";
@@ -113,14 +116,46 @@ impl ProxyReader {
 
     /// False means no exact complete picture. Discard the buffer in that case.
     pub fn try_read(&mut self, index: u64, frame: &mut [u8]) -> Result<bool> {
+        self.read_for(index, frame, Duration::ZERO)
+    }
+
+    /// Give a pending proxy at most one period of wait budget. Zero
+    /// samples immediately. A timeout does not imply permanent loss.
+    /// The copy, validation and scheduling overhead are additional.
+    pub fn read_for(&mut self, index: u64, frame: &mut [u8], budget: Duration) -> Result<bool> {
         ensure!(
-            index <= super::MAX_CLOCK_INDEX && frame.len() == PROXY_BYTES,
+            index <= super::MAX_CLOCK_INDEX
+                && frame.len() == PROXY_BYTES
+                && budget <= Duration::from_millis(20),
             "invalid proxy read"
         );
-        // SAFETY: the bridge checks payload size and never retains the slice.
-        match unsafe { replay_read(&mut self.0, index, frame.as_mut_ptr(), frame.len(), 0) } {
-            -5..=-3 => Ok(false),
-            rc => check(rc).map(|()| true),
+        let mut remaining = budget;
+        let start = (!budget.is_zero()).then(Instant::now);
+        loop {
+            // SAFETY: the bridge checks payload size and never retains the slice.
+            let rc = unsafe {
+                replay_read(
+                    &mut self.0,
+                    index,
+                    frame.as_mut_ptr(),
+                    frame.len(),
+                    remaining.as_nanos().try_into()?,
+                )
+            };
+            match (rc, start) {
+                // Empty rings have no SDK head to wait on. Only this
+                // startup case needs another check before the deadline.
+                (-4, Some(start)) if !remaining.is_zero() => {
+                    std::thread::sleep(
+                        budget
+                            .saturating_sub(start.elapsed())
+                            .min(Duration::from_micros(250)),
+                    );
+                    remaining = budget.saturating_sub(start.elapsed());
+                }
+                (-5..=-3, _) => return Ok(false),
+                _ => return check(rc).map(|()| true),
+            }
         }
     }
 }
@@ -166,6 +201,12 @@ fn proxy_is_exact_and_cannot_attach_as_production() -> Result<()> {
     writer.publish(t, &input)?;
     assert!(reader.try_read(t, &mut output)?);
     assert_eq!(input, output);
+    assert!(
+        reader
+            .read_for(t, &mut output, Duration::from_millis(21))
+            .is_err()
+    );
+    assert!(!reader.read_for(t + 1, &mut output, Duration::from_millis(1))?);
     writer.publish(t + 2, &input)?;
     assert!(!reader.try_read(t + 1, &mut output)?);
     writer.publish(t + 10, &input)?;

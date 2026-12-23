@@ -320,3 +320,58 @@ All 12,000 pictures per branch and 2,976 delayed reads passed again.
 Try this scheduling split before adding cores. The measured gain is
 local; test actual producer jitter, proxy encoding, bus publication
 and disk pressure before adopting a phase in a production chain.
+
+### When should an independent bridge sample the current proxy?
+
+```sh
+cargo build --offline --locked --release -p replay-app --features native-jpeg --example ram_window
+target/release/examples/ram_window 4 250 --mxl 1 --paired --hq-phase-us 4000 --desk-us 12000
+```
+
+`--desk-us` adds a separate reader thread per shard. At the requested
+offset from the source boundary, each reader tries each local proxy once
+at the original index, then JPEG-encodes every available picture using
+the bridge implementation. The worker encodes its two pictures in series.
+No retry, substitute, transport or GPU. `desk.missing_masks` records the
+zero-based turn and absent camera bits (A = 1, H = 128). A partial set
+can finish fast because it does less work. Require complete sets **and**
+finish before the next boundary. Publication, verification, capture and
+delayed reads still have to pass independently.
+
+At four shards, HQ phase 4 ms, native libjpeg, 250 ticks per phase:
+
+| Desk sample phase | Complete eight-angle sets | JPEG finish p95 / max |
+| --- | ---: | ---: |
+| 4 ms | 55 / 250 | 10.061 / 14.635 ms |
+| 8 ms | 218 / 250 | 14.948 / 16.938 ms |
+| 12 ms | 250 / 250 | 17.355 / 18.090 ms |
+| 15 ms | 250 / 250 | 18.546 / 19.491 ms |
+
+At 8 ms **all 54 individual misses were the second camera of a shard**.
+Both cameras read exactly at their own turn; rotating order would change
+who suffers, not the set deadline. The 4 ms request that worked for the
+[precomputed two-input rehearsal](frame-cost.md) is too early here.
+
+A separate 1,500-turn run at 12 ms delivered 12,000 JPEGs, 12,000
+byte-checked MXL proxies, 12,000 stamped HQ captures and 2,976 private
+reads. JPEG finish p95 / peak was 17.280 / 18.659 ms, HQ publisher
+15.184 / 16.486 ms and capture 15.968 / 18.989 ms. These are independent
+maxima from their respective boundaries. Proxy verification can finish
+after a successful desk sample because verification follows publication.
+The synthetic JPEGs totalled 52,079,424 bytes over 30 seconds; **do not**
+use these colour bars for WAN sizing.
+
+`--desk-us 4000:12000` instead wakes at 4 ms and gives the MXL reader
+the time **remaining until 12 ms from the source boundary** to wait for
+the exact Grain. Both inputs in a shard share the same cutoff. A ready
+pair proceeds immediately. A late wake still samples nonblocking. This
+is a wait budget, not a guarantee on when the OS schedules a reader,
+and never extends the 20 ms JPEG finish deadline.
+
+In separate 30-second runs, waiting from 4 to 12 ms rather than always
+starting at 12 ms reduced p95 JPEG finish from **17.280 to 13.128 ms**.
+All 1,500 sets passed both ways. With the wait, the slowest JPEG finish
+was 17.230 ms but peak HQ capture rose to **19.547 ms**. Less than half
+a millisecond of remaining capture margin argues for keeping proxy work
+independently schedulable and testing under real contention. Neither run
+qualifies this host for live production.

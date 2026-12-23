@@ -1,5 +1,29 @@
 # Is there enough compute to recover lost lead?
 
+### Camera return versus HQ processing delay
+
+On a local recorder with two external 50 Hz rehearsal sources, HQ offset
+50, B delivered in groups of four, capture lag 54 and replay delay 100,
+we checked 70 replies per window over a persistent local bridge. These
+are desktop estimates from source boundary to JPEG decode, then to just
+before the next reply, **not** sensor-to-screen measurements. No real
+SSH encryption, WAN, GPU display or camera acquisition was in this test.
+
+| Dedicated proxy request | p95 age at decode | p95 age before next reply | Unsampled ticks |
+| --- | ---: | ---: | ---: |
+| One tick back, aligned | 36.56 ms | 56.55 ms | 1 |
+| Current, aligned | 16.11 ms | 35.42 ms | 0 |
+| Current, fixed | 25.62 ms | 45.69 ms | 1 |
+| Current, aligned | 18.70 ms | 38.84 ms | 1 |
+
+All 280 pairs decoded, zero repeats, 748/748 recorded HQ pictures and
+no recorder output faults. The producer prepared these proxies **before**
+their boundary. With a physical source only available on the boundary,
+4 ms may be too early. Compare the [eight-input test](eight-camera.md)
+before choosing [current sampling](../docs/remote-desk.md#use-paired-mxl-camera-flows).
+
+### Compute reference
+
 23 December 2026 · Ryzen 7 3700X, Linux x86-64, release defaults, processing
 code at `b3f685b`. The single-worker reference grade cannot sustain even one
 50 Hz programme here. Eight workers achieved about **1.67×** on these stills,

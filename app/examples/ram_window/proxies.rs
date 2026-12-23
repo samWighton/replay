@@ -28,35 +28,98 @@ impl Angle {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Desk {
+    pub gaps: u8,
+    pub finish: u64,
+    pub bytes: usize,
+}
+
+#[cfg(feature = "bridge")]
+fn sample(
+    domain: &Path,
+    first: usize,
+    width: usize,
+    base: u64,
+    (phase, end): (u64, u64),
+    rows: &mut [Desk],
+) -> Result<()> {
+    let mut inputs = (first..first + width)
+        .map(|id| Ok((ProxyReader::new(domain, pair(id)?)?, vec![0; PROXY_BYTES])))
+        .collect::<Result<Vec<_>>>()?;
+    let mut rgb = Vec::new();
+    for (tick, row) in rows.iter_mut().enumerate() {
+        let index = base + tick as u64;
+        super::wake(index, phase)?;
+        // Take every local sample before doing any JPEG work. A miss
+        // must not get extra time from another camera's encoder.
+        for (i, (reader, buf)) in inputs.iter_mut().enumerate() {
+            let budget = if end == phase {
+                0
+            } else {
+                end.saturating_sub(publication_offset_us(index)?)
+            };
+            if !reader.read_for(index, buf, std::time::Duration::from_micros(budget))? {
+                row.gaps |= 1 << (first + i);
+            }
+        }
+        for (i, (_, buf)) in inputs.iter().enumerate() {
+            if row.gaps & (1 << (first + i)) == 0 {
+                row.bytes += replay_app::proxy::encode(buf, &mut rgb)?.len();
+            }
+        }
+        row.finish = publication_offset_us(index)?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(
     domain: &Path,
     first: usize,
     width: usize,
     count: usize,
     go: Receiver<u64>,
-) -> Result<Vec<u64>> {
+    desk: Option<(u64, u64)>,
+) -> Result<(Vec<u64>, Vec<Desk>)> {
     let mut angles = (first..first + width)
         .map(|id| Angle::open(domain, id))
         .collect::<Result<Vec<_>>>()?;
     let mut got = vec![0; PROXY_BYTES];
     let mut offsets = vec![0; count];
     let base = go.recv()?;
-    for (tick, finish) in offsets.iter_mut().enumerate() {
-        let index = base + tick as u64;
-        thread::sleep(until(index)?);
-        for angle in &mut angles {
-            Camera::stamp(&mut angle.full, tick, angle.id);
-            small_frame(&angle.full, &mut angle.small)?;
-            angle.writer.publish(index, &angle.small)?;
+    let mut rows = vec![Desk::default(); if desk.is_some() { count } else { 0 }];
+    thread::scope(|scope| -> Result<()> {
+        #[cfg(feature = "bridge")]
+        let consumer = desk.map(|phase| {
+            let output = &mut rows;
+            scope.spawn(move || sample(domain, first, width, base, phase, output))
+        });
+        #[cfg(not(feature = "bridge"))]
+        let _ = (scope, &mut rows);
+        for (tick, finish) in offsets.iter_mut().enumerate() {
+            let index = base + tick as u64;
+            thread::sleep(until(index)?);
+            for angle in &mut angles {
+                Camera::stamp(&mut angle.full, tick, angle.id);
+                small_frame(&angle.full, &mut angle.small)?;
+                angle.writer.publish(index, &angle.small)?;
+            }
+            for angle in &mut angles {
+                ensure!(
+                    angle.reader.try_read(index, &mut got)? && got == angle.small,
+                    "proxy {} mismatch at {index}",
+                    angle.id
+                );
+            }
+            *finish = publication_offset_us(index)?;
         }
-        for angle in &mut angles {
-            ensure!(
-                angle.reader.try_read(index, &mut got)? && got == angle.small,
-                "proxy {} mismatch at {index}",
-                angle.id
-            );
+        #[cfg(feature = "bridge")]
+        if let Some(worker) = consumer {
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("desk worker panicked"))??;
         }
-        *finish = publication_offset_us(index)?;
-    }
-    Ok(offsets)
+        Ok(())
+    })?;
+    Ok((offsets, rows))
 }

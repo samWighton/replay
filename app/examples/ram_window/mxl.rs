@@ -155,12 +155,34 @@ fn timing(mut values: Vec<u64>) -> serde_json::Value {
     serde_json::json!({"late":late,"median":values[n/2],"p95":values[(95*n).div_ceil(100)-1],"max":values[n-1]})
 }
 
+fn start_clock() -> Result<u64> {
+    // Include all startup delays beyond this allowance in the report.
+    let clock = now();
+    ensure!(
+        (1..=replay_mxl::MAX_CLOCK_INDEX - 4096).contains(&clock),
+        "invalid MXL clock"
+    );
+    Ok(clock + 75)
+}
+
+fn combine(times: &mut [u64], desk: &mut [proxies::Desk], result: (Vec<u64>, Vec<proxies::Desk>)) {
+    for (t, offset) in times.iter_mut().zip(result.0) {
+        *t = (*t).max(offset);
+    }
+    for (t, row) in desk.iter_mut().zip(result.1) {
+        t.finish = t.finish.max(row.finish);
+        t.gaps |= row.gaps;
+        t.bytes += row.bytes;
+    }
+}
+
 pub(super) fn trial(
     workers: usize,
     count: usize,
     lag: u64,
     paired: bool,
     phase: u64,
+    desk: Option<(u64, u64)>,
 ) -> Result<()> {
     let tmp = tempfile::tempdir_in("/dev/shm")?;
     let domain = tmp.path();
@@ -177,6 +199,7 @@ pub(super) fn trial(
         reads: 0,
     };
     let mut proxy_finish = paired.then(|| vec![0; count]);
+    let mut desk_rows = vec![proxies::Desk::default(); if desk.is_some() { count } else { 0 }];
     thread::scope(|scope| -> Result<()> {
         let mut tasks = Vec::new();
         let mut proxy_tasks = Vec::new();
@@ -185,7 +208,7 @@ pub(super) fn trial(
                 let (tx, rx) = sync_channel(1);
                 proxy_tasks.push((
                     tx,
-                    scope.spawn(move || proxies::run(domain, i * width, width, count, rx)),
+                    scope.spawn(move || proxies::run(domain, i * width, width, count, rx, desk)),
                 ));
             }
             let (tx, rx) = sync_channel(1);
@@ -194,13 +217,7 @@ pub(super) fn trial(
                 scope.spawn(move || shard(domain, i * width, width, count, lag, phase, rx)),
             ));
         }
-        // Include all startup delays beyond this allowance in the report.
-        let clock = now();
-        ensure!(
-            (1..=replay_mxl::MAX_CLOCK_INDEX - 4096).contains(&clock),
-            "invalid MXL clock"
-        );
-        let base = clock + 75;
+        let base = start_clock()?;
         for (tx, _) in &proxy_tasks {
             tx.send(base)?;
         }
@@ -209,12 +226,10 @@ pub(super) fn trial(
         }
         if let Some(times) = &mut proxy_finish {
             for (_, task) in proxy_tasks {
-                let offsets = task
+                let result = task
                     .join()
                     .map_err(|_| anyhow::anyhow!("proxy worker panicked"))??;
-                for (t, offset) in times.iter_mut().zip(offsets) {
-                    *t = (*t).max(offset);
-                }
+                combine(times, &mut desk_rows, result);
             }
         }
         for (_, task) in tasks {
@@ -230,7 +245,14 @@ pub(super) fn trial(
         }
         Ok(())
     })?;
-    report(workers, lag, phase, all, proxy_finish)
+    report(
+        workers,
+        lag,
+        phase,
+        all,
+        proxy_finish,
+        desk.map(|us| (us, desk_rows)),
+    )
 }
 
 fn report(
@@ -239,6 +261,7 @@ fn report(
     phase: u64,
     combined: Shard,
     proxy_finish: Option<Vec<u64>>,
+    desk: Option<((u64, u64), Vec<proxies::Desk>)>,
 ) -> Result<()> {
     let Shard {
         published,
@@ -253,13 +276,33 @@ fn report(
         .filter(|(_, g)| **g != 0)
         .collect::<Vec<_>>();
     let clean = missing.is_empty()
+        && desk
+            .as_ref()
+            .is_none_or(|(_, rows)| rows.iter().all(|r| r.gaps == 0 && r.finish < 20_000))
         && reads == 2 * (count - DELAY)
         && proxy_finish.iter().flatten().all(|&t| t < 20_000)
         && published.iter().chain(&captured).all(|&t| t < 20_000);
+    let delivery = desk.map(|((us, end), rows)| {
+        let gaps = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.gaps != 0)
+            .map(|(i, r)| (i, r.gaps))
+            .collect::<Vec<_>>();
+        serde_json::json!({
+            "phase_us": us,
+            "wait_until_us":end,
+            "native_jpeg": cfg!(feature="native-jpeg"),
+            "missing_masks": gaps,
+            "complete_sets": count - gaps.len(),
+            "jpeg_bytes": rows.iter().map(|r| r.bytes).sum::<usize>(),
+            "finish_us": timing(rows.iter().map(|r| r.finish).collect())
+        })
+    });
     println!(
         "{}",
         serde_json::json!({"synthetic":true,"mxl_lag":lag,"hq_phase_us":phase,"shards":workers,"frames":count,"missing_masks":missing,
-        "delayed_reads":reads,"publisher_finish_us":timing(published),"capture_finish_us":timing(captured),"proxy_finish_us":proxy_finish.map(timing),"clean":clean})
+        "delayed_reads":reads,"publisher_finish_us":timing(published),"capture_finish_us":timing(captured),"proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean})
     );
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

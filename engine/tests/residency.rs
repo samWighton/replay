@@ -17,6 +17,106 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn indexed_and_scanned_occupancy_agree_through_rolling_edits() {
+    let mut ordered = Residency::new(80);
+    let mut edited = Residency::new(80);
+    for i in 0..600u64 {
+        let first = i.saturating_sub(10 + i % 25);
+        let mut plan = (first..=i + 2)
+            .map(|n| need(n, i + 1, None, i + 5))
+            .collect::<Vec<_>>();
+        for store in [&mut ordered, &mut edited] {
+            store.advance_to(i);
+            if i % 17 == 0 && i > 12 && store.recorded(i - 12..i - 6) {
+                store
+                    .hold(Hold {
+                        start: i - 12,
+                        end: i - 6,
+                        until: i + 27,
+                    })
+                    .unwrap();
+            }
+        }
+        ordered.replace(&plan).unwrap();
+        // The identical demand in reverse order takes the merge path.
+        plan.reverse();
+        edited.replace(&plan).unwrap();
+        let (a, x) = ordered.capture_with_eviction(i).unwrap();
+        let (b, y) = edited.capture_with_eviction(i).unwrap();
+        assert_eq!(x, y);
+        assert_eq!(ordered.occupancy(), edited.occupancy());
+        ordered.complete(a.buffer, i % 13 != 0);
+        edited.complete(b.buffer, i % 13 != 0);
+        assert_eq!(ordered.occupancy(), edited.occupancy());
+        ordered.assert_consistent();
+        edited.assert_consistent();
+    }
+}
+
+#[test]
+fn occupancy_counts_only_committed_parts_of_continuous_demand() {
+    let mut store = Residency::new(32);
+    for source in 0..34 {
+        if !matches!(source, 3 | 6) {
+            record(&mut store, source);
+        }
+    }
+    store.replace(&[need(17, 0, None, 40)]).unwrap();
+    let read = store.prefetch().unwrap();
+    for (start, end) in [(12, 17), (9, 14)] {
+        store
+            .hold(Hold {
+                start,
+                end,
+                until: 30,
+            })
+            .unwrap();
+    }
+    let plan = (0..12).map(|i| need(i, 2, None, 20)).collect::<Vec<_>>();
+    store.replace(&plan).unwrap();
+    let u = store.occupancy();
+    // 0–11 has two gaps. Holds overlap one another and the last
+    // three demanded pictures. A retired read still protects 17.
+    assert_eq!(
+        (u.demanded_only, u.held_only, u.held_and_demanded, u.io_only),
+        (7, 5, 3, 1)
+    );
+    assert_eq!(u.oldest_evictable, Some(18));
+    assert_eq!((u.evictable, u.protected), (16, 16));
+    let (w, old) = store.capture_with_eviction(34).unwrap();
+    assert_eq!(old, Some(18));
+    store.assert_consistent();
+    store
+        .replace(&[
+            need(33, 0, None, 20),
+            need(34, 0, None, 20),
+            need(35, 0, None, 20),
+        ])
+        .unwrap();
+    assert_eq!(store.occupancy().demanded_only, 1);
+    store.complete(w.buffer, true);
+    assert_eq!(store.occupancy().demanded_only, 2);
+    store.complete(read.buffer, true);
+    store.assert_consistent();
+    // Endpoint distance alone cannot prove contiguity for a repeated
+    // source with disjoint windows and an intervening missing demand.
+    store
+        .replace(&[
+            need(0, 0, None, 4),
+            need(0, 6, None, 8),
+            need(2, 6, None, 8),
+        ])
+        .unwrap();
+    assert_eq!(store.occupancy().oldest_evictable, Some(1));
+    assert_eq!(store.occupancy().demanded_only, 2);
+    store.assert_consistent();
+    record(&mut store, u64::MAX);
+    store.replace(&[need(u64::MAX, 1, None, 3)]).unwrap();
+    assert_eq!(store.occupancy().demanded_only, 1);
+    store.assert_consistent();
+}
+
+#[test]
 fn skipped_windows_release_slots_through_refusal_replacement_and_wrap() {
     let mut store = Residency::new(16);
     for source in 0..16 {

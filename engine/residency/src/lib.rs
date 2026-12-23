@@ -144,8 +144,8 @@ pub struct Residency {
     writes: usize,
     active: Active,
     scratch: Vec<Requirement>,
-    // A sliding subscription usually opens in source order. Keep the
-    // proposed hint separate until all Flows have passed admission.
+    // True only for strictly increasing sources with nondecreasing
+    // opening times. Keep the hint private until all Flows pass admission.
     active_by_open: bool,
     scratch_by_open: bool,
     // An empty dispatch scan remains valid until time, demand or I/O changes.
@@ -221,7 +221,19 @@ impl Residency {
     pub fn stored(&self) -> usize {
         self.by_source.len()
     }
+    // The ordered admission path guarantees strictly increasing sources.
+    // Expiry can punch holes, so also check the surviving endpoints.
+    fn continuous_demand(&self) -> Option<Range<u64>> {
+        if self.active.is_empty() {
+            return Some(0..0);
+        }
+        let start = self.active.first()?.source;
+        let end = self.active.last()?.source.checked_add(1)?;
+        (self.active_by_open && end - start == self.active.len() as u64).then_some(start..end)
+    }
+
     fn oldest_evictable_index(&self) -> Option<usize> {
+        let continuous = self.continuous_demand();
         let mut i = 0;
         while let Some(&slot) = self.by_source.get(i) {
             let cell = self.disk[usize::from(slot)];
@@ -235,7 +247,13 @@ impl Residency {
                 // when physical slots wrap or a read is still in flight.
                 // Recheck at the boundary for adjacent or overlapping holds.
                 i += usize::try_from(h.end - source).unwrap();
-            } else if matches!(cell, Cell::Recorded(_)) && lookup(&self.active, source).is_none() {
+            } else if let Some(range) = continuous.as_ref().filter(|r| r.contains(&source)) {
+                // Demand can include missing or still-writing pictures.
+                // Skip only the committed slots before the endpoint.
+                i = self.before(range.end);
+            } else if matches!(cell, Cell::Recorded(_))
+                && (continuous.is_some() || lookup(&self.active, source).is_none())
+            {
                 return Some(i);
             } else {
                 i += 1;
@@ -250,29 +268,7 @@ impl Residency {
             empty: self.disk.len() - self.stored() - writing,
             ..Occupancy::default()
         };
-        // Both streams are ordered. Advance past all earlier windows,
-        // counting a Grain only once even with several future uses.
-        let mut plan = &self.active[..];
-        for &slot in &self.by_source {
-            let cell = self.disk[usize::from(slot)];
-            let n = cell.committed();
-            while plan.first().is_some_and(|r| r.source < n) {
-                plan = &plan[1..];
-            }
-            match (
-                held(&self.holds, n),
-                plan.first().is_some_and(|r| r.source == n),
-            ) {
-                (true, true) => used.held_and_demanded += 1,
-                (true, false) => used.held_only += 1,
-                (false, true) => used.demanded_only += 1,
-                (false, false) if matches!(cell, Cell::Reading(_)) => used.io_only += 1,
-                (false, false) => {
-                    used.evictable += 1;
-                    used.oldest_evictable.get_or_insert(n);
-                }
-            }
-        }
+        self.count_slots(&mut used);
         for b in &self.buffers[self.writes..] {
             match b {
                 Buffer::Free => {}
@@ -299,6 +295,48 @@ impl Residency {
         assert_eq!(used.empty + used.writing + self.stored(), self.disk.len());
         assert_eq!(used.writing + used.reading + used.retired, self.inflight());
         used
+    }
+    fn count_slots(&self, used: &mut Occupancy) {
+        if let Some(range) = self.continuous_demand() {
+            let demanded = self.before(range.end) - self.before(range.start);
+            let (held_only, overlap) = self.hold_counts(&self.active, self.active.len());
+            used.held_only = held_only;
+            used.held_and_demanded = overlap;
+            used.demanded_only = demanded - overlap;
+            used.io_only = self.uncovered_reads(&self.active);
+            used.evictable = self.stored() - demanded - held_only - used.io_only;
+            used.oldest_evictable = self
+                .oldest_evictable_index()
+                .map(|i| self.tick(self.by_source[i]));
+        } else {
+            self.scan_slots(used);
+        }
+    }
+
+    fn scan_slots(&self, used: &mut Occupancy) {
+        // Both streams are ordered. Advance past all earlier windows,
+        // counting a Grain only once even with several future uses.
+        let mut plan = &self.active[..];
+        for &slot in &self.by_source {
+            let cell = self.disk[usize::from(slot)];
+            let n = cell.committed();
+            while plan.first().is_some_and(|r| r.source < n) {
+                plan = &plan[1..];
+            }
+            match (
+                held(&self.holds, n),
+                plan.first().is_some_and(|r| r.source == n),
+            ) {
+                (true, true) => used.held_and_demanded += 1,
+                (true, false) => used.held_only += 1,
+                (false, true) => used.demanded_only += 1,
+                (false, false) if matches!(cell, Cell::Reading(_)) => used.io_only += 1,
+                (false, false) => {
+                    used.evictable += 1;
+                    used.oldest_evictable.get_or_insert(n);
+                }
+            }
+        }
     }
     pub fn holds(&self) -> &[Hold] {
         &self.holds
@@ -407,8 +445,12 @@ impl Residency {
     }
 
     fn reserved(&self, plan: &[Requirement], grains: usize) -> usize {
+        grains + self.hold_counts(plan, grains).0
+    }
+    // Unique held Grains outside the plan and within it, respectively.
+    fn hold_counts(&self, plan: &[Requirement], grains: usize) -> (usize, usize) {
         if self.holds.is_empty() {
-            return grains;
+            return (0, 0);
         }
         // A hold is admitted only for complete, committed media. Count
         // the union of those ranges without walking the recording index.
@@ -419,7 +461,8 @@ impl Residency {
             *range = (h.start, h.end);
         }
         ranges.sort_unstable();
-        let mut total = grains;
+        let mut outside = 0;
+        let mut inside = 0;
         let mut covered_until = 0;
         for &(start, end) in ranges.iter() {
             let start = start.max(covered_until);
@@ -437,9 +480,10 @@ impl Residency {
                     .chunk_by(|a, b| a.source == b.source)
                     .count()
             };
-            total += usize::try_from(end - start).unwrap() - overlap;
+            outside += usize::try_from(end - start).unwrap() - overlap;
+            inside += overlap;
         }
-        total
+        (outside, inside)
     }
 
     // Busy reads removed by the proposal will retire on commit. Both they
@@ -1042,6 +1086,12 @@ impl Residency {
     /// path. Reconstruct ownership independently of the cached counters.
     pub fn assert_consistent(&self) {
         assert!(!self.active_by_open || self.active.is_sorted_by_key(|r| r.window.earliest));
+        assert!(!self.active_by_open || self.active.windows(2).all(|w| w[0].source < w[1].source));
+        let mut indexed = Occupancy::default();
+        let mut scanned = Occupancy::default();
+        self.count_slots(&mut indexed);
+        self.scan_slots(&mut scanned);
+        assert_eq!(indexed, scanned);
         assert!(self.active.len() <= MAX_FRAMES && self.holds.len() <= MAX_HOLDS);
         for req in self.active.iter() {
             let w = req.window;

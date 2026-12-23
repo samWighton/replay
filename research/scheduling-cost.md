@@ -28,6 +28,32 @@ to 9.43–9.46 µs. At delay 1,500 the ranges overlapped. No device I/O.
 
 ## Range queries from the controller
 
+For continuous demand, occupancy now counts committed slots between
+two binary searches. The same hold union used for admission splits
+the overlap from the held-only count. Outstanding reads outside
+both ranges remain protected. Eviction skips demand using the
+committed index because a failed write can leave a hole. Sparse
+plans, duplicate windows and a final `u64::MAX` timestamp keep the
+linear scan. The shutdown audit compares both paths.
+
+`window_cost` before/after/after/before on the same host, monitored
+median turn times in µs:
+
+| Slots | Delay | Before | After |
+|---:|---:|---:|---:|
+| 80 | 50 | 0.921 / 0.910 | 0.740 / 0.740 |
+| 1,800 | 50 | 5.540 / 5.520 | 0.860 / 0.870 |
+| 1,800 | 1,500 | 13.770 / 11.470 | 5.820 / 5.790 |
+
+All six dispatch digests matched. Without monitoring the 1,800-slot
+medians changed by at most 0.060 µs. One 80-slot unmonitored run
+rose from 0.500 to 1.000 µs; the other stayed at 0.500. A separate
+600-turn test compared every occupancy field against the same
+subscription supplied in reverse order, including write failures,
+pending captures, expiring holds and replacement.
+
+## Intersecting recorded ranges
+
 Synchronous availability queries can borrow the ordered committed
 index until a response page has been computed. A contiguous run
 needs only its endpoints. For a gap, double the search distance

@@ -398,14 +398,22 @@ pub fn small_frame(src: &[u8], dst: &mut [u8]) -> Result<()> {
         let sums = block_sums(band);
         // Zero-padded final triple and unused words. Never leak memory
         // from a previous picture in the unused part of the scanline.
-        let mut codes = [0u32; SMALL_STRIDE / 4 * 3];
+        let mut codes = [0u16; SMALL_STRIDE / 4 * 3];
         for ([a, b], out) in sums
             .as_chunks::<2>()
             .0
             .iter()
             .zip(codes.as_chunks_mut::<4>().0)
         {
-            *out = [a[1] + b[1], a[0], a[2] + b[2], b[0]].map(|v| (v + 18) / 36);
+            // Each output averages 36 ten-bit codes: even the rounded
+            // numerator is at most 36,846 and fits in one u16.
+            #[allow(clippy::cast_possible_truncation)]
+            let totals =
+                [a[1].wrapping_add(b[1]), a[0], a[2].wrapping_add(b[2]), b[0]].map(|v| v as u16);
+            *out = totals;
+        }
+        for code in &mut codes[..PROXY_WIDTH * 2] {
+            *code = code.wrapping_add(18) / 36;
         }
         for (&[a, b, c], word) in codes
             .as_chunks::<3>()
@@ -413,7 +421,7 @@ pub fn small_frame(src: &[u8], dst: &mut [u8]) -> Result<()> {
             .iter()
             .zip(line.as_chunks_mut::<4>().0)
         {
-            *word = (a | (b << 10) | (c << 20)).to_le_bytes();
+            *word = (u32::from(a) | (u32::from(b) << 10) | (u32::from(c) << 20)).to_le_bytes();
         }
     }
     Ok(())

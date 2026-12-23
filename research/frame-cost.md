@@ -257,6 +257,21 @@ v210 rose from 0.326 to 0.410 ms wide and 0.324 to 0.412 ms
 isolation (median of four alternating call medians). The paired
 three-row sums remain faster.
 
+For small v210, each final luma or shared chroma code represents
+36 samples. The largest numerator, including half-up rounding,
+is 36 × 1,023 + 18 = 36,846. Store the totals in a `u16` row,
+quantise its contiguous active portion and widen for packing.
+The padded words stay zero. The existing full-picture comparison
+checks all active codes against floating-point averages, the top
+two padding bits of every word and the unused codes at line end.
+
+Median of four alternating 40-picture call medians per binary,
+two runs (ms): wide 0.3225 → 0.2960 and 0.3275 → 0.2985;
+isolation 0.3235 → 0.2965 and 0.3270 → 0.2990. This saves
+8–9% on the conversion alone. Keeping 32-bit totals with a separate
+quantisation loop saved 3–4%. Regrouping the earlier partial sums
+had no consistent benefit.
+
 Moving the division by 1,023 from RGB conversion to the contiguous
 display quantisation loop preserved the rounding tests but cost time.
 Across four alternating 40-frame medians, small v210 to RGB went

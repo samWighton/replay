@@ -351,6 +351,13 @@ cargo build --offline --locked --release -p replay-app --example grade
 target/release/examples/grade "$domain" "$flow" /tmp/opencode/mono.clf 3
 ```
 
+Replay schedules from the most recent elapsed TAI boundary. At 50 Hz
+this is `floor(TAI nanoseconds / 20,000,000)`. The SDK's nearest-index
+conversion can point to the next Grain from +10 ms onward. Using that
+index for dispatch could start a read early or discard a still-valid
+publication. Replay uses the SDK TAI clock directly for this calculation.
+The recorder's tick loop waits on the absolute boundary with `until`.
+
 The final argument is how many ticks **behind the clock** to sample the
 input. It must exceed the input's declared publication offset (zero by
 default) by a positive number of ticks less than producer history. Allow another

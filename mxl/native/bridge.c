@@ -9,11 +9,6 @@ typedef struct {
     uint64_t history;
 } Endpoint;
 
-uint64_t replay_now(void) {
-    const mxlRational rate = {50, 1};
-    return mxlGetCurrentIndex(&rate);
-}
-
 int replay_open(Endpoint *ep, const char *domain, const char *flow, bool publish, bool small) {
     ep->instance = mxlCreateInstance(domain, "{}");
     if (!ep->instance) return -1;

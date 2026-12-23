@@ -152,7 +152,6 @@ unsafe extern "C" {
         size: *mut usize,
     ) -> i32;
     fn mxlGetTime() -> u64;
-    fn replay_now() -> u64;
     fn replay_open(
         ep: &mut Endpoint,
         path: *const c_char,
@@ -173,9 +172,32 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// Current TAI grain index at 50 fps.
+// SDK timestamp-to-index conversion rounds to the nearest Grain. Replay
+// schedules against the last boundary reached, including the second half
+// of each 20 ms period. Preserve the invalid-clock sentinel.
+fn elapsed_index(ns: u64) -> u64 {
+    match ns {
+        0 | u64::MAX => u64::MAX,
+        _ => ns / PERIOD_NS,
+    }
+}
+
+/// Most recent 50 fps TAI boundary, or u64::MAX for an unavailable clock.
 pub fn now() -> u64 {
-    unsafe { replay_now() }
+    // SAFETY: the SDK clock accessor has no parameters or endpoint lifetime.
+    elapsed_index(unsafe { mxlGetTime() })
+}
+
+#[test]
+fn elapsed_index_never_advances_half_a_period_early() {
+    let index = 89_900_000_001;
+    let start = index * PERIOD_NS;
+    for phase in [0, 1, 9_999_999, 10_000_000, 10_000_001, 19_999_999] {
+        assert_eq!(elapsed_index(start + phase), index);
+    }
+    assert_eq!(elapsed_index(start + PERIOD_NS), index + 1);
+    assert_eq!(elapsed_index(0), u64::MAX);
+    assert_eq!(elapsed_index(u64::MAX), u64::MAX);
 }
 
 fn boundary(index: u64) -> Result<(u64, u64)> {

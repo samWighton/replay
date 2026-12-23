@@ -23,6 +23,7 @@ mod recut;
 mod repeat_work;
 mod returns;
 mod same_turn;
+mod sampler;
 pub(super) use cut::WindowCut;
 
 const READ: usize = 12;
@@ -390,6 +391,7 @@ impl ProxyStatus {
 
 #[derive(Deserialize)]
 struct ProxyMiss {
+    sampler: Option<sampler::Timing>,
     status: Option<ProxyStatus>,
     source: usize,
     camera: usize,
@@ -525,7 +527,10 @@ impl Desk {
             .take(32);
         rows.iter().map(|m| (m.source, m.camera)).eq(expected)
             && rows.iter().all(|m| {
-                if m.check_us > m.miss_us || m.miss_us > self.finish_us.samples[m.source] {
+                if m.check_us > m.miss_us
+                    || m.miss_us > self.finish_us.samples[m.source]
+                    || !self.valid_sampler(m, 8 / r.proxy_shards.unwrap_or(r.shards))
+                {
                     return false;
                 }
                 if r.drops(m.source).cause(m.camera).is_some() {
@@ -2926,9 +2931,10 @@ impl Render for View {
             r.grade.quiet_us as f64 / 1000.
         );
         let evidence = match self.anchor {
-            1 => r
-                .desk
-                .batch_detail(follow, 8 / r.proxy_shards.unwrap_or(r.shards)),
+            1 => r.desk.sampler_detail(follow, self.miss_index).or_else(|| {
+                r.desk
+                    .batch_detail(follow, 8 / r.proxy_shards.unwrap_or(r.shards))
+            }),
             3 => r.ingest_detail(follow),
             5 | 6 => p.turn_detail(follow),
             4 => r.grade.revision_detail(follow),
@@ -3666,6 +3672,7 @@ mod tests {
         r.desk.missing_masks = vec![(25, 0b10000100)];
         r.desk.complete_sets -= 1;
         let miss = |camera| ProxyMiss {
+            sampler: None,
             status: None,
             source: 25,
             camera,

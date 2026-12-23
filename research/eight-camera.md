@@ -3513,6 +3513,20 @@ from a long render. These are times around API
 calls. If the read returned before publication began, that check could
 not have seen the new picture. Overlapping calls do not locate the
 instant of commitment. This instrumentation does not retry a miss.
+
+Where `sampler` is present, `previous_finish_us` belongs to the
+same JPEG worker on the preceding turn, measured from that turn's
+boundary. Subtract 20,000 µs and the scheduled sample phase to see
+how far prior work ran into this sampling window. A slow batch on
+another worker cannot establish that overlap. `first_check_us`
+is the worker's first camera check this turn. The difference to
+`check_us` includes any earlier camera reads in that group.
+`between_runqueue_us` measures runnable wait between the preceding
+finish and this first check when scheduler accounting is available.
+It excludes sleep and cannot explain all wake delays. Both previous
+finish and intervening wait are absent on the first turn. The 20 ms
+JPEG deadline remains separate from the configured proxy wait limit.
+
 Newer observations include the final exact-index bridge `status`:
 `empty` means no head yet, `pending` means too early or timed out,
 and `rejected` originally covered an expired, invalid, incomplete or

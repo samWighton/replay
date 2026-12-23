@@ -161,9 +161,19 @@ pub(super) struct Miss {
     pub camera: usize,
     check_us: u64,
     miss_us: u64,
+    sampler: SamplerTiming,
     status: replay_mxl::ProxySample,
     #[serde(flatten)]
     production: Option<Production>,
+}
+
+// Only the same sampling thread can carry JPEG work into this check.
+// The slowest group reported for the previous turn may be unrelated.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+struct SamplerTiming {
+    previous_finish_us: Option<u64>,
+    first_check_us: u64,
+    between_runqueue_us: Option<u32>,
 }
 
 pub(super) struct Evidence {
@@ -202,6 +212,26 @@ fn publish(
 }
 
 #[cfg(feature = "bridge")]
+fn encode_batch(
+    inputs: &[(ProxyReader, Vec<u8>)],
+    row: &mut Desk,
+    samples: &mut super::samples::Samples,
+    tick: usize,
+    rgb: &mut Vec<u8>,
+    jpeg: &mut Vec<u8>,
+) -> Result<()> {
+    for (i, (_, buf)) in inputs.iter().enumerate() {
+        let camera = row.last.first + i;
+        if row.gaps & (1 << camera) == 0 {
+            replay_app::proxy::encode_into(buf, rgb, jpeg)?;
+            row.bytes += jpeg.len();
+            samples.retain(tick, camera, jpeg);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "bridge")]
 fn sample(
     domain: &Path,
     first: usize,
@@ -220,9 +250,12 @@ fn sample(
     // The warm-up JPEG is never counted as a delivery.
     replay_app::proxy::encode_into(&inputs[0].1, &mut rgb, &mut jpeg)?;
     let base = go.ready()?;
+    let mut previous_finish_us = None;
+    let mut previous_queue = None;
     for (tick, row) in rows.iter_mut().enumerate() {
         let index = base + tick as u64;
         super::wake(index, phase)?;
+        let between_runqueue_us = queue.elapsed_us(previous_queue);
         let mut start = None;
         // Take every local sample before doing any JPEG work. A miss
         // must not get extra time from another camera's encoder.
@@ -255,6 +288,11 @@ fn sample(
                         status,
                         check_us,
                         miss_us: publication_offset_us(index)?,
+                        sampler: SamplerTiming {
+                            previous_finish_us,
+                            first_check_us: row.last.check_us,
+                            between_runqueue_us,
+                        },
                         production: None,
                     });
                 }
@@ -264,16 +302,12 @@ fn sample(
         row.last.encode_us = publication_offset_us(index)?;
         let start = queue.sample();
         let cpu = super::thread_us();
-        for (i, (_, buf)) in inputs.iter().enumerate() {
-            if row.gaps & (1 << (first + i)) == 0 {
-                replay_app::proxy::encode_into(buf, &mut rgb, &mut jpeg)?;
-                row.bytes += jpeg.len();
-                samples.retain(tick, first + i, &mut jpeg);
-            }
-        }
+        encode_batch(&inputs, row, samples, tick, &mut rgb, &mut jpeg)?;
         row.last.encode_cpu_us = super::thread_us().saturating_sub(cpu);
         row.last.encode_runqueue_us = queue.elapsed_us(start);
         row.finish = publication_offset_us(index)?;
+        previous_finish_us = Some(row.finish);
+        previous_queue = queue.sample();
     }
     Ok(())
 }

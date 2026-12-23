@@ -43,6 +43,8 @@ pub(super) struct Window(VecDeque<Sample>);
 struct Summary {
     reply_bytes: usize,
     target_reply_bps: u64,
+    replies_per_second: Option<f64>,
+    fresh_sets_per_second: Option<f64>,
     output_age: Option<Age>,
     before_next_reply: Option<Age>,
     epoch: u64,
@@ -140,9 +142,24 @@ impl Window {
         }
         times[..n].sort_unstable();
         let adjacent = self.0.iter().zip(self.0.iter().skip(1));
+        // The first reply establishes the start of the observation window.
+        // Count changes, not the distance between sampled recorder ticks.
+        let seconds = self
+            .0
+            .back()?
+            .received
+            .duration_since(first.received)
+            .as_secs_f64();
+        let rate = |count: usize| (seconds > 0.).then(|| count as f64 / seconds);
+        let fresh = adjacent
+            .clone()
+            .filter(|(a, b)| b.tick > a.tick && b.decoded[0] && (!b.dual || b.decoded[1]))
+            .count();
         let decoded = |index: usize| self.0.iter().filter(|s| s.decoded[index]).count();
         let reply_bytes: usize = self.0.iter().map(|s| s.reply_bytes).sum();
         Some(Summary {
+            replies_per_second: rate(n - 1),
+            fresh_sets_per_second: rate(fresh),
             reply_bytes,
             target_reply_bps: (reply_bytes as u128 * 8_000_000_000)
                 .div_ceil(n as u128 * interval.as_nanos()) as u64,
@@ -183,6 +200,9 @@ impl Window {
 
     pub fn label(&self, interval: Duration) -> Option<(String, bool)> {
         let s = self.summary(interval)?;
+        let fresh = s
+            .fresh_sets_per_second
+            .map_or_else(String::new, |n| format!("   {n:.1} fresh/s"));
         let preview = s
             .preview_decoded
             .map_or_else(String::new, |n| format!("   Preview {n}/{}", s.samples));
@@ -201,7 +221,7 @@ impl Window {
                 .is_some_and(|gap| u128::from(gap) >= Progress::LIMIT.as_micros());
         Some((
             format!(
-                "Proxy target {} Hz  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{age}",
+                "Proxy target {} Hz{fresh}  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{age}",
                 1000 / interval.as_millis(),
                 s.p95_us.div_ceil(1000),
                 s.max_us.div_ceil(1000),
@@ -279,9 +299,9 @@ mod tests {
             tick: i.max(1),
             dual: true,
             received: base + Duration::from_millis(if i == 0 { 0 } else { 600 + i * 40 }),
-            decoded: [true, i != 1],
+            decoded: [true, i != 2],
             elapsed_us: i * 1000,
-            age_bound_us: (i > 1).then_some(i * 1000 + 5_000),
+            age_bound_us: (i != 2 && i > 0).then_some(i * 1000 + 5_000),
         };
         for i in 0..100 {
             window.push(sample(i));
@@ -300,6 +320,8 @@ mod tests {
             (100, Some(99), 1)
         );
         assert_eq!(s.longest_gap_us, Some(640_000));
+        assert!((s.replies_per_second.unwrap() * 4.56 - 99.).abs() < 1e-9);
+        assert!((s.fresh_sets_per_second.unwrap() * 4.56 - 97.).abs() < 1e-9);
         window.push(sample(100));
         let s = window.summary(PICTURE_INTERVAL).unwrap();
         let held = s.before_next_reply.unwrap();
@@ -321,10 +343,12 @@ mod tests {
         window.push(Sample {
             epoch: 2,
             dual: false,
+            age_bound_us: None,
             ..sample(1)
         });
         let s = window.summary(PICTURE_INTERVAL).unwrap();
         assert!(s.output_age.is_none());
+        assert_eq!(s.fresh_sets_per_second, None);
         assert_eq!(
             (s.samples, s.preview_decoded, s.longest_gap_us),
             (1, None, None)

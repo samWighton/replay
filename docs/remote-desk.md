@@ -104,6 +104,11 @@ decoded counts per bus. `preview_decoded: null` means no Preview bus.
 `target_reply_bps` projects that mean packet size at the requested rate
 in bits per second before SSH and network overhead. Compare like footage
 and check for missing images; a missing proxy reduces packet size.
+`replies_per_second` measures the actual arrival rate between the first
+and last reply. `fresh_sets_per_second` counts only subsequent replies
+with an advancing tick and every expected proxy decoded. A skipped tick
+doesn't earn an extra picture; a freeze can still deliver fresh output
+ticks. Neither rate measures screen refresh.
 Clock confirmation is independent of JPEG validity. A successful command
 can report a stopped clock or a missing bus image; inspect the counts.
 An exchange failure, epoch change, backwards clock or changed camera

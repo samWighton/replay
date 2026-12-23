@@ -231,6 +231,7 @@ impl Drop for Session {
 }
 
 struct Input {
+    source: Option<FlowId>,
     offset: u64,
     grade: Option<replay_mxl::Grade>,
     health: InputHealth,
@@ -335,6 +336,7 @@ impl Config {
             };
             let reader = open_input(domain, flow, self.lag, self.offset)?;
             inputs.push(Input {
+                source: reader.source_id()?,
                 offset: self.offset,
                 grade: replay_mxl::Grade::from_definition(reader.definition()),
                 health: InputHealth::default(),
@@ -442,6 +444,10 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
         readers.push(input);
     }
     let maximum = maximum_lag(history.iter().map(|h| h.saturating_add(offset)), 0);
+    let sources = readers
+        .iter()
+        .map(Reader::source_id)
+        .collect::<Result<Vec<_>>>()?;
     let mut result = serde_json::json!({
         "input_flows": flows, "history": history, "capture_lag": lag,
         "maximum_lag": maximum, "minimum_delay": (flows.len() == 2).then_some(lag + 2)
@@ -452,6 +458,9 @@ pub fn inputs(path: &Path, options: &[String]) -> Result<()> {
     }
     if !grades.is_empty() {
         result["grades"] = grades.into();
+    }
+    if sources.iter().any(Option::is_some) {
+        result["input_sources"] = serde_json::to_value(sources)?;
     }
     if let Some(count) = count {
         let probe = sample::run(&mut readers, lag, count)?;
@@ -954,6 +963,9 @@ impl Driver {
             recording_space: self.store.space().into(),
             input_health: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.health)),
             input_flows: std::array::from_fn(|i| self.inputs.get(i).map(|input| input.flow)),
+            input_sources: std::array::from_fn(|i| {
+                self.inputs.get(i).and_then(|input| input.source)
+            }),
             input_grades: std::array::from_fn(|i| self.inputs.get(i).and_then(|input| input.grade)),
             input_history,
             publication_offset,

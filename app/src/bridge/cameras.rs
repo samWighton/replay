@@ -15,6 +15,8 @@ struct Clock {
     next: u64,
     cameras: usize,
     input_flows: [Option<String>; 2],
+    #[serde(default)]
+    input_sources: [Option<String>; 2],
     capture_lag: u64,
     #[serde(default)]
     publication_offset: u64,
@@ -46,6 +48,7 @@ struct Attachment {
     epoch: u64,
     request: String,
     flows: [Option<String>; 2],
+    sources: [Option<String>; 2],
     readers: Vec<Input>,
     proxies: Option<[String; 2]>,
 }
@@ -90,22 +93,40 @@ impl Attachment {
         for (i, flow) in clock.input_flows.iter().take(clock.cameras).enumerate() {
             let id = FlowId::parse(flow.as_deref().context("missing input Flow")?)?;
             readers.push(if let Some(p) = &proxies {
-                let pair =
-                    ProxyPair::new([control::SOURCE, control::SOURCE_B][i], id.text(), &p[i])?;
+                let source = clock.input_sources[i]
+                    .as_deref()
+                    .context("production Flow has no Source for pairing")?;
+                ensure!(
+                    !p.iter().any(|f| f == source)
+                        && !clock.input_flows.iter().flatten().any(|f| f == source),
+                    "production Source collides with a Flow"
+                );
+                let pair = ProxyPair::new(source, id.text(), &p[i])?;
                 Input::Proxy(ProxyReader::new(&domain, pair)?)
             } else {
-                Input::Production(Reader::new(&domain, id.text())?)
+                let reader = Reader::new(&domain, id.text())?;
+                ensure!(
+                    reader.source_id()?.as_ref().map(FlowId::text)
+                        == clock.input_sources[i].as_deref()
+                        && replay_mxl::publication_offset(reader.definition())?
+                            == clock.publication_offset,
+                    "production Source or timing differs from recorder"
+                );
+                Input::Production(reader)
             });
         }
         let check = Clock::read(session)?;
         ensure!(
-            check.epoch == clock.epoch && check.input_flows == clock.input_flows,
+            check.epoch == clock.epoch
+                && check.input_flows == clock.input_flows
+                && check.input_sources == clock.input_sources,
             "session changed during camera attach"
         );
         Ok(Self {
             epoch: clock.epoch,
             request: request.to_owned(),
             flows: clock.input_flows.clone(),
+            sources: clock.input_sources.clone(),
             readers,
             proxies,
         })
@@ -175,7 +196,9 @@ impl Cameras {
         }
         let a = self.attachment.as_mut().unwrap();
         ensure!(
-            a.request == request && a.flows == clock.input_flows,
+            a.request == request
+                && a.flows == clock.input_flows
+                && a.sources == clock.input_sources,
             "camera identity changed"
         );
         let mut present = [false; 2];
@@ -191,6 +214,7 @@ impl Cameras {
         let report = serde_json::to_vec(&serde_json::json!({
             "schema":"replay-cameras-1","epoch":clock.epoch,"grain":index,
             "sources":&[control::SOURCE,control::SOURCE_B][..clock.cameras],
+            "input_sources":&clock.input_sources[..clock.cameras],
             "flows":&clock.input_flows[..clock.cameras],
             "proxy_flows":a.proxies,
             "publication_offset":clock.publication_offset,
@@ -209,6 +233,7 @@ fn camera_boundary_is_independent_of_feed_delay_and_extra_recording_lag() {
         next: 4,
         cameras: 1,
         input_flows: [None, None],
+        input_sources: [None, None],
         capture_lag: 3,
         publication_offset: 0,
         delay: 1500,

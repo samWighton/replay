@@ -498,10 +498,15 @@ Use the **separate** `--proxies` line with the desk, for example:
 
 The camera bridge reads only the two small Flows in this mode. Each
 must be 320×180 progressive 50 Hz v210, narrow-range BT.709 SDR, with
-the configured camera `source_id` and the corresponding production
-Flow as its only `parents` entry. Use the same absolute Grain index
-on both paths. The check returns `proxy_flows` in camera order and
-keeps `flows` for the production identities used by Replay marks.
+the production Flow's `source_id`, that Flow as its only `parents`
+entry and no publication delay. The bridge gets the production Source
+from the recorder, so the proxy domain need not contain the HQ pictures.
+Use the same absolute Grain index on both paths. The check returns
+`input_sources` (upstream Source UUIDs), `proxy_flows` and `flows`
+(production Flow UUIDs) in camera order. `sources` are the local
+editorial aliases used in Replay commands and camera reminders.
+Pairing requires both upstream identities; a legacy production Flow
+without `source_id` can still be sampled directly.
 Swapping the two IDs fails attachment. A missing proxy stays blank;
 it never triggers a read of the larger picture.
 `publication_offset` reports the scheduled HQ offset in ticks. If it

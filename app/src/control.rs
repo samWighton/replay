@@ -92,6 +92,8 @@ pub struct Status {
     #[serde(skip_deserializing)]
     pub input_flows: [Option<FlowId>; 2],
     #[serde(skip_deserializing)]
+    pub input_sources: [Option<FlowId>; 2],
+    #[serde(skip_deserializing)]
     pub input_grades: [Option<replay_mxl::Grade>; 2],
     #[serde(default)]
     pub input_history: [Option<u64>; 2],
@@ -3381,6 +3383,7 @@ mod tests {
                     (replay_mxl::PROFILE_TAG): [replay_processing::clf::PROFILE65],(replay_mxl::CLIPPING_TAG):["ebur103Clip"] }
             })); 2],
             input_history: [Some(10), Some(6)],
+            input_sources: [SOURCE, SOURCE_B].map(|id| Some(FlowId::parse(id).unwrap())),
             maximum_lag: Some(4),
             capture_lag: 3,
             delay: 6,

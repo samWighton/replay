@@ -71,8 +71,9 @@ impl ProxyPair {
         let def = ep.definition(self.proxy.text(), 320, 180)?;
         ensure!(
             def["source_id"] == self.source.text()
-                && def["parents"] == json!([self.production.text()]),
-            "unexpected proxy Source or production parent"
+                && def["parents"] == json!([self.production.text()])
+                && publication_offset(&def)? == 0,
+            "unexpected proxy Source, production parent or publication offset"
         );
         Ok(())
     }

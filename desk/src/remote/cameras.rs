@@ -17,6 +17,7 @@ use std::{
 struct Setup {
     epoch: u64,
     sources: Vec<String>,
+    input_sources: Option<Vec<Option<String>>>,
     flows: Vec<String>,
     proxy_flows: Option<[String; 2]>,
     delay: u64,
@@ -90,10 +91,22 @@ impl Sample {
                 && (n == 2 || packet.images[1].is_empty()),
             "Invalid camera identities"
         );
+        if let Some(ids) = &c.input_sources {
+            ensure!(
+                ids.len() == n
+                    && ids.iter().flatten().all(|id| uuid(id)
+                        && !c.flows.contains(id)
+                        && c.proxy_flows.as_ref().is_none_or(|p| !p.contains(id))),
+                "Invalid production Source identities"
+            );
+        }
         if let Some(p) = &c.proxy_flows {
             ensure!(
                 n == 2
                     && c.capture_lag > 0
+                    && c.input_sources
+                        .as_ref()
+                        .is_some_and(|ids| ids.iter().all(Option::is_some))
                     && p[0] != p[1]
                     && p.iter()
                         .all(|id| uuid(id) && !c.flows.contains(id) && !c.sources.contains(id)),
@@ -154,9 +167,15 @@ fn camera_sample_must_match_session_and_lookback_not_the_feed_or_recording_tick(
         .as_array_mut()
         .unwrap()
         .push("3cb163ce-1bf7-4de4-9f72-43ab915da620".into());
+    assert!(Sample::decode(packet(&report), None).is_err());
+    report["input_sources"] = serde_json::json!([
+        "ff095c88-1938-4caa-b9c3-0e8e4a400005",
+        "ff095c88-1938-4caa-b9c3-0e8e4a400006"
+    ]);
     assert!(Sample::decode(packet(&report), None).is_ok());
     for duplicate in [
         &report["sources"][0],
+        &report["input_sources"][1],
         &report["flows"][1],
         &report["proxy_flows"][1],
     ] {
@@ -208,7 +227,7 @@ impl Link {
                 println!(
                     "{}",
                     serde_json::json!({"epoch":r.setup.epoch,"grain":r.grain,"source_tick":r.grain-r.setup.epoch,
-                    "flows":r.setup.flows,"sources":r.setup.sources,"decoded":decoded,"capture_lag":r.setup.capture_lag,
+                    "flows":r.setup.flows,"sources":r.setup.sources,"input_sources":r.setup.input_sources,"decoded":decoded,"capture_lag":r.setup.capture_lag,
                     "lookback":r.setup.lookback,"next":r.next,"proxy_flows":r.setup.proxy_flows,"publication_offset":r.setup.publication_offset,
                     "bus_delay":r.setup.delay,"age_upper_us":r.timing.age_bound(start.elapsed().as_micros().try_into()?)})
                 );

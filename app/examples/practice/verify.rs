@@ -66,10 +66,7 @@ pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
     );
     let path = replay_app::shm::external_domain(domain)?;
     let mut checks = Vec::new();
-    for ((id, source), pair) in [(A, replay_app::SOURCE), (B, replay_app::SOURCE_B)]
-        .into_iter()
-        .zip(pairs()?)
-    {
+    for ((id, source), pair) in [(A, super::SA), (B, super::SB)].into_iter().zip(pairs()?) {
         let hq = Reader::new(&path, id)?;
         ensure!(
             hq.definition()["source_id"] == source,

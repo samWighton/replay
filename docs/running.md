@@ -656,6 +656,10 @@ and preview are published in the replay session's own `domain`. Stopping
 replay leaves the producer's domain intact. The printed Source UUIDs
 are local editorial aliases for inputs A and B, in argument order.
 `status.input_flows` and `available.flow` identify the actual input Flows.
+`status.input_sources` lists their upstream Source UUIDs in the same
+order, with null for an absent declaration. `replay inputs` includes
+`input_sources` when any producer declares one. These identify the
+content for proxy pairing; use the local aliases for Replay commands.
 `status.input_history` shows each reader's startup history in Grains, in
 the same order as `input_flows` (null for an unused slot). For external
 inputs, `status.maximum_lag` is the largest `--lag` you can use on restart

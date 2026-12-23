@@ -407,6 +407,21 @@ impl Writer {
 }
 
 impl Reader {
+    /// The producer's Source is distinct from any local editorial alias.
+    /// Legacy unpaired writers can omit this identity.
+    pub fn source_id(&self) -> Result<Option<FlowId>> {
+        let Some(source) = self.definition().get("source_id") else {
+            return Ok(None);
+        };
+        let id = FlowId::parse(source.as_str().context("expected Source UUID")?)
+            .context("invalid production Source")?;
+        ensure!(
+            self.definition()["id"] != id.text(),
+            "Source and Flow must be distinct"
+        );
+        Ok(Some(id))
+    }
+
     pub fn history(&self) -> u64 {
         self.0.history
     }

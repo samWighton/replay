@@ -67,6 +67,10 @@ fn offset_requires_every_producer_and_preserves_history_limit() -> Result<()> {
     ensure!(ok.status.success());
     let result: serde_json::Value = serde_json::from_slice(&ok.stdout)?;
     assert_eq!(result["maximum_lag"], 451);
+    assert_eq!(
+        result["input_sources"],
+        serde_json::json!([replay_app::SOURCE])
+    );
     assert_eq!(result["sampling_slack"], 1);
     for args in [
         &[A, "--lag", "1"][..],

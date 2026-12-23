@@ -19,6 +19,9 @@ const A: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400001";
 const B: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400002";
 const PA: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400003";
 const PB: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400004";
+// Deliberately different from Replay's local A/B editorial aliases.
+const SA: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400005";
+const SB: &str = "ff095c88-1938-4caa-b9c3-0e8e4a400006";
 static STOP: AtomicBool = AtomicBool::new(false);
 
 struct Timing {
@@ -373,10 +376,7 @@ fn play(left: &Path, right: &Path, count: u64, paired: Option<u64>, burst: usize
 }
 
 fn pairs() -> Result<[ProxyPair; 2]> {
-    Ok([
-        ProxyPair::new(replay_app::SOURCE, A, PA)?,
-        ProxyPair::new(replay_app::SOURCE_B, B, PB)?,
-    ])
+    Ok([ProxyPair::new(SA, A, PA)?, ProxyPair::new(SB, B, PB)?])
 }
 
 #[cfg(test)]

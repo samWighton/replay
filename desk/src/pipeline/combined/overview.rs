@@ -172,6 +172,31 @@ impl View {
         )
     }
 
+    pub(super) fn edit_row(&self, i: usize, cx: &Context<Self>) -> Option<gpui::Div> {
+        let r = &self.report;
+        let receipt = r.grade.recut.as_ref()?;
+        let entry = r.replay_start?;
+        Some(
+            row()
+                .justify_between()
+                .child(text(receipt.difference_label(i), MUTED))
+                .when_some(r.return_step(i, "d"), |line, target| {
+                    let at = (target - entry) as f64 / 50.;
+                    line.child(
+                        text(format!("D  Edit difference at {at:.2} s ›"), BLUE)
+                            .id("next-edit-difference")
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x25435b)))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.stop_scan();
+                                v.slot = target + v.report.delay(v.anchor);
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+    }
+
     pub(super) fn shot_row(&self, i: usize, cx: &Context<Self>) -> Option<gpui::Div> {
         let (detail, target, label) = self.report.shot(i)?;
         Some(row().justify_between().child(detail).child(if i == target {

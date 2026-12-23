@@ -87,6 +87,11 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
     };
     assert!(c.valid(&r));
     assert!(c.caption(|i| i.to_string()).contains("B→F→H"));
+    assert_eq!(c.next_difference(50, 75, 50), Some(70));
+    assert_eq!(c.next_difference(50, 75, 70), Some(73));
+    assert_eq!(c.next_difference(50, 75, 74), Some(70));
+    assert_eq!(c.difference_label(70), "Recut accepted · F → H");
+    assert_eq!(c.difference_label(73), "Recut accepted · A → H");
     c.first_change = Some(57);
     assert!(!c.valid(&r));
     c.first_change = Some(70);
@@ -97,6 +102,7 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
     r.grade.second_cut = c.previous_second;
     assert!(c.valid(&r));
     assert_eq!(c.caption(|i| i.to_string()), "Kept B→F→A · H not held");
+    assert_eq!(c.difference_label(73), "Kept A · Proposed H");
     for invalid in [
         None,
         Some((57, 7)),
@@ -112,6 +118,10 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
     assert!(!c.valid(&r));
     c.first_change = Some(56);
     assert!(c.valid(&r));
+    assert_eq!(c.next_difference(50, 75, 56), Some(70));
+    assert_eq!(c.difference_label(57), "Same camera in both edits");
+    r.grade.recut = Some(c);
+    assert_eq!(r.return_step(73, "d"), Some(56));
 }
 
 #[test]
@@ -220,6 +230,38 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
+    fn difference(&self, i: usize) -> Option<(char, char)> {
+        let camera = |(a, k, b): Cut, last: Option<(usize, usize)>| {
+            let id = if i < k {
+                a
+            } else if let Some((_, c)) = last.filter(|(at, _)| i >= *at) {
+                c
+            } else {
+                b
+            };
+            char::from(b'A' + id as u8)
+        };
+        let old = camera(self.previous, self.previous_second);
+        let new = camera(self.requested, self.requested_second);
+        (old != new).then_some((old, new))
+    }
+    // Old cut positions can matter even while the effective shot continues.
+    // Exclude shared stretches, including any rejoin between two changes.
+    pub(super) fn next_difference(&self, start: usize, end: usize, i: usize) -> Option<usize> {
+        (i + 1..end).chain(start..i).find(|&at| {
+            self.difference(at).is_some()
+                && (at == start || self.difference(at) != self.difference(at - 1))
+        })
+    }
+    pub(super) fn difference_label(&self, i: usize) -> String {
+        match self.difference(i) {
+            None => "Same camera in both edits".into(),
+            Some((old, new)) if self.outcome == Outcome::Accepted => {
+                format!("Recut accepted · {old} → {new}")
+            }
+            Some((old, new)) => format!("Kept {old} · Proposed {new}"),
+        }
+    }
     fn decision_us(&self, start: usize, lead: usize) -> i128 {
         let elapsed = self.first_change.unwrap_or(start) - start;
         (elapsed as i128 - lead as i128 - 1 - i128::from(self.notice)) * i128::from(PERIOD)

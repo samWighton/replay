@@ -829,6 +829,11 @@ The native Linux desk can own the listening socket. Start
 before the trial, using an unused name inside a directory with mode
 0700. Use that path for `REPLAY_WINDOW_DECISION_SOCKET`. The desk
 shows both shot sequences and the first affected camera and time.
+It shows how long the first camera substitution lasts. If another
+substitution continues to the end, it names both cameras and gives
+that duration too. Otherwise it totals later changes, excluding any
+unchanged pictures. These durations count Programme time, including
+slow-motion repeats.
 Press **T** to request the proposed edit or **K** to keep the
 original. Clicking the corresponding row does the same thing.
 Repeated key events are ignored. This window handles one proposal.
@@ -995,7 +1000,12 @@ measure or control live playback.
 and `--proof`, press **I** to select the insert, then **Space** to
 inspect each JPEG sampled by the independent Programme monitor.
 Use **← / →**, **Home / End**, **J** for the angle change, or click
-the strip. **Esc** or **Space** returns to timing on the same lane
+the strip. With a recut receipt, **D** cycles through the differences
+between the original and proposed edits. It includes a cut removed
+by the recut, even when the selected camera continues through it.
+The label describes the decision. The pictures show only the selected
+camera proxy and actual Programme return when available.
+**Esc** or **Space** returns to timing on the same lane
 at the selected picture. In this view the three strip bands show
 camera proxy, Programme and return from top to bottom. **N** jumps
 to the next fault in any of those bands within the insert.

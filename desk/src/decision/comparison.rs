@@ -158,7 +158,11 @@ impl Pair {
         })
     }
 
-    pub(super) fn render(&self, returned: Option<&Return>) -> impl IntoElement {
+    pub(super) fn render(
+        &self,
+        returned: Option<&Return>,
+        choice: Option<bool>,
+    ) -> impl IntoElement {
         let mut row = div().flex().justify_between().px_4();
         for (i, label) in ["Original", "Proposed"].into_iter().enumerate() {
             let frame = div()
@@ -173,15 +177,17 @@ impl Pair {
             let (image, title, color, absent) = if let Some(r) = returned.filter(|_| i == 1) {
                 (&r.image, r.label.clone(), r.color(), "No return image")
             } else {
-                let label = if returned.is_some() {
-                    "Selected"
-                } else {
-                    label
+                let (label, color) = match (returned.is_some(), choice, i) {
+                    (true, ..) => ("Selected", MUTED),
+                    (false, Some(_), 0) => ("K   Keep", MUTED),
+                    (false, Some(true), 1) => ("T   Take", 0x87caff),
+                    (false, Some(false), 1) => ("Unavailable", crate::AMBER),
+                    _ => (label, MUTED),
                 };
                 (
                     &self.jpeg_base64[id],
                     format!("{label}  ·  {camera}  ·  Camera proxy #{}", self.source),
-                    MUTED,
+                    color,
                     "Camera proxy unavailable",
                 )
             };

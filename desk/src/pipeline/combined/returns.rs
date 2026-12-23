@@ -254,6 +254,11 @@ impl Report {
                 Some((span.start + phase.min(span.end - span.start - 1)) as usize)
             }
             "n" => self.next_replay_issue(i),
+            "d" => self
+                .grade
+                .recut
+                .as_ref()?
+                .next_difference(first, last + 1, i),
             "s" => {
                 let (a, b) = self.grade.slow_section?;
                 let out = first + a + (b - a) * self.grade.replay_repeats?;
@@ -494,6 +499,7 @@ impl View {
                     .child(text(status,if received.is_none_or(|us|us>=PERIOD){AMBER}else{BLUE})))
                 .child(pictures)
                 .children(self.shot_row(i,cx))
+                .children(self.edit_row(i,cx))
                 .children(self.section_row(i,cx))
                 .when(frames.len()>50,|el|el.child(self.replay_overview(i,cx)))
                 .child(self.retention_row(String::new(),MUTED,cx))

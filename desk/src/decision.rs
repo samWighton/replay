@@ -39,6 +39,21 @@ fn local_offer_checks_every_shot_before_display() {
     assert!(!o.valid(0) && !o.valid(5_000_001));
     assert_eq!(o.shots(true), "B  →  F at 0.10 s  →  H at 1.30 s");
     assert_eq!((o.angle(false, 612), o.angle(true, 612)), ('F', 'H'));
+    assert_eq!(
+        o.change_summary(),
+        "1.30 s   ·   F → H for 80 ms   ·   A → H for 20 ms"
+    );
+    o.requested_second = Some((612, 0));
+    assert_eq!(o.change_summary(), "1.30 s   ·   F → A for 80 ms");
+    o.requested = (1, 551, 5);
+    o.first_change = 551;
+    assert_eq!(
+        o.change_summary(),
+        "0.08 s   ·   B → F for 20 ms   ·   80 ms changed later"
+    );
+    o.requested = (1, 552, 5);
+    o.first_change = 612;
+    o.requested_second = Some((612, 7));
     let mut packet = serde_json::json!({"source":120,"cameras":[5,7],"jpeg_base64":[null,"!"]});
     o.comparison = Some(serde_json::from_value(packet.clone()).unwrap());
     assert!(o.valid(1));
@@ -117,6 +132,38 @@ struct Offer {
 }
 
 impl Offer {
+    // The stills show only the first change. Show the extent of that
+    // exact substitution and account for changes beyond it, including
+    // edits that rejoin the old schedule between two changed shots.
+    fn change_summary(&self) -> String {
+        let end = self.entry + self.outputs;
+        let pair = |i| (self.angle(false, i), self.angle(true, i));
+        let first = self.first_change;
+        let (a, b) = pair(first);
+        let boundary = (first + 1..end).find(|&i| pair(i) != (a, b)).unwrap_or(end);
+        let mut line = format!(
+            "{:.2} s   ·   {a} → {b} for {} ms",
+            (first - self.entry) as f64 / 50.,
+            (boundary - first) * 20
+        );
+        if boundary < end {
+            let (x, y) = pair(boundary);
+            if x != y && (boundary..end).all(|i| pair(i) == (x, y)) {
+                line.push_str(&format!(
+                    "   ·   {x} → {y} for {} ms",
+                    (end - boundary) * 20
+                ));
+            } else {
+                let count = (boundary..end)
+                    .filter(|&i| self.angle(false, i) != self.angle(true, i))
+                    .count();
+                if count > 0 {
+                    line.push_str(&format!("   ·   {} ms changed later", count * 20));
+                }
+            }
+        }
+        line
+    }
     fn hq_warning(&self, missing: &str) -> String {
         if let [id] = missing.as_bytes()
             && let Some(tick) = self.comparison.as_ref().and_then(|p| p.gap(id - b'A'))
@@ -562,15 +609,14 @@ impl Render for View {
                     o.angle(take, i)
                 )
             } else {
-                format!(
-                    "At {at:.2} s into replay   ·   Camera {} → {}",
-                    o.angle(false, i),
-                    o.angle(true, i)
-                )
+                format!("Replay at {}", o.change_summary())
             };
             page = page.child(div().text_lg().child(detail));
             if let Some(pair) = &o.comparison {
-                page = page.child(pair.render(self.returned.as_ref()));
+                page = page.child(pair.render(
+                    self.returned.as_ref(),
+                    enabled.then(|| o.missing(true).is_empty()),
+                ));
             }
             for take in [false, true] {
                 let missing = o.missing(take);

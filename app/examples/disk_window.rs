@@ -2,7 +2,7 @@
 //! One anonymous file and one registered pool. No MXL or image processing.
 use anyhow::{Context, Result, ensure};
 use replay_engine::{
-    residency::{READS, Request, Requirement, Residency, WRITES, Window},
+    residency::{Delivery, READS, Request, Requirement, Residency, WRITES, Window},
     ring::Ring,
     store::Store,
 };
@@ -52,6 +52,7 @@ struct Trial {
     inflight_writes: Vec<usize>,
     gaps: Vec<(u64, usize)>,
     misses: Vec<(u64, usize)>,
+    miss_states: Vec<&'static str>,
     late: Vec<(u64, usize, u128)>,
     verified: usize,
 }
@@ -77,6 +78,7 @@ impl Trial {
             inflight_writes: Vec::with_capacity(turns),
             gaps: Vec::with_capacity(turns * CAMERAS),
             misses: Vec::with_capacity(turns * 2),
+            miss_states: Vec::with_capacity(turns * 2),
             late: Vec::with_capacity(turns * 2),
             verified: 0,
         })
@@ -142,6 +144,20 @@ impl Trial {
         };
         for camera in pair(tick) {
             let Some(buffer) = self.flows[camera].ready(source) else {
+                let state = match self.flows[camera].delivery(source) {
+                    Delivery::Missing => {
+                        ensure!(
+                            self.gaps.binary_search(&(source, camera)).is_ok(),
+                            "lost admitted capture"
+                        );
+                        "capture_gap"
+                    }
+                    Delivery::Writing => "writing",
+                    Delivery::Recorded => "not_dispatched",
+                    Delivery::Reading => "reading",
+                    other => anyhow::bail!("unexpected delivery {other:?} at {camera}/{source}"),
+                };
+                self.miss_states.push(state);
                 self.misses.push((source, camera));
                 continue;
             };
@@ -283,6 +299,15 @@ impl Trial {
         for flow in &self.flows {
             flow.assert_consistent()
         }
+        self.report(
+            turns,
+            lead,
+            drained.duration_since(base),
+            drained.duration_since(tail),
+        )
+    }
+
+    fn report(&self, turns: u32, lead: u64, elapsed: Duration, drain: Duration) -> Result<bool> {
         let deliveries = if lead == 0 {
             0
         } else {
@@ -290,6 +315,13 @@ impl Trial {
         };
         ensure!(
             self.verified + self.misses.len() == deliveries
+                && self.read_us.len()
+                    == self.verified
+                        + self
+                            .miss_states
+                            .iter()
+                            .filter(|&&state| state == "reading")
+                            .count()
                 && self.slots.iter().all(Option::is_none)
                 && self.write_us.len() + self.gaps.len() == CAMERAS * turns as usize,
             "unaccounted transfers"
@@ -305,12 +337,14 @@ impl Trial {
                 "cameras":CAMERAS,"history":HISTORY,"lead":lead,"lag":LAG,
                 "writes_per_camera":self.writes,"read_slots":SLOTS-CAMERAS*self.writes,
                 "inflight_before_capture":self.inflight_writes,
-                "drain_us":drained.duration_since(tail).as_micros(),
-                "elapsed_us":drained.duration_since(base).as_micros(),
+                "drain_us":drain.as_micros(),
+                "elapsed_us":elapsed.as_micros(),
                 "registered_bytes":Ring::pool_bytes(SLOTS,BYTES)?,
                 "minimum_free":self.store.space().minimum_available_bytes,
                 "btrfs_nocow":self.store.space().btrfs_nocow,
                 "late_reads":self.late,
+                "miss_states":self.miss_states,
+                "timely":self.verified-self.late.len(),
                 "write_us":self.write_us,"read_us":self.read_us,"submit_us":self.submitted_us,
                 "gaps":self.gaps,"misses":self.misses,"verified":self.verified,
                 "evictions":self.flows.each_ref().map(Residency::evicted)

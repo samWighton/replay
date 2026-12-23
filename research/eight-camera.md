@@ -63,6 +63,15 @@ pass reaching 20 ms, fails the screen. The last write burst drains
 separately; compare `elapsed_us`, `drain_us` and the number of pending
 writes before each burst when interpreting a short pass.
 
+`timely` excludes late reads from `verified`. For absent deliveries,
+`miss_states` follows `misses` in order. `capture_gap` requires a
+matching rejected capture. `writing` means the write had not completed,
+`not_dispatched` means the picture was on disk but no read had started,
+and `reading` means the read was still outstanding. These describe
+state at the delivery check, not device-level causes. On drain the
+completed read count must equal verified deliveries plus those still
+reading at their check.
+
 On the WDS500G3X0C with Btrfs NOCOW, the first 100-turn screen at
 six ticks of read lead and four writes per camera lost 16/800 captures.
 All seven missing reads out of 176 were of those absent pictures.

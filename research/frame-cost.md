@@ -1000,6 +1000,23 @@ images were exactly the black substitutions. The new build also
 included mixed demand lookup changes; this rehearsal uses only one
 immediate storage requirement at a time.
 
+Two follow-up experiments kept all sixteen complete outputs byte
+identical. Neither improved the four-band path. The table gives mean
+milliseconds per 40-picture run in forward and reverse order.
+
+| Four bands | Current LUT1D | Duplicate endpoint | Separate coordinates |
+|---|---:|---:|---:|
+| Wide | 13.519 / 13.601 | 15.941 / 15.790 | 14.540 / 13.628 |
+| Isolation | 12.925 / 12.944 | 15.202 / 15.506 | 13.295 / 13.517 |
+
+Duplicating the endpoint allowed a two-entry slice at every index.
+This increased serial time too, from about 51 to 58 ms on wide.
+Separating coordinate generation from interpolation for each
+64-pixel curve batch saved less than 1 ms on average in serial
+wide runs. With four bands it exceeded 20 ms on three of 160
+pictures, versus zero with the current code. Keep the contiguous
+coordinate pass for the 3D cube only.
+
 ### Direct full-frame confidence JPEG input
 
 For a full v210 picture, keep the 6×6 code-space averages, then quantise

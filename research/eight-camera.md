@@ -242,7 +242,10 @@ adds $2.55/h in Internet egress. On `i4i.12xlarge` that makes **$8.72/h**
 single or **$17.44/h** if two independent paths both transmit everything.
 That excludes protocol overhead and assumes those returns are separate
 from the eight camera tiles. This is not a measured eight-camera WAN
-session. Fan out once at the destination when desks share a site, or
+session. A separate [short-GOP payload study](proxy-rate.md) estimates
+$0.32/h for eight additional AVC tiles at CRF 23, at the cost of
+inter-picture dependencies and new codec work. Fan out once at the
+destination when desks share a site, or
 send only selected tiles. Keep full-rate programme/preview monitoring
 independent of background multiview cadence.
 

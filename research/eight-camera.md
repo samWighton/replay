@@ -1269,6 +1269,47 @@ the replacement JPEG matched a predeclared one-frame alternate exactly;
 produced a 2,237-byte black JPEG at 213. A 20 ms publication slip
 instead produced a null slot. Both injections failed the overall check.
 
+### Independent programme confidence return
+
+Append `--return-us P` after any output timing option and before
+`--proof`, with `0 ≤ P < 20000` and a bridge-enabled build. This
+starts another local MXL Reader, not a copy of the staged programme.
+At presentation + P µs it tries the original output Grain once. An
+expired or unavailable Grain has no JPEG. On success it encodes the
+received v210 directly to a 320×180 JPEG. Full byte verification
+against the planned angle, stamped edges, correct CLF or actual black
+substitution follows the timing sample. This verification still costs
+time before the next turn. Neither clock waits for a cue from the other.
+
+`grade.programme.monitor.turn_us` has one `[start, read end, JPEG end,
+bytes]` per scheduled output, with times relative to presentation.
+Missing means null JPEG end and zero bytes. The monitor passes only
+if **every** JPEG is ready before +20 ms. A timely monitor image of
+black counts as transport success but programme still fails. The
+reverse is possible too. The top-level result requires both. The
+inspector adds a seventh lane, aligned with programme on both clocks;
+**O** compares a return with the same source's publication. This is
+local encoding only, excluding network, decoding and display.
+
+Initial 350-turn screen (338 outputs, 2 s delay, four HQ and eight
+proxy shards, 15 ticks of grade lead, four workers, native JPEG):
+
+| Check phase | Missing | Read p95 | Encode p95 | Ready p95 / peak |
+|---:|---:|---:|---:|---:|
+| +2 ms | 13 | 1.248 | 5.263 | 8.521 / 9.320 |
+| +4 ms | 0 | 5.422 | 3.801 | 12.222 / 12.459 |
+| +8 ms | 0 | 2.620 | 2.342 | 12.836 / 13.537 |
+| +12 ms | 0 | 0.601 | 2.301 | 14.801 / 16.213 |
+| +16 ms | 0 | 0.629 | 2.150 | 18.747 / 19.171 |
+
+Times in ms for available images only. Each output run was intact.
+Another +2 ms run missed 35 returns; in 28 cases the check ended
+before the publish call returned. Do not infer the exact instant of
+visibility from the end of that call. Complete base JPEGs added
+6.241 Mbit/s of payload. At +8 ms a T=8 look change passed; injected
+20 ms output slips produced 13 missing returns while 40 ms HQ slips
+produced 13 received black pictures. These are short synthetic runs.
+
 Four 500-turn runs at 2 s presentation delay (HQ +70, capture +72,
 15 grade ticks, 4 HQ and 8 proxy shards) each delivered all 500 JPEG
 sets and 488 timely grades. None staged black or hit a busy slot.

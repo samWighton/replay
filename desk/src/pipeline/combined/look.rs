@@ -367,7 +367,7 @@ impl Report {
         } else {
             look.start
         };
-        let target = if lane == 5 { 5 } else { 4 };
+        let target = lane.max(4);
         Some((next + self.delay(target), target))
     }
 }

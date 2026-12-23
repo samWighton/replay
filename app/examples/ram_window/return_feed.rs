@@ -1,0 +1,191 @@
+//! Sample programme on its own clock, independently of the publisher's
+//! immediate readback. Time through JPEG availability, then check pixels.
+use super::loopback::Loopback;
+use super::{BYTES, CAMERAS, Camera, DELAY, Looks, Mode, ROW_BYTES};
+use anyhow::{Result, ensure};
+use replay_mxl::{Reader, publication_offset_us};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(super) fn clean(r: &Value) -> bool {
+    r["clean"] == true && r.get("monitor").is_none_or(|m| m["clean"] == true)
+}
+
+pub(super) fn watch(
+    output: &mut Loopback,
+    monitor: Option<(&Monitor, &Looks)>,
+    frames: usize,
+    play: impl FnOnce(&mut Loopback) -> Result<Value>,
+) -> Result<Value> {
+    let Some((monitor, looks)) = monitor else {
+        return play(output);
+    };
+    let domain = output._domain.path().to_owned();
+    let first = output.first;
+    let flow = output.flow;
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let observer =
+            scope.spawn(|| monitor.sample(&domain, flow.text(), first, frames, looks, &stop));
+        let result = play(output);
+        if result.is_err() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        let rows = observer
+            .join()
+            .map_err(|_| anyhow::anyhow!("programme monitor panicked"))?;
+        let mut report = result?;
+        rows?.attach(&mut report)?;
+        Ok(report)
+    })
+}
+
+#[cfg(feature = "bridge")]
+use replay_app::proxy::encode_into;
+
+#[cfg(not(feature = "bridge"))]
+fn encode_into(_: &[u8], _: &mut Vec<u8>, _: &mut Vec<u8>) -> Result<()> {
+    anyhow::bail!("programme return requires bridge")
+}
+
+// All offsets are measured from presentation, not from the observer wake.
+// No picture means no JPEG or byte charge.
+type Turn = (u64, u64, Option<u64>, usize);
+
+pub(super) struct Evidence {
+    rows: Vec<Turn>,
+    black: Vec<usize>,
+    phase: u64,
+}
+
+impl Evidence {
+    pub fn attach(self, output: &mut Value) -> Result<()> {
+        let staged: Vec<usize> = serde_json::from_value(output["black_staged"].clone())?;
+        let received = self.rows.iter().filter(|r| r.2.is_some()).count();
+        let late = self
+            .rows
+            .iter()
+            .filter(|r| r.2.is_some_and(|t| t >= 20_000))
+            .count();
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.2.is_some() {
+                ensure!(
+                    !output["offset_us"][i].is_null()
+                        && staged.binary_search(&i).is_ok() == self.black.binary_search(&i).is_ok(),
+                    "unexpected return at {i}"
+                );
+            }
+        }
+        let clean = received == self.rows.len() && late == 0;
+        output["monitor"] = json!({"phase_us":self.phase,"turn_us":self.rows,"received":received,"late":late,"black":self.black,"clean":clean});
+        Ok(())
+    }
+}
+
+pub(super) struct Monitor {
+    phase: u64,
+    substitutions: Vec<AtomicBool>,
+    edges: Vec<Vec<[Vec<u8>; 2]>>,
+}
+
+impl Monitor {
+    // A legitimate grade can itself be black. Use the handoff decision
+    // to select an expectation, never to trigger or delay the sample.
+    pub fn mark(&self, source: usize, black: bool) {
+        self.substitutions[source].store(black, Ordering::Release);
+    }
+    pub fn sample(
+        &self,
+        domain: &Path,
+        flow: &str,
+        first: u64,
+        frames: usize,
+        looks: &Looks,
+        stop: &AtomicBool,
+    ) -> Result<Evidence> {
+        let mut reader = Reader::new(domain, flow)?;
+        let mut frame = vec![0xff; BYTES];
+        let mut black = vec![0; BYTES];
+        replay_processing::v210::black(&mut black)?;
+        let mut rgb = Vec::new();
+        let mut jpeg = Vec::new();
+        encode_into(&black, &mut rgb, &mut jpeg)?;
+        let mut evidence = Evidence {
+            phase: self.phase,
+            rows: Vec::with_capacity(frames),
+            black: Vec::with_capacity(frames),
+        };
+        for i in 0..frames {
+            let index = first + i as u64;
+            if stop.load(Ordering::Relaxed) {
+                anyhow::bail!("programme stopped");
+            }
+            super::super::wake(index, self.phase)?;
+            let start = publication_offset_us(index)?;
+            let present = start < 20_000 && reader.try_read(index, &mut frame)?;
+            let read = publication_offset_us(index)?;
+            if !present {
+                evidence.rows.push((start, read, None, 0));
+                continue;
+            }
+            encode_into(&frame, &mut rgb, &mut jpeg)?;
+            evidence
+                .rows
+                .push((start, read, Some(publication_offset_us(index)?), jpeg.len()));
+            if self.substitutions[i].load(Ordering::Acquire) {
+                ensure!(frame == black, "wrong black return at {i}");
+                evidence.black.push(i);
+            } else {
+                self.verify(looks, i, &frame)?;
+            }
+        }
+        Ok(evidence)
+    }
+    pub fn new(mode: Mode<'_>, phase: u64, frames: usize) -> Result<Self> {
+        ensure!(cfg!(feature = "bridge"), "programme return requires bridge");
+        let mut edges = Vec::with_capacity(CAMERAS);
+        for id in 0..CAMERAS {
+            let mut rows = Vec::new();
+            for bank in mode.sources(id, 1)? {
+                let input = &bank[0];
+                rows.push([
+                    input[..ROW_BYTES].to_vec(),
+                    input[BYTES - ROW_BYTES..].to_vec(),
+                ]);
+            }
+            edges.push(rows);
+        }
+        Ok(Self {
+            phase,
+            edges,
+            substitutions: (0..frames).map(|_| AtomicBool::new(false)).collect(),
+        })
+    }
+
+    fn verify(&self, looks: &Looks, source: usize, frame: &[u8]) -> Result<()> {
+        let camera = super::super::programme_camera(source + DELAY);
+        let (reference, _) = looks.select(source);
+        let pictures = &reference.outputs[camera];
+        let picture = source % pictures.len();
+        let middle = ROW_BYTES..BYTES - ROW_BYTES;
+        ensure!(
+            frame[middle.clone()] == pictures[picture][middle],
+            "wrong return body at {source}"
+        );
+        let stamp = Camera::tag(source, camera);
+        let mut row = [0; ROW_BYTES];
+        let mut expected = [0; ROW_BYTES];
+        for (j, at) in [0, BYTES - ROW_BYTES].into_iter().enumerate() {
+            row.copy_from_slice(&self.edges[camera][picture][j]);
+            let start = j * (ROW_BYTES - stamp.len());
+            row[start..start + stamp.len()].copy_from_slice(&stamp);
+            reference.transform.row(&row, &mut expected)?;
+            ensure!(
+                frame[at..at + ROW_BYTES] == expected,
+                "wrong return edge at {source}"
+            );
+        }
+        Ok(())
+    }
+}

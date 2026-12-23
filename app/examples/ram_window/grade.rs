@@ -19,6 +19,8 @@ mod loopback;
 mod proof;
 #[path = "quiet.rs"]
 mod quiet;
+#[path = "return_feed.rs"]
+mod return_feed;
 #[path = "revision.rs"]
 mod revision;
 use revision::{Decision, Revision};
@@ -91,15 +93,29 @@ impl Results {
         lag: u64,
         count: usize,
         timing: super::OutputTiming,
+        proof: Option<&mut proof::Proof>,
+        monitor: Option<(&return_feed::Monitor, &Looks)>,
+    ) -> Result<serde_json::Value> {
+        let frames = count - DELAY;
+        let preroll = lag + (DELAY + self.0.len() - 1) as u64;
+        let mut output = loopback::Loopback::new(preroll, frames, Some(base))?;
+        return_feed::watch(&mut output, monitor, frames, |output| {
+            self.present(output, frames, timing, proof, monitor.map(|(m, _)| m))
+        })
+    }
+
+    fn present(
+        &self,
+        output: &mut loopback::Loopback,
+        frames: usize,
+        timing: super::OutputTiming,
         mut proof: Option<&mut proof::Proof>,
+        monitor: Option<&return_feed::Monitor>,
     ) -> Result<serde_json::Value> {
         let (phase_us, slip_us) = match timing {
             super::OutputTiming::Phase(us) => (us, 0),
             super::OutputTiming::CutSlip(us) => (0, us),
         };
-        let frames = count - DELAY;
-        let preroll = lag + (DELAY + self.0.len() - 1) as u64;
-        let mut output = loopback::Loopback::new(preroll, frames, Some(base))?;
         let mut turns = Vec::with_capacity(frames);
         let mut busy = Vec::with_capacity(frames);
         thread::sleep(
@@ -108,7 +124,7 @@ impl Results {
                 .saturating_duration_since(std::time::Instant::now()),
         );
         for i in 0..frames {
-            let handoff = base + preroll + i as u64;
+            let handoff = output.first - 1 + i as u64;
             super::wake(handoff, 0)?;
             {
                 // Never wait for a processor, including at the deadline.
@@ -120,7 +136,11 @@ impl Results {
                     }
                     Err(TryLockError::Poisoned(_)) => anyhow::bail!("grade result slot poisoned"),
                 };
-                output.stage(i, slot.as_mut().and_then(|s| s.handoff(i)))?;
+                let pixels = slot.as_mut().and_then(|s| s.handoff(i));
+                if let Some(m) = monitor {
+                    m.mark(i, pixels.is_none());
+                }
+                output.stage(i, pixels)?;
             }
             let staged = publication_offset_us(handoff)?;
             // Delay only this output decision. Do not move the presentation
@@ -134,7 +154,7 @@ impl Results {
                 super::wake(handoff + 1 + target / 20_000, target % 20_000)?;
             }
             let (attempt, checked) = match &mut proof {
-                Some(p) => p.publish(&mut output, i)?,
+                Some(p) => p.publish(output, i)?,
                 None => output.publish(i)?,
             };
             turns.push((staged, attempt, checked));
@@ -495,6 +515,7 @@ impl Worker<'_> {
     }
 }
 pub(super) struct Pool {
+    monitor: Option<return_feed::Monitor>,
     proof: Option<proof::Proof>,
     decision: Option<Decision>,
     cpus: Option<Vec<usize>>,
@@ -526,6 +547,10 @@ impl Pool {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = config.inherited_priority()?;
+        let monitor = config
+            .return_us
+            .map(|us| return_feed::Monitor::new(mode, us, count - DELAY))
+            .transpose()?;
         let proof = config
             .proof
             .map(|i| proof::Proof::new(i, count - DELAY))
@@ -565,6 +590,7 @@ impl Pool {
             }));
         }
         Ok(Self {
+            monitor,
             proof,
             decision: None,
             cpus: config.cpus,
@@ -593,7 +619,9 @@ impl Pool {
                 let edit = tx.revision.as_ref().map(|revision| {
                     s.spawn(move || revision.decide(tx, base + lag + DELAY as u64))
                 });
-                self.programme = Some(r.play(base, lag, count, *timing, self.proof.as_mut())?);
+                let monitor = self.monitor.as_ref().map(|m| (m, self.reference.as_ref()));
+                self.programme =
+                    Some(r.play(base, lag, count, *timing, self.proof.as_mut(), monitor)?);
                 if let Some(edit) = edit {
                     self.decision = Some(
                         edit.join()
@@ -658,7 +686,7 @@ impl Pool {
         Ok((
             missing.is_empty()
                 && late.is_empty()
-                && self.programme.as_ref().is_none_or(|r| r["clean"] == true),
+                && self.programme.as_ref().is_none_or(return_feed::clean),
             serde_json::json!({
                 "process_list":self.reference.base.transform.id,"workers":lanes,"input_slots":self.lead,
                 "look":self.reference.report(alternate),

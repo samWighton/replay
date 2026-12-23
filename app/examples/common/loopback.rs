@@ -15,9 +15,9 @@ const PERIOD: Duration = Duration::from_millis(20);
 pub(super) struct Loopback {
     reader: Reader,
     writer: Writer,
-    _domain: tempfile::TempDir,
-    flow: FlowId,
-    first: u64,
+    pub(super) _domain: tempfile::TempDir,
+    pub(super) flow: FlowId,
+    pub(super) first: u64,
     pub start: Instant,
     pending: Vec<u8>,
     received: Vec<u8>,

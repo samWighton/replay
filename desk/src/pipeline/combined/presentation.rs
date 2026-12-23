@@ -75,6 +75,7 @@ impl Programme {
 #[test]
 fn an_output_slip_can_skip_a_cut_and_its_successor_without_staging_black() {
     let mut p = Programme {
+        monitor: None,
         proof: None,
         flow: None,
         first: 1000,
@@ -113,6 +114,7 @@ fn an_output_slip_can_skip_a_cut_and_its_successor_without_staging_black() {
 #[test]
 fn readback_can_run_into_the_next_tick_but_not_past_the_next_stage() {
     let mut p = Programme {
+        monitor: None,
         proof: None,
         flow: None,
         first: 1000,

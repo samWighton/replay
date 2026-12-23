@@ -11,6 +11,7 @@ use std::{io::Read, path::Path};
 
 mod cut;
 mod look;
+mod monitor;
 mod payload;
 mod phasing;
 mod presentation;
@@ -634,6 +635,7 @@ impl Grade {
 }
 #[derive(Deserialize)]
 struct Programme {
+    monitor: Option<monitor::Monitor>,
     flow: Option<String>,
     proof: Option<proof::Proof>,
     first: u64,
@@ -707,15 +709,18 @@ fn pair(i: usize) -> usize {
     ((i + READ) / 25 % 4) * 2
 }
 
-const NAMES: [&str; 6] = [
+const LANES: usize = 7;
+const NAMES: [&str; LANES] = [
     "Proxy MXL",
     "Desk JPEG",
     "HQ publish",
     "HQ capture",
     "Private grade",
     "Programme MXL",
+    "Return JPEG",
 ];
 struct Point {
+    monitor: bool,
     declined: bool,
     us: Option<u64>,
     budget: u64,
@@ -729,7 +734,9 @@ impl Point {
     fn label(&self) -> String {
         let mut s = self.us.map_or_else(
             || {
-                if self.budget == PERIOD {
+                if self.monitor {
+                    "No return"
+                } else if self.budget == PERIOD {
                     "Skipped"
                 } else if self.declined {
                     "Declined · Too little time left"
@@ -782,6 +789,9 @@ impl Report {
     }
 
     fn detail(&self, lane: usize, slot: usize) -> gpui::Div {
+        if lane == 6 {
+            return self.grade.programme.monitor_detail(slot - self.delay(6));
+        }
         if matches!(lane, 2 | 3)
             && let Ok(index) = self
                 .cut_checks
@@ -941,7 +951,7 @@ impl Report {
             2 => self.hq_offset as usize,
             3 => lag,
             4 => lag + READ,
-            5 => self.programme_delay(),
+            5 | 6 => self.programme_delay(),
             _ => 0,
         }
     }
@@ -963,7 +973,7 @@ impl Report {
     }
     fn change_axis(&mut self, slot: usize, preferred: usize) -> (usize, usize) {
         let lane = std::iter::once(preferred)
-            .chain(0..6)
+            .chain(0..LANES)
             .find(|&l| self.point(l, slot).is_some())
             .expect("covered turn");
         let source = slot - self.delay(lane);
@@ -971,10 +981,10 @@ impl Report {
         (source + self.delay(lane), lane)
     }
     fn anchor(&self, i: usize) -> usize {
-        (0..6)
+        (0..LANES)
             .find(|&l| self.point(l, i).is_some_and(|p| p.fault()))
             .unwrap_or_else(|| {
-                (0..6)
+                (0..LANES)
                     .filter_map(|l| {
                         let p = self.point(l, i)?;
                         Some((p.budget.saturating_sub(p.us?), l))
@@ -993,7 +1003,7 @@ impl Report {
             .max_by_key(|&(i, t)| (t, std::cmp::Reverse(i)))
     }
     fn closest(&self) -> usize {
-        (0..6)
+        (0..LANES)
             .filter_map(|lane| {
                 let (i, us) = self.peak(lane)?;
                 Some((self.point(lane, i)?.budget.saturating_sub(us), i))
@@ -1015,6 +1025,7 @@ impl Report {
             2 => Some(self.publisher_finish_us.samples[i]),
             3 => Some(self.capture_finish_us.samples[i]),
             4 => *g.finish_us.samples.get(i)?,
+            6 => p.monitor.as_ref()?.turn_us.get(i)?.2,
             _ => *p.offset_us.get(i)?,
         };
         let missing = match lane {
@@ -1023,6 +1034,7 @@ impl Report {
             _ => 0,
         };
         Some(Point {
+            monitor: lane == 6,
             declined: lane == 4 && g.declined.binary_search(&i).is_ok(),
             us,
             missing,
@@ -1033,7 +1045,7 @@ impl Report {
     fn next(&self, from: usize) -> Option<usize> {
         (from..self.width())
             .chain(0..from)
-            .find(|&i| (0..6).any(|l| self.point(l, i).is_some_and(|p| p.fault())))
+            .find(|&i| (0..LANES).any(|l| self.point(l, i).is_some_and(|p| p.fault())))
     }
 
     fn validate(&self) -> Result<()> {
@@ -1188,6 +1200,7 @@ impl Report {
             "Invalid output window"
         );
         ensure!(p.valid_proof(), "Inconsistent programme readback pictures");
+        ensure!(p.valid_monitor(), "Invalid programme monitor samples");
         ensure!(
             g.missing
                 .iter()
@@ -1300,10 +1313,10 @@ impl Incidents {
 
 struct Axis {
     overlap_faults: usize,
-    incidents: [Incidents; 6],
+    incidents: [Incidents; LANES],
     pages: Vec<Page>,
     closest: usize,
-    peaks: [Option<(usize, u64)>; 6],
+    peaks: [Option<(usize, u64)>; LANES],
 }
 impl Axis {
     fn navigate(
@@ -1344,7 +1357,7 @@ impl Axis {
                     .map(|l| (slot, l));
             }
             "down" => {
-                return (lane + 1..6)
+                return (lane + 1..LANES)
                     .find(|&l| report.point(l, slot).is_some())
                     .map(|l| (slot, l));
             }
@@ -1368,7 +1381,7 @@ impl Axis {
         let page = slot / PAGE;
         if self.pages[page].affected != 0
             && let Some(i) = (slot + 1..((page + 1) * PAGE).min(report.width()))
-                .find(|&i| (0..6).any(|l| report.point(l, i).is_some_and(|p| p.fault())))
+                .find(|&i| (0..LANES).any(|l| report.point(l, i).is_some_and(|p| p.fault())))
         {
             return i;
         }
@@ -1383,7 +1396,7 @@ impl Axis {
             report
                 .overlap()
                 .filter(|&turn| {
-                    (0..6).any(|lane| report.point(lane, turn).is_some_and(|p| p.fault()))
+                    (0..LANES).any(|lane| report.point(lane, turn).is_some_and(|p| p.fault()))
                 })
                 .count()
         } else {
@@ -1437,7 +1450,7 @@ impl Report {
                 let mut affected = 0;
                 for i in first..(first + PAGE).min(self.width()) {
                     let mut fault = false;
-                    for lane in 0..6 {
+                    for lane in 0..LANES {
                         let Some(p) = self.point(lane, i) else {
                             continue;
                         };
@@ -1864,7 +1877,9 @@ impl View {
                                 (None, _) => "Not scheduled".into(),
                             };
                             let lane = if alternate {
-                                if lane == 4 {
+                                if lane == 6 {
+                                    "Alternate return"
+                                } else if lane == 4 {
                                     "Alternate grade"
                                 } else {
                                     "Alternate programme"
@@ -2004,6 +2019,10 @@ impl View {
                                 }
                                 s
                             }
+                            6 => format!(
+                                "Return JPEG +{} ms",
+                                r.grade.programme.monitor.as_ref().unwrap().phase_us as f64 / 1000.
+                            ),
                             _ => NAMES[lane].to_owned(),
                         },
                         if self.anchor == lane { BLUE } else { 0xf2f6fa },
@@ -2029,6 +2048,8 @@ impl Render for View {
         let n = r.width();
         let verdict = if r.clean {
             text("All local checks passed", MINT)
+        } else if self.output.longest == 0 && p.monitor.as_ref().is_some_and(|m| !m.clean) {
+            text("Programme intact · Return faults", AMBER)
         } else if self.output.longest == 0 {
             text("Programme intact · Input faults", AMBER)
         } else {
@@ -2081,7 +2102,15 @@ impl Render for View {
         // establish publication when transport skipped a tick.
         let black = p.black_staged.len();
         let anchor = if narrow {
-            ["Proxy", "JPEG", "Publish", "Capture", "Grade", "Programme"][self.anchor]
+            [
+                "Proxy",
+                "JPEG",
+                "Publish",
+                "Capture",
+                "Grade",
+                "Programme",
+                "Return",
+            ][self.anchor]
         } else {
             NAMES[self.anchor]
         };
@@ -2104,7 +2133,7 @@ impl Render for View {
             1 => r
                 .desk
                 .batch_detail(follow, 8 / r.proxy_shards.unwrap_or(r.shards)),
-            5 => p.turn_detail(follow),
+            5 | 6 => p.turn_detail(follow),
             4 => r.grade.revision_detail(follow),
             _ => None,
         };
@@ -2162,8 +2191,19 @@ impl Render for View {
                     }))))
                 .child(text(axis,BLUE).id("clock-axis").cursor_pointer().bg(rgb(PANEL)).px_2()
                 .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx)))));
-        for lane in 0..6 {
-            body = body.child(self.strip(lane, if compact { 19. } else { 28. }, cx));
+        let monitor = p.monitor.is_some();
+        for lane in 0..if monitor { LANES } else { LANES - 1 } {
+            body = body.child(self.strip(
+                lane,
+                if compact && monitor {
+                    14.
+                } else if compact {
+                    19.
+                } else {
+                    28.
+                },
+                cx,
+            ));
         }
         div().id("combined").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
             .track_focus(&self.focus)
@@ -2371,6 +2411,7 @@ mod tests {
                     samples: vec![Some(98000); 188],
                 },
                 programme: Programme {
+                    monitor: None,
                     proof: None,
                     flow: None,
                     phase_us: 0,

@@ -411,20 +411,37 @@ fn grade_priority(args: &[String]) -> Result<(&[String], i32, u64)> {
     Ok((args, nice, quiet_us))
 }
 
-fn output_options(
-    args: &[String],
-) -> Result<(&[String], Option<mxl::OutputTiming>, Option<usize>)> {
+struct Output {
+    programme: Option<mxl::OutputTiming>,
+    proof: Option<usize>,
+    return_us: Option<u64>,
+}
+
+fn output_options(args: &[String]) -> Result<(&[String], Output)> {
     let (args, proof) = option(args, "--proof");
+    let (args, monitor) = option(args, "--return-us");
     let (args, programme) = programme_options(args)?;
     ensure!(
         proof.is_none() || programme.is_some(),
         "--proof requires --programme"
     );
-    Ok((args, programme, proof.map(str::parse).transpose()?))
+    let return_us = monitor.map(str::parse).transpose()?;
+    ensure!(
+        return_us.is_none_or(|t| programme.is_some() && t < 20_000),
+        "--return-us requires --programme and a phase inside one tick"
+    );
+    Ok((
+        args,
+        Output {
+            programme,
+            proof: proof.map(str::parse).transpose()?,
+            return_us,
+        },
+    ))
 }
 
 fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
-    let (args, programme, proof) = output_options(args)?;
+    let (args, output) = output_options(args)?;
     let (args, loan) = match args {
         [rest @ .., flag] if flag == "--loan" => (rest, true),
         rest => (rest, false),
@@ -459,7 +476,8 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
-                    proof,
+                    proof: output.proof,
+                    return_us: output.return_us,
                     cancel_drafts,
                     revise_after: revise_after.map(|n| n.parse()).transpose()?,
                     look,
@@ -468,7 +486,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
                     lead: lead.unwrap_or(12),
                     lanes,
                     path: std::path::Path::new(path),
-                    programme,
+                    programme: output.programme,
                     quiet_us,
                     reserve_us,
                     nice,
@@ -478,7 +496,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         rest => (rest, None),
     };
     ensure!(
-        (programme.is_none()
+        (output.programme.is_none()
             && !has_look
             && !loan
             && cpus.is_none()
@@ -622,7 +640,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us PHASE] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;

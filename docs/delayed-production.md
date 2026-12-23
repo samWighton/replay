@@ -748,6 +748,14 @@ on the current clock. **Esc** returns to the original selection.
 The report carries these three slots only. No source files or bank
 are needed to view them. Leave off `--proof` for timing-only reports.
 
+**Check monitor latency separately.** Add `--return-us 8000` before
+`--proof` to sample Programme at +8 ms on an independent local reader.
+In the **Return JPEG** lane use **N** for the next problem, **W** for
+the slowest available image and **O** for publication of that picture.
+An early check can miss a good output; a late JPEG can also miss the
+20 ms target. Neither changes the number of cuts actually delivered.
+The monitor clock stops at local JPEG creation, before transmission.
+
 #### Inspect a cut with local pictures
 
 Use the eight original rehearsal loops (`A.v210` through `H.v210`,

@@ -1055,6 +1055,23 @@ did not eliminate the tail.
 
 ### Native JPEG as an optional bridge feature
 
+**Reusing the destination.** The bridge now recycles the two JPEG
+vectors after flushing a reply. Neither an absent camera nor a failed
+conversion can expose the previous picture. Rehearsal lanes can reuse
+one destination immediately after counting the payload. With
+`native-jpeg` the warm Rust encoder made zero Rust heap calls while
+alternating full and reduced inputs for 16 encodes (`allocations`
+test). This excludes libjpeg's own C allocations, channels and reports.
+
+After the thumbnail optimisations, ran `proxy_pair_cost` with
+`native-jpeg`, alternating fresh (`REPLAY_PROXY_FRESH=1`) and recycled
+(unset) destinations in ABBA order, 100 image pairs per run. Mean of
+the two paired-worker medians was 1.000 → 0.993 ms wide and 0.975 →
+0.968 ms isolation. Corresponding p95s were 1.032 → 1.362 ms and
+1.383 → 1.220 ms. No consistent tail improvement. Each wide JPEG
+was 17,604 bytes and each isolation JPEG 13,796. Keep the change for
+bounded reuse, not a throughput claim.
+
 Compared `--features bridge` (`image` 0.25.10) with `--features native-jpeg`
 (system libjpeg-turbo 3.1.3). Same averaged RGB thumbnail, 320×180,
 full chroma and nominal quality 78. On two identical wide frames at

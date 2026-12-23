@@ -38,7 +38,7 @@ impl Pictures {
         }
     }
 
-    fn sample(&mut self, path: &Path) -> Result<Packet> {
+    fn sample(&mut self, path: &Path, images: [Vec<u8>; 2]) -> Result<Packet> {
         let start = std::time::Instant::now();
         let report = control::send(path, "monitor")?.into_bytes();
         let mut h = snapshot::header(&report)?;
@@ -54,17 +54,14 @@ impl Pictures {
             self.epoch = Some(h.epoch);
         }
         ensure!(self.readers.len() == h.count, "bus count changed");
-        let mut packet = Packet {
-            report,
-            ..Packet::default()
-        };
         // Copy both short-lived publications before spending time on either
         // JPEG. Never substitute the previous frame for a missing Grain.
         let mut present = [false; 2];
         for (i, reader) in self.readers.iter_mut().enumerate() {
             present[i] = reader.try_read(h.index, &mut self.frames[i])?;
         }
-        packet.images = self.encoder.images(&mut self.frames, present)?;
+        let images = self.encoder.images(&mut self.frames, present, images)?;
+        let mut packet = Packet { report, images };
         // Measure inside the desk's request. Sample elapsed first so the
         // desk never subtracts time after the output-clock measurement.
         let service_us = start.elapsed().as_micros();
@@ -118,10 +115,12 @@ fn edit(path: &Path, request: &str) -> Result<Packet> {
 fn serve_stream(
     mut input: impl BufRead,
     mut out: impl Write,
-    mut reply: impl FnMut(&str) -> Result<Packet>,
+    mut reply: impl FnMut(&str, [Vec<u8>; 2]) -> Result<Packet>,
 ) -> Result<()> {
+    let mut images = Default::default();
+    let mut request = String::new();
     loop {
-        let mut request = String::new();
+        request.clear();
         let n = input
             .by_ref()
             .take(u64::try_from(MAX_REQUEST + 2)?)
@@ -134,7 +133,9 @@ fn serve_stream(
             "invalid bridge request"
         );
         request.pop();
-        reply(&request)?.write(&mut out)?;
+        let packet = reply(&request, images)?;
+        packet.write(&mut out)?;
+        images = packet.images;
     }
 }
 
@@ -145,16 +146,18 @@ pub fn serve(path: &Path, mode: &str) -> Result<()> {
     match mode {
         "cameras" => Encoder::with_worker(|encoder| {
             let mut source = cameras::Cameras::new(encoder);
-            serve_stream(input, output, |request| source.sample(path, request))
+            serve_stream(input, output, |request, images| {
+                source.sample(path, request, images)
+            })
         }),
         "pictures" => Encoder::with_worker(|encoder| {
             let mut source = Pictures::new(encoder);
-            serve_stream(input, output, |request| {
+            serve_stream(input, output, |request, images| {
                 ensure!(request == "pictures", "read-only picture channel");
-                source.sample(path)
+                source.sample(path, images)
             })
         }),
-        "preview" => serve_stream(input, output, |request| edit(path, request)),
+        "preview" => serve_stream(input, output, |request, _| edit(path, request)),
         "still" => still(path)?.write(output),
         "review" => review::serve(path, input, output),
         _ => anyhow::bail!("expected pictures, cameras, preview, review or still"),
@@ -189,24 +192,33 @@ mod tests {
 
     fn measure(encoder: &mut Encoder, first: Vec<u8>) -> Result<()> {
         use std::{hint::black_box, time::Instant};
+        let recycle = std::env::var_os("REPLAY_PROXY_FRESH").is_none();
         let mut frames = [first.clone(), first];
-        let mut sample = || -> Result<_> {
+        let mut sample = |images| -> Result<_> {
             let start = Instant::now();
-            let [a, b] = encoder.images(black_box(&mut frames), [true, true])?;
+            let pair = encoder.images(black_box(&mut frames), [true, true], images)?;
             let elapsed = start.elapsed();
-            ensure!(a == b && !a.is_empty(), "inconsistent return images");
-            Ok((elapsed, a))
+            ensure!(
+                pair[0] == pair[1] && !pair[0].is_empty(),
+                "inconsistent return images"
+            );
+            Ok((elapsed, pair))
         };
-        let (_, expected) = sample()?;
+        let (_, mut pair) = sample(Default::default())?;
+        let expected = pair[0].clone();
         let mut times = [Duration::ZERO; 100];
         for t in &mut times {
-            let (elapsed, image) = sample()?;
-            ensure!(image == expected, "inconsistent JPEG");
+            if !recycle {
+                pair = Default::default();
+            }
+            let (elapsed, images) = sample(pair)?;
+            pair = images;
+            ensure!(pair[0] == expected, "inconsistent JPEG");
             *t = elapsed;
         }
         times.sort_unstable();
         eprintln!(
-            "proxy pairs n=100 bytes/image={} mean={:?} p50={:?} p95={:?} p99={:?} max={:?}",
+            "proxy pairs recycle={recycle} n=100 bytes/image={} mean={:?} p50={:?} p95={:?} p99={:?} max={:?}",
             expected.len(),
             times.iter().sum::<Duration>() / 100,
             times[49],
@@ -473,7 +485,7 @@ mod tests {
                 anyhow::bail!("fixture did not stop")
             });
             let mut source = Pictures::new(Encoder::default());
-            let pair = source.sample(path)?;
+            let pair = source.sample(path, Default::default())?;
             for jpeg in &pair.images {
                 let image = image::load_from_memory(jpeg)?;
                 assert_eq!((image.width(), image.height()), (320, 180));
@@ -493,7 +505,8 @@ mod tests {
                 b"command expired"
             );
             writers[1].publish(131, &vec![0; BYTES])?;
-            let updated = source.sample(path)?;
+            let expected = pair.images[0].clone();
+            let updated = source.sample(path, pair.images)?;
             let report: serde_json::Value = serde_json::from_slice(&updated.report)?;
             assert_eq!(report["next_preview"]["at"], 33);
             assert_eq!(report["preview_revision"], 3);
@@ -505,7 +518,7 @@ mod tests {
                 .report,
                 b"preview revision changed"
             );
-            assert_eq!(updated.images[0], pair.images[0]);
+            assert_eq!(updated.images[0], expected);
             assert!(updated.images[1].is_empty());
             control::send_exact(path, "stop")?;
             job.join().unwrap()

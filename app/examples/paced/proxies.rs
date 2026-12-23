@@ -2,7 +2,7 @@
 //! through the last scheduled handoff. Never block HQ on proxy completion.
 use super::{Clip, PERIOD};
 use anyhow::{Result, ensure};
-use replay_app::proxy::encode;
+use replay_app::proxy::encode_into;
 use serde_json::{Value, json};
 use std::{sync::OnceLock, thread, time::Instant};
 
@@ -43,8 +43,21 @@ struct Camera {
 }
 
 impl Camera {
-    fn encode(&mut self, frame: &[u8], rgb: &mut Vec<u8>, release: Instant) -> Result<()> {
-        let jpeg = encode(frame, rgb)?;
+    fn new(sets: usize) -> Self {
+        Self {
+            samples: Vec::with_capacity(sets),
+            bytes: 0,
+        }
+    }
+
+    fn encode(
+        &mut self,
+        frame: &[u8],
+        rgb: &mut Vec<u8>,
+        jpeg: &mut Vec<u8>,
+        release: Instant,
+    ) -> Result<()> {
+        encode_into(frame, rgb, jpeg)?;
         ensure!(!jpeg.is_empty(), "empty JPEG");
         self.bytes += jpeg.len() as u64;
         self.samples
@@ -97,12 +110,8 @@ pub(super) fn run(
             let epoch = &epoch;
             tasks.push(scope.spawn(move || -> Result<_> {
                 let mut rgb = Vec::new();
-                let mut stats: Vec<_> = (0..count)
-                    .map(|_| Camera {
-                        samples: Vec::with_capacity(sets),
-                        ..Camera::default()
-                    })
-                    .collect();
+                let mut jpeg = Vec::new();
+                let mut stats: Vec<_> = (0..count).map(|_| Camera::new(sets)).collect();
                 let start = *epoch.wait();
                 let mut samples = Vec::with_capacity(sets);
                 for i in 0..sets {
@@ -113,7 +122,8 @@ pub(super) fn run(
                         continue;
                     }
                     for (clip, camera) in pictures.iter().zip(&mut stats) {
-                        camera.encode(&clip[(first + i) % clip.len()], &mut rgb, release)?;
+                        let frame = &clip[(first + i) % clip.len()];
+                        camera.encode(frame, &mut rgb, &mut jpeg, release)?;
                     }
                     samples.push(stats[count - 1].samples.last().copied());
                 }

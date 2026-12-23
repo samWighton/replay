@@ -198,6 +198,7 @@ fn sample(
         .map(|id| Ok((ProxyReader::new(domain, pair(id)?)?, vec![0; PROXY_BYTES])))
         .collect::<Result<Vec<_>>>()?;
     let mut rgb = Vec::new();
+    let mut jpeg = Vec::new();
     for (tick, row) in rows.iter_mut().enumerate() {
         let index = base + tick as u64;
         super::wake(index, phase)?;
@@ -238,7 +239,8 @@ fn sample(
         let cpu = super::thread_us();
         for (i, (_, buf)) in inputs.iter().enumerate() {
             if row.gaps & (1 << (first + i)) == 0 {
-                row.bytes += replay_app::proxy::encode(buf, &mut rgb)?.len();
+                replay_app::proxy::encode_into(buf, &mut rgb, &mut jpeg)?;
+                row.bytes += jpeg.len();
             }
         }
         row.last.encode_cpu_us = super::thread_us().saturating_sub(cpu);

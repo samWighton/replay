@@ -172,7 +172,12 @@ impl Cameras {
         }
     }
 
-    pub fn sample(&mut self, session: &Path, request: &str) -> Result<Packet> {
+    pub fn sample(
+        &mut self,
+        session: &Path,
+        request: &str,
+        images: [Vec<u8>; 2],
+    ) -> Result<Packet> {
         let start = Instant::now();
         let clock = Clock::read(session)?;
         ensure!(
@@ -219,7 +224,7 @@ impl Cameras {
                 Input::Proxy(r) => r.try_read(index, &mut self.frames[i])?,
             };
         }
-        let images = self.encoder.images(&mut self.frames, present)?;
+        let images = self.encoder.images(&mut self.frames, present, images)?;
         let service = start.elapsed().as_micros();
         let boundary = replay_mxl::publication_offset_us(index)?;
         let report = serde_json::to_vec(&serde_json::json!({

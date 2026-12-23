@@ -9,7 +9,8 @@ use std::{
     path::Path,
 };
 
-fn field(dir: &File, name: &str, limit: usize) -> Result<Vec<u8>> {
+fn field(dir: &File, name: &str, limit: usize, bytes: &mut Vec<u8>) -> Result<()> {
+    bytes.clear();
     let fd = match openat(
         dir,
         name,
@@ -17,22 +18,26 @@ fn field(dir: &File, name: &str, limit: usize) -> Result<Vec<u8>> {
         Mode::empty(),
     ) {
         Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Ok(vec![]),
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
         Err(e) => return Err(e.into()),
     };
     let file = File::from(fd);
     ensure!(file.metadata()?.is_file(), "expected regular review file");
-    let mut bytes = vec![];
-    file.take(u64::try_from(limit + 1)?)
-        .read_to_end(&mut bytes)?;
+    file.take(u64::try_from(limit + 1)?).read_to_end(bytes)?;
     ensure!(
         !bytes.is_empty() && bytes.len() <= limit,
         "invalid review file size"
     );
-    Ok(bytes)
+    Ok(())
 }
 
-fn reply(dir: &File, review: &Review, request: &str) -> Result<Packet> {
+fn manifest(dir: &File) -> Result<Review> {
+    let mut bytes = Vec::new();
+    field(dir, "review.json", MAX_REPORT, &mut bytes)?;
+    Review::parse(&bytes)
+}
+
+fn reply(dir: &File, review: &Review, request: &str, images: [Vec<u8>; 2]) -> Result<Packet> {
     if request == "manifest" {
         return Ok(Packet {
             report: serde_json::to_vec(review)?,
@@ -51,11 +56,11 @@ fn reply(dir: &File, review: &Review, request: &str) -> Result<Packet> {
     review.validate(selection)?;
     let mut packet = Packet {
         report: serde_json::to_vec(&selection)?,
-        ..Packet::default()
+        images,
     };
     for (slot, i) in packet.images.iter_mut().zip(selection.angles) {
         let name = format!("{}-{}.jpg", review.angles[i], selection.tick);
-        *slot = field(dir, &name, MAX_JPEG)?;
+        field(dir, &name, MAX_JPEG, slot)?;
         ensure!(
             slot.is_empty() || slot.starts_with(&[0xff, 0xd8]),
             "invalid review JPEG"
@@ -66,8 +71,8 @@ fn reply(dir: &File, review: &Review, request: &str) -> Result<Packet> {
 
 pub(super) fn serve(path: &Path, input: impl BufRead, output: impl Write) -> Result<()> {
     let dir = File::open(path)?;
-    let review = Review::parse(&field(&dir, "review.json", MAX_REPORT)?)?;
-    super::serve_stream(input, output, |s| reply(&dir, &review, s))
+    let review = manifest(&dir)?;
+    super::serve_stream(input, output, |s, images| reply(&dir, &review, s, images))
 }
 
 #[cfg(test)]
@@ -90,11 +95,14 @@ mod tests {
         };
         install("day1", 1)?;
         let dir = File::open(&current)?;
-        let archive = Review::parse(&field(&dir, "review.json", MAX_REPORT)?)?;
+        let archive = manifest(&dir)?;
         std::fs::rename(&current, root.path().join("previous"))?;
         install("day2", 2)?;
         let request = "pair day1 10 0 1";
-        assert_eq!(reply(&dir, &archive, request)?.images[0], [255, 216, 1]);
+        assert_eq!(
+            reply(&dir, &archive, request, Default::default())?.images[0],
+            [255, 216, 1]
+        );
         let mut wire = vec![];
         assert!(serve(&current, &b"pair day1 10 0 1\n"[..], &mut wire).is_err());
         assert!(wire.is_empty());

@@ -35,6 +35,33 @@ unsafe impl GlobalAlloc for Meter {
 #[global_allocator]
 static ALLOCATOR: Meter = Meter;
 
+// Only Rust allocations on the calling thread are metered. libjpeg
+// manages its own C working memory independently.
+#[cfg(feature = "native-jpeg")]
+#[test]
+fn warm_native_proxy_reuses_rust_storage_across_frame_sizes() {
+    use replay_app::proxy::{encode, encode_into};
+    use replay_processing::v210::{FRAME_BYTES, SMALL_BYTES};
+
+    let small = vec![0; SMALL_BYTES];
+    let full = vec![255; FRAME_BYTES];
+    let mut rgb = Vec::new();
+    let a = encode(&small, &mut rgb).unwrap();
+    let b = encode(&full, &mut rgb).unwrap();
+    assert_ne!(a, b);
+    let mut jpeg = encode(&small, &mut rgb).unwrap();
+    let before = ACTIVITY.get();
+    for _ in 0..8 {
+        encode_into(&full, &mut rgb, &mut jpeg).unwrap();
+        assert_eq!(jpeg, b);
+        encode_into(&small, &mut rgb, &mut jpeg).unwrap();
+        assert_eq!(jpeg, a);
+    }
+    assert_eq!(ACTIVITY.get(), before);
+    assert!(encode_into(&small[1..], &mut rgb, &mut jpeg).is_err());
+    assert!(jpeg.is_empty());
+}
+
 fn edit(pair: &mut [Schedule; 2], at: u64) {
     // Each cycle covers 32 programme ticks. Use the previous cycle's
     // recordings, with a shared half-speed preview and a temporary booking.

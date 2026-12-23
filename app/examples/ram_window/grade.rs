@@ -352,8 +352,8 @@ struct Reference {
     outputs: Vec<Vec<Vec<u8>>>,
 }
 
-// A look is selected by the immutable source timestamp. Completion
-// order and the worker's current wall clock are deliberately irrelevant.
+// Looks follow output ordinals. A replay can grade the same original
+// timestamp differently without changing its recorded bytes.
 struct Looks {
     base: Reference,
     insert: Option<(std::ops::Range<usize>, Reference)>,
@@ -531,7 +531,14 @@ impl Reference {
     fn check(&self, j: &Job, output: &[u8]) -> Result<()> {
         let visit = (j.source + DELAY) / super::CUT_INTERVAL;
         let expected_camera = match self.rotation {
-            super::Rotation::All => (visit % 4) * 2 + (visit / 4) % 2,
+            super::Rotation::Edited(cut)
+                if self
+                    .replay
+                    .is_some_and(|r| r.presentation().contains(&(j.source as u64))) =>
+            {
+                cut.angles()[usize::from(j.source as u64 >= cut.change())]
+            }
+            super::Rotation::All | super::Rotation::Edited(_) => (visit % 4) * 2 + (visit / 4) % 2,
             super::Rotation::Ab => visit % 2,
             super::Rotation::Cd => 2 + visit % 2,
             super::Rotation::Ef => 4 + visit % 2,
@@ -882,6 +889,7 @@ impl Pool {
                 "worker_cpus":self.cpus,
                 "refused":refused,
                 "camera_cycle":self.reference.base.rotation.cycle(),
+                "replay_cut":self.reference.base.replay.zip(self.reference.base.rotation.edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
                 "loan":self.submit.loan,"loaned":count(Delivery::Replace),"immutable":count(Delivery::Immutable),

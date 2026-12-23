@@ -835,6 +835,13 @@ JPEG return. Amber in just the upper band can mean received black;
 amber in just the lower band means the return was missing or late.
 Hover for the actual checks. Click to inspect another picture on
 the same lane. **I** still jumps to the first picture after replay.
+
+If the rehearsal specifies a cut, the summary gives the incoming
+camera and original source index. **B → F at 134** means B ends at
+133 and F starts at 134. Press **I** then **J** to inspect the first
+F picture, and **H** to check that camera's original capture.
+J follows the actual angle changes, including entry and return when
+they switch cameras.
 The lab cannot model a jump in camera time, so **R** is unavailable
 for any 200-picture window that crosses the replay.
 

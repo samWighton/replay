@@ -10,6 +10,23 @@ pub(super) struct Trace {
 }
 
 impl Report {
+    pub(super) fn valid_replay_cut(&self) -> bool {
+        let Some((start, a, change, b)) = self.grade.replay_cut else {
+            return self.schema != "replay-window-7";
+        };
+        self.schema == "replay-window-7"
+            && self.replay_start == Some(start)
+            && self.replay_source.is_some()
+            && self.grade.camera_cycle == Some([0, 2, 4, 6, 1, 3, 5, 7])
+            && self.cut_slip_us == 0
+            && self.grade.programme.cut_slip_us == 0
+            && a < 8
+            && b < 8
+            && a != b
+            && start < MAX_FRAMES
+            && change > start
+            && change < start + 25
+    }
     fn replay_cell(&self, output: usize) -> Option<ReplayCell> {
         let source = self.replayed(output)?;
         let programme = &self.grade.programme;
@@ -227,6 +244,59 @@ impl View {
             }))
             .into_any_element(),
         )
+    }
+}
+
+#[test]
+fn scripted_replay_replaces_the_running_cut_and_checks_the_return() {
+    let mut r = super::tests::fixture();
+    r.schema = "replay-window-7".into();
+    r.replay_source = Some(0);
+    r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+    r.replay_start = Some(50);
+    r.grade.replay_cut = Some((50, 1, 57, 5));
+    assert!(r.valid_replay_cut());
+    assert_eq!(
+        r.cuts()
+            .filter(|i| (50..=75).contains(i))
+            .collect::<Vec<_>>(),
+        [50, 57, 75]
+    );
+    assert_eq!(r.grade.angle(56), 'B');
+    assert_eq!(r.grade.angle(57), 'F');
+    r.grade.programme.black_staged = vec![57, 63, 75];
+    assert_eq!(
+        r.grade
+            .programme
+            .continuity(|i| r.angle_change(i))
+            .missed_cuts,
+        [57, 75]
+    );
+    for invalid in [
+        (49, 1, 57, 5),
+        (50, 1, 50, 5),
+        (50, 1, 75, 5),
+        (50, 1, 57, 1),
+        (50, 1, 57, 8),
+    ] {
+        r.grade.replay_cut = Some(invalid);
+        assert!(!r.valid_replay_cut());
+    }
+}
+
+#[test]
+fn cut_navigation_matches_the_actual_angle_on_every_insert_boundary() {
+    let mut r = super::tests::fixture();
+    r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+    for start in 38..63 {
+        for after in [1, 7, 24] {
+            for (a, b) in [(2, 4), (4, 6), (7, 1)] {
+                r.grade.replay_cut = Some((start, a, start + after, b));
+                let changes =
+                    (1..r.frames - READ).filter(|&i| r.grade.camera(i - 1) != r.grade.camera(i));
+                assert!(r.cuts().eq(changes));
+            }
+        }
     }
 }
 

@@ -283,7 +283,7 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
         black: vec![],
         clean: false,
     });
-    assert_eq!(p.continuity().timely, n);
+    assert_eq!(p.continuity(is_cut).timely, n);
     r.clean = false;
     r.validate().unwrap();
     assert_eq!(r.anchor(13), 6);

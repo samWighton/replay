@@ -100,7 +100,7 @@ fn an_output_slip_can_skip_a_cut_and_its_successor_without_staging_black() {
         clean: false,
     };
     assert!(p.valid_turns());
-    let c = p.continuity();
+    let c = p.continuity(is_cut);
     assert_eq!((c.start, c.longest, c.timely), (13, 2, 14));
     assert_eq!(c.missed_cuts, [13]);
     assert!(p.turn_detail(15).unwrap().contains("Staged +0.030 ms"));

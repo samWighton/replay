@@ -1761,6 +1761,42 @@ scheduled output Grain and triples of output Grain, zero-based camera
 and original picture index for each verified, unsubstituted return.
 The report is unauthenticated.
 
+#### Scripted angle change
+
+Use `--replay-at 627:127 --replay-cut B:7:F --retain-extra 23
+--check-reads --shared-clips DIR` with lag 2 and lead 15. The
+script takes B for seven pictures (127–133), then F for eighteen
+(134–151). `--proof 581` centres the three receiver pictures on
+the change. Either angle can be any camera A–H. Require distinct
+angles and 1–24 pictures before the change. Fixed read pairs and
+cut-slip injection are excluded. The regular rotation continues
+outside the insert. During it, each turn still requests two reads:
+the chosen camera and its adjacent partner.
+
+`replay-window-7` adds `grade.replay_cut`, an array of output start
+ordinal, first camera, change ordinal and second camera, with camera
+indices starting at zero. The base cycles describe ordinary running
+video. The override changes only camera choice, preserving the
+original source timestamps, look schedule and publication time.
+The rehearsal programs this choice before capture. It does not
+measure live command admission.
+
+At 10 seconds old, B:7:F, C:1:D and G:24:B passed all 715
+presentations and returns, including the first and last possible
+internal cut positions. Each made 1,430 full-picture reads. B:7:F
+at 30 seconds also passed (1,715 outputs, 3,430 reads); all three
+proof JPEGs and the 25 replay JPEG lengths matched the shorter run
+(407,228 bytes for the insert). B:7:F replaced the scheduled cut at
+588 with changes at 574, 581 and 599 in the shorter run.
+
+H:14:A reproduced the existing angle schedule, including the cut at
+588. All HQ and Programme checks passed, but **two camera proxy
+samples failed**. G at 88 and B at 722 published at +13.496 and
++12.175 ms after spending 7.861 and 4.305 ms runnable during render.
+Both missed the +12 ms sampler limit. Neither was in the replay.
+
+#### Mark selection
+
 `--replay-at TURN:SOURCE` selects 25 consecutive pictures starting
 at SOURCE. TURN remains relative to the first input. The age in
 ticks is TURN minus SOURCE. For example `627:127` protects pictures

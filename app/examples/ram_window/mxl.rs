@@ -637,6 +637,23 @@ fn expected_reads(
 }
 
 #[test]
+fn edited_pairs_omit_incomplete_marks_even_when_the_missing_picture_was_trimmed() {
+    let mut gaps = [0; 727];
+    let insert = replay_pipeline::Insert::new(127..152, 574).unwrap();
+    let rotation = Rotation::Edited(super::angles::parse("B:7:F", insert).unwrap());
+    let full = expected_reads(&gaps, rotation, Some(insert));
+    gaps[151] = 1 << 1; // B is only used through 133.
+    gaps[127] = 1 << 4; // E is the read partner for the last 18.
+    let partial = expected_reads(&gaps, rotation, Some(insert));
+    let mut expected = expected_reads(&gaps, rotation, None);
+    expected[1] -= 7;
+    expected[4] -= 18;
+    assert_eq!(partial, expected);
+    assert_eq!(full.iter().sum::<usize>(), 1430);
+    assert_eq!(partial[5], full[5]);
+}
+
+#[test]
 fn incomplete_held_angle_cannot_fall_back_to_current_hq() {
     let mut gaps = [0; 600];
     gaps[13] = 1;
@@ -745,9 +762,25 @@ fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
 }
 
 impl Phase<'_> {
+    fn schema(self) -> &'static str {
+        if self.rotation.edit().is_some() {
+            "replay-window-7"
+        } else if self.mark().start > 0 {
+            "replay-window-6"
+        } else if self.replay.is_some() {
+            "replay-window-5"
+        } else if self.hold {
+            "replay-window-4"
+        } else if self.extra > 0 {
+            "replay-window-3"
+        } else {
+            "replay-window-2"
+        }
+    }
+
     pub(super) fn schedule(
         &mut self,
-        value: &str,
+        value: super::angles::Schedule<'_>,
         lag: u64,
         count: usize,
         grade: Option<&GradeConfig<'_>>,
@@ -760,7 +793,17 @@ impl Phase<'_> {
             "replay needs --retain-extra 13–23 --check-reads and replaces --hold-first"
         );
         let delay = lag + (self.extra + DELAY + grade.lead + 1) as u64;
-        self.replay = Some(insert(value, count, delay)?);
+        let replay = insert(value.timing, count, delay)?;
+        if let Some(cut) = value.cut {
+            ensure!(
+                self.rotation == Rotation::All
+                    && self.cut_slip_us == 0
+                    && !matches!(grade.programme,Some(OutputTiming::CutSlip(us)) if us>0),
+                "--replay-cut requires rotating reads and no cut slips"
+            );
+            self.rotation = Rotation::Edited(super::angles::parse(cut, replay)?);
+        }
+        self.replay = Some(replay);
         Ok(())
     }
 
@@ -1348,7 +1391,7 @@ fn report(
     println!(
         "{}",
         serde_json::json!({
-            "schema":if phase.mark().start>0 {"replay-window-6"}else if phase.replay.is_some() {"replay-window-5"}else if phase.hold {"replay-window-4"}else if phase.extra==0 {"replay-window-2"}else{"replay-window-3"},"verified_tail_slots":checked,"synthetic":true,
+            "schema":phase.schema(),"verified_tail_slots":checked,"synthetic":true,
             "held_camera_mask":(phase.mark_len()>0).then_some(held),
             "replay_start":phase.replay.map(|r|r.presentation().start),
             "replay_source":phase.replay.map(|r|r.recorded().start),

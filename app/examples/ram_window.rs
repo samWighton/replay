@@ -2,6 +2,8 @@
 //! inputs, two rotating reads, a deliberately short volatile history.
 use anyhow::{Result, ensure};
 use replay_mxl::BYTES;
+#[path = "ram_window/angles.rs"]
+mod angles;
 #[path = "ram_window/mxl.rs"]
 mod mxl;
 use std::{
@@ -34,12 +36,13 @@ enum Rotation {
     Cd,
     Ef,
     Gh,
+    Edited(replay_pipeline::AngleCut<usize>),
 }
 
 impl Rotation {
     fn cycle(self) -> [usize; CAMERAS] {
         let a = match self {
-            Self::All => return PROGRAMME_CYCLE,
+            Self::All | Self::Edited(_) => return PROGRAMME_CYCLE,
             Self::Ab => 0,
             Self::Cd => 2,
             Self::Ef => 4,
@@ -48,7 +51,20 @@ impl Rotation {
         [a, a + 1, a, a + 1, a, a + 1, a, a + 1]
     }
     fn camera(self, read: usize) -> usize {
+        if let Self::Edited(cut) = self
+            && let Some(i) = read.checked_sub(DELAY)
+            && let Some((id, _)) = cut.select(i as u64)
+        {
+            return id;
+        }
         self.cycle()[(read / CUT_INTERVAL) % CAMERAS]
+    }
+    fn edit(self) -> Option<(usize, u64, usize)> {
+        let Self::Edited(cut) = self else {
+            return None;
+        };
+        let [a, b] = cut.angles();
+        Some((a, cut.change(), b))
     }
 }
 
@@ -884,14 +900,14 @@ fn main() -> Result<()> {
     let (args, proxy_shards) = option(args, "--proxy-shards");
     let (args, proxy_slip) = option(args, "--proxy-slip");
     let (args, mode, mut phase) = fixture_mode(args)?;
-    let (args, replay) = option(args, "--replay-at");
+    let (args, replay) = angles::options(args)?;
     let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
         rest => (rest, None),
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|[--offset D|[--replay-at TURN[:SOURCE]] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|[--offset D|[--replay-at TURN[:SOURCE] [--replay-cut FROM:AFTER:TO]] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;

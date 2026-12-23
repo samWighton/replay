@@ -171,7 +171,7 @@ impl Transfer {
         &self,
         gaps: Option<&[(usize, u8)]>,
         extra: usize,
-        fixed: Option<usize>,
+        grade: Option<&Grade>,
     ) -> bool {
         let Some((source, gaps)) = self.source.checked_sub(READ + extra).zip(gaps) else {
             return self.read_start_us == [None, None];
@@ -180,7 +180,7 @@ impl Transfer {
             .iter()
             .enumerate()
             .all(|(member, &start)| {
-                let camera = fixed.unwrap_or_else(|| pair(source)) + member;
+                let camera = grade.map_or_else(|| pair(source), |g| g.camera(source) & !1) + member;
                 if camera < self.first_camera
                     || camera >= self.first_camera + self.through_us.len()
                     || mask(gaps, source) & (1 << camera) != 0
@@ -215,7 +215,7 @@ impl Timing {
         width: usize,
         gaps: Option<&[(usize, u8)]>,
         extra: usize,
-        fixed: Option<usize>,
+        grade: Option<&Grade>,
     ) -> Result<()> {
         let Some(slow) = &self.slowest_shards else {
             return Ok(());
@@ -231,7 +231,7 @@ impl Timing {
                         && t.start_us <= t.through_us[0]
                         && t.through_us.last() == Some(&self.samples[i])
                         && t.valid_cpu()
-                        && t.reads_match(gaps, extra, fixed)
+                        && t.reads_match(gaps, extra, grade)
                 }),
             "Invalid HQ transfer breakdown"
         );
@@ -246,7 +246,7 @@ impl Timing {
         source: usize,
         name: &str,
         extra: usize,
-        fixed: Option<usize>,
+        grade: Option<&Grade>,
     ) -> Option<String> {
         let t = self
             .slowest_shards
@@ -278,7 +278,10 @@ impl Timing {
             line.push_str(&format!(" ({:.3} ms CPU)", cpu[longest.0] as f64 / 1000.));
         }
         if t.source >= READ + extra
-            && fixed.unwrap_or_else(|| pair(t.source - READ - extra)) == id / 2 * 2
+            && grade.map_or_else(
+                || pair(t.source - READ - extra),
+                |g| g.camera(t.source - READ - extra) & !1,
+            ) == id / 2 * 2
             && let Some(start) = t.read_start_us[id % 2]
         {
             line.push_str(&format!(
@@ -488,6 +491,7 @@ struct Grade {
     look: Option<look::Look>,
     process_list: Option<String>,
     camera_cycle: Option<[usize; 8]>,
+    replay_cut: Option<(usize, usize, usize, usize)>,
     verified_by_camera: Option<[usize; 8]>,
     slowest_jobs: Option<Vec<GradeJob>>,
     worker_cpus: Option<Vec<usize>>,
@@ -646,6 +650,11 @@ impl Grade {
     // Older rehearsals always graded the first member of each pair.
     // Both schedules switch pairs on the same delayed read boundaries.
     fn camera(&self, source: usize) -> usize {
+        if let Some((start, a, change, b)) = self.replay_cut
+            && (start..start + 25).contains(&source)
+        {
+            return if source < change { a } else { b };
+        }
         self.camera_cycle
             .map_or_else(|| pair(source), |cycle| cycle[(source + READ) / 25 % 8])
     }
@@ -753,7 +762,7 @@ impl Programme {
     }
     // A late black Grain is a single failed picture. Skipped Grains never
     // reached readback even if black had already been prepared.
-    fn continuity(&self) -> Continuity {
+    fn continuity(&self, changed: impl Fn(usize) -> bool) -> Continuity {
         let mut result = Continuity::default();
         let mut consecutive = 0;
         for i in 0..self.offset_us.len() {
@@ -761,7 +770,7 @@ impl Programme {
                 result.timely += 1;
                 consecutive = 0;
             } else {
-                if is_cut(i) {
+                if changed(i) {
                     result.missed_cuts.push(i);
                 }
                 consecutive += 1;
@@ -798,8 +807,7 @@ fn fixed_pair(cycle: [usize; 8]) -> Option<usize> {
     (matches!(a, 0 | 2 | 4 | 6) && cycle == [a, a + 1, a, a + 1, a, a + 1, a, a + 1]).then_some(a)
 }
 
-// Programme changes every 25 read ticks, even when both sides of
-// the cut stay on the same capture shard.
+// Slip injection uses the ordinary schedule and excludes edited inserts.
 fn is_cut(source: usize) -> bool {
     (source + READ).is_multiple_of(25)
 }
@@ -971,7 +979,7 @@ impl Report {
                     i,
                     "Capture",
                     self.retained_extra_ticks,
-                    self.fixed(),
+                    Some(&self.grade),
                 )
             }),
             _ => None,
@@ -1020,7 +1028,7 @@ impl Report {
         }
         let i = slot - self.delay(5);
         let camera = |s| self.grade.angle(s);
-        let target = if is_cut(i) {
+        let target = if self.angle_change(i) {
             format!("Cut {} → {}", camera(i - 1), camera(i))
         } else {
             format!("Camera {}", camera(i))
@@ -1093,6 +1101,14 @@ impl Report {
             None => "Stamp checks".into(),
         };
         if let Some(start) = self.replay_start {
+            let reads = self.grade.replay_cut.map_or(reads, |(_, _, change, _)| {
+                format!(
+                    "{} → {} at {}",
+                    self.grade.angle(start),
+                    self.grade.angle(change),
+                    self.mark().start + change - start
+                )
+            });
             let passed = (start..start + 25)
                 .filter(|&i| self.grade.programme.fault_at(i).is_none())
                 .count();
@@ -1125,8 +1141,21 @@ impl Report {
         ))
     }
 
+    fn angle_change(&self, i: usize) -> bool {
+        i > 0 && self.grade.camera(i) != self.grade.camera(i - 1)
+    }
     fn cuts(&self) -> impl Iterator<Item = usize> {
-        (25 - READ..self.frames - READ).step_by(25)
+        // Keep the regular cadence outside the edit. At most 26
+        // comparisons cover both boundaries and the inserted pictures.
+        let end = self.frames - READ;
+        let (first, after) = self
+            .grade
+            .replay_cut
+            .map_or((end, end), |(s, _, _, _)| (s, s + 26));
+        (25 - READ..first)
+            .step_by(25)
+            .chain((first..after).filter(|&i| self.angle_change(i)))
+            .chain(((after + READ).div_ceil(25) * 25 - READ..end).step_by(25))
     }
 
     fn slip_label(&self, source: usize, missed: usize) -> String {
@@ -1307,7 +1336,7 @@ impl Report {
             (match self.schema.as_str() {
                 "replay-window-1" => self.grade.camera_cycle.is_none(),
                 "replay-window-2" | "replay-window-3" | "replay-window-4" | "replay-window-5"
-                | "replay-window-6" =>
+                | "replay-window-6" | "replay-window-7" =>
                     self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
                 _ => false,
             }) && self.valid_retention()
@@ -1441,7 +1470,7 @@ impl Report {
             8 / self.shards,
             Some(gaps.as_deref().unwrap_or(&self.missing_masks)),
             self.retained_extra_ticks,
-            self.fixed(),
+            Some(&self.grade),
         )?;
         ensure!(self.valid_distribution(), "Invalid per-shard HQ timing");
         self.validate_output(n - READ)?;
@@ -1486,9 +1515,13 @@ impl Report {
     fn valid_retention(&self) -> bool {
         let extra = self.retained_extra_ticks;
         let first = self.replay_source.unwrap_or_default();
-        if matches!(self.schema.as_str(), "replay-window-5" | "replay-window-6")
-            != self.replay_start.is_some()
-            || (self.schema == "replay-window-6") != (first > 0)
+        if matches!(
+            self.schema.as_str(),
+            "replay-window-5" | "replay-window-6" | "replay-window-7"
+        ) != self.replay_start.is_some()
+            || (self.schema != "replay-window-7"
+                && (self.schema == "replay-window-6") != (first > 0))
+            || !self.valid_replay_cut()
             || self.replay_source.is_some() && self.replay_start.is_none()
         {
             return false;
@@ -1509,7 +1542,7 @@ impl Report {
         }
         if matches!(
             self.schema.as_str(),
-            "replay-window-4" | "replay-window-5" | "replay-window-6"
+            "replay-window-4" | "replay-window-5" | "replay-window-6" | "replay-window-7"
         ) {
             if self.held_camera_mask.is_none()
                 || self.verified_read_bytes.is_none()
@@ -1530,7 +1563,11 @@ impl Report {
         }
         if !matches!(
             self.schema.as_str(),
-            "replay-window-3" | "replay-window-4" | "replay-window-5" | "replay-window-6"
+            "replay-window-3"
+                | "replay-window-4"
+                | "replay-window-5"
+                | "replay-window-6"
+                | "replay-window-7"
         ) {
             return extra == 0
                 && self.read_drain_us.is_empty()
@@ -2812,7 +2849,10 @@ pub(super) fn open(path: &Path, bank: Option<super::sample::Bank>) -> Result<()>
     if let Some(bank) = &bank {
         report.check_bank(bank)?;
     }
-    let output = report.grade.programme.continuity();
+    let output = report
+        .grade
+        .programme
+        .continuity(|i| report.angle_change(i));
     let axis = Axis::new(&report);
     let (slot, anchor) = if output.longest > 0 {
         (
@@ -2988,6 +3028,7 @@ mod tests {
                 look: None,
                 process_list: None,
                 camera_cycle: None,
+                replay_cut: None,
                 verified_by_camera: None,
                 slowest_jobs: None,
                 loan: false,
@@ -3490,7 +3531,7 @@ mod tests {
         p.black_staged = vec![12, 13, 38, 39, 40];
         p.offset_us[13] = None;
         p.offset_us[14] = Some(PERIOD);
-        let c = p.continuity();
+        let c = p.continuity(is_cut);
         assert_eq!(
             (c.timely, &c.missed_cuts[..], c.start, c.longest),
             (182, &[13, 38][..], 12, 3)

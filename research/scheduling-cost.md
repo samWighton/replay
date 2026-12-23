@@ -29,6 +29,17 @@ At 1,796 ticks there is little room before compaction; append p99
 was 2.53–2.56 µs. The mixed 1,500-tick scenario still spent
 roughly 82–85 µs on the median turn between edit bursts.
 
+The mixed plan normally starts with a few clip windows followed
+by an already ordered feed. Find the last inversion, sort the
+short prefix in preallocated scratch and merge backwards from
+the borrowed suffix before combining overlapping windows. Keep
+the full sort if more than half the plan precedes the suffix.
+Against the append implementation above, the same alternating
+test reduced the mixed median between bursts from 84.45 / 83.74
+to 40.16 / 40.47 µs. The 128 edit bursts per run fell from
+253.68 / 250.75 to 98.09 / 98.99 µs median. This includes the
+existing dual-bus selection and simulated completions.
+
 ## Committed coverage at the feed boundary
 
 For the sorted committed slots below an exclusive feed end, the distance

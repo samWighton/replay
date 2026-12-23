@@ -7,6 +7,37 @@ use std::ops::Range;
 
 mod coverage;
 
+#[test]
+fn mixed_window_order_matches_full_sort_before_coalescing() {
+    let mut store = Residency::new(MAX_FRAMES);
+    let key = |r: &Requirement| (r.source, r.window.earliest);
+    for length in [0, 1, 2, 3, 9, 32, 127, 1500, MAX_FRAMES] {
+        for prefix in [0, 1, 3, 19, length / 2, length / 2 + 1, length] {
+            let mut plan: Vec<_> = (0..length as u64)
+                .map(|i| {
+                    let earliest = (i * 17) % 11;
+                    Requirement {
+                        source: (i * 37) % 71,
+                        window: Window {
+                            earliest,
+                            deadline: Some(earliest),
+                            expiry: earliest + 1 + i,
+                        },
+                    }
+                })
+                .collect();
+            plan[prefix.min(length)..].sort_unstable_by_key(key);
+            store.scratch.clear();
+            store.order_windows(&plan);
+            assert!(store.scratch.is_sorted_by_key(key));
+            let all = |r: &Requirement| (key(r), r.window.expiry);
+            store.scratch.sort_unstable_by_key(all);
+            plan.sort_unstable_by_key(all);
+            assert_eq!(store.scratch, plan);
+        }
+    }
+}
+
 pub const WRITES: usize = 4;
 pub const MAX_WRITES: usize = 12;
 pub const READS: usize = 8;
@@ -762,10 +793,11 @@ impl Residency {
         }
         self.scratch_by_open = ordered && by_open;
         self.scratch.clear();
-        self.scratch.extend_from_slice(plan);
         let grains = if ordered {
+            self.scratch.extend_from_slice(plan);
             plan.len()
         } else {
+            self.order_windows(plan);
             self.merge_windows()
         };
         let proposal = self.scratch.as_slice();
@@ -789,9 +821,36 @@ impl Residency {
         Ok(())
     }
 
+    fn order_windows(&mut self, plan: &[Requirement]) {
+        // Edits commonly precede a long ordered feed. Sort only the
+        // prefix, then merge backwards from the borrowed tail. The
+        // unread prefix always fits below the next destination.
+        let key = |r: &Requirement| (r.source, r.window.earliest);
+        let split = plan
+            .windows(2)
+            .rposition(|w| key(&w[0]) > key(&w[1]))
+            .map_or(0, |i| i + 1);
+        self.scratch.extend_from_slice(plan);
+        if split == 0 {
+            return;
+        }
+        if split > plan.len() / 2 {
+            self.scratch.sort_unstable_by_key(key);
+            return;
+        }
+        self.scratch[..split].sort_unstable_by_key(key);
+        let mut tail = &plan[split..];
+        for i in (0..split).rev() {
+            let item = self.scratch[i];
+            let pos = tail.partition_point(|r| key(r) < key(&item));
+            self.scratch[i + pos + 1..i + tail.len() + 1].copy_from_slice(&tail[pos..]);
+            self.scratch[i + pos] = item;
+            tail = &tail[..pos];
+        }
+        self.scratch[..tail.len()].copy_from_slice(tail);
+    }
+
     fn merge_windows(&mut self) -> usize {
-        self.scratch
-            .sort_unstable_by_key(|r| (r.source, r.window.earliest));
         let mut count = 0;
         let mut grains = 0;
         for i in 0..self.scratch.len() {

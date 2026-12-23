@@ -497,7 +497,13 @@ fn delayed_hold_reserves_future_space_but_shares_with_both_inserts() {
 
 #[test]
 fn delayed_and_two_distinct_inserts_fit_the_delivery_pool() {
-    let mut s = Schedule::delayed(64, 12).unwrap();
+    for feed in 2..=6 {
+        check_delivery_pool(feed);
+    }
+}
+
+fn check_delivery_pool(feed: usize) {
+    let mut s = Schedule::configured(64, true, 12, 12, feed).unwrap();
     for tick in 0..40 {
         s.advance();
         let write = s.storage.capture(tick).unwrap();
@@ -511,7 +517,7 @@ fn delayed_and_two_distinct_inserts_fit_the_delivery_pool() {
     };
     s.book(clip).unwrap();
     // Fill every eligible slot before adding a next-tick preview insert.
-    for _ in 0..READS {
+    for _ in 0..s.storage.read_capacity() {
         let Some(read) = s.storage.prefetch() else {
             break;
         };
@@ -527,7 +533,7 @@ fn delayed_and_two_distinct_inserts_fit_the_delivery_pool() {
     )
     .unwrap();
     for tick in 40..50 {
-        for _ in 0..READS {
+        for _ in 0..s.storage.read_capacity() {
             let Some(read) = s.storage.prefetch() else {
                 break;
             };
@@ -538,6 +544,12 @@ fn delayed_and_two_distinct_inserts_fit_the_delivery_pool() {
             if tick < 49 {
                 assert!(s.storage.ready(source + 1).is_some());
             }
+        }
+        for offset in 0..feed as u64 {
+            assert!(s.storage.ready(tick - 12 + offset).is_some());
+        }
+        if tick == 40 {
+            assert_eq!(s.storage.occupancy().ready, feed + 6);
         }
         s.advance();
         let write = s.storage.capture(tick).unwrap();
@@ -685,10 +697,51 @@ fn full_cut_queue_accepts_revisions_without_disturbing_other_ticks() {
 }
 
 #[test]
+fn delayed_feed_can_absorb_two_tick_read_latency_after_ring_wrap() {
+    for feed in [2, 3, 6] {
+        let mut pair = [(); 2].map(|_| Schedule::configured(32, true, 12, 12, feed).unwrap());
+        let mut switch = Switcher::new(12);
+        let mut pending = [Vec::new(), Vec::new()];
+        let mut missed = Vec::new();
+        for tick in 0..90u64 {
+            for (camera, s) in pair.iter_mut().enumerate() {
+                for (slot, _) in pending[camera].extract_if(.., |&mut (_, due)| due == tick) {
+                    s.storage.complete(slot, true);
+                }
+                while let Some(request) = s.storage.prefetch() {
+                    if (50..53).contains(&request.source) {
+                        pending[camera].push((request.buffer, tick + 2));
+                    } else {
+                        s.storage.complete(request.buffer, true);
+                    }
+                }
+            }
+            let (_, out) = switch.select(&pair, Bus::Programme);
+            match out {
+                Output::Black => assert!(tick < 12),
+                Output::Frame { source, .. } => assert_eq!(source + 12, tick),
+                Output::Miss { source } => missed.push(source),
+            }
+            for s in &mut pair {
+                s.advance();
+                let write = s.storage.capture(tick).unwrap();
+                s.storage.complete(write.buffer, true);
+                s.storage.assert_consistent();
+            }
+        }
+        if feed == 2 {
+            assert_eq!(missed, [50, 51, 52]);
+        } else {
+            assert!(missed.is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_write_stall_after_wrap_does_not_consume_delayed_read_slots() {
     // Eleven capture periods without write completions. Reads continue.
     for (writes, expected) in [(4, 7), (8, 3), (12, 0)] {
-        let mut pair = [(); 2].map(|_| Schedule::configured(32, true, 20, writes).unwrap());
+        let mut pair = [(); 2].map(|_| Schedule::configured(32, true, 20, writes, 2).unwrap());
         let mut switch = Switcher::new(20);
         let mut gaps = [0; 2];
         let mut misses = [0; 2];

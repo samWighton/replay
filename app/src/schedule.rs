@@ -3,7 +3,7 @@
 
 use replay_engine::residency::{Hold, MAX_HOLDS};
 use replay_engine::residency::{
-    MAX_FRAMES, MAX_WRITES, READS, Requirement, Residency, WRITES, Window,
+    MAX_FRAMES, MAX_READS, MAX_WRITES, READS, Requirement, Residency, WRITES, Window,
 };
 
 mod park;
@@ -22,7 +22,8 @@ impl Bus {
 const _: () = assert!(READS.is_multiple_of(Bus::ALL.len()));
 // A delayed camera has three concurrent consumers: its continuous feed
 // and up to two independent inserts. Include the due tick in each budget.
-const FEED_TICKS: usize = 2;
+pub const FEED_TICKS: usize = 2;
+pub const MAX_FEED_TICKS: usize = FEED_TICKS + MAX_READS - READS;
 const INSERT_TICKS: usize = (READS - FEED_TICKS) / Bus::ALL.len();
 const _: () = assert!(INSERT_TICKS >= 2);
 
@@ -286,7 +287,7 @@ impl Schedule {
         if delay == 0 {
             return Err("delay must be at least two ticks");
         }
-        Self::configured(frames, true, delay, WRITES)
+        Self::configured(frames, true, delay, WRITES, FEED_TICKS)
     }
 
     pub fn configured(
@@ -294,14 +295,18 @@ impl Schedule {
         dual: bool,
         delay: usize,
         writes: usize,
+        feed_ticks: usize,
     ) -> Result<Self, &'static str> {
         if !(WRITES..=MAX_WRITES).contains(&writes)
+            || !(FEED_TICKS..=MAX_FEED_TICKS).contains(&feed_ticks)
+            || (feed_ticks != FEED_TICKS && feed_ticks > delay)
             || !(writes + 1..=MAX_FRAMES).contains(&frames)
             || (delay != 0 && (!dual || !(2..=frames - writes).contains(&delay)))
         {
             return Err("invalid capture partition or delay");
         }
-        let mut s = Self::with_storage(Residency::with_writes(frames, writes), frames);
+        let reads = READS + feed_ticks - FEED_TICKS;
+        let mut s = Self::with_storage(Residency::with_buffers(frames, writes, reads), frames);
         s.delay = delay;
         if delay > 0 {
             s.lookahead = INSERT_TICKS as u64;
@@ -1248,7 +1253,7 @@ impl Schedule {
                     at: start + delay,
                     speed: Speed::Normal,
                 },
-                FEED_TICKS as u64,
+                (self.storage.read_capacity() - INSERT_TICKS * Bus::ALL.len()) as u64,
             )?;
         }
         Ok(())

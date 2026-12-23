@@ -964,7 +964,7 @@ impl Pressure {
     fn snapshot(schedule: &Schedule, camera: usize, status: &Status) -> Self {
         let used = schedule.storage.occupancy();
         let backlog = schedule.storage.backlog();
-        let free_read_buffers = replay_engine::residency::READS
+        let free_read_buffers = schedule.storage.read_capacity()
             - (used.reading + used.ready + used.retired + used.failed);
         let queue = schedule.storage.read_queue();
         let read = queue.first.map(|req| NextRead {

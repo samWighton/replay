@@ -43,7 +43,7 @@ path; keep the old booking. Earlier edits still require actual capacity and
 source availability checks. A reservation protects against eviction, **not**
 against a late contribution, device failure or overcommitted compute.
 
-Use long disk retention but short storage windows. The eight read buffers
+Use long disk retention but short storage windows. The default eight read buffers
 per Flow cannot hold a 500-picture delay. Keep speculative **results** in a
 separate bounded pool. For 20 ticks ahead, budget 110.592 MB of completed
 v210 pictures per output plus in-flight work and handoff. Prefer reusable

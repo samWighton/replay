@@ -8,6 +8,7 @@ use std::ops::Range;
 pub const WRITES: usize = 4;
 pub const MAX_WRITES: usize = 12;
 pub const READS: usize = 8;
+pub const MAX_READS: usize = 12;
 pub const SLOTS: usize = WRITES + READS;
 pub const MAX_FRAMES: usize = 1800;
 pub const MAX_HOLDS: usize = 16;
@@ -150,18 +151,19 @@ pub struct Occupancy {
 
 impl Residency {
     pub fn new(frames: usize) -> Self {
-        Self::with_writes(frames, WRITES)
+        Self::with_buffers(frames, WRITES, READS)
     }
 
     /// Choose a fixed capture partition before accepting any ownership.
     /// Read capacity is independent of the write burst budget.
-    pub fn with_writes(frames: usize, writes: usize) -> Self {
+    pub fn with_buffers(frames: usize, writes: usize, reads: usize) -> Self {
         assert!((WRITES..=MAX_WRITES).contains(&writes));
+        assert!((READS..=MAX_READS).contains(&reads));
         assert!((writes + 1..=MAX_FRAMES).contains(&frames));
         Self {
             holds: Vec::with_capacity(MAX_HOLDS),
             disk: vec![Cell::Empty; frames].into_boxed_slice(),
-            buffers: vec![Buffer::Free; writes + READS].into_boxed_slice(),
+            buffers: vec![Buffer::Free; writes + reads].into_boxed_slice(),
             writes,
             active: Vec::with_capacity(MAX_FRAMES),
             scratch: Vec::with_capacity(MAX_FRAMES),
@@ -175,6 +177,9 @@ impl Residency {
     }
     pub fn write_capacity(&self) -> usize {
         self.writes
+    }
+    pub fn read_capacity(&self) -> usize {
+        self.buffers.len() - self.writes
     }
     pub fn stored(&self) -> usize {
         self.stored
@@ -786,7 +791,7 @@ impl Residency {
     }
     /// Count consecutive resident Grains from the start of a source range.
     /// Each success needs a distinct read buffer, so even a very long
-    /// request stops after at most READS successes and one failed lookup.
+    /// request stops after at most read_capacity() successes and one failed lookup.
     pub fn ready_prefix(&self, range: Range<u64>) -> u64 {
         let mut end = range.start;
         while end < range.end && self.ready(end).is_some() {

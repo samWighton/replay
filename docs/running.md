@@ -1183,11 +1183,16 @@ Both angles are continuously retrieved, even while off air. Budget roughly
 least two ticks. Each camera reserves the delay in frames plus its write
 slots; remaining slots bound the total outstanding replay requirements on
 that camera, even if some currently overlap. No additional disk is allocated.
-In delayed mode the eight read buffers per camera cover two ticks of the
+In delayed mode the default eight read buffers per camera cover two ticks of the
 continuous feed and three ticks per replay bus, including the current tick.
 This leaves room for a preview insert even if programme and the delayed
 feed have already prefetched all their eligible pictures. Cancelled reads
 still own their slots until completion.
+`REPLAY_FEED_TICKS` extends only the continuous feed. Each extra tick
+adds one fixed read buffer per camera, keeping three ticks available
+per insert bus. The count includes the due tick; actual read time is
+shorter because capture, publication and dispatch take part of a period.
+An external camera that hasn't arrived yet cannot benefit from early reads.
 Run the local, 354 MB delayed-mode acceptance test with:
 
 ```sh
@@ -1203,7 +1208,8 @@ and limits the registered buffer pool to 256 MiB, including alignment padding.
 | Environment variable | Default | Meaning |
 |---|---:|---|
 | `REPLAY_FRAMES` | 100 | Total slots, up to 1800 per camera, even in dual mode; each 5,529,600 bytes |
-| `REPLAY_WRITE_BUFFERS` | 4 | Fixed capture buffers per camera, 4–12; the eight read buffers are separate |
+| `REPLAY_WRITE_BUFFERS` | 4 | Fixed capture buffers per camera, 4–12, independent of read capacity |
+| `REPLAY_FEED_TICKS` | 2 | Delayed feed read window, 2–6; above 2 requires `--dual --delay` at least that large |
 | `REPLAY_CAP_BYTES` | 1000000000 | Reject a ring larger than this before allocating it |
 | `REPLAY_RESERVE_BYTES` | 20000000000 | Required space beyond the ring; rechecked during recording |
 | `REPLAY_WITHHOLD` | unset | Test fault: suppress retrieval of this one source tick |
@@ -1274,6 +1280,9 @@ use the same settings with `REPLAY_WRITE_BUFFERS=12` on **each** of
 buffers (221,184,000 bytes), at least 3,024 disk slots and leaves 288 frames
 per camera for additional protection at 3,600 slots. Check available
 locked memory before choosing this size.
+Adding `REPLAY_FEED_TICKS=6` brings the dual total to 48 registered
+buffers (265,420,800 bytes), still under the 256 MiB limit. The ring
+size and protection budget do not change with the read window.
 
 `layout.file_size_soft_bytes` is the process's `RLIMIT_FSIZE` (null for
 unlimited). `file_size_shortfall_bytes` reports any deficit separately from

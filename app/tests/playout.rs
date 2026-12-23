@@ -44,7 +44,7 @@ fn status(session: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-fn check_metrics(path: &Path) -> Result<()> {
+fn check_metrics(path: &Path, slots: u64) -> Result<()> {
     let output = command("metrics", path).output()?;
     ensure!(output.status.success());
     let m: Value = serde_json::from_slice(&output.stdout)?;
@@ -53,7 +53,7 @@ fn check_metrics(path: &Path) -> Result<()> {
         m["errors"] == 0
             && m["peak_inflight"]
                 .as_u64()
-                .is_some_and(|n| (2..=24).contains(&n))
+                .is_some_and(|n| (2..=slots).contains(&n))
     );
     for key in [
         "reads",
@@ -509,17 +509,34 @@ fn mark_highlight(path: &Path) -> Result<u64> {
 }
 
 #[test]
-#[ignore = "continuous delayed switching, two inputs and outputs, 354 MB recording file"]
+#[ignore = "continuous delayed switching, two inputs and outputs, 354–443 MB recording file"]
 fn delayed() -> Result<()> {
     let session = tempfile::tempdir_in("/dev/shm")?;
     let path = session.path();
     fs::remove_dir(path)?;
     let root = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    // Preserve 16 protected slots per camera for the exact same edits as
+    // the default run, even with a larger fixed capture partition.
+    let writes = std::env::var("REPLAY_WRITE_BUFFERS")
+        .unwrap_or_else(|_| "4".into())
+        .parse::<usize>()?;
+    ensure!((4..=12).contains(&writes));
+    let frames = (2 * (12 + 16 + writes)).to_string();
+    let plan = command("plan", root.path())
+        .args(["--dual", "--delay", "12"])
+        .env("REPLAY_FRAMES", &frames)
+        .output()?;
+    ensure!(plan.status.success());
+    let budget: Value = serde_json::from_slice(&plan.stdout)?;
+    ensure!(budget["layout"]["protection_per_camera"] == 16);
+    let slots = budget["fixed_buffers"]["slots"]
+        .as_u64()
+        .context("no pool size")?;
     let mut engine = Process(
         command("run", path)
             .arg(root.path())
             .args(["--dual", "--delay", "12"])
-            .env("REPLAY_FRAMES", "64")
+            .env("REPLAY_FRAMES", frames)
             .env_remove("REPLAY_WITHHOLD")
             .spawn()?,
     );
@@ -527,7 +544,7 @@ fn delayed() -> Result<()> {
     ensure!(initial["delay"] == 12);
     let epoch = initial["epoch"].as_u64().unwrap();
     delayed_pictures(path, epoch)?;
-    check_delayed_session(path)?;
+    check_delayed_session(path, slots)?;
     ensure!(command("stop", path).status()?.success());
     engine.finish(3)
 }
@@ -662,10 +679,10 @@ fn delayed_pictures(path: &Path, epoch: u64) -> Result<()> {
     Ok(())
 }
 
-fn check_delayed_session(path: &Path) -> Result<()> {
+fn check_delayed_session(path: &Path, slots: u64) -> Result<()> {
     let metrics = status(path)?;
     println!("verified 200 delayed output ticks {metrics}");
-    check_metrics(path)?;
+    check_metrics(path, slots)?;
     ensure!(
         metrics["misses"] == 0
             && metrics["late_outputs"] == 0

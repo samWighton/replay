@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 pub use replay_app::continuity::{GapRuns, Runs};
 use replay_app::schedule::Output;
-use replay_engine::residency::{Delivery, MAX_FRAMES, MAX_WRITES, READS};
+use replay_engine::residency::{Delivery, MAX_FRAMES, MAX_READS, MAX_WRITES};
 use serde::Serialize;
 use std::time::Instant;
 
@@ -539,7 +539,7 @@ impl Timing {
 pub struct Metrics {
     pub outputs: [OutputHealth; 2],
     pub control: ControlStats,
-    started: [[Option<(Instant, bool)>; MAX_WRITES + READS]; 2],
+    started: [[Option<(Instant, bool)>; MAX_WRITES + MAX_READS]; 2],
     reads: Timing,
     writes: Timing,
     pub publish: Timing,

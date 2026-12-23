@@ -131,6 +131,17 @@ miss at tick 2059 despite a nominal two-tick feed window. The media loop
 had already spent much of the first period publishing and capturing.
 These independent failures need independent budgets.
 
+### Feed read window
+
+`REPLAY_FEED_TICKS=2…6` gives each extra tick its own registered buffer.
+In a deterministic two-tick read interruption after ring turnover, the
+two-tick window missed three consecutive pictures; windows of three and
+six missed none. The same schedules retain three slots per insert bus.
+The Linux `delayed` acceptance test with twelve writes and six feed ticks
+verified 200 MXL output pictures with edits, no misses, no late commits
+and no capture gaps. That was a **12-tick delay** and an 80-slot ring
+to leave room for identical holds and inserts, not a 30-second soak.
+
 ## Sydney cost screen (USD per running hour)
 
 Use a rolling store, inputs already inside the cluster, local NVMe, x86 Linux,

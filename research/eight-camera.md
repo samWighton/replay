@@ -1003,6 +1003,70 @@ captures. On turn 360 D publishing source 290 waited runnable for
 28.007 ms and H capturing source 288 for 30.763 ms. This incident
 was far from either look boundary.
 
+The five-minute 30 s run (D1470/N1472, four grade workers, 15 ticks,
+eight proxy shards, scheduler sampling) passed including lead-in and
+tail. 13,500 turns overlapped all six lanes. All 120,000 HQ inputs,
+29,976 selected reads, 128 tail cells, 15,000 JPEG sets and 14,988
+outputs checked out, including all 599 cuts. `[2488,12488)` delivered
+10,000 replacement pictures and both base segments delivered 2,488
+and 2,500. Grade p95 by segment was 70.791/72.456/74.875 ms; the
+96.250 ms maximum was in lead-in. Peaks in ms: proxy 9.320, JPEG
+13.515, HQ publication 19.171, capture 14.445, programme 4.027,
+through verification 13.779. Just 829 µs remained on HQ publication.
+At source 4777 B spent 9.957 ms runnable in an 11.214 ms publish step.
+
+At 75 Mbit/s the FIFO model with paced competing media **missed** one
+20 ms deadline by 11 µs. D11853 spent 9.358 ms runnable during a
+10.070 ms proxy read. The minimum whole-Mbit/s rates for JPEG alone,
+bursty and paced competition were 63/75/76. At 100 Mbit/s the worst
+modelled completion across these cases was 15.886 ms. This excludes
+network and decoder delays.
+
+### Change the look after private rendering starts
+
+Add `--revise-after T` immediately after `--look START:END OTHER.clf`
+to rehearse a delayed editorial decision. Require `--programme`,
+`0 < T < grade lead` and no admission reserve. The decision is due
+at the **read** tick for START plus T, not T ticks after capture or
+after a render completes. With lead 15 and T=10 that leaves 100 ms
+to the first grade deadline, 120 ms to presentation, less actual
+decision lateness. The earlier public proxy schedule never changes.
+
+The interval is known to the harness in advance. Before the decision,
+it renders the base look and pins the immutable HQ inputs of at most
+`min(T, END − START)` affected pictures within the existing input pool.
+The edit thread resubmits these inputs in source order without a second
+history read or copy. Old renders may finish before or after the edit.
+The private slot compares source then revision; only the requested
+final revision can be staged. A missing replacement produces black
+even if the old picture was ready. No proxy, old grade or retry fills
+that hole. New inputs beyond the held prefix that need the new look
+before the edit thread wakes are refused as `decision_late`.
+This exercises one scripted change, not arbitrary live recuts.
+
+`grade.revision` records T as `after`, decision lateness `offset_us`
+and `reused` triples `[source, old_finish_us, resubmit_us]`. The last
+two times are relative to that source's scheduled read. Render counts
+and grade latency refer to final work only. A requeued job can be
+refused, so input reuse does not imply a successful replacement.
+**V** selects the change; **O** follows the same picture between grade
+and programme. Inspect grade for old completion versus actual edit
+and resubmission. The legend's edit margin is time from decision to
+the first grade deadline, not spare time after the replacement.
+
+Four 500-turn checks changed `[213,263)` with 15 ticks of grade lead.
+T=1, 5 and 10 passed, leaving 223.53, 143.71 and 43.12 ms after
+the first replacement respectively. At T=14 the first old grade
+had finished at +59.983 ms, the edit occurred at +280.059 ms and
+the replacement finished at +335.261 ms, too late. Sources 213, 214
+and 216 were black for late replacements; 228 and 229 were black
+because all input slots were still held. This is a downstream cost
+of the edit, not missing capture. It matters beyond the changed prefix.
+With a 40 ms cut injection at T=5, the first source was missing;
+only the next four inputs were reused. A one-frame same-camera change
+at 220, T=7, reused only source 220 and delivered the unmodified
+return at 221, despite the decision arriving after both reads.
+
 ### Test one camera change in the pipeline lab
 
 In an eight-angle `replay-window-2` report, **J** selects a cut and

@@ -773,6 +773,7 @@ pub(super) enum OutputTiming {
 }
 
 pub(super) struct GradeConfig<'a> {
+    pub revise_after: Option<usize>,
     pub look: Option<super::Look<'a>>,
     pub cpus: Option<Vec<usize>>,
     pub loan: bool,

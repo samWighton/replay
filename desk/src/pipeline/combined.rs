@@ -404,6 +404,7 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    revision: Option<look::Revision>,
     look: Option<look::Look>,
     process_list: Option<String>,
     camera_cycle: Option<[usize; 8]>,
@@ -434,6 +435,7 @@ struct Grade {
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Refusal {
+    DecisionLate,
     InputsHeld,
     PoolBusy,
     QueueFull,
@@ -530,6 +532,7 @@ impl Grade {
             Some(Refusal::InputsHeld) => "No free grade input",
             Some(Refusal::PoolBusy) => "Grade input pool busy",
             Some(Refusal::QueueFull) => "Grade queue full",
+            Some(Refusal::DecisionLate) => "Look decision not ready",
             None => "Grade not submitted",
         }
     }
@@ -1136,6 +1139,7 @@ impl Report {
                         && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)
                 && samples.len() == n
                 && g.valid_look()
+                && g.valid_revision()
                 && g.valid_jobs()
                 && p.offset_us.len() == n
                 && ordered(&p.black_staged, n)
@@ -1162,7 +1166,7 @@ impl Report {
                             && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)))
                 && g.loaned
                     == if g.loan {
-                        g.verified + g.declined.len()
+                        g.verified + g.declined.len() + g.refused_revisions()
                     } else {
                         0
                     }
@@ -2053,6 +2057,7 @@ impl Render for View {
                 .desk
                 .batch_detail(follow, 8 / r.proxy_shards.unwrap_or(r.shards)),
             5 => p.turn_detail(follow),
+            4 => r.grade.revision_detail(follow),
             _ => None,
         };
         let detail = if let Some(line) = evidence {
@@ -2129,7 +2134,7 @@ impl Render for View {
                     v.slot=slot;v.anchor=lane;cx.notify();
                 }
             }))
-            .child(body.child(row().flex_wrap().child(text(if r.grade.look.is_some(){format!("Grade {} ms · Others 20 ms · Violet look 2 · Amber fault",r.grade.budget_us/1000)}else{format!("Height: % of deadline · Grade {} ms, others 20 ms · Amber fault · Grey idle",r.grade.budget_us/1000)},MUTED)).children(self.look_control(cx)).children(self.cut_action(follow,cx)))
+            .child(body.child(row().flex_wrap().child(text(r.grade.look_legend(),MUTED)).children(self.look_control(cx)).children(self.cut_action(follow,cx)))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   ↑ ↓ lane   ·   W lane peak   ·   M least spare time   ·   PgUp / PgDn"} else {"← → inspect   ·   ↑ ↓ lane   ·   W peak   ·   N next lane fault run   ·   M next fault"},BLUE))
                     .child(format!("{}–{}",start,(start+PAGE).min(n)-1))))
     }
@@ -2288,6 +2293,7 @@ mod tests {
                 complete_sets: 200,
             },
             grade: Grade {
+                revision: None,
                 look: None,
                 process_list: None,
                 camera_cycle: None,

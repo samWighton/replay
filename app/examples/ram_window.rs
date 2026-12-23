@@ -350,6 +350,13 @@ fn timed_look_requires_a_nonempty_source_interval_and_a_grade() {
     let (range, path) = grade.unwrap().look.unwrap();
     assert!(range.contains(&13) && range.contains(&37) && !range.contains(&38));
     assert_eq!(path, std::path::Path::new("alternate.clf"));
+    let mut revised = args.to_vec();
+    revised.splice(6..6, ["--revise-after".into(), "7".into()]);
+    let (rest, grade) = grade_options(&revised).unwrap();
+    assert!(rest.is_empty());
+    assert_eq!(grade.unwrap().revise_after, Some(7));
+    revised.drain(3..6);
+    assert!(grade_options(&revised).is_err());
     assert!(grade_options(&args[3..6]).is_err());
     for interval in ["0:5", "14:14", "30:29", "12", "23:-1"] {
         let mut invalid = args.clone();
@@ -378,13 +385,7 @@ fn look_options(args: &[String]) -> Result<(&[String], Option<Look<'_>>)> {
     Ok((rest, Some((range, std::path::Path::new(path)))))
 }
 
-fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
-    let (args, programme) = programme_options(args)?;
-    let (args, loan) = match args {
-        [rest @ .., flag] if flag == "--loan" => (rest, true),
-        rest => (rest, false),
-    };
-    let (args, lead, reserve_us) = grade_deadline(args)?;
+fn grade_priority(args: &[String]) -> Result<(&[String], i32, u64)> {
     let (args, nice) = match args {
         [rest @ .., flag, n] if flag == "--grade-nice" => {
             let inc = n.parse::<i32>()?;
@@ -407,11 +408,27 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         }
         rest => (rest, 0),
     };
+    Ok((args, nice, quiet_us))
+}
+
+fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<'_>>)> {
+    let (args, programme) = programme_options(args)?;
+    let (args, loan) = match args {
+        [rest @ .., flag] if flag == "--loan" => (rest, true),
+        rest => (rest, false),
+    };
+    let (args, lead, reserve_us) = grade_deadline(args)?;
+    let (args, nice, quiet_us) = grade_priority(args)?;
     let (args, cpus) = match args {
         [rest @ .., flag, list] if flag == "--grade-cpus" => (rest, Some(list)),
         rest => (rest, None),
     };
+    let (args, revise_after) = option(args, "--revise-after");
     let (args, look) = look_options(args)?;
+    ensure!(
+        revise_after.is_none() || look.is_some(),
+        "--revise-after requires --look"
+    );
     let has_look = look.is_some();
     let (args, grading) = match args {
         [rest @ .., flag, n, path] if flag == "--grade" => {
@@ -420,6 +437,7 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
             (
                 rest,
                 Some(mxl::GradeConfig {
+                    revise_after: revise_after.map(|n| n.parse()).transpose()?,
                     look,
                     cpus: cpus.map(|list| worker_cpus(list, lanes)).transpose()?,
                     loan,
@@ -575,7 +593,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US]]]]"
         )
     };
     let workers = workers.parse()?;

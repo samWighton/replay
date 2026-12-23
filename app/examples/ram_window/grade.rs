@@ -17,10 +17,45 @@ use std::{
 mod loopback;
 #[path = "quiet.rs"]
 mod quiet;
+#[path = "revision.rs"]
+mod revision;
+use revision::{Decision, Revision};
 
 struct Slot {
-    source: Option<usize>,
+    // Source first, then revision: final wins regardless of which
+    // render finishes first. A draft is never eligible for handoff.
+    key: Option<(usize, bool)>,
     pixels: Vec<u8>,
+}
+
+impl Slot {
+    fn replace(&mut self, source: usize, draft: bool, output: &mut Vec<u8>) {
+        let key = (source, !draft);
+        if self.key.is_none_or(|old| old < key) {
+            std::mem::swap(&mut self.pixels, output);
+            self.key = Some(key);
+        }
+    }
+
+    fn handoff(&mut self, source: usize) -> Option<&mut Vec<u8>> {
+        (self.key == Some((source, true))).then_some(&mut self.pixels)
+    }
+}
+
+#[test]
+fn superseded_look_cannot_win_by_finishing_first_last_or_after_wrap() {
+    let mut slot = Slot {
+        key: None,
+        pixels: vec![0],
+    };
+    slot.replace(5, true, &mut vec![1]);
+    assert!(slot.handoff(5).is_none());
+    slot.replace(5, false, &mut vec![2]);
+    slot.replace(5, true, &mut vec![3]);
+    assert_eq!(slot.handoff(5).unwrap(), &[2]);
+    slot.replace(21, true, &mut vec![4]);
+    slot.replace(5, false, &mut vec![5]);
+    assert!(slot.handoff(5).is_none() && slot.handoff(21).is_none());
 }
 
 struct Results(Vec<Mutex<Slot>>);
@@ -31,7 +66,7 @@ impl Results {
             (0..=lead)
                 .map(|_| {
                     Mutex::new(Slot {
-                        source: None,
+                        key: None,
                         pixels: vec![0xff; BYTES],
                     })
                 })
@@ -42,10 +77,8 @@ impl Results {
     fn offer(&self, job: &Job, output: &mut Vec<u8>) -> Result<u64> {
         let mut slot = self.0[job.source % self.0.len()].lock().unwrap();
         let us = publication_offset_us(job.released)?;
-        if us < (self.0.len() - 1) as u64 * 20_000 && slot.source.is_none_or(|old| old < job.source)
-        {
-            std::mem::swap(&mut slot.pixels, output);
-            slot.source = Some(job.source);
+        if us < (self.0.len() - 1) as u64 * 20_000 {
+            slot.replace(job.source, job.draft, output);
         }
         Ok(us)
     }
@@ -84,12 +117,7 @@ impl Results {
                     }
                     Err(TryLockError::Poisoned(_)) => anyhow::bail!("grade result slot poisoned"),
                 };
-                output.stage(
-                    i,
-                    slot.as_mut()
-                        .filter(|s| s.source == Some(i))
-                        .map(|s| &mut s.pixels),
-                )?;
+                output.stage(i, slot.as_mut().and_then(|s| s.handoff(i)))?;
             }
             let staged = publication_offset_us(handoff)?;
             // Delay only this output decision. Do not move the presentation
@@ -114,7 +142,9 @@ impl Results {
     }
 }
 
+#[derive(Clone)]
 struct Job {
+    draft: bool,
     source: usize,
     released: u64,
     submitted_us: u64,
@@ -124,6 +154,7 @@ struct Job {
 
 #[derive(Clone)]
 pub(super) struct SendGrade {
+    revision: Option<Arc<Revision>>,
     jobs: SyncSender<Job>,
     free: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     refusals: Arc<[OnceLock<Refusal>]>,
@@ -133,31 +164,41 @@ pub(super) struct SendGrade {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Refusal {
+    DecisionLate,
     PoolBusy,
     InputsHeld,
     QueueFull,
 }
 
 impl SendGrade {
+    fn refuse(&self, source: usize, cause: Refusal) -> Result<()> {
+        ensure!(
+            self.refusals[source].set(cause).is_ok(),
+            "duplicate grade refusal"
+        );
+        Ok(())
+    }
+
+    fn enqueue(&self, job: Job) -> Result<()> {
+        // A disconnected worker reports its original error at join.
+        if let Err(TrySendError::Full(job)) = self.jobs.try_send(job) {
+            self.refuse(job.source, Refusal::QueueFull)?;
+        }
+        Ok(())
+    }
+
     pub fn submit(&self, camera: &mut Camera, tick: usize, released: u64) -> Result<()> {
         if camera.id != super::programme_camera(tick) {
             return Ok(());
         }
         let source = tick - DELAY;
-        let refused = |cause| {
-            ensure!(
-                self.refusals[source].set(cause).is_ok(),
-                "duplicate grade refusal"
-            );
-            Ok(())
-        };
         // A missed submission is a missing result, never a licence to
         // hold up capture. One camera is selected on each turn.
         let Ok(mut pool) = self.free.try_lock() else {
-            return refused(Refusal::PoolBusy);
+            return self.refuse(source, Refusal::PoolBusy);
         };
         let Some(spare) = pool.iter_mut().find(|s| Arc::strong_count(s) == 1) else {
-            return refused(Refusal::InputsHeld);
+            return self.refuse(source, Refusal::InputsHeld);
         };
         if self.loan {
             camera.lend(tick - DELAY, spare);
@@ -166,18 +207,18 @@ impl SendGrade {
         }
         let pixels = spare.clone();
         drop(pool);
-        // A failed worker reports its original error at join. Do not
-        // panic in the capture shard and hide that evidence.
-        if let Err(TrySendError::Full(_)) = self.jobs.try_send(Job {
+        let job = Job {
+            draft: false,
             source,
             released,
             submitted_us: publication_offset_us(released)?,
             angle: camera.id,
             pixels,
-        }) {
-            return refused(Refusal::QueueFull);
+        };
+        match &self.revision {
+            Some(r) => r.submit(self, job),
+            None => self.enqueue(job),
         }
-        Ok(())
     }
 }
 
@@ -250,6 +291,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
     c.copy(1);
     let (jobs, rx) = sync_channel(1);
     let tx = SendGrade {
+        revision: None,
         jobs,
         refusals: Arc::new(std::array::from_fn::<_, 3, _>(|_| OnceLock::new())),
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
@@ -333,6 +375,7 @@ struct Completion {
 }
 
 struct Completions {
+    drafts: Vec<(usize, u64)>,
     graded: Vec<Completion>,
     declined: Vec<usize>,
 }
@@ -352,7 +395,11 @@ impl Completions {
         }
         let before = quiet.elapsed;
         let cpu = super::thread_us();
-        let (reference, alternate) = worker.reference.select(job.source);
+        let (reference, alternate) = if job.draft {
+            (&worker.reference.base, false)
+        } else {
+            worker.reference.select(job.source)
+        };
         quiet.render(
             &reference.transform,
             &job.pixels,
@@ -362,11 +409,19 @@ impl Completions {
         )?;
         let render_cpu_us = super::thread_us().saturating_sub(cpu);
         let rendered_us = publication_offset_us(job.released)?;
-        worker.reference.verify(job, output, alternate)?;
+        if job.draft {
+            worker.reference.base.check(job, output)?;
+        } else {
+            worker.reference.verify(job, output, alternate)?;
+        }
         let finish_us = match worker.results {
             Some(slots) => slots.offer(job, output)?,
             None => publication_offset_us(job.released)?,
         };
+        if job.draft {
+            self.drafts.push((job.source, finish_us));
+            return Ok(());
+        }
         ensure!(
             job.submitted_us <= started_us && started_us <= rendered_us && rendered_us <= finish_us,
             "TAI moved backwards during grade"
@@ -397,6 +452,7 @@ impl Completions {
             );
         }
         Ok(Self {
+            drafts: Vec::with_capacity(super::super::MAX_GRADE_LEAD),
             graded: Vec::with_capacity(count),
             declined: Vec::with_capacity(count),
         })
@@ -411,6 +467,7 @@ struct Worker<'a> {
     results: Option<&'a Results>,
 }
 pub(super) struct Pool {
+    decision: Option<Decision>,
     cpus: Option<Vec<usize>>,
     lead: usize,
     nice: i32,
@@ -440,6 +497,7 @@ impl Pool {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = config.inherited_priority()?;
+        let revision = Revision::new(&config)?.map(Arc::new);
         let results = config.programme.map(|_| Arc::new(Results::new(lead)));
         let reference = Arc::new(Looks::new(mode, count - DELAY, &config)?);
         let (jobs, rx) = sync_channel::<Job>(lead);
@@ -472,10 +530,12 @@ impl Pool {
             }));
         }
         Ok(Self {
+            decision: None,
             cpus: config.cpus,
             lead,
             nice,
             submit: SendGrade {
+                revision,
                 loan: config.loan,
                 jobs,
                 refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),
@@ -491,11 +551,22 @@ impl Pool {
     }
 
     pub fn play(&mut self, base: u64, lag: u64, count: usize) -> Result<()> {
-        self.programme = self
-            .results
-            .as_ref()
-            .map(|(r, timing)| r.play(base, lag, count, *timing))
-            .transpose()?;
+        if let Some((r, timing)) = &self.results {
+            let tx = &self.submit;
+            thread::scope(|s| -> Result<()> {
+                let edit = tx.revision.as_ref().map(|revision| {
+                    s.spawn(move || revision.decide(tx, base + lag + DELAY as u64))
+                });
+                self.programme = Some(r.play(base, lag, count, *timing)?);
+                if let Some(edit) = edit {
+                    self.decision = Some(
+                        edit.join()
+                            .map_err(|_| anyhow::anyhow!("revision panicked"))??,
+                    );
+                }
+                Ok(())
+            })?;
+        }
         Ok(())
     }
 
@@ -510,6 +581,7 @@ impl Pool {
         let mut slowest = Vec::with_capacity(results.len());
         let mut verified_by_camera = [0usize; CAMERAS];
         let mut alternate = 0;
+        let mut drafts = Vec::new();
         for worker in self.workers {
             let (completed, quiet) = worker
                 .join()
@@ -517,6 +589,7 @@ impl Pool {
             sleeps += quiet.sleeps;
             paused_us += quiet.elapsed.as_micros();
             declined.extend(completed.declined);
+            drafts.extend(completed.drafts);
             for row in completed.graded {
                 alternate += usize::from(row.alternate);
                 verified_by_camera[row.camera] += 1;
@@ -528,25 +601,16 @@ impl Pool {
             }
         }
         declined.sort_unstable();
-        let refused: Vec<_> = self
-            .submit
-            .refusals
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| r.get().map(|cause| (i, cause)))
-            .collect();
+        drafts.sort_unstable();
+        let revision = self
+            .decision
+            .map(|d| d.report(&drafts, &results))
+            .transpose()?;
+        let refused = refused_jobs(&self.submit.refusals);
+        let reused_refused = drafts.iter().filter(|(i, _)| results[*i].is_none()).count();
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
-        let missing: Vec<_> = results
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.is_none().then_some(i))
-            .collect();
-        let late: Vec<_> = results
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.is_some_and(|v| v >= budget).then_some(i))
-            .collect();
+        let (missing, late) = failed_jobs(&results, budget);
         let mut times: Vec<_> = results.iter().flatten().copied().collect();
         times.sort_unstable();
         let n = times.len();
@@ -557,12 +621,13 @@ impl Pool {
             serde_json::json!({
                 "process_list":self.reference.base.transform.id,"workers":lanes,"input_slots":self.lead,
                 "look":self.reference.report(alternate),
+                "revision":revision,
                 "worker_cpus":self.cpus,
                 "refused":refused,
                 "camera_cycle":super::super::PROGRAMME_CYCLE,
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
-                "loan":self.submit.loan,"loaned":if self.submit.loan{n+declined.len()}else{0},
+                "loan":self.submit.loan,"loaned":if self.submit.loan{n+declined.len()+reused_refused}else{0},
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
                 "verified":n,"budget_us":budget,"missing":missing,"late":late,"programme":self.programme,
@@ -570,4 +635,25 @@ impl Pool {
             }),
         ))
     }
+}
+
+fn refused_jobs(refusals: &[OnceLock<Refusal>]) -> Vec<(usize, Refusal)> {
+    refusals
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| r.get().copied().map(|cause| (i, cause)))
+        .collect()
+}
+
+fn failed_jobs(results: &[Option<u64>], budget: u64) -> (Vec<usize>, Vec<usize>) {
+    let mut missing = Vec::new();
+    let mut late = Vec::new();
+    for (i, t) in results.iter().enumerate() {
+        match t {
+            Some(v) if *v >= budget => late.push(i),
+            None => missing.push(i),
+            _ => (),
+        }
+    }
+    (missing, late)
 }

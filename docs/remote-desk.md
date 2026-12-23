@@ -585,8 +585,8 @@ protocol uses the equivalent half-open range `[510,520)`.
    recording confirmations. Engineering shows the configured time
    from publication to sampling and from sampling to the delayed feed.
    If a reported capture gap intersects your selection, Replay names
-   the affected angles and bounds the length you could still use. A
-   gap on the copied picture itself requires a different moment.
+   the affected angles and suggests a shorter preset if one clears
+   that gap. If fewer than ten pictures remain, choose another moment.
    Copying and pasting are local: **nothing is protected yet**.
 3. Choose the length under Replay or Cue mark. Once both feeds cover
    the interval, check its inclusive endpoints and press **P** or click
@@ -596,8 +596,9 @@ protocol uses the equivalent half-open range `[510,520)`.
 4. Wait for the shared mark receipt before selecting a camera to cue.
    **X** dismisses a local moment. It never releases a shared hold.
 
-Only one local moment is kept. Pasting replaces it; a mismatched code
-clears it. The camera view cannot arm edits. The delayed desk rechecks
+Only one local moment is kept. A valid new moment replaces it; a failed
+paste leaves the previous selection visible. Re-pasting the same moment
+retains observed gap warnings. The camera view cannot arm edits. The delayed desk rechecks
 history, available hold capacity, Preview state and the command deadline.
 Missing the window never moves the requested end forward or schedules
 an automatic command.

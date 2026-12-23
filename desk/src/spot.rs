@@ -13,7 +13,8 @@ pub(crate) struct Spot {
 }
 
 impl Spot {
-    pub fn observe(&mut self, s: &Snapshot) {
+    pub fn observe(&mut self, s: &Snapshot) -> bool {
+        let previous = self.last_missing;
         for (i, input) in s.inputs.iter().enumerate() {
             let Some(input) = input else {
                 continue;
@@ -28,12 +29,13 @@ impl Spot {
                 }
             }
         }
+        previous != self.last_missing
     }
     /// Only confirmed holes intersecting the requested pictures block the
     /// reminder. Neither the publication schedule nor a later successful
     /// capture proves that this particular range is on disk.
     pub fn gap(&self, frames: u64) -> Option<String> {
-        let start = self.tick.checked_add(1)?.checked_sub(frames)?;
+        let start = self.tick.checked_add(1)?.saturating_sub(frames);
         let mut cameras = 0;
         let mut at_end = 0;
         let mut latest = 0;
@@ -57,7 +59,16 @@ impl Spot {
         Some(if latest >= self.tick {
             format!("{name} missed this picture · Choose another moment")
         } else {
-            format!("{name} gap · At most {} frames fit", self.tick - latest)
+            let available = self.tick - latest;
+            if let Some((_, label)) = crate::preview::LENGTHS
+                .iter()
+                .rev()
+                .find(|(n, _)| *n <= available)
+            {
+                format!("{name} gap · Try {label}")
+            } else {
+                format!("{name} gap · Fewer than 10 frames · Choose another moment")
+            }
         })
     }
 

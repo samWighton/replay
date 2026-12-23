@@ -632,6 +632,11 @@ mod tests {
         c.spot = crate::spot::Spot::parse(&code, &s);
         assert!(c.shortcut("p", &s).is_none());
         let mut spot = c.spot.clone().unwrap();
+        s.inputs[0].as_mut().unwrap().upcoming_gap = Some([9, 11]);
+        spot.observe(&s);
+        // Both angles also report the earlier fixture gap at tick four.
+        assert_eq!(spot.gap(25).as_deref(), Some("A + B gap · Try 0.2 s"));
+        assert!(spot.gap(10).is_none());
         s.ingest = Some(crate::engineering::IngestTiming {
             publication_offset: 6,
             capture_lag: 7,
@@ -642,7 +647,7 @@ mod tests {
         spot.observe(&s);
         assert_eq!(
             spot.gap(10).as_deref(),
-            Some("A gap · At most 7 frames fit")
+            Some("A gap · Fewer than 10 frames · Choose another moment")
         );
         assert!(spot.gap(7).is_none());
         s.inputs[1].as_mut().unwrap().upcoming_gap = Some([20, 21]);
@@ -665,6 +670,9 @@ mod tests {
             input.protectable_feed_frames = Some(12);
         }
         let (moment, g) = c.shortcut("p", &s).unwrap();
+        c.recipe.duration = 1;
+        assert_eq!(c.spot_shortfall(&s), "Short on history · Try 0.2 s");
+        c.recipe.duration = 0;
         assert_eq!(
             moment.command(100, g).unwrap(),
             "@100 before 57 mark-range 11 21 3032"
@@ -674,6 +682,17 @@ mod tests {
             feed.command(100, g).unwrap(),
             "@100 before 57 mark-range 12 22 3032"
         );
+        c.bind_keys(Some(&s));
+        assert!(c.rendered.iter().any(|(key, _, _)| *key == "p"));
+        s.inputs[0].as_mut().unwrap().upcoming_gap = Some([20, 21]);
+        c.observe(Some(&s));
+        assert!(c.rendered.is_empty());
+        s.inputs[0].as_mut().unwrap().upcoming_gap = None;
+        c.load_spot("not a moment", &s);
+        assert!(c.message.contains("Previous moment"));
+        c.load_spot(&code, &s);
+        assert!(c.shortcut("p", &s).is_none());
+        assert!(c.shortcut("m", &s).is_some());
         s.inputs.swap(0, 1);
         assert!(crate::spot::Spot::parse(&code, &s).is_none());
         assert!(c.shortcut("p", &s).is_none());

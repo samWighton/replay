@@ -45,7 +45,8 @@ impl Range {
         .filter(|&n| n > 0)
     }
 }
-const LENGTHS: [(u64, &str); 4] = [(10, "0.2 s"), (25, "0.5 s"), (50, "1 s"), (100, "2 s")];
+pub(super) const LENGTHS: [(u64, &str); 4] =
+    [(10, "0.2 s"), (25, "0.5 s"), (50, "1 s"), (100, "2 s")];
 
 #[derive(Clone, Copy)]
 struct Guard {
@@ -729,8 +730,10 @@ impl Controls {
                 if !self.pending && self.uncertain.is_none() {
                     self.message = "Camera identities changed · moment dismissed".into();
                 }
-            } else if let Some(spot) = &mut self.spot {
-                spot.observe(s);
+            } else if let Some(spot) = &mut self.spot
+                && spot.observe(s)
+            {
+                self.retire_actions();
             }
             // The metadata link can stay healthy across a proxy gap. Do not
             // revive a pre-gap Roll or acknowledgement on the next image.
@@ -1042,15 +1045,61 @@ impl Controls {
         Some(action)
     }
 
-    fn spot_mark(&self, s: &Snapshot) -> Option<Transport> {
+    fn load_spot(&mut self, text: &str, s: &Snapshot) {
+        let Some(spot) = crate::spot::Spot::parse(text, s) else {
+            self.message = if self.spot.is_some() {
+                "Paste failed · Previous moment still selected"
+            } else {
+                "Expected a camera moment from this session"
+            }
+            .into();
+            return;
+        };
+        self.retire_actions();
+        if let Some(old) = &mut self.spot
+            && old.tick == spot.tick
+            && old.matches(s)
+        {
+            old.observe(s);
+        } else {
+            self.spot = Some(spot);
+        }
+        self.message.clear();
+    }
+
+    fn spot_shortfall(&self, s: &Snapshot) -> String {
+        if s.cue_limit.is_none() {
+            return "Session does not support marks".into();
+        }
+        if let Some(reason) = s.hold_shortfall() {
+            return reason;
+        }
+        let Some(spot) = &self.spot else {
+            return String::new();
+        };
+        let end = spot.tick.saturating_add(1);
+        for &(frames, label) in LENGTHS[..self.recipe.duration].iter().rev() {
+            if self
+                .spot_mark(s, frames)
+                .is_some_and(|mark| mark.available(s))
+            {
+                return format!("Short on history · Try {label}");
+            }
+        }
+        if end < LENGTHS[0].0 {
+            return "Too close to session start · Choose another moment".into();
+        }
+        "No shared range for this moment".into()
+    }
+
+    fn spot_mark(&self, s: &Snapshot, frames: u64) -> Option<Transport> {
         let spot = self.spot.as_ref().filter(|spot| spot.matches(s))?;
         let end = spot.tick.checked_add(1)?;
-        if end > s.inspection.tick.checked_sub(s.delay)? || spot.gap(self.recipe.frames()).is_some()
-        {
+        if end > s.inspection.tick.checked_sub(s.delay)? || spot.gap(frames).is_some() {
             return None;
         }
         Some(Transport::Mark([
-            end.checked_sub(self.recipe.frames())?,
+            end.checked_sub(frames)?,
             end,
             s.inspection.tick.checked_add(3000)?,
         ]))
@@ -1090,7 +1139,7 @@ impl Controls {
                     Action::Transport(Transport::mark(s, self.recipe.frames())?)
                 }
                 "p" if matches!(self.recipe.mode, Mode::Replay | Mode::Park) => {
-                    Action::Transport(self.spot_mark(s)?)
+                    Action::Transport(self.spot_mark(s, self.recipe.frames())?)
                 }
                 _ => return None,
             }
@@ -1321,7 +1370,7 @@ impl Controls {
                         spot.tick
                     )
                 } else {
-                    "Need both angles · check length and history".to_string()
+                    self.spot_shortfall(s)
                 };
                 moment = Some(
                     line.child(
@@ -1705,14 +1754,7 @@ impl Desk {
             .read_from_clipboard()
             .and_then(|item| item.text())
             .unwrap_or_default();
-        c.retire_actions();
-        c.spot = crate::spot::Spot::parse(&text, s);
-        c.message = if c.spot.is_some() {
-            ""
-        } else {
-            "Expected a camera moment from this session"
-        }
-        .into();
+        c.load_spot(&text, s);
         cx.stop_propagation();
         cx.notify();
     }

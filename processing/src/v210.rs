@@ -417,10 +417,6 @@ fn display_byte(v: f32) -> u8 {
     byte
 }
 
-fn display_rgb(y: f32, cb: f32, cr: f32) -> [u8; 3] {
-    to_rgb(y, cb, cr).map(display_byte)
-}
-
 /// Convert the active 320 pixels of each padded proxy line for JPEG delivery.
 pub fn small_rgb(src: &[u8], dst: &mut [u8]) -> Result<()> {
     ensure!(
@@ -471,12 +467,21 @@ fn downsample<const N: usize>(
         .iter()
         .zip(dst.as_chunks_mut::<PROXY_WIDTH>().0)
     {
-        for ([y, cb, cr], pixel) in block_sums(band).into_iter().zip(output) {
-            *pixel = format(display_rgb(
-                y as f32 / 36.,
-                cb as f32 / 18.,
-                cr as f32 / 18.,
-            ));
+        let mut colours = [[0.; 3]; PROXY_WIDTH];
+        for ([y, cb, cr], rgb) in block_sums(band).into_iter().zip(&mut colours) {
+            *rgb = to_rgb(y as f32 / 36., cb as f32 / 18., cr as f32 / 18.);
+        }
+        // Quantise contiguous RGB channels before choosing the byte order.
+        let mut bytes = [[0; 3]; PROXY_WIDTH];
+        for (out, &v) in bytes
+            .as_flattened_mut()
+            .iter_mut()
+            .zip(colours.as_flattened())
+        {
+            *out = display_byte(v);
+        }
+        for (pixel, rgb) in output.iter_mut().zip(bytes) {
+            *pixel = format(rgb);
         }
     }
 }

@@ -897,6 +897,20 @@ outputs still matched. In a paired repeat, serial means regressed
 also regressed and eight bands disagreed across fixtures. Keep the
 vertex selection and blend together.
 
+Moving the division by 1023 into its own pass over 192 RGB channels
+also preserved all twelve references. The serial means moved in opposite
+directions (30.22 → 31.05 ms wide and 30.01 → 29.86 ms isolation)
+and neither four-band mean improved. Keep the division in the matrix.
+
+### Direct full-frame confidence JPEG input
+
+For a full v210 picture, keep the 6×6 code-space averages, then quantise
+one row of 960 contiguous RGB channels before choosing the destination
+byte order. Four samples per binary and fixture in repeated ABBA order
+gave mean RGB thumbnail times 0.712 → 0.676 ms wide and 0.705 → 0.674 ms
+isolation. BGRA was essentially flat at 0.708 → 0.706 and 0.699 → 0.700 ms.
+These are conversion times without the JPEG encoder or MXL reads.
+
 `frame_cost` means in ms for 40 pictures per case, repeated in reverse
 order. The release reference used the original sorted axes and the
 same proxy optimisations. All twelve complete MXL `grade` outputs

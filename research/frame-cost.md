@@ -634,6 +634,50 @@ between-tick starts. No skipped pictures. These few outliers cannot
 establish whether dispatch mode affects proxy timing. This is still
 warm repeated footage, no interruptions, no live I/O or transport.
 
+### Selecting the CLF tetrahedron
+
+In a CLF 3D LUT the first and last points of the tetrahedral walk are
+opposite corners of the cell. Pick the interior points by stepping from
+the low corner along the largest fractional axis, and back from the
+high corner along the smallest. This removes the need to sort three
+coordinate/stride pairs for each pixel. Preserve RGB tie order, the
+order of the four weighted terms, blue-fastest storage and any curves
+before and after the cube. Inline the colour transform and cube lookup.
+An independent sorted walk checks all three floating-point results bit
+for bit over 4,096 inputs per cube size, including ties and clipped inputs.
+
+On the wide 33³ cast and isolation 65³ highlights fixtures, specialising
+the two grid sizes with a branch per pixel **regressed** serial means
+to 69.89 and 69.10 ms. Padding the samples to four floats gave 56.80
+and 55.70 ms, too small a gain to justify a third more LUT memory.
+Keep three channels and a runtime edge length.
+
+`frame_cost` means in ms for 40 pictures per case, repeated in reverse
+order. The release reference used the original sorted axes and the
+same proxy optimisations. All twelve complete MXL `grade` outputs
+matched that prior grade path byte for byte: two frames each of wide
+and isolation with cast, highlights and linked cast → correction.
+
+| Fixture | Serial before → after | Four bands | Eight bands |
+|---|---:|---:|---:|
+| Wide 33³ | 64.27 → 57.18 | 18.30 → 16.03 | 10.90 → 10.31 |
+| Wide reversed | 63.76 → 56.93 | 18.39 → 15.89 | 11.17 → 10.33 |
+| Isolation 65³ | 63.02 → 56.97 | 18.19 → 15.36 | 9.47 → 10.55 |
+| Isolation reversed | 62.19 → 55.90 | 17.56 → 15.49 | 9.62 → 10.24 |
+
+Serial and four-band means improved, but **eight bands regressed on
+isolation** even as p95 improved (11.60 → 10.54, 13.22 → 10.32 ms).
+Do not infer a universal speedup from single-worker measurements.
+
+Two further paced trials used eight whole-picture workers, both 33³
+stages, two 12-tick interruptions, refill, eight moving JPEG angles
+with eight native lanes and MXL loopback. Leads 20 and 24 each verified
+1,500/1,500 HQ outputs. All 1,531 and 1,535 proxy sets met 20 ms
+(peaks 11.869 and 15.356 ms); peak publication offsets were 4.438
+and 4.437 ms. Minimum completion margins were 156.107 and 132.083 ms
+respectively. These are separate warm runs, not evidence that adding
+lead reduces margin. No live input, storage or network was involved.
+
 ### Clock the prepared pictures through MXL
 
 Added an isolated MXL output and synchronous readback to the timed

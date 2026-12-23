@@ -179,6 +179,7 @@ impl Transform {
     }
 
     /// Apply the entire narrow-range chain in normalized code space.
+    #[inline(always)]
     pub fn apply(&self, rgb: Rgb) -> Rgb {
         let input = self.before.as_ref().map_or(rgb, |c| c.apply(rgb));
         let output = self.cube.apply(input);

@@ -36,25 +36,35 @@ impl Cube {
 
     /// Tetrahedral interpolation along the three largest-to-smallest
     /// fractional coordinates. At 1.0 use the last cell, fraction 1.
+    #[inline(always)]
     pub fn apply(&self, rgb: Rgb) -> Rgb {
-        let mut base = 0;
         let edge = usize::from(self.edge);
-        let mut axes = [(0.0, edge * edge), (0.0, edge), (0.0, 1)];
-        for ((fraction, stride), x) in axes.iter_mut().zip(rgb) {
+        let [(ri, rf), (gi, gf), (bi, bf)] = rgb.map(|x| {
             let p = x.clamp(0., 1.) * f32::from(self.edge - 1);
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let low = (p as u8).min(self.edge - 2);
-            base += usize::from(low) * *stride;
-            *fraction = p - f32::from(low);
-        }
-        for (i, j) in [(0, 1), (1, 2), (0, 1)] {
-            if axes[i].0 < axes[j].0 {
-                axes.swap(i, j);
-            }
-        }
-        let [(a, x), (b, y), (c, z)] = axes;
-        let [p, q, r, s] =
-            [base, base + x, base + x + y, base + x + y + z].map(|i| self.samples[i]);
+            (usize::from(low), p - f32::from(low))
+        });
+        let base = (ri * edge + gi) * edge + bi;
+        // The endpoints are opposite corners. The two interior
+        // vertices are one step from each end, along the largest
+        // and smallest fractional axes. Keep ties in RGB order.
+        let red = edge * edge;
+        let largest = if rf < gf { edge } else { red };
+        let smallest = if rf < gf { red } else { edge };
+        let hi = if rf < gf { gf } else { rf };
+        let lo = if rf < gf { rf } else { gf };
+        let x = if hi < bf { 1 } else { largest };
+        let z = if lo < bf { smallest } else { 1 };
+        let a = if hi < bf { bf } else { hi };
+        let c = if lo < bf { lo } else { bf };
+        let b = if lo < bf {
+            if hi < bf { hi } else { bf }
+        } else {
+            lo
+        };
+        let high = base + edge * edge + edge + 1;
+        let [p, q, r, s] = [base, base + x, high - z, high].map(|i| self.samples[i]);
         std::array::from_fn(|i| (1. - a) * p[i] + (a - b) * q[i] + (b - c) * r[i] + c * s[i])
     }
 }
@@ -62,6 +72,51 @@ impl Cube {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tetrahedral_path_matches_ordered_walk_at_both_grid_sizes() {
+        let mut seed = 789u32;
+        let mut sample = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 8_388_608. - 0.5
+        };
+        for edge in [33usize, 65] {
+            let points: Vec<Rgb> = (0..edge.pow(3))
+                .map(|_| std::array::from_fn(|_| sample()))
+                .collect();
+            let cube = Cube::new(points.clone().into()).unwrap();
+            for n in 0..4096 {
+                let mut rgb = [sample(), sample(), sample()];
+                match n % 8 {
+                    0 => rgb[0] = rgb[1],
+                    1 => rgb[2] = rgb[0],
+                    2 => rgb[1] = rgb[2],
+                    3 => rgb = [rgb[0]; 3],
+                    _ => (),
+                }
+                let mut corner = 0;
+                let mut axes = [(0., edge * edge), (0., edge), (0., 1)];
+                for ((fraction, stride), v) in axes.iter_mut().zip(rgb) {
+                    let pos = v.clamp(0., 1.) * (edge - 1) as f32;
+                    let lo = pos.floor().min((edge - 2) as f32);
+                    *fraction = pos - lo;
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let index = lo as usize;
+                    corner += index * *stride;
+                }
+                axes.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let mut result = points[corner].map(|x| x * (1. - axes[0].0));
+                for (i, (fraction, stride)) in axes.into_iter().enumerate() {
+                    corner += stride;
+                    let weight = fraction - axes.get(i + 1).map_or(0., |a| a.0);
+                    for (out, v) in result.iter_mut().zip(points[corner]) {
+                        *out += weight * v;
+                    }
+                }
+                assert_eq!(cube.apply(rgb).map(f32::to_bits), result.map(f32::to_bits));
+            }
+        }
+    }
 
     #[test]
     fn tetrahedra_preserve_cross_channel_order_edges_and_extended_values() {

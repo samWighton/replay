@@ -8,6 +8,7 @@ use gpui::{
 use serde::Deserialize;
 mod comparison;
 mod coverage;
+mod mark;
 use std::{
     io::ErrorKind,
     os::unix::{fs::MetadataExt, net::UnixDatagram},
@@ -479,6 +480,7 @@ fn sent_is_never_treated_as_accepted_without_matching_receipt() {
 }
 
 struct View {
+    mark: Option<mark::Mark>,
     coverage: Option<coverage::Coverage>,
     returned: Option<comparison::Return>,
     packet: Vec<u8>,
@@ -561,6 +563,12 @@ impl View {
         }
         match socket.recv_from(packet) {
             Ok((n, address)) if self.state == State::Waiting => {
+                if n < packet.len()
+                    && let Some(peer) = address.as_pathname()
+                    && mark::receive(&mut self.mark, &packet[..n], peer, now())
+                {
+                    return State::Waiting;
+                }
                 let Some(offer) = serde_json::from_slice::<Offer>(&packet[..n])
                     .ok()
                     .filter(|o| n < packet.len() && o.valid(now()))
@@ -595,6 +603,7 @@ impl View {
     fn listen(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut last_tenth = 0;
+            let mut last_mark = None;
             loop {
                 gpui::Timer::after(Duration::from_millis(20)).await;
                 let running = this.update(cx, |v, cx| {
@@ -607,7 +616,9 @@ impl View {
                         .and_then(Offer::change_at)
                         .map_or_else(|| v.remaining(), |t| t.saturating_sub(now()));
                     let tenth = left / 100_000 + u64::from(left > 0);
+                    let mark = v.mark_version();
                     if before != v.state
+                        || mark != last_mark
                         || sampled != v.returned.is_some()
                         || v.coverage.is_some()
                         || (v.state == State::Open || pending.is_some()) && tenth != last_tenth
@@ -615,6 +626,7 @@ impl View {
                         cx.notify();
                     }
                     last_tenth = tenth;
+                    last_mark = mark;
                     match v.state {
                         State::Done(..) => false,
                         State::Confirmed(..) => v.pending_return(),
@@ -653,7 +665,7 @@ impl Render for View {
         let left = self.remaining();
         let enabled = self.state == State::Open && left > 0;
         let (status, color) = match self.state {
-            State::Waiting => ("Waiting for a proposed edit".to_string(), MUTED),
+            State::Waiting => self.mark_status(),
             State::Open if enabled => self.offer.as_ref().unwrap().prompt(left),
             State::Open => ("Decision window closed".into(), AMBER),
             State::Sent(take) => (
@@ -696,6 +708,7 @@ impl Render for View {
             .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
                 if !e.is_held && e.keystroke.modifiers == Default::default() {
                     match e.keystroke.key.as_str() {
+                        "m" => v.trigger(cx),
                         "t" => v.choose(true, cx),
                         "k" => v.choose(false, cx),
                         _ => {}
@@ -814,11 +827,7 @@ impl Render for View {
                     }),
             );
         } else if self.state == State::Waiting {
-            page = page.child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .child(self.endpoint.path.display().to_string()),
-            );
+            page = page.child(self.mark_panel(cx));
         }
         page
     }
@@ -845,6 +854,7 @@ pub fn run(path: &Path) -> Result<()> {
                 cx.new(|cx| {
                     View::listen(cx);
                     View {
+                        mark: None,
                         coverage: None,
                         returned: None,
                         packet: vec![0; 128 * 1024],

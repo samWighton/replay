@@ -21,6 +21,8 @@ pub(super) use history::MAX_CLIP;
 mod link;
 #[path = "mark_audit.rs"]
 mod mark_audit;
+#[path = "mark_command.rs"]
+mod mark_command;
 #[path = "memory.rs"]
 mod memory;
 #[path = "page_faults.rs"]
@@ -139,6 +141,7 @@ fn split_proxy_banks_keep_camera_and_time_order_without_borrowing_hq() {
 }
 
 struct Publisher {
+    signal: Option<Arc<mark_command::Signal>>,
     scratch: Option<rows::Scratch>,
     grade: Option<grade::SendGrade>,
     sources: Vec<Source>,
@@ -490,6 +493,8 @@ impl Transfer {
 }
 
 struct Shard {
+    signal: Option<Arc<mark_command::Signal>>,
+    command: Option<mark_command::Receipt>,
     audits: mark_audit::Checks,
     mark_us: [Option<u64>; CAMERAS],
     partner_views: usize,
@@ -522,10 +527,17 @@ impl Shard {
     ) -> Result<()> {
         wake(release, phase.capture)?;
         let mut transfer = Transfer::begin(inputs[0].camera.id, release)?;
+        let decision = self.signal.as_ref().map_or_else(
+            || phase.replay.is_some() && tick + 1 == phase.mark().end + phase.mark_after,
+            |s| s.capture(tick),
+        );
         let width = inputs.len();
         for (local, input) in inputs.iter_mut().enumerate() {
             let start = accounting.begin();
             if let Some(gap) = self.gaps.get_mut(tick) {
+                if decision && self.signal.is_some() {
+                    input.index.select_now(tick);
+                }
                 if !input.receive(tick, index)? {
                     *gap |= 1 << input.camera.id;
                     if let Some(pair) = grade
@@ -535,8 +547,6 @@ impl Shard {
                         pair.missing(input.camera.id, tick);
                     }
                 }
-                let decision =
-                    phase.replay.is_some() && tick + 1 == phase.mark().end + phase.mark_after;
                 if decision && phase.mark_after > 0 {
                     self.mark_us[input.camera.id] = Some(publication_offset_us(release)?);
                 }
@@ -602,6 +612,8 @@ impl Shard {
     }
     fn empty(count: usize) -> Self {
         Self {
+            signal: None,
+            command: None,
             audits: mark_audit::Checks::default(),
             mark_us: [None; CAMERAS],
             partner_views: 0,
@@ -619,6 +631,14 @@ impl Shard {
             gaps: vec![0; count],
             reads: 0,
         }
+    }
+
+    fn reserve(count: usize, width: usize, phase: Phase<'_>) -> Self {
+        let mut result = Self::empty(count);
+        if let Some(plan) = phase.audit {
+            result.audits.reserve(plan, width);
+        }
+        result
     }
     fn merge(&mut self, s: Self, width: usize, phase: Phase<'_>) {
         self.audits.merge(s.audits);
@@ -1472,10 +1492,8 @@ fn shard(
         let grade = publisher.grade.take();
         let references = publisher.references(width, phase.check_reads);
         let pair_start = 2 * (first / width);
-        let mut result = Shard::empty(count);
-        if let Some(plan) = phase.audit {
-            result.audits.reserve(plan, width);
-        }
+        let mut result = Shard::reserve(count, width, phase);
+        result.signal = publisher.signal.take();
         let mut published = std::mem::take(&mut result.published);
         let mut losses = std::mem::take(&mut result.losses);
         result.drain.reserve_exact(phase.extra);
@@ -1792,14 +1810,13 @@ fn sampler(
     window: (u64, u64),
     phase: Phase<'_>,
     (proof, pool): (Option<usize>, Option<&grade::Pool>),
-    first: usize,
-    width: usize,
+    (first, width): (usize, usize),
+    signal: Option<Arc<mark_command::Signal>>,
 ) -> proxies::Sampler {
-    let targets = samples::Samples::prepare(phase, proof, first, width);
+    let mut targets = samples::Samples::prepare(phase, proof, first, width);
+    targets.signal = signal;
     #[cfg(not(any(feature = "bridge", test)))]
     let _ = pool;
-    #[cfg(any(feature = "bridge", test))]
-    let mut targets = targets;
     #[cfg(any(feature = "bridge", test))]
     if let Some(pair) = pool
         .and_then(|p| p.submit.gate.as_ref())
@@ -1819,12 +1836,25 @@ fn publisher(
     split: Split,
 ) -> Publisher {
     Publisher {
+        signal: None,
         scratch: matches!(mode, Mode::Rows(_)).then(|| rows::Scratch::new(width)),
         grade: pool.map(|p| p.submit.clone()),
         sources,
         go,
         split,
     }
+}
+
+struct Trial<'a> {
+    started: Instant,
+    domain: &'a Path,
+    workers: usize,
+    count: usize,
+    lag: u64,
+    mode: Mode<'a>,
+    phase: Phase<'a>,
+    desk: Option<(u64, u64)>,
+    proof: Option<usize>,
 }
 
 pub(super) fn trial(
@@ -1837,64 +1867,46 @@ pub(super) fn trial(
     grading: Option<GradeConfig<'_>>,
 ) -> Result<()> {
     let started = Instant::now();
+    let command = mark_command::Command::open(phase, lag)?;
     let proof = grading.as_ref().and_then(|c| c.proof);
     let tmp = fixture(phase)?;
     let domain = tmp.path();
-    let width = CAMERAS / workers;
     let proxy_count = phase.proxy_shards.unwrap_or(workers);
-    let proxy_width = CAMERAS / proxy_count;
-    let mut all = Shard::empty(count);
-    if let Some(plan) = phase.audit {
-        all.audits.reserve(plan, CAMERAS);
-    }
+    let mut all = Shard::reserve(count, CAMERAS, phase);
     let mut histories = Vec::with_capacity(workers);
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, proxy_count);
     let mut pool = grading
         .map(|config| grade::Pool::new(mode, count, config, phase))
         .transpose()?;
-    let (first_grain, setup_us, memory) = thread::scope(|scope| -> Result<_> {
-        let mut tasks = Vec::new();
-        let mut proxy_tasks = Vec::new();
-        let mut starts =
-            Vec::with_capacity(workers + proxy_count * (1 + usize::from(desk.is_some())));
-        for i in 0..workers {
-            let sources = mode.sources(i * width, width)?;
-            let (split, feeds) = mode.feeds(&sources, proxy_width, phase.latest_proxy);
-            for mut source in feeds {
-                source.inject(phase.proxy_slip);
-                let shard_id = proxy_tasks.len();
-                let first = shard_id * proxy_width;
-                let go = Start::new(&mut starts);
-                let review = (proof, pool.as_ref());
-                let sampler =
-                    desk.map(|us| sampler(&mut starts, us, phase, review, first, proxy_width));
-                proxy_tasks.push(scope.spawn(move || {
-                    pin(phase.proxy_cpus.map(|ids| ids[shard_id]))?;
-                    proxies::run(domain, first, proxy_width, count, go, sampler, source)
-                }));
-            }
-            let go = Start::new(&mut starts);
-            let publisher = publisher(mode, width, pool.as_ref(), sources, go, split);
-            let first = i * width;
-            let job = move || shard(domain, first, width, count, lag, phase, publisher);
-            tasks.push(scope.spawn(job));
-        }
-        let (base, memory) = start_clock(starts, memory::Setup::sample)?;
-        let setup_us = started.elapsed().as_micros();
-        if let Some(p) = &mut pool {
-            p.play(base, lag + phase.extra as u64, count)?;
-        }
-        if let Some(times) = &mut proxy_finish {
-            for task in proxy_tasks {
-                combine(times, &mut all.losses, &mut desk_rows, task)?;
-            }
-        }
-        for task in tasks {
-            histories.push(all.join(task, width, phase)?);
-        }
-        Ok((base, setup_us, memory))
-    })?;
+    let run = Trial {
+        started,
+        domain,
+        workers,
+        count,
+        lag,
+        mode,
+        phase,
+        desk,
+        proof,
+    };
+    let (first_grain, setup_us, memory) = run.execute(
+        command,
+        &mut pool,
+        &mut all,
+        &mut histories,
+        &mut desk_rows,
+        &mut proxy_finish,
+    )?;
+    let mut phase = phase;
+    if let Some(receipt) = &all.command {
+        phase.mark_after = receipt.after;
+        ensure!(
+            desk_rows.samples.selected_at()
+                == Some(phase.mark().end - 1 + receipt.after + usize::try_from(lag)?),
+            "proxy and HQ mark turns disagree"
+        );
+    }
     all.finish(pool, histories, phase, &mut desk_rows, first_grain)?;
     report(
         mode,
@@ -1905,6 +1917,83 @@ pub(super) fn trial(
         proxy_finish,
         desk.map(|us| (us, desk_rows)),
     )
+}
+
+impl Trial<'_> {
+    fn execute(
+        self,
+        command: Option<mark_command::Command>,
+        pool: &mut Option<grade::Pool>,
+        all: &mut Shard,
+        histories: &mut Vec<History>,
+        desk_rows: &mut Delivery,
+        proxy_finish: &mut Option<Vec<u64>>,
+    ) -> Result<(u64, u128, memory::Setup)> {
+        let Self {
+            domain,
+            workers,
+            count,
+            lag,
+            mode,
+            phase,
+            ..
+        } = self;
+        let signal = command.as_ref().map(|cmd| cmd.signal.clone());
+        let width = CAMERAS / workers;
+        let proxy_count = phase.proxy_shards.unwrap_or(workers);
+        let proxy_width = CAMERAS / proxy_count;
+        thread::scope(|scope| -> Result<_> {
+            let mut tasks = Vec::new();
+            let mut proxy_tasks = Vec::new();
+            let mut starts =
+                Vec::with_capacity(workers + proxy_count * (1 + usize::from(self.desk.is_some())));
+            let (_cancel, cancelled) = std::sync::mpsc::channel();
+            let listener = command.map(|cmd| {
+                let start = Start::new(&mut starts);
+                scope.spawn(move || cmd.listen(start, cancelled))
+            });
+            for i in 0..workers {
+                let sources = mode.sources(i * width, width)?;
+                let (split, feeds) = mode.feeds(&sources, proxy_width, phase.latest_proxy);
+                for mut source in feeds {
+                    source.inject(phase.proxy_slip);
+                    let shard_id = proxy_tasks.len();
+                    let first = shard_id * proxy_width;
+                    let go = Start::new(&mut starts);
+                    let review = (self.proof, pool.as_ref());
+                    let cameras = (first, proxy_width);
+                    let sampler = self
+                        .desk
+                        .map(|us| sampler(&mut starts, us, phase, review, cameras, signal.clone()));
+                    proxy_tasks.push(scope.spawn(move || {
+                        pin(phase.proxy_cpus.map(|ids| ids[shard_id]))?;
+                        proxies::run(domain, first, proxy_width, count, go, sampler, source)
+                    }));
+                }
+                let go = Start::new(&mut starts);
+                let mut publisher = publisher(mode, width, pool.as_ref(), sources, go, split);
+                publisher.signal = signal.clone();
+                let first = i * width;
+                let job = move || shard(domain, first, width, count, lag, phase, publisher);
+                tasks.push(scope.spawn(job));
+            }
+            let (base, memory) = start_clock(starts, memory::Setup::sample)?;
+            let setup_us = self.started.elapsed().as_micros();
+            if let Some(p) = pool {
+                p.play(base, lag + phase.extra as u64, count)?;
+            }
+            if let Some(times) = proxy_finish {
+                for task in proxy_tasks {
+                    combine(times, &mut all.losses, desk_rows, task)?;
+                }
+            }
+            for task in tasks {
+                histories.push(all.join(task, width, phase)?);
+            }
+            all.command = listener.map(mark_command::join).transpose()?;
+            Ok((base, setup_us, memory))
+        })
+    }
 }
 
 fn missing_masks(gaps: &[u8]) -> Vec<(usize, &u8)> {
@@ -1920,48 +2009,39 @@ fn report(
     proxy_finish: Option<Vec<u64>>,
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
-    let Shard {
-        audits,
-        mark_us,
-        partner_views,
-        ingest,
-        losses,
-        held,
-        distribution,
-        mut cuts,
-        checked,
-        resident,
-        grade,
-        published,
-        captured,
-        drain,
-        gaps,
-        reads,
-    } = combined;
+    let mut cuts = combined.cuts;
+    let grade = combined.grade;
+    let reads = combined.reads;
+    let held = combined.held;
     cuts.sort_unstable_by_key(|c| c.source);
-    let count = gaps.len();
-    let missing = missing_masks(&gaps);
-    let drops = handoff::sparse(&losses);
+    let count = combined.gaps.len();
+    let missing = missing_masks(&combined.gaps);
+    let drops = handoff::sparse(&combined.losses);
     let clean = missing.is_empty()
+        && combined
+            .command
+            .as_ref()
+            .is_none_or(|receipt| receipt.outcome == "scheduled")
         && drops.is_empty()
-        && drain.iter().all(|&us| us < 20_000)
+        && combined.drain.iter().all(|&us| us < 20_000)
         && grade.as_ref().is_none_or(|(ok, _)| *ok)
         && desk
             .as_ref()
             .is_none_or(|(_, d)| d.rows.iter().all(|r| r.gaps == 0 && r.finish < 20_000))
         && reads == 2 * (count - DELAY)
         && proxy_finish.iter().flatten().all(|&t| t < 20_000)
-        && published
+        && combined
+            .published
             .iter()
-            .chain(&captured)
+            .chain(&combined.captured)
             .all(|t| t.finish() < 20_000);
     let delivery = desk.map(|(phase, d)| d.report(phase, grade.as_ref(), first_grain));
     let mut report = serde_json::json!({
-        "schema":phase.schema(),"verified_tail_slots":checked,"synthetic":true,
+        "schema":phase.schema(),"verified_tail_slots":combined.checked,"synthetic":true,
         "held_camera_mask":(phase.mark_len()>0).then_some(held),
         "replay_start":phase.replay.map(|r|r.presentation().start),
         "replay_source":phase.replay.map(|r|r.recorded().start),
-        "retained_extra_ticks":phase.extra,"slots_per_input":phase.slots(),"read_drain_us":drain,
+        "retained_extra_ticks":phase.extra,"slots_per_input":phase.slots(),"read_drain_us":combined.drain,
         "read_cycle":phase.rotation.cycle(),
         "proxy_drops":drops,
         "proxy_slip":phase.proxy_slip,"omit_hq":phase.omit_hq,
@@ -1975,16 +2055,26 @@ fn report(
         "proxy_cpus":phase.proxy_cpus,
         "proxy_shards":phase.proxy_shards,
         "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
-        "hq_spread_us":phase.spread,"hq_distribution":distribution,
+        "hq_spread_us":phase.spread,"hq_distribution":combined.distribution,
         "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
         "verified_read_bytes":if phase.check_reads {Some(reads as u64 * BYTES as u64)} else {None},
-        "publisher_finish_us":transfers(published,CAMERAS/workers),
-        "ingest_finish_us":ingest,
-        "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
+        "publisher_finish_us":transfers(combined.published,CAMERAS/workers),
+        "ingest_finish_us":combined.ingest,
+        "capture_finish_us":phase.capture_times(combined.captured,CAMERAS/workers),
         "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
     });
-    report["verified_resident_slots"] = resident.into();
-    phase.report_experiments(&mut report, partner_views, mark_us, memory, audits, held)?;
+    report["verified_resident_slots"] = combined.resident.into();
+    phase.report_experiments(
+        &mut report,
+        combined.partner_views,
+        combined.mark_us,
+        memory,
+        combined.audits,
+        held,
+    )?;
+    if let Some(receipt) = combined.command {
+        report["retrospective_mark"]["command"] = serde_json::to_value(receipt)?;
+    }
     println!("{}", report_size::encode(report));
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

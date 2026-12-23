@@ -13,6 +13,14 @@ pub(super) enum Index {
 }
 
 impl Index {
+    pub fn select_now(&mut self, tick: usize) {
+        let Self::Protected(_, hold, decision) = self else {
+            unreachable!("mark command without a replay")
+        };
+        assert!(tick <= *decision && tick as u64 >= hold.end);
+        *decision = tick;
+    }
+
     pub fn new(slots: usize, mark: std::ops::Range<usize>, after: usize) -> Self {
         if !mark.is_empty() {
             let decision = mark.end - 1 + after;

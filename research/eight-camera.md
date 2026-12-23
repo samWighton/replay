@@ -3388,6 +3388,42 @@ drawing. Both implementations agreed on every overview jump, affected
 count, lane peak, incident interval, closest position and overlap
 summary across six saved reports, including missing HQ and proxy cases.
 
+### Triggering a prepared hold during capture
+
+With rolling loans and rotating JPEG histories, a local datagram
+worker advanced the hold on originals 100–124. The capture and
+sampler owners check one shared atomic value at the same release.
+Once any owner passes a turn the worker can no longer choose it.
+The preselected 39-tick fallback remains in effect if no command
+is accepted. No capture owner waits for controller traffic.
+
+In three 800-turn runs a scripted peer replied immediately, then
+after 303 and 725 ms. All three passed. The worker finished receiving
+and parsing the replies at +0.787, +303.899 and +726.504 ms from
+the request boundary. HQ selected at capture 126, 141 and 162,
+respectively; the JPEG histories selected two source ticks later
+on the same release. Each run matched 200 protected JPEGs to HQ,
+1,576 delayed reads and 788 Programme pictures and returns.
+
+A stale Grain and silence both failed the command check and kept
+the original fallback at capture 163. The silent wait finished
+0.810 ms past the request deadline. An A100 omission with a valid
+command selected at 131, excluded A and matched 175 held JPEGs.
+All three negative trials retained 788 independent returns with
+the expected replay images. These measurements include scripted
+waiting time and exclude physical controller input and display.
+
+Four further runs used the native Linux desk with automated keys
+and clicks. **M** scheduled capture 137 and **T** accepted the
+recut. A click scheduled capture 155 with H100 missing; Take was
+blocked, and Keep retained the original. With no mark input the
+automatic hold at 163 left the subsequent Keep available. With
+A100 missing, **M** scheduled 160 and Take repaired the edit.
+All four delivered 800 camera sets and 788 Programme pictures
+and returns. Only the first passed all checks. All eight displayed
+camera and return stills agreed with the JPEG evidence to within
+0.012 mean absolute RGB codes per channel averaged over the image.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

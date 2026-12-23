@@ -12,11 +12,68 @@ pub(super) struct Trace {
 
 #[derive(Deserialize)]
 pub(super) struct Retrospective {
+    command: Option<Command>,
     #[serde(default)]
     pub rolling_loans: bool,
     pub after: usize,
     capture: usize,
     finish_us: [u64; 8],
+}
+
+#[derive(Deserialize)]
+struct Command {
+    last_grain: u64,
+    fallback_after: usize,
+    request_us: u64,
+    finish_us: u64,
+    after: usize,
+    outcome: String,
+}
+
+impl Command {
+    fn valid(&self, r: &Report, m: &Retrospective) -> bool {
+        m.rolling_loans
+            && self.after == m.after
+            && (3..=16 + r.retained_extra_ticks).contains(&self.fallback_after)
+            && r.first_grain
+                .and_then(|base| base.checked_add((r.mark().end - 1) as u64))
+                == Some(self.last_grain)
+            && self.request_us <= self.finish_us
+            && match self.outcome.as_str() {
+                "scheduled" => {
+                    self.after < self.fallback_after
+                        && self.after as u64 == 2 + self.finish_us / PERIOD
+                }
+                "timeout" | "late" | "unavailable" | "invalid" => self.after == self.fallback_after,
+                _ => false,
+            }
+    }
+}
+
+impl Retrospective {
+    pub(super) fn automatic_hold(&self) -> bool {
+        self.command_fault(self.capture).is_some()
+    }
+    pub(super) fn command_fault(&self, i: usize) -> Option<&'static str> {
+        let c = self.command.as_ref()?;
+        if i != self.capture || c.outcome == "scheduled" {
+            return None;
+        }
+        Some(match c.outcome.as_str() {
+            "late" => "Late mark · Automatic hold",
+            "timeout" => "Mark timeout · Automatic hold",
+            "invalid" => "Invalid mark · Automatic hold",
+            _ => "Mark unavailable · Automatic hold",
+        })
+    }
+    fn label(&self) -> String {
+        let action = match &self.command {
+            None => "Mark",
+            Some(c) if c.outcome == "scheduled" => "Triggered",
+            Some(_) => "Automatic hold",
+        };
+        format!("{action} +{} ms", self.after * 20)
+    }
 }
 
 impl Report {
@@ -35,6 +92,7 @@ impl Report {
             && (!mark.rolling_loans || self.grade.loan && self.grade.early_loans.is_some())
             && (1..=16 + self.retained_extra_ticks).contains(&mark.after)
             && mark.capture == self.mark().end - 1 + mark.after
+            && mark.command.as_ref().is_none_or(|c| c.valid(self, mark))
             && mark
                 .finish_us
                 .iter()
@@ -125,7 +183,13 @@ impl Report {
     }
     pub(super) fn awaiting_hold(&self, i: usize) -> bool {
         if let Some(mark) = &self.retrospective_mark {
-            return i + READ + self.retained_extra_ticks < mark.capture;
+            // Loan reservations remain conservative until the preflighted
+            // fallback turn, even if the mark was triggered sooner.
+            let known = mark
+                .command
+                .as_ref()
+                .map_or(mark.capture, |c| self.mark().end - 1 + c.fallback_after);
+            return i + READ + self.retained_extra_ticks < known;
         }
         self.mark().contains(&i) && i + READ + self.retained_extra_ticks + 1 < self.mark().end
     }
@@ -427,19 +491,17 @@ impl View {
                 .report
                 .retrospective_mark
                 .as_ref()
-                .map_or(String::new(), |mark| {
-                    format!(" · Mark +{} ms", mark.after * 20)
-                });
+                .map_or(String::new(), |mark| format!(" · {}", mark.label()));
             format!(
                 "{camera} replay {picture}{when} · Full HQ rechecked at capture {tick} in {us} µs"
             )
         } else if let Some(mark) = &self.report.retrospective_mark {
             let us = mark.finish_us[self.report.grade.camera(trace.output)];
             format!(
-                "{camera} replay {picture} · Held at capture {} +{:.3} ms · {} ms after mark end",
+                "{camera} replay {picture} · Held at capture {} +{:.3} ms · {}",
                 mark.capture,
                 us as f64 / 1000.,
-                mark.after * 20
+                mark.label()
             )
         } else {
             format!(
@@ -613,6 +675,7 @@ fn rolling_loans_cover_every_delivered_picture_before_the_hold() {
     r.grade.reclaimed = Some(36);
     r.grade.finish_us.samples = vec![Some(100); 120];
     r.retrospective_mark = Some(Retrospective {
+        command: None,
         rolling_loans: true,
         after: 39,
         capture: 73,
@@ -643,6 +706,7 @@ fn retrospective_receipt_checks_capture_order_and_the_last_possible_hold() {
     r.capture_phase_us = Some(4000);
     assert!(!r.valid_length());
     r.retrospective_mark = Some(Retrospective {
+        command: None,
         rolling_loans: false,
         after: 39,
         capture: 163,
@@ -663,6 +727,47 @@ fn retrospective_receipt_checks_capture_order_and_the_last_possible_hold() {
     assert!(!r.valid_mark_time());
     r.schema = "replay-window-11".into();
     assert!(!r.valid_length());
+}
+
+#[test]
+fn earlier_trigger_does_not_change_the_rolling_loan_reserve() {
+    let mut r = super::tests::fixture();
+    r.first_grain = Some(1000);
+    r.replay_start = Some(547);
+    r.replay_source = Some(100);
+    r.retained_extra_ticks = 23;
+    let mut m = Retrospective {
+        command: Some(Command {
+            last_grain: 1124,
+            fallback_after: 39,
+            request_us: 70,
+            finish_us: 99999,
+            after: 6,
+            outcome: "scheduled".into(),
+        }),
+        rolling_loans: true,
+        after: 6,
+        capture: 130,
+        finish_us: [7000; 8],
+    };
+    assert!(m.command.as_ref().unwrap().valid(&r, &m));
+    assert!(m.command_fault(130).is_none());
+    m.command.as_mut().unwrap().finish_us += 1;
+    assert!(!m.command.as_ref().unwrap().valid(&r, &m));
+    m.command.as_mut().unwrap().finish_us -= 1;
+    m.command.as_mut().unwrap().last_grain += 1;
+    assert!(!m.command.as_ref().unwrap().valid(&r, &m));
+    m.command.as_mut().unwrap().last_grain -= 1;
+    r.retrospective_mark = Some(m);
+    assert!(r.awaiting_hold(127));
+    assert!(!r.awaiting_hold(128));
+    let m = r.retrospective_mark.as_mut().unwrap();
+    m.command.as_mut().unwrap().outcome = "timeout".into();
+    m.after = 39;
+    m.capture = 163;
+    m.command.as_mut().unwrap().after = 39;
+    assert!(m.command_fault(163).is_some());
+    assert!(m.command_fault(130).is_none());
 }
 
 #[test]

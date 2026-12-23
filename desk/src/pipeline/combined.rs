@@ -1509,11 +1509,18 @@ impl Report {
             _ => 0,
         };
         Some(Point {
-            edit_fault: g
-                .recut
-                .as_ref()
-                .filter(|c| lane == 4 && c.missed_at(self.replay_start, i))
-                .and_then(recut::Receipt::problem),
+            edit_fault: match lane {
+                3 => self
+                    .retrospective_mark
+                    .as_ref()
+                    .and_then(|m| m.command_fault(i)),
+                4 => g
+                    .recut
+                    .as_ref()
+                    .filter(|c| c.missed_at(self.replay_start, i))
+                    .and_then(recut::Receipt::problem),
+                _ => None,
+            },
             drain: if lane == 4 {
                 i.checked_sub(self.frames - READ - self.retained_extra_ticks)
                     .and_then(|j| self.read_drain_us.get(j))
@@ -2906,6 +2913,21 @@ impl Render for View {
             } else {
                 text("Programme intact · Return faults", AMBER)
             }
+        } else if self.output.longest == 0
+            && r.retrospective_mark
+                .as_ref()
+                .is_some_and(held::Retrospective::automatic_hold)
+            && self
+                .axis
+                .incidents
+                .iter()
+                .map(|lane| lane.total)
+                .sum::<usize>()
+                == 1
+            && r.missing_masks.is_empty()
+            && r.capture_finish_us.late.is_empty()
+        {
+            text("Programme intact · Automatic hold", AMBER)
         } else if self.output.longest == 0 {
             text("Programme intact · Input faults", AMBER)
         } else {

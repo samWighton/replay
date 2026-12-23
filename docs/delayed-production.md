@@ -999,12 +999,37 @@ The proxy clock leads capture by the MXL lag. For a mark at capture
 66 rolling cells when HQ has 64. Protecting 25 originals leaves
 41 rolling cells per camera. At drain, each sampler checks that
 the final rolling interval matches its source indices and gaps.
-Selection runs inside the sampler's 20 ms deadline. Because the
-turn is scheduled in advance, this rehearsal does not measure
-how long a live mark command takes to reach the samplers.
+Selection runs inside the sampler's 20 ms deadline. By default,
+the turn is scheduled in advance.
 Press **P** to see the camera counts in `grade.programme.proof.proxy_mark`.
 The desk checks them against the proxy gaps for the original interval.
 HQ eligibility still comes from the recorder.
+
+**Trigger the hold from the local desk.** Set `REPLAY_WINDOW_MARK_SOCKET`
+to the same absolute path as `REPLAY_WINDOW_DECISION_SOCKET` with
+`--decide-local`. Use rolling loans, rolling proxies and a `--mark-after`
+allowance of at least three ticks. The original interval and replay
+remain preselected. The operator can bring the hold forward once.
+Press **M** or click **Mark now**. A scheduled hold still needs the
+individual camera checks. The later Take/Keep choice is independent.
+
+One turn after the scheduled capture of the last original, a separate
+worker sends a local datagram with `last_grain`, `length`, `lag`,
+`fallback_after`, `deadline_grain` and a conservative `deadline_mono_us`.
+Reply `mark LAST_GRAIN` without a newline. The worker schedules the
+next release only if no HQ or proxy owner has reached it. The reply
+`scheduled LAST_GRAIN AFTER` gives the hold age in ticks. With a
+39-tick fallback there are 740 ms to request ages 2–38. The worker
+uses TAI for the decision. It never waits on a capture thread.
+
+Invalid, missing, late or unavailable replies leave the automatic
+hold in place and fail the combined check. The report records the
+outcome in `retrospective_mark.command`. Its `request_us` and
+`finish_us` are measured from the request turn, including the
+operator wait. `retrospective_mark.finish_us` measures each camera
+from the selected capture turn. Loan reservations remain conservative
+through the original fallback boundary. This is a local rehearsal
+protocol for one prepared interval, with no remote authentication.
 
 After playout, the rehearsal also regenerates every sampled
 marked JPEG whose camera has a complete HQ hold. The input is the

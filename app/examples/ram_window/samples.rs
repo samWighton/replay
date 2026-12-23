@@ -141,6 +141,7 @@ impl Rolling {
 
 #[derive(Default)]
 pub(super) struct Samples {
+    pub signal: Option<std::sync::Arc<super::mark_command::Signal>>,
     #[cfg(any(feature = "bridge", test))]
     rolling: Option<Rolling>,
     snapshot: Option<(usize, usize)>,
@@ -622,6 +623,9 @@ impl CrossCheck<'_> {
 }
 
 impl Samples {
+    pub fn selected_at(&self) -> Option<usize> {
+        self.snapshot.map(|(tick, _)| tick)
+    }
     pub fn cross_check(&mut self) -> CrossCheck<'_> {
         self.slots.sort_unstable_by_key(|r| (r.source, r.camera));
         CrossCheck {
@@ -755,7 +759,11 @@ impl Samples {
         let Some(history) = &mut self.rolling else {
             return;
         };
-        if tick != history.decision {
+        if !self
+            .signal
+            .as_ref()
+            .map_or(tick == history.decision, |s| s.sample(tick))
+        {
             return;
         }
         for held in &mut self.slots {

@@ -205,8 +205,17 @@ fn main() -> Result<()> {
         rest => (rest, None),
     };
     let (args, phase) = match args {
-        [rest @ .., flag, n] if flag == "--hq-phase-us" => (rest, n.parse::<u64>()?),
-        rest => (rest, 0),
+        [rest @ .., flag, n] if flag == "--hq-phase-us" => {
+            let (publish, capture) = n.split_once(':').unwrap_or((n, n));
+            (
+                rest,
+                mxl::Phase {
+                    publish: publish.parse()?,
+                    capture: capture.parse()?,
+                },
+            )
+        }
+        rest => (rest, mxl::Phase::default()),
     };
     let (args, mode) = match args {
         [rest @ .., flag] if flag == "--paired" => (rest, mxl::Mode::Independent),
@@ -222,7 +231,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--reserve-us N] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--reserve-us N] [--programme]]]"
         )
     };
     let workers = workers.parse()?;
@@ -239,11 +248,14 @@ fn main() -> Result<()> {
     }
     if let Some(lag) = lag {
         ensure!((1..=3).contains(&lag), "expected MXL lag 1–3");
-        ensure!(phase <= 10_000, "expected HQ phase of 0–10000 us");
+        ensure!(
+            phase.publish.max(phase.capture) <= 10_000,
+            "expected HQ phases of 0–10000 us"
+        );
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }
     ensure!(
-        mode == mxl::Mode::Hq && phase == 0 && grading.is_none(),
+        mode == mxl::Mode::Hq && phase == mxl::Phase::default() && grading.is_none(),
         "timing options require --mxl LAG"
     );
     let mut cameras = (0..CAMERAS).map(Camera::new).collect::<Vec<_>>();

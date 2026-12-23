@@ -15,6 +15,8 @@ const PERIOD: u64 = 20_000;
 
 #[derive(Deserialize)]
 struct Report {
+    #[serde(skip)]
+    release: bool,
     schema: String,
     synthetic: bool,
     shared_source: bool,
@@ -23,6 +25,7 @@ struct Report {
     shards: usize,
     mxl_lag: u64,
     hq_phase_us: u64,
+    capture_phase_us: Option<u64>,
     delayed_reads: usize,
     missing_masks: Vec<(usize, u8)>,
     proxy_finish_us: Timing,
@@ -172,8 +175,46 @@ impl Point {
 }
 
 impl Report {
+    fn delay(&self, lane: usize) -> usize {
+        if !self.release {
+            return 0;
+        }
+        let lag = self.mxl_lag as usize;
+        match lane {
+            3 => lag,
+            4 => lag + READ,
+            5 => lag + 25,
+            _ => 0,
+        }
+    }
+    fn width(&self) -> usize {
+        self.frames + self.delay(5).saturating_sub(READ)
+    }
+    fn change_axis(&mut self, slot: usize, preferred: usize) -> (usize, usize) {
+        let lane = std::iter::once(preferred)
+            .chain(0..6)
+            .find(|&l| self.point(l, slot).is_some())
+            .expect("covered turn");
+        let source = slot - self.delay(lane);
+        self.release = !self.release;
+        (source + self.delay(lane), lane)
+    }
+    fn anchor(&self, i: usize) -> usize {
+        (0..6)
+            .find(|&l| self.point(l, i).is_some_and(|p| p.fault()))
+            .unwrap_or_else(|| {
+                (0..6)
+                    .filter_map(|l| {
+                        let p = self.point(l, i)?;
+                        Some((p.budget.saturating_sub(p.us?), l))
+                    })
+                    .min()
+                    .unwrap()
+                    .1
+            })
+    }
     fn peak(&self, lane: usize) -> Option<(usize, u64)> {
-        (0..self.frames)
+        (0..self.width())
             .filter_map(|i| {
                 let p = self.point(lane, i)?;
                 Some((i, p.us?))
@@ -191,6 +232,10 @@ impl Report {
             .1
     }
     fn point(&self, lane: usize, i: usize) -> Option<Point> {
+        let i = i.checked_sub(self.delay(lane))?;
+        if i >= self.frames {
+            return None;
+        }
         let g = &self.grade;
         let p = &g.programme;
         let us = match lane {
@@ -215,14 +260,14 @@ impl Report {
         })
     }
     fn next(&self, from: usize) -> Option<usize> {
-        (from..self.frames)
+        (from..self.width())
             .chain(0..from)
             .find(|&i| (0..6).any(|l| self.point(l, i).is_some_and(|p| p.fault())))
     }
 
     fn next_run(&self, lane: usize, i: usize) -> usize {
         let fault = |n| self.point(lane, n).is_some_and(|p| p.fault());
-        (i + 1..self.frames)
+        (i + 1..self.width())
             .chain(0..=i)
             .find(|&n| fault(n) && (n == 0 || !fault(n - 1)))
             .unwrap_or(i)
@@ -237,7 +282,8 @@ impl Report {
                 && (100..=3000).contains(&n)
                 && matches!(self.shards, 1 | 2 | 4 | 8)
                 && (1..=3).contains(&self.mxl_lag)
-                && self.hq_phase_us <= 10000,
+                && self.hq_phase_us <= 10000
+                && self.capture_phase_us.is_none_or(|us| us <= 10000),
             "Expected a shared eight-input rehearsal"
         );
         for list in [&self.missing_masks, &self.desk.missing_masks] {
@@ -338,6 +384,7 @@ impl Report {
 }
 
 struct View {
+    anchor: usize,
     output: Continuity,
     report: Report,
     focus: gpui::FocusHandle,
@@ -348,6 +395,12 @@ struct View {
 }
 
 impl View {
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        (self.slot, self.anchor) = self.report.change_axis(self.slot, self.anchor);
+        self.peaks = std::array::from_fn(|l| self.report.peak(l));
+        self.closest = self.report.closest();
+        cx.notify();
+    }
     fn continuity(&self, cx: &Context<Self>) -> impl IntoElement {
         let c = &self.output;
         let n = self.report.grade.programme.offset_us.len();
@@ -369,7 +422,8 @@ impl View {
                     .cursor_pointer()
                     .hover(|el| el.bg(rgb(PANEL)))
                     .on_click(cx.listener(|v, _, _, cx| {
-                        v.slot = v.output.start;
+                        v.slot = v.output.start + v.report.delay(5);
+                        v.anchor = 5;
                         cx.notify();
                     })),
                 )
@@ -379,7 +433,8 @@ impl View {
         let r = &self.report;
         let start = self.slot / PAGE * PAGE;
         let mut plot = div().flex().w_full().h(px(height)).bg(rgb(PANEL));
-        for i in start..(start + PAGE).min(r.frames) {
+        let release = r.release;
+        for i in start..(start + PAGE).min(r.width()) {
             let point = r.point(lane, i);
             let (color, h) = match point {
                 None => (0x364557, 0.1),
@@ -395,16 +450,22 @@ impl View {
                     .justify_end()
                     .h_full()
                     .cursor_pointer()
-                    .when(i == self.slot, |el| el.bg(rgb(0xffffff)))
+                    .when(i == self.slot, |el| el.bg(rgb(0x355372)))
                     .hover(|el| el.bg(rgb(0x87caff)))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(h * (height - 2.)))
-                            .bg(rgb(if i == self.slot { 0xffffff } else { color })),
-                    )
+                    .when(i == self.slot, |el| {
+                        el.child(div().w_full().h(px(4.)).bg(rgb(0xffffff)))
+                    })
+                    .child(div().w_full().h(px(h * (height - 4.))).bg(rgb(color)))
                     .on_click(cx.listener(move |v, _, _, cx| {
+                        if release != v.report.release {
+                            return;
+                        }
                         v.slot = i;
+                        v.anchor = if v.report.point(lane, i).is_some() {
+                            lane
+                        } else {
+                            v.report.anchor(i)
+                        };
                         cx.notify();
                     })),
             );
@@ -415,7 +476,16 @@ impl View {
         } else {
             MUTED
         };
-        let label = p.map_or_else(|| "Outside read window".into(), |p| p.label());
+        let label = p.map_or_else(
+            || "Not scheduled".into(),
+            |p| {
+                if r.release {
+                    format!("Source {}   ·   {}", self.slot - r.delay(lane), p.label())
+                } else {
+                    p.label()
+                }
+            },
+        );
         let total = self.totals[lane];
         let count = if total == 0 {
             let (_, us) = self.peaks[lane].unwrap();
@@ -431,6 +501,7 @@ impl View {
                 el.cursor_pointer()
                     .hover(|el| el.bg(rgb(PANEL)))
                     .on_click(cx.listener(move |v, _, _, cx| {
+                        v.anchor = lane;
                         v.slot = if total == 0 {
                             v.peaks[lane].unwrap().0
                         } else {
@@ -446,7 +517,10 @@ impl View {
             .child(
                 row()
                     .flex_wrap()
-                    .child(NAMES[lane])
+                    .child(text(
+                        NAMES[lane],
+                        if self.anchor == lane { BLUE } else { 0xf2f6fa },
+                    ))
                     .child(text(label, color))
                     .child(badge),
             )
@@ -461,14 +535,16 @@ impl Render for View {
         let p = &r.grade.programme;
         let i = self.slot;
         let start = i / PAGE * PAGE;
-        let n = r.frames;
+        let n = r.width();
         let verdict = if r.clean {
             text("Local checks passed", MINT)
         } else {
             text("Local checks failed", AMBER)
         };
         let source = p.first - 25 - r.mxl_lag + i as u64;
-        let cut = if i < n - READ {
+        let cut = if r.release {
+            format!("Turn {i}   ·   TAI tick {source}")
+        } else if i < n - READ {
             format!(
                 "Grade {}   →   Programme Grain {}",
                 char::from(b'A' + pair(i) as u8),
@@ -486,24 +562,39 @@ impl Render for View {
                 r.grade.declined.len()
             )
         };
+        let capture = r.capture_phase_us.unwrap_or(r.hq_phase_us);
+        let phase = if capture == r.hq_phase_us {
+            format!("HQ +{} µs", r.hq_phase_us)
+        } else {
+            format!("Publish +{} / Capture +{capture} µs", r.hq_phase_us)
+        };
+        let axis = if r.release {
+            "T   Release time → source".to_owned()
+        } else {
+            format!("T   Source {i} → release time")
+        };
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
-            .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  HQ +{} µs  ·  {} workers  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.hq_phase_us,r.grade.workers,r.grade.quiet_us),MUTED))
-            .child(row().flex_wrap().child(format!("Desk: {} / {n} complete",r.desk.complete_sets))
+            .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} workers  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
+            .child(row().flex_wrap().child(format!("Desk: {} / {} complete",r.desk.complete_sets,r.frames))
                 .child(format!("MXL: {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",p.read_back,p.black_staged.len(),p.skipped,p.late)))
             .child(self.continuity(cx))
-            .child(row().flex_wrap().child(text(format!("Frame {i}   ·   Grain {source}"),BLUE)).child(text(cut,BLUE)));
+            .child(row().flex_wrap().child(text(axis,BLUE).id("clock-axis").cursor_pointer()
+                .hover(|el|el.bg(rgb(PANEL))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx))))
+                .when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE)));
         for lane in 0..6 {
             body = body.child(self.strip(lane, if compact { 19. } else { 28. }, cx));
         }
         div().id("combined").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
+                if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
+                let n=v.report.width();
                 v.slot=match e.keystroke.key.as_str(){
                     "left"=>v.slot.saturating_sub(1),"right"=>(v.slot+1).min(n-1),
                     "pageup"=>v.slot.saturating_sub(PAGE),"pagedown"=>(v.slot+PAGE).min(n-1),
                     "home"=>0,"end"=>n-1,"m"=>v.report.next(v.slot+1).unwrap_or(v.closest),_=>return
-                };cx.notify();
+                };v.anchor=v.report.anchor(v.slot);cx.notify();
             }))
             .child(body.child(text("Height: share of each deadline   ·   Grade 240 ms, others 20 ms   ·   Amber: fault   ·   Grey: no output",MUTED))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   M least spare time   ·   Click peak   ·   Page Up / Down"} else {"← → inspect   ·   M next fault   ·   Click peak or fault count   ·   Page Up / Down"},BLUE))
@@ -523,6 +614,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
     let closest = report.closest();
     let peaks = std::array::from_fn(|l| report.peak(l));
     let slot = report.next(0).unwrap_or(closest);
+    let anchor = report.anchor(slot);
     let totals = std::array::from_fn(|l| {
         (0..report.frames)
             .filter(|&i| report.point(l, i).is_some_and(|p| p.fault()))
@@ -540,6 +632,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    anchor,
                     output,
                     report,
                     focus,
@@ -566,6 +659,7 @@ mod tests {
             late: vec![],
         };
         Report {
+            release: false,
             schema: "replay-window-1".into(),
             synthetic: true,
             shared_source: true,
@@ -574,6 +668,7 @@ mod tests {
             shards: 4,
             mxl_lag: 1,
             hq_phase_us: 4000,
+            capture_phase_us: None,
             delayed_reads: 376,
             missing_masks: vec![],
             proxy_finish_us: timing(),
@@ -608,6 +703,29 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn release_clock_groups_concurrent_faults_and_keeps_the_output_tail() {
+        let mut r = fixture();
+        r.desk.missing_masks.push((151, 2));
+        r.capture_finish_us.samples[150] = 21_000;
+        assert_eq!(r.next(0), Some(150));
+        assert_eq!(r.change_axis(150, 3), (151, 3));
+        assert_eq!(r.next(0), Some(151));
+        assert_eq!(r.next(152), Some(151));
+        assert_eq!(r.peak(3), Some((151, 21_000)));
+        assert!(r.point(1, 151).unwrap().fault());
+        assert_eq!(r.width(), 214);
+        assert!(r.point(4, 12).is_none());
+        assert!(r.point(4, 13).is_some());
+        assert!(r.point(5, 25).is_none());
+        assert!(r.point(5, 26).is_some());
+        assert!(r.point(0, 213).is_none());
+        assert_eq!(r.anchor(213), 5);
+        assert_eq!(r.change_axis(213, 5), (187, 5));
+        assert_eq!(r.change_axis(187, 5), (213, 5));
+        assert_eq!(r.change_axis(151, 3), (150, 3));
     }
 
     #[test]

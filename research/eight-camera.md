@@ -572,6 +572,36 @@ The next 5 ms repeat delivered the same counts and all 1,488 graded
 programme pictures, but **failed**: one HQ publish took 20.525 ms.
 Capture peaked at 19.964 ms. Keep the separate publisher deadline.
 
+Extending the same configuration to **60 seconds** verified all 24,000
+HQ captures, 5,976 private reads and 2,988 graded programme pictures.
+Programme publication peaked at 3.200 ms and grading at 217.989 ms.
+The combined check still failed. Aligning by scheduled **release tick**
+instead of original picture shows four faults on two turns:
+
+| Turn | Proxy verification | JPEG set | HQ publish | HQ capture | Programme |
+|---|---:|---:|---:|---:|---:|
+| 1723 | 17.629 ms | B missing | 14.285 ms | 21.865 ms | 1.625 ms |
+| 1725 | 16.875 ms | 17.733 ms | 20.284 ms | 21.807 ms | 2.334 ms |
+
+At release turn `t`, the capture reads source `t − 1` and programme
+publishes source `t − 26` for this lag. This grouping shows concurrent
+pressure, not which thread caused it. Both incidents fell outside a
+30-second test.
+
+To separate the two bursts of HQ traffic, `--hq-phase-us 4000:2000`
+starts publication 4 ms after the source boundary and capture 2 ms
+after its own scheduled boundary one tick later. A single value sets
+both phases as before. Both deadlines remain at 20 ms relative to the
+respective boundaries. An earlier capture can see a missing Grain if
+publication runs late. Check masks as well as finish times.
+
+In 500-turn trials at publish:capture phases 4:2, 2:4 and 4:3 ms,
+the processor missed 21, 61 and six programme pictures respectively.
+The aligned 4:4 ms comparison passed. Each used six grade workers with
+a 5 ms quiet interval. Starting bulk copies earlier coincided with
+longer proxy verification times (p95 11.144, 12.484, 9.380 versus
+4.033 ms). Do not assume staggering automatically reduces contention.
+
 ### Decline unstarted grades under overload
 
 For a deliberate overload trial, use two grade workers and add
@@ -614,6 +644,16 @@ HQ publication and capture, then the private grade and clocked output.
 Each lane uses its own release boundary. Do not sum the heights.
 Amber marks misses or late work. Grey at the end is the last twelve
 inputs, for which the trial ended before the scheduled reads.
+
+Use **T** or click the time-axis label to align by **scheduled release
+tick**. The blue lane name identifies the observation that stays selected.
+Click a lane's bar first to follow a particular measurement. Each row
+shows its own original source frame in release mode. Grade work is
+aligned to its scheduled read, not completion; programme is aligned
+to its publication boundary. The display includes the output tail
+after input stops. Press **T** again to follow the selected observation
+back to its source picture. Coinciding release ticks are a clue to
+resource contention, not evidence that jobs ran simultaneously.
 
 Click a frame or step with ←/→. **M** advances to the next affected
 source across pages or the least spare time in a passing run.

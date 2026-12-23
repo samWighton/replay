@@ -190,13 +190,19 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Phase {
+    pub publish: u64,
+    pub capture: u64,
+}
+
 fn shard(
     domain: &Path,
     first: usize,
     width: usize,
     count: usize,
     lag: u64,
-    phase: u64,
+    phase: Phase,
     mut publisher: Publisher,
 ) -> Result<Shard> {
     let mut outputs = Vec::new();
@@ -217,7 +223,7 @@ fn shard(
             let base: u64 = epoch.recv()?;
             for tick in 0..count {
                 let index = base + tick as u64;
-                wake(index + lag, phase)?;
+                wake(index + lag, phase.capture)?;
                 for input in &mut inputs {
                     if !input.receive(tick, index, lag, grade.as_ref())? {
                         gaps[tick] |= 1 << input.camera.id;
@@ -237,7 +243,7 @@ fn shard(
         start.send(base)?;
         for (tick, finish) in published.iter_mut().enumerate() {
             let index = base + tick as u64;
-            let source = publisher.prepare(first, tick, index, phase)?;
+            let source = publisher.prepare(first, tick, index, phase.publish)?;
             for (frame, writer) in source.iter().zip(&mut outputs) {
                 writer.publish(index, frame)?;
             }
@@ -338,7 +344,7 @@ pub(super) fn trial(
     count: usize,
     lag: u64,
     mode: Mode,
-    phase: u64,
+    phase: Phase,
     desk: Option<(u64, u64)>,
     grading: Option<GradeConfig<'_>>,
 ) -> Result<()> {
@@ -418,7 +424,7 @@ fn report(
     mode: Mode,
     workers: usize,
     lag: u64,
-    phase: u64,
+    phase: Phase,
     combined: Shard,
     proxy_finish: Option<Vec<u64>>,
     desk: Option<((u64, u64), Delivery)>,
@@ -464,7 +470,7 @@ fn report(
     });
     println!(
         "{}",
-        serde_json::json!({"schema":"replay-window-1","synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase,"shards":workers,"frames":count,"missing_masks":missing,
+        serde_json::json!({"schema":"replay-window-1","synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"shards":workers,"frames":count,"missing_masks":missing,
         "delayed_reads":reads,"publisher_finish_us":timing(published),"capture_finish_us":timing(captured),"proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean})
     );
     ensure!(clean, "MXL window missed media or timing");

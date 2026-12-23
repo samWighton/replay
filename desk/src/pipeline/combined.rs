@@ -20,6 +20,7 @@ mod phasing;
 mod presentation;
 mod proof;
 mod recut;
+mod repeat_work;
 mod returns;
 mod same_turn;
 pub(super) use cut::WindowCut;
@@ -546,6 +547,9 @@ struct Grade {
     replay_cut: Option<(usize, usize, usize, usize)>,
     replay_len: Option<usize>,
     replay_repeats: Option<usize>,
+    replay_work: Option<Vec<(usize, u64)>>,
+    shared_grades: Option<Vec<(usize, usize)>>,
+    repeat_copy_cpu_us: Option<u64>,
     recut: Option<recut::Receipt>,
     verified_by_camera: Option<[usize; 8]>,
     slowest_jobs: Option<Vec<GradeJob>>,
@@ -599,13 +603,21 @@ struct GradeJob {
 impl GradeJob {
     // Identify which observed interval crossed the cutoff. No inference
     // about the cause of a long interval (for example, descheduling).
-    fn crossed(&self, budget: u64) -> Option<&'static str> {
+    fn crossed(&self, budget: u64, shared: bool) -> Option<&'static str> {
         if self.submitted_us >= budget {
             Some("before submit")
         } else if self.started_us >= budget {
-            Some("in queue")
+            Some(if shared {
+                "before repeat transfer"
+            } else {
+                "in queue"
+            })
         } else if self.rendered_us >= budget {
-            Some("during render")
+            Some(if shared {
+                "during repeat transfer"
+            } else {
+                "during render"
+            })
         } else if self.finish_us >= budget {
             Some("at check + offer")
         } else {
@@ -1029,6 +1041,13 @@ impl Report {
             );
         }
         if lane == 4
+            && let Some(detail) = self.repeat_detail(slot - self.delay(4))
+        {
+            let late = self.grade.finish_us.samples[slot - self.delay(4)]
+                .is_some_and(|us| us >= self.grade.budget_us);
+            return text(detail, if late { AMBER } else { BLUE });
+        }
+        if lane == 4
             && let Some(job) = self.grade.job(slot - self.delay(4))
         {
             let color = if job.finish_us >= self.grade.budget_us {
@@ -1127,7 +1146,10 @@ impl Report {
             };
             label.push_str("   ·   ");
             label.push_str(&detail);
-            if let Some(interval) = g.job(i).and_then(|job| job.crossed(g.budget_us)) {
+            if let Some(interval) = g
+                .job(i)
+                .and_then(|job| job.crossed(g.budget_us, g.shared_from(i).is_some()))
+            {
                 label.push_str(&format!(" · Deadline passed {interval}"));
             }
         }
@@ -1754,6 +1776,7 @@ impl Report {
                 && g.valid_look()
                 && g.valid_revision()
                 && g.valid_jobs()
+                && self.valid_repeat_work()
                 && p.offset_us.len() == n
                 && ordered(&p.black_staged, n)
                 && p.valid_turns()
@@ -3169,6 +3192,9 @@ mod tests {
                 replay_cut: None,
                 replay_len: None,
                 replay_repeats: None,
+                replay_work: None,
+                shared_grades: None,
+                repeat_copy_cpu_us: None,
                 recut: None,
                 verified_by_camera: None,
                 slowest_jobs: None,

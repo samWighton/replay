@@ -21,6 +21,8 @@ mod proof;
 mod quiet;
 #[path = "reference_plan.rs"]
 mod reference_plan;
+#[path = "repeats.rs"]
+mod repeats;
 #[path = "return_feed.rs"]
 mod return_feed;
 #[path = "revision.rs"]
@@ -376,6 +378,7 @@ struct Reference {
 // Looks follow output ordinals. A replay can grade the same original
 // timestamp differently without changing its recorded bytes.
 struct Looks {
+    groups: Option<repeats::Groups>,
     base: Reference,
     insert: Option<(std::ops::Range<usize>, Reference)>,
 }
@@ -410,7 +413,14 @@ impl Looks {
         } else {
             None
         };
-        Ok(Self { base, insert })
+        Ok(Self {
+            base,
+            insert,
+            groups: phase
+                .replay
+                .filter(|_| phase.share_grades)
+                .and_then(repeats::Groups::new),
+        })
     }
 
     fn select(&self, source: usize) -> (&Reference, bool) {
@@ -619,6 +629,10 @@ impl Reference {
 /// observation includes queueing, render and verification/handoff.
 #[derive(serde::Serialize)]
 struct Completion {
+    #[serde(skip)]
+    shared_from: Option<usize>,
+    #[serde(skip)]
+    copy_cpu_us: u64,
     alternate: bool,
     source: usize,
     camera: usize,
@@ -637,12 +651,37 @@ struct Completions {
     declined: Vec<(usize, u64)>,
 }
 impl Completions {
+    fn finish_draft(
+        &mut self,
+        job: &Job,
+        output: &mut Vec<u8>,
+        worker: &Worker<'_>,
+        rows: usize,
+        rendered_us: u64,
+        cpu_us: u64,
+    ) -> Result<()> {
+        let finish_us = if rows < BYTES / ROW_BYTES {
+            ensure!(worker.cancel.is_some(), "incomplete draft");
+            rendered_us
+        } else {
+            worker.reference.base.check(job, output)?;
+            worker.offer(job, output)?
+        };
+        self.drafts.push(revision::Draft {
+            source: job.source,
+            finish_us,
+            rows,
+            cpu_us,
+        });
+        Ok(())
+    }
     fn process(
         &mut self,
         job: &Job,
         output: &mut Vec<u8>,
         quiet: &mut quiet::Quiet,
         worker: &Worker<'_>,
+        batch: &mut repeats::Batch,
     ) -> Result<()> {
         let started_us = publication_offset_us(job.released)?;
         // Admission applies to the final request once, never to the old
@@ -651,13 +690,23 @@ impl Completions {
             self.declined.push((job.source, started_us));
             return Ok(());
         }
-        let before = quiet.elapsed;
-        let cpu = super::thread_us();
         let (reference, alternate) = if job.draft {
             (&worker.reference.base, false)
         } else {
             worker.reference.select(job.source)
         };
+        let leader = match worker
+            .reference
+            .groups
+            .as_ref()
+            .map(|groups| groups.admit(job, alternate))
+        {
+            Some(repeats::Admission::Joined) => return Ok(()),
+            Some(repeats::Admission::Lead(leader)) => Some(leader),
+            _ => None,
+        };
+        let before = quiet.elapsed;
+        let cpu = super::thread_us();
         let rows = quiet.render(
             &reference.transform,
             &job.pixels,
@@ -668,37 +717,20 @@ impl Completions {
         )?;
         let render_cpu_us = super::thread_us().saturating_sub(cpu);
         let rendered_us = publication_offset_us(job.released)?;
-        let finish_us = if rows < BYTES / ROW_BYTES {
-            ensure!(
-                job.draft && worker.cancel.is_some(),
-                "incomplete final render"
-            );
-            rendered_us
-        } else {
-            if job.draft {
-                worker.reference.base.check(job, output)?;
-            } else {
-                worker.reference.verify(job, output, alternate)?;
-            }
-            match worker.results {
-                Some(slots) => slots.offer(job, output)?,
-                None => publication_offset_us(job.released)?,
-            }
-        };
         if job.draft {
-            self.drafts.push(revision::Draft {
-                source: job.source,
-                finish_us,
-                rows,
-                cpu_us: render_cpu_us,
-            });
-            return Ok(());
+            return self.finish_draft(job, output, worker, rows, rendered_us, render_cpu_us);
         }
+        ensure!(rows == BYTES / ROW_BYTES, "incomplete final render");
+        worker.reference.verify(job, output, alternate)?;
+        let copy_cpu_us = leader.map_or(0, |lead| batch.save(lead, output));
+        let finish_us = worker.offer(job, output)?;
         ensure!(
             job.submitted_us <= started_us && started_us <= rendered_us && rendered_us <= finish_us,
             "TAI moved backwards during grade"
         );
         self.graded.push(Completion {
+            shared_from: None,
+            copy_cpu_us,
             alternate,
             source: job.source,
             camera: job.angle,
@@ -710,7 +742,7 @@ impl Completions {
             render_cpu_us,
             sleep_us: u64::try_from(quiet.elapsed.saturating_sub(before).as_micros())?,
         });
-        Ok(())
+        batch.finish(job.source, output, worker, self)
     }
     fn start(count: usize, inherited: i32, nice: i32, cpu: Option<usize>) -> Result<Self> {
         super::pin(cpu)?;
@@ -741,6 +773,12 @@ struct Worker<'a> {
 }
 
 impl Worker<'_> {
+    fn offer(&self, job: &Job, output: &mut Vec<u8>) -> Result<u64> {
+        match self.results {
+            Some(slots) => slots.offer(job, output),
+            None => publication_offset_us(job.released),
+        }
+    }
     fn decline(&self, started_us: u64) -> bool {
         self.reserve_us != 0 && started_us >= self.budget_us - self.reserve_us
     }
@@ -796,6 +834,8 @@ impl Looks {
             "replay_len":replay.map(|r|super::recorded(r).len()),
             "replay_repeats":slow.map(|r|r.speed().repeats()),
             "replay_work":work,
+            "shared_grades":self.groups.as_ref().map(|_|repeats::receipts(rows)),
+            "repeat_copy_cpu_us":self.groups.as_ref().map(|_|rows.iter().map(|row|row.copy_cpu_us).sum::<u64>()),
             "replay_cut":replay.zip(self.base.rotation().edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
         })
     }
@@ -833,6 +873,7 @@ impl Pool {
                 let mut completed = Completions::start(count, inherited, nice, cpu)?;
                 let mut output = vec![0xff; BYTES];
                 let mut quiet = quiet::Quiet::default();
+                let mut batch = repeats::Batch::new(reference.groups.is_some());
                 let worker = Worker {
                     cancel: revision.as_ref().and_then(|r| r.cancel_flag()),
                     lane,
@@ -845,7 +886,7 @@ impl Pool {
                 loop {
                     let job = rx.lock().unwrap().recv();
                     let Ok(job) = job else { break };
-                    completed.process(&job, &mut output, &mut quiet, &worker)?;
+                    completed.process(&job, &mut output, &mut quiet, &worker, &mut batch)?;
                 }
                 Ok((completed, quiet))
             }));

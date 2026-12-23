@@ -755,6 +755,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub share_grades: bool,
     pub prefault_hq: bool,
     pub capture_first: bool,
     pub proposal: Option<recut::Proposal>,
@@ -968,6 +969,7 @@ impl Phase<'_> {
                 .map(|v| super::angles::omission(v, replay))
                 .transpose()?;
         }
+        self.share_grades = value.share_grades;
         self.replay = Some(replay);
         Ok(())
     }

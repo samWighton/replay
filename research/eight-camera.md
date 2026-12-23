@@ -1925,6 +1925,51 @@ quarter-speed trial changed the edit to B:47:A and passed all 3,430
 reads and 1,715 presentations. Matching angle, timestamp and look
 gave identical JPEGs across repeats in these runs.
 
+`--replay-speed quarter --share-grades` tests reuse during a slow
+insert. A later final request may join a render still in progress
+for the same original timestamp, camera and ProcessList. There is
+one production Flow per camera and two immutable looks in the
+rehearsal. Drafts never join. An earlier deadline never joins a
+later one. On contention or after the batch closes the worker
+renders independently. Capture, dispatch, both full-picture reads
+and the grade admission reserve are unchanged.
+
+At most three requests can join. Each keeps its input permit until
+verification. The worker copies the verified result into a spare
+before it offers the first result. It checks and offers each repeat
+separately, swapping the spare on the last one. Four workers reserve
+22,118,400 additional bytes. `grade.shared_grades` lists each
+`[repeat_output,render_output]` pair. `grade.replay_work` records
+`[output,cpu_us]` for each completed final render or repeat transfer;
+`grade.repeat_copy_cpu_us` adds the initial copies into the spares.
+These counters exclude verification, drafts and queueing. All
+publication deadlines and the independent MXL return checks still
+apply.
+
+Eight 727-turn trials (off / on / on / off per speed) passed. At
+half speed 24 of 50 presentations joined another render. Total
+final render and transfer CPU including spare copies fell from
+2.131 / 2.250 to 1.414 / 1.489 seconds. At quarter speed 32 / 31
+of 48 joined and CPU fell from 1.934 / 2.057 to 1.012 / 0.970
+seconds. Peak RSS grew by about 21 MiB. Within each speed, camera
+and Programme proof JPEGs, replay images, verified camera counts
+and the complete sequence of return sizes matched. Worst insert
+completion times overlapped: 217–240 ms without sharing and
+211–223 ms with it. Keep the deadline reserve.
+
+Two five-minute quarter-speed trials each delivered 120,000 HQ
+captures, 29,976 checked reads, 15,000 complete camera sets and
+14,988 verified Programme outputs and returns across 600 cuts.
+At 30 seconds of replay age the recut B:47:A to B:45:F changed
+the camera between repeats of the last original. The shared run
+accepted the change 560.065 ms after entry with 19.935 ms spare.
+It reused 29 final grades; CPU for the 48 presentations including
+the extra copies fell from 1.925 to 1.011 seconds. The worst
+complete capture turn took 16.383 / 16.171 ms respectively.
+All 48 input and return JPEGs matched between trials. Separately,
+moving the angle change from 17 to 19 while changing look at 6
+preserved matching evidence with 33 shared grades.
+
 With 23 extra ticks the 50-picture trial allocates 89 slots per
 camera, 1,105,920,000 more bytes total than the half-second trial.
 The first 14 ordinary dispatches within the mark happen before its

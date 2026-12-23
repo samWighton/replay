@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use replay_pipeline::{AngleCut, Insert};
 
 pub(super) struct Schedule<'a> {
+    pub share_grades: bool,
     pub speed: replay_pipeline::ReplaySpeed,
     pub timing: &'a str,
     pub cut: Option<&'a str>,
@@ -15,7 +16,15 @@ pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>
     let (args, omit) = super::option(args, "--omit-hq");
     let (args, recut) = super::option(args, "--recut");
     let (args, cut) = super::option(args, "--replay-cut");
+    let (args, share_grades) = match args {
+        [rest @ .., flag] if flag == "--share-grades" => (rest, true),
+        _ => (args, false),
+    };
     let (args, speed) = super::option(args, "--replay-speed");
+    ensure!(
+        !share_grades || speed.is_some(),
+        "--share-grades requires --replay-speed"
+    );
     ensure!(
         speed.is_none() || cut.is_some(),
         "--replay-speed requires --replay-cut"
@@ -38,6 +47,7 @@ pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>
     Ok((
         args,
         timing.map(|timing| Schedule {
+            share_grades,
             speed,
             timing,
             cut,
@@ -94,6 +104,11 @@ fn slow_motion_requires_an_explicit_edit() {
     assert!(rest.is_empty());
     assert_eq!(schedule.unwrap().speed, replay_pipeline::ReplaySpeed::Half);
     assert!(options(&args[..4]).is_err());
+    let mut shared = args.to_vec();
+    shared.insert(4, "--share-grades".into());
+    assert!(options(&shared).unwrap().1.unwrap().share_grades);
+    shared.drain(2..4);
+    assert!(options(&shared).is_err());
 }
 
 #[test]

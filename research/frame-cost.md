@@ -1145,6 +1145,16 @@ but raised mean serial time from 45.22 to 46.01 ms wide and 43.19
 to 44.35 ms isolation. Four- and eight-band means also rose in both
 cases. Retained the fused conversion and filter.
 
+Repeating the final chroma pair in a 16-byte extension to the
+unpacked scanline made forward interpolation uniform across all
+64-pixel batches. This matched all 24 byte comparisons (cast,
+highlights and tone curve on motion, noise and extreme inputs).
+In a reference / extended / extended / reference comparison with
+40 pictures per case, serial wide means rose from 30.285 to
+31.029 ms and isolation from 29.683 to 30.087 ms. Four bands
+went from 8.454 to 8.554 ms wide and 8.303 to 8.309 ms isolation.
+Keep the existing clamped lookahead.
+
 ### Clock the prepared pictures through MXL
 
 Added an isolated MXL output and synchronous readback to the timed

@@ -1743,7 +1743,7 @@ capture, Programme and return took 17.486, 16.266, 3.914 and
 inserts a half-second replay at the 30-second mark. Use 500 for ten
 seconds. Include grading, Programme and the independent return reader.
 The start is measured from the first input Grain, in 50 Hz ticks.
-Require 500–1500 inclusive, at least one subsequent turn after the
+Require a replay age of 500–1500 ticks inclusive, at least one subsequent turn after the
 insert, and 13–23 extra ticks. This mode replaces `--hold-first`.
 With 23 extra ticks each camera has 25 protected and 39 rolling
 slots. The 25 protected pictures are actual MXL captures from the
@@ -1761,7 +1761,28 @@ scheduled output Grain and triples of output Grain, zero-based camera
 and original picture index for each verified, unsubstituted return.
 The report is unauthenticated.
 
-A camera missing even one of the first 25 pictures is excluded
+`--replay-at TURN:SOURCE` selects 25 consecutive pictures starting
+at SOURCE. TURN remains relative to the first input. The age in
+ticks is TURN minus SOURCE. For example `627:127` protects pictures
+127–151 across a 64-slot ring wrap and presents them ten seconds
+after capture. `1627:127` presents the same mark after 30 seconds.
+Nonzero marks use `replay-window-6` with `replay_source` alongside
+the output ordinal `replay_start`. The range is scripted in advance.
+The recorder admits each camera's hold only after checking the
+complete interval. Copies protect the spare pool until the ordinary
+read position passes the mark.
+
+Shared runs at `627:127` and `1627:127` both passed. The receiver
+verified source 127–140 on H and 141–151 on A. All 25 return JPEG
+lengths (381,417 bytes total) and the three proof JPEGs matched.
+The trials delivered 1,430 and 3,430 checked reads and 715 and 1,715
+graded Programme pictures with returns. Peak complete capture turns
+were 13.968 and 14.326 ms. A separate lag-one GH trial with 40 ms
+incoming HQ slips lost both cameras at 138 and 139. Both holds
+were rejected. All 25 replay positions were black, along with 54
+ordinary positions. No grade requests were refused.
+
+A camera missing even one of the 25 marked pictures is excluded
 from the replay. Its ordinary delayed reads continue by copying:
 without the hold, 25 more slots rotate and a loan could remain
 outstanding longer than the processor's entire spare pool allows.

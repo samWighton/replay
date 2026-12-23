@@ -62,7 +62,13 @@ impl Report {
         *first == p.first + start as u64
             && rows.iter().copied().eq((start..start + 25)
                 .filter(|&i| m.turn_us[i].2.is_some() && p.black_staged.binary_search(&i).is_err())
-                .map(|i| (p.first + i as u64, self.grade.camera(i), i - start)))
+                .map(|i| {
+                    (
+                        p.first + i as u64,
+                        self.grade.camera(i),
+                        self.mark().start + (i - start),
+                    )
+                }))
     }
 }
 
@@ -235,6 +241,9 @@ fn replay_verification_binds_original_picture_to_actual_output_grain() {
         clean: false,
     });
     assert!(r.valid_replay_returns());
+    r.replay_source = Some(8);
+    assert!(!r.valid_replay_returns());
+    r.replay_source = None;
     r.replay_start = Some(51);
     assert!(!r.valid_replay_returns());
     r.replay_start = Some(50);

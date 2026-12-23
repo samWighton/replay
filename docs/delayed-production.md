@@ -826,7 +826,8 @@ to the running feed. The replay row counts timely graded outputs
 out of 25. Check the Return JPEG lane separately for monitor misses.
 **P** opens the receiver pictures if the report includes them.
 During replay, grade, Programme and return labels show the original
-picture number (0–24). Input lanes continue on the recording clock.
+picture number. For example, a mark from 127 through 151 starts
+at **Replay 127**. Input lanes continue on the recording clock.
 The lab cannot model a jump in camera time, so **R** is unavailable
 for any 200-picture window that crosses the replay.
 
@@ -840,7 +841,9 @@ In the rehearsal setup line, **Shared** means the HQ and camera proxy
 workers borrow the same stamped input. **Paired** uses independent
 copies of the fixture. Both modes keep the HQ and proxy Flows separate.
 The ordinary delay in that line applies outside the replay. The replay
-row shows when the protected pictures were presented.
+row shows the presentation time since the first input and the held
+source range. A replay at 12.54 s starting with source 127 (2.54 s)
+is ten seconds old.
 
 If a proxy worker stalls, the Proxy MXL lane identifies pictures
 skipped before publication. Inspect a gap to see whether the worker

@@ -832,7 +832,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|[--offset D|[--replay-at TURN] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|[--offset D|[--replay-at TURN[:SOURCE]] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;
@@ -871,7 +871,7 @@ fn main() -> Result<()> {
         )?;
         phase.validate(workers)?;
         if let Some(value) = replay {
-            phase.schedule(value.parse()?, lag, count, grading.as_ref())?;
+            phase.schedule(value, lag, count, grading.as_ref())?;
         }
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }

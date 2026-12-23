@@ -26,6 +26,10 @@ impl Insert {
         self.start..self.end
     }
 
+    pub fn recorded(self) -> std::ops::Range<u64> {
+        self.first..self.first + (self.end - self.start)
+    }
+
     /// Outside the insert the caller continues its original schedule.
     /// A missing picture *inside* the range is still requested by its
     /// original timestamp; never fall through to a newer picture.
@@ -41,6 +45,7 @@ fn a_cut_changes_source_without_moving_media_or_presentation_time() {
     use crate::{Budget, Decision, Pair};
     let epoch = 89_901_260_000;
     let replay = Insert::new(epoch..epoch + 25, epoch + 1500).unwrap();
+    assert_eq!(replay.recorded(), epoch..epoch + 25);
     assert_eq!(replay.timestamp(epoch + 1499), None);
     assert_eq!(replay.timestamp(epoch + 1525), None);
     let budget = Budget {

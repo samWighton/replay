@@ -688,7 +688,7 @@ impl Pool {
             submit: SendGrade {
                 revision,
                 loan: config.loan,
-                loans: phase.mark_len()..count - DELAY - phase.extra,
+                loans: phase.mark().end..count - DELAY - phase.extra,
                 replay: phase.replay,
                 jobs,
                 refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),

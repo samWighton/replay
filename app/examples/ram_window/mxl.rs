@@ -255,7 +255,7 @@ impl Input {
             camera,
             reference,
             reader,
-            index: Index::new(phase.slots(), phase.mark_len()),
+            index: Index::new(phase.slots(), phase.mark()),
         })
     }
 
@@ -583,7 +583,7 @@ impl Shard {
         }
         if phase.mark_len() > 0 {
             ensure!(
-                self.held == held_mask(&self.gaps, phase.mark_len()),
+                self.held == held_mask(&self.gaps[phase.mark()]),
                 "protected camera mask mismatch"
             );
         }
@@ -601,8 +601,8 @@ impl Shard {
 
 // Count scheduled deliveries independently of the dispatch loop. The final
 // DELAY captures have no read; extra history changes only the release time.
-fn held_mask(gaps: &[u8], len: usize) -> u8 {
-    !gaps[..len].iter().fold(0, |mask, &gap| mask | gap)
+fn held_mask(gaps: &[u8]) -> u8 {
+    !gaps.iter().fold(0, |mask, &gap| mask | gap)
 }
 fn expected_reads(
     gaps: &[u8],
@@ -611,8 +611,8 @@ fn expected_reads(
 ) -> [usize; CAMERAS] {
     let mut counts = [0; CAMERAS];
     for (source, &mask) in gaps[..gaps.len() - DELAY].iter().enumerate() {
-        let mask = if replay.is_some_and(|r| r.presentation().contains(&(source as u64))) {
-            !held_mask(gaps, history::CLIP)
+        let mask = if let Some(r) = replay.filter(|r| r.presentation().contains(&(source as u64))) {
+            !held_mask(&gaps[recorded(r)])
         } else {
             mask
         };
@@ -686,10 +686,56 @@ pub(super) struct Phase<'a> {
     pub capture: u64,
 }
 
+fn recorded(r: replay_pipeline::Insert) -> std::ops::Range<usize> {
+    let range = r.recorded();
+    // Both endpoints precede the validated trial length (<= 15,000).
+    usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap()
+}
+
+fn insert(value: &str, count: usize, delay: u64) -> Result<replay_pipeline::Insert> {
+    let (at, first) = value.split_once(':').unwrap_or((value, "0"));
+    let at = at.parse::<u64>()?;
+    let first = first.parse::<u64>()?;
+    ensure!(
+        at < count as u64
+            && (500..=1500).contains(&at.saturating_sub(first))
+            && at + (history::CLIP as u64) < count as u64,
+        "expected TURN[:SOURCE] with 500–1500 ticks of replay age and a return during capture"
+    );
+    replay_pipeline::Insert::new(
+        first..first + history::CLIP as u64,
+        at.checked_sub(delay).context("invalid delay")?,
+    )
+    .context("invalid replay")
+}
+
+#[test]
+fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
+    assert_eq!(
+        insert("500", 600, 53).unwrap(),
+        insert("500:0", 600, 53).unwrap()
+    );
+    let later = insert("1627:127", 1800, 53).unwrap();
+    assert_eq!(later.timestamp(1574), Some(127));
+    assert_eq!(later.timestamp(1598), Some(151));
+    for invalid in [
+        "499",
+        "626:127",
+        "1628:127",
+        "1775:275",
+        "500:501",
+        "500:0:1",
+        "18446744073709551615:0",
+        "500:18446744073709551615",
+    ] {
+        assert!(insert(invalid, 1800, 53).is_err());
+    }
+}
+
 impl Phase<'_> {
     pub(super) fn schedule(
         &mut self,
-        at: u64,
+        value: &str,
         lag: u64,
         count: usize,
         grade: Option<&GradeConfig<'_>>,
@@ -701,15 +747,8 @@ impl Phase<'_> {
             !self.hold && self.check_reads && (13..=23).contains(&self.extra),
             "replay needs --retain-extra 13–23 --check-reads and replaces --hold-first"
         );
-        ensure!(
-            (500..=1500).contains(&at) && at + (history::CLIP as u64) < count as u64,
-            "replay needs a 500–1500 tick start and a return during capture"
-        );
         let delay = lag + (self.extra + DELAY + grade.lead + 1) as u64;
-        self.replay = Some(
-            replay_pipeline::Insert::new(0..history::CLIP as u64, at - delay)
-                .context("invalid replay")?,
-        );
+        self.replay = Some(insert(value, count, delay)?);
         Ok(())
     }
 
@@ -717,18 +756,18 @@ impl Phase<'_> {
         SLOTS + self.extra + usize::from(self.replay.is_some()) * history::CLIP
     }
     fn loan_mask(self, gaps: &[u8]) -> u8 {
-        if self.replay.is_some() {
-            held_mask(gaps, history::CLIP)
+        if let Some(r) = self.replay {
+            held_mask(&gaps[recorded(r)])
         } else {
             u8::MAX
         }
     }
+    fn mark(self) -> std::ops::Range<usize> {
+        self.replay
+            .map_or(0..usize::from(self.hold) * history::MARK, recorded)
+    }
     fn mark_len(self) -> usize {
-        if self.replay.is_some() {
-            history::CLIP
-        } else {
-            usize::from(self.hold) * history::MARK
-        }
+        self.mark().len()
     }
     // Delay just the shard carrying the incoming programme angle.
     // Source indices, nominal releases and receiver clocks never move.
@@ -844,7 +883,7 @@ impl History {
                 })
             };
             if index.marked() {
-                for source in 0..phase.mark_len() {
+                for source in phase.mark() {
                     ensure!(check(&mut index, source)?, "lost protected picture");
                 }
                 held |= 1 << id;
@@ -1292,9 +1331,10 @@ fn report(
     println!(
         "{}",
         serde_json::json!({
-            "schema":if phase.replay.is_some() {"replay-window-5"}else if phase.hold {"replay-window-4"}else if phase.extra==0 {"replay-window-2"}else{"replay-window-3"},"verified_tail_slots":checked,"synthetic":true,
+            "schema":if phase.mark().start>0 {"replay-window-6"}else if phase.replay.is_some() {"replay-window-5"}else if phase.hold {"replay-window-4"}else if phase.extra==0 {"replay-window-2"}else{"replay-window-3"},"verified_tail_slots":checked,"synthetic":true,
             "held_camera_mask":(phase.mark_len()>0).then_some(held),
             "replay_start":phase.replay.map(|r|r.presentation().start),
+            "replay_source":phase.replay.map(|r|r.recorded().start),
             "retained_extra_ticks":phase.extra,"slots_per_input":phase.slots(),"read_drain_us":drain,
             "read_cycle":phase.rotation.cycle(),
             "proxy_drops":drops,

@@ -12,13 +12,13 @@ pub(super) enum Index {
 }
 
 impl Index {
-    pub fn new(slots: usize, mark: usize) -> Self {
-        if mark > 0 {
+    pub fn new(slots: usize, mark: std::ops::Range<usize>) -> Self {
+        if !mark.is_empty() {
             Self::Protected(
                 Box::new(Residency::new(slots)),
                 Hold {
-                    start: 0,
-                    end: mark as u64,
+                    start: mark.start as u64,
+                    end: mark.end as u64,
                     until: u64::MAX,
                 },
             )
@@ -122,7 +122,7 @@ impl Index {
 
 #[test]
 fn protected_pair_survives_wrap_and_a_failed_replacement_cannot_resurrect_bytes() {
-    let mut index = Index::new(8, MARK);
+    let mut index = Index::new(8, 0..MARK);
     let mut bytes = [usize::MAX; 8];
     for i in 0..100 {
         let ok = index
@@ -164,12 +164,41 @@ fn protected_pair_survives_wrap_and_a_failed_replacement_cannot_resurrect_bytes(
 #[test]
 fn incomplete_mark_never_pins_a_partial_range() {
     for gap in 0..MARK {
-        let mut index = Index::new(8, MARK);
+        let mut index = Index::new(8, 0..MARK);
         for i in 0..32 {
             index.capture(i, |_| Ok(i != gap)).unwrap();
         }
         assert!(!index.marked());
         assert!(!index.read(1 - gap, 32, |_| panic!("partial hold")).unwrap());
+        index.finish().unwrap();
+    }
+}
+
+#[test]
+fn later_mark_crosses_wrap_without_pinning_earlier_laps() {
+    for gap in [0, 127, 128, 151, 152] {
+        let mut index = Index::new(64, 127..152);
+        let mut owners = [usize::MAX; 64];
+        for i in 0..800 {
+            index
+                .capture(i, |slot| {
+                    owners[slot] = i;
+                    Ok(i != gap)
+                })
+                .unwrap();
+            assert_eq!(index.marked(), i >= 151 && !(127..152).contains(&gap));
+        }
+        for i in (127..152).chain(761..800) {
+            assert_eq!(
+                index
+                    .read(i, 800, |slot| {
+                        assert_eq!(owners[slot], i);
+                        Ok(())
+                    })
+                    .unwrap(),
+                i >= 761 || index.marked()
+            );
+        }
         index.finish().unwrap();
     }
 }

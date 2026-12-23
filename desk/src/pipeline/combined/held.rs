@@ -17,7 +17,9 @@ impl Report {
         let output = slot.checked_sub(self.delay(lane))?;
         let picture = self.replayed(output)?;
         let camera = self.grade.camera(output);
-        let gap = (0..self.mark_len()).find(|&i| mask(&self.missing_masks, i) & (1 << camera) != 0);
+        let gap = self
+            .mark()
+            .find(|&i| mask(&self.missing_masks, i) & (1 << camera) != 0);
         Some(Trace {
             output,
             lane,
@@ -121,4 +123,10 @@ fn trace_checks_only_the_replayed_camera_and_survives_clock_changes() {
     r.release = true;
     assert_eq!(g.target(&r, true), (464 + r.programme_delay(), 6));
     assert_eq!(g.target(&r, false), (13 + r.delay(3), 3));
+    r.replay_source = Some(127);
+    r.missing_masks.push((138, 64));
+    let later = r.trace(464 + r.delay(6), 6).unwrap();
+    assert_eq!(later.capture, 138);
+    assert!(later.missing);
+    assert_eq!(r.trace(450 + r.delay(4), 4).unwrap().capture, 130);
 }

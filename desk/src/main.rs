@@ -1218,6 +1218,11 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [mode, rest @ ..] = args.as_slice()
+        && (mode == "--cameras" || mode == "--check-cameras")
+    {
+        return remote::cameras::start(rest, mode == "--check-cameras", expected_epoch()?);
+    }
     if let [flag, host, path, count, rest @ ..] = args.as_slice()
         && flag == "--measure-remote"
     {
@@ -1363,7 +1368,7 @@ fn main() -> Result<()> {
             true,
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk --pipeline\n       replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk --measure-remote HOST SESSION COUNT [--50fps|--align50]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview] [--50fps|--align50] | --remote HOST SESSION --png | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk --pipeline\n       replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk --measure-remote HOST SESSION COUNT [--50fps|--align50]\n       replay-desk (--cameras|--check-cameras) HOST SESSION [INPUT_DOMAIN]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview] [--50fps|--align50] | --remote HOST SESSION --png | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
     let expected = if snapshot.is_none() {

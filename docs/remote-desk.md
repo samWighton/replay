@@ -456,6 +456,41 @@ expired deadline prevents late admission but does not reveal whether
 the command already ran. Acknowledgement only re-enables controls. If the timeline
 no longer resolves the uncertainty, check the server log before rebooking.
 
+## Watch the cameras before replay delay
+
+Open this read-only view alongside the bus desk when you need to follow
+the action at the input. It has its own SSH process and never sends edits.
+
+```sh
+# Recorder-generated cameras
+"$desk" --check-cameras "$host" "$session"
+"$desk" --cameras "$host" "$session"
+
+# External producers: use the Linux MXL directory passed to replay run --input.
+"$desk" --check-cameras "$host" "$session" /dev/shm/production-inputs
+"$desk" --cameras "$host" "$session" /dev/shm/production-inputs
+```
+
+The check requires two fresh, advancing samples and decoded images from
+all configured cameras on the confirmed sample. JSON identifies the
+Source and input Flow UUIDs, Grain, source tick and estimated upper age
+in microseconds. `capture_lag`, `lookback` and `bus_delay` are ticks at
+50 Hz. `REPLAY_EXPECT_EPOCH` pins both modes to a specific recorder run.
+
+The bridge requests the same Grain index from every camera:
+`epoch + next - 1 - lookback`. Internal writers have already published,
+so lookback is zero. External producers get one tick, even if the
+recorder waits several ticks to ingest HQ. A slow producer can therefore
+show an unavailable proxy and still record successfully. The camera path
+neither reads disk nor waits for replay processing. It makes JPEGs from
+the configured MXL inputs, not from a separately provisioned proxy Flow.
+
+The viewer targets 20 ms between requests with one outstanding at a time.
+Input age is estimated from the scheduled Grain boundary at render time,
+not camera exposure or physical screen refresh. The desk hides stale
+pictures after 500 ms and blanks an unavailable angle independently.
+Camera pictures never confirm bus publication, recording or switcher tally.
+
 ## What crosses the link
 
 * **Pictures:** a persistent SSH process runs `replay bridge SESSION pictures`.

@@ -1,0 +1,400 @@
+//! Independent capture confidence monitor. A camera sample is never
+//! a bus publication, control heartbeat, or evidence of recording.
+use super::{Cadence, Progress, Remote, ReturnTiming, decode_proxy};
+use anyhow::{Context as _, Result, ensure};
+use gpui::{
+    Application, Bounds, Context, RenderImage, Timer, Window, WindowBounds, WindowOptions, div,
+    img, prelude::*, px, rgb, size,
+};
+use replay_processing::proxy::Packet;
+use std::{
+    ffi::OsString,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[derive(serde::Deserialize, PartialEq, Clone)]
+struct Setup {
+    epoch: u64,
+    sources: Vec<String>,
+    flows: Vec<String>,
+    delay: u64,
+    capture_lag: u64,
+    lookback: u64,
+}
+#[derive(serde::Deserialize)]
+struct Report {
+    schema: String,
+    #[serde(flatten)]
+    setup: Setup,
+    grain: u64,
+    next: u64,
+    timing: ReturnTiming,
+}
+
+struct Sample {
+    report: Report,
+    images: [Option<Arc<RenderImage>>; 2],
+}
+
+fn uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit() && !c.is_ascii_uppercase()
+            }
+        })
+}
+
+impl Sample {
+    fn decode(packet: Packet, expected: Option<u64>) -> Result<Self> {
+        let report: Report = serde_json::from_slice(&packet.report)?;
+        let c = &report.setup;
+        let n = c.flows.len();
+        ensure!(
+            report.schema == "replay-cameras-1"
+                && c.epoch > 0
+                && report.grain >= c.epoch
+                && c.lookback == u64::from(c.capture_lag > 0)
+                && report
+                    .next
+                    .checked_sub(1 + c.lookback)
+                    .and_then(|tick| c.epoch.checked_add(tick))
+                    == Some(report.grain)
+                && c.delay <= 1800
+                && c.capture_lag <= 1800
+                && matches!(n, 1 | 2)
+                && c.sources.len() == n
+                && [&c.sources, &c.flows]
+                    .iter()
+                    .all(|ids| ids.iter().all(|id| uuid(id)) && (n == 1 || ids[0] != ids[1]))
+                && (n == 2 || packet.images[1].is_empty()),
+            "Invalid camera identities"
+        );
+        ensure!(
+            expected.is_none_or(|epoch| epoch == c.epoch),
+            "Camera session epoch mismatch"
+        );
+        let images = packet.images.map(|bytes| {
+            if bytes.is_empty() {
+                None
+            } else {
+                decode_proxy(bytes).ok()
+            }
+        });
+        Ok(Self { report, images })
+    }
+}
+
+#[test]
+fn camera_sample_must_match_session_and_lookback_not_the_feed_or_recording_tick() {
+    fn packet(value: &serde_json::Value) -> Packet {
+        Packet {
+            report: serde_json::to_vec(value).unwrap(),
+            ..Default::default()
+        }
+    }
+
+    let mut report = serde_json::json!({
+        "schema":"replay-cameras-1","epoch":100,"grain":132,"next":34,
+        "capture_lag":3,"lookback":1,"delay":20,
+        "sources":["ed180445-195c-4205-a442-f69c93ab277e"],
+        "flows":["2ffe612f-e339-41a8-92cd-734eac0bca45"],
+        "timing":{"service_us":500,"boundary_us":25000}
+    });
+    assert!(Sample::decode(packet(&report), Some(100)).is_ok());
+    assert!(Sample::decode(packet(&report), Some(101)).is_err());
+    let mut extra = packet(&report);
+    extra.images[1] = vec![1];
+    assert!(Sample::decode(extra, None).is_err());
+    for grain in [113, 130, 133] {
+        report["grain"] = grain.into();
+        assert!(Sample::decode(packet(&report), None).is_err());
+    }
+    report["grain"] = 132.into();
+    report["schema"] = "replay-output".into();
+    assert!(Sample::decode(packet(&report), None).is_err());
+}
+
+struct Link {
+    remote: Remote,
+    request: String,
+    expected: Option<u64>,
+}
+impl Link {
+    fn read(&self) -> Result<Sample> {
+        Sample::decode(
+            self.remote
+                .request(&self.remote.pictures, "cameras", self.request.as_bytes())?,
+            self.expected,
+        )
+    }
+    fn check(&self) -> Result<()> {
+        let mut clock = Progress::default();
+        let mut setup = None;
+        for _ in 0..4 {
+            let start = Instant::now();
+            let s = self.read()?;
+            let r = &s.report;
+            ensure!(
+                setup.as_ref().is_none_or(|a| a == &r.setup),
+                "Camera session changed"
+            );
+            observe(&mut clock, r, start)?;
+            if !clock.stale() {
+                let n = r.setup.flows.len();
+                let decoded = s.images[..n]
+                    .iter()
+                    .map(Option::is_some)
+                    .collect::<Vec<_>>();
+                println!(
+                    "{}",
+                    serde_json::json!({"epoch":r.setup.epoch,"grain":r.grain,"source_tick":r.grain-r.setup.epoch,
+                    "flows":r.setup.flows,"sources":r.setup.sources,"decoded":decoded,"capture_lag":r.setup.capture_lag,
+                    "lookback":r.setup.lookback,"next":r.next,
+                    "bus_delay":r.setup.delay,"age_upper_us":r.timing.age_bound(start.elapsed().as_micros().try_into()?)})
+                );
+                ensure!(decoded.iter().all(|ok| *ok), "Camera proxy unavailable");
+                return Ok(());
+            }
+            setup = Some(s.report.setup);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        anyhow::bail!("No fresh advancing camera clock")
+    }
+}
+
+fn observe(clock: &mut Progress, r: &Report, start: Instant) -> Result<()> {
+    let origin = start
+        .checked_sub(r.timing.prior_age(start.elapsed()))
+        .context("Invalid camera age")?;
+    ensure!(
+        clock.observe(r.setup.epoch, r.grain, origin),
+        "Camera clock went backwards"
+    );
+    Ok(())
+}
+
+struct View {
+    sample: Option<Sample>,
+    identity: Option<Setup>,
+    clock: Progress,
+    error: Option<String>,
+}
+
+impl View {
+    fn update(&mut self, result: Result<Sample>, start: Instant, cx: &mut Context<Self>) {
+        let result = result.and_then(|s| {
+            if let Some(a) = &self.identity {
+                let b = &s.report.setup;
+                ensure!(
+                    a.epoch != b.epoch || a == b,
+                    "Camera identity changed during session"
+                );
+            }
+            observe(&mut self.clock, &s.report, start)?;
+            Ok(s)
+        });
+        if let Some(old) = self.sample.take() {
+            for image in old.images.into_iter().flatten() {
+                cx.drop_image(image, None);
+            }
+        }
+        match result {
+            Ok(s) => {
+                if self.identity.as_ref() != Some(&s.report.setup) {
+                    self.identity = Some(s.report.setup.clone());
+                }
+                self.sample = Some(s);
+                self.error = None;
+            }
+            Err(e) => {
+                self.clock.failed(&e.to_string());
+                self.error = Some(format!("{e:#}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn new(link: Arc<Link>, cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let start = Instant::now();
+                let reader = link.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { reader.read() })
+                    .await;
+                let interval = match &result {
+                    Err(_) => Duration::from_secs(1),
+                    Ok(_) => Cadence::Fast.interval(),
+                };
+                if this
+                    .update(cx, |view, cx| view.update(result, start, cx))
+                    .is_err()
+                {
+                    break;
+                }
+                Timer::after(interval.saturating_sub(start.elapsed())).await;
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_millis(50)).await;
+                if this
+                    .update(cx, |view, cx| {
+                        if view.clock.mark_expired() {
+                            cx.notify()
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            sample: None,
+            identity: None,
+            clock: Progress::new(true, Cadence::Fast),
+            error: None,
+        }
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let amber = rgb(0xffb473);
+        let muted = rgb(0xadbed0);
+        let mut view = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_5()
+            .gap_4()
+            .bg(rgb(0x101823))
+            .text_color(rgb(0xf2f6fa))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_2xl().child("Camera inputs"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("Before replay   ·   Read only"),
+                    ),
+            );
+        let Some(s) = &self.sample else {
+            return view.child(
+                div().text_color(amber).child(
+                    self.error
+                        .clone()
+                        .unwrap_or_else(|| "Connecting to cameras…".into()),
+                ),
+            );
+        };
+        let r = &s.report;
+        let stale = self.clock.stale();
+        let mut strip = div().flex().flex_1().min_h_0().gap_3();
+        for i in 0..r.setup.flows.len() {
+            let mut panel = div().flex().flex_col().gap_2().flex_1().min_w_0();
+            let mut picture = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0x070c12));
+            let available = s.images[i].is_some() && !stale;
+            picture = if stale {
+                picture.child(div().text_color(amber).child(self.clock.label()))
+            } else if let Some(image) = &s.images[i] {
+                picture.child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+            } else {
+                picture.child(div().text_color(amber).child("Camera proxy unavailable"))
+            };
+            panel = panel
+                .child(
+                    div()
+                        .text_lg()
+                        .text_color(if available { rgb(0x7de1c4) } else { amber })
+                        .child(format!("Camera {}", ["A", "B"][i])),
+                )
+                .child(picture);
+            strip = strip.child(panel);
+        }
+        view = view.child(strip);
+        let age = match self.clock.last {
+            Some((_, _, origin)) if !stale && s.images.iter().any(Option::is_some) => format!(
+                "Input age at render ≤ {} ms",
+                origin.elapsed().as_micros().div_ceil(1000)
+            ),
+            _ => "No fresh picture".to_owned(),
+        };
+        view.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .text_sm()
+                .child(format!(
+                    "{age}   ·   Source tick {}",
+                    r.grain - r.setup.epoch
+                ))
+                .child(div().text_color(muted).child(format!(
+                    "Proxy lookback {} ms   ·   Feed delay {:.2} s",
+                    r.setup.lookback * 20,
+                    r.setup.delay as f64 / 50.
+                ))),
+        )
+    }
+}
+
+pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Result<()> {
+    let [host, path, extra @ ..] = args else {
+        anyhow::bail!("Expected HOST SESSION [INPUT_DOMAIN]")
+    };
+    let request = match extra {
+        [] => "cameras".into(),
+        [dir] if dir.to_str().is_some_and(|s| s.starts_with("/dev/shm/")) => {
+            format!("cameras {}", dir.to_str().unwrap())
+        }
+        _ => anyhow::bail!("Expected external input domain under /dev/shm"),
+    };
+    let link = Arc::new(Link {
+        remote: Remote::new(
+            host.to_str().unwrap_or_default(),
+            path.to_str().unwrap_or_default(),
+        )?,
+        request,
+        expected,
+    });
+    if check {
+        return link.check();
+    }
+    Application::new().run(move |cx| {
+        let bounds = Bounds::centered(None, size(px(1040.), px(450.)), cx);
+        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |_, cx| cx.new(|cx| View::new(link, cx)),
+        )
+        .expect("open camera monitor");
+        cx.activate(true);
+    });
+    Ok(())
+}

@@ -33,7 +33,7 @@ const USAGE: &str = "usage:
   replay status|metrics|stop /dev/shm/SESSION
   replay inspect /dev/shm/SESSION [AT]
   replay monitor /dev/shm/SESSION
-  replay bridge SESSION pictures|preview  (build with --features bridge)
+  replay bridge SESSION pictures|cameras|preview  (build with --features bridge)
   replay bridge FILE.rpl still
   replay bridge DIRECTORY review
   replay snapshot /dev/shm/SESSION > picture.rpl

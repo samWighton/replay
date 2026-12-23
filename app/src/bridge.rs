@@ -1,5 +1,6 @@
 //! SSH stdio sidecar. No listener, recorder thread changes or disk subscription.
 use crate::{control, snapshot};
+mod cameras;
 mod returns;
 mod review;
 use anyhow::{Context, Result, ensure};
@@ -142,6 +143,10 @@ pub fn serve(path: &Path, mode: &str) -> Result<()> {
     let input = io::stdin().lock();
     let output = io::stdout().lock();
     match mode {
+        "cameras" => Encoder::with_worker(|encoder| {
+            let mut source = cameras::Cameras::new(encoder);
+            serve_stream(input, output, |request| source.sample(path, request))
+        }),
         "pictures" => Encoder::with_worker(|encoder| {
             let mut source = Pictures::new(encoder);
             serve_stream(input, output, |request| {
@@ -152,7 +157,7 @@ pub fn serve(path: &Path, mode: &str) -> Result<()> {
         "preview" => serve_stream(input, output, |request| edit(path, request)),
         "still" => still(path)?.write(output),
         "review" => review::serve(path, input, output),
-        _ => anyhow::bail!("expected pictures, preview, review or still"),
+        _ => anyhow::bail!("expected pictures, cameras, preview, review or still"),
     }
 }
 

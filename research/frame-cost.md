@@ -565,3 +565,20 @@ window had one unsampled tick, no repeats and 5.37–5.46 Mbit/s observed
 framed payload. Held-age p95 bounds were 50.48 / 35.67 / 35.46 / 50.54
 ms. Both cameras recorded 235/235 pictures, with no late or missed
 outputs. This path still uses local exec rather than SSH.
+
+### Input confidence before the replay delay
+
+Two external MXL producers replayed 141-frame loops of the wide and
+isolation rehearsal angles. The dual recorder used a 20-tick delayed
+feed and waited three ticks for capture. Sampling the same input
+Grain as capture gave estimated upper ages of 74.8–88.1 ms across
+three independent camera checks. Sampling both cameras one tick back
+instead gave **34.6–35.6 ms**. Each check confirmed advancement and
+decoded both pictures. On the latter run the recorder completed all
+80 captures with no misses or late outputs. The sample index was two
+ticks ahead of recording and 19 ahead of the nominal delayed feed.
+
+These are short local Linux checks with actual MXL, local exec, native
+JPEG and development desk decoding. They do not include screen refresh,
+camera electronics or network transport. The fast view can legitimately
+miss an input that arrives in time for recording.

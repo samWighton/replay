@@ -1,5 +1,6 @@
 //! Two independent SSH processes. Each channel has at most one in-flight
 //! request. Discard a failed stream; never resend a control operation.
+pub(crate) mod cameras;
 mod check;
 mod delivery;
 pub(crate) use delivery::{Cadence, ReturnTiming};

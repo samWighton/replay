@@ -81,7 +81,7 @@ impl ReturnTiming {
 
     // The residual includes both directions. Charging it all to the
     // response gives a conservative estimate without matching host clocks.
-    fn age_bound(&self, elapsed_us: u64) -> Option<u64> {
+    pub(super) fn age_bound(&self, elapsed_us: u64) -> Option<u64> {
         let residual = elapsed_us.checked_sub(self.service_us)?;
         // Both the local elapsed and remote boundary offset round down.
         self.boundary_us.checked_add(residual)?.checked_add(2)

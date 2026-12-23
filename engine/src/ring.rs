@@ -326,6 +326,19 @@ impl Ring {
     /// Submit newly prepared reads and continuations before sleeping. The
     /// caller rechecks the media clock and drains both sources on every wake.
     pub fn wait(&mut self, control: &impl AsFd, timeout: Duration) -> io::Result<()> {
+        self.wait_for(Some(control.as_fd()), timeout)
+    }
+
+    /// During shutdown control datagrams must not keep waking the drain loop.
+    pub fn wait_io(&mut self, timeout: Duration) -> io::Result<()> {
+        self.wait_for(None, timeout)
+    }
+
+    fn wait_for(
+        &mut self,
+        control: Option<std::os::fd::BorrowedFd<'_>>,
+        timeout: Duration,
+    ) -> io::Result<()> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let start = Instant::now();
         self.flush()?;
@@ -333,25 +346,28 @@ impl Ring {
         if !self.ring.submission().is_empty() || timeout.is_zero() {
             return Ok(());
         }
-        let mut fds = [
-            PollFd::new(&self.ring, PollFlags::IN),
-            PollFd::new(control, PollFlags::IN),
-        ];
+        let storage = PollFd::new(&self.ring, PollFlags::IN);
         let limit = Timespec::try_from(timeout).map_err(|_| ErrorKind::InvalidInput)?;
-        match poll(&mut fds, Some(&limit)) {
-            Err(rustix::io::Errno::INTR) => return Ok(()),
-            Err(e) => return Err(e.into()),
-            Ok(_) => {}
+        let wait = |fds: &mut [PollFd<'_>]| -> io::Result<()> {
+            match poll(fds, Some(&limit)) {
+                Err(rustix::io::Errno::INTR) => return Ok(()),
+                Err(e) => return Err(e.into()),
+                Ok(_) => {}
+            }
+            if fds.iter().any(|fd| {
+                fd.revents()
+                    .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+            }) {
+                return Err(io::Error::other(
+                    "storage or control descriptor unavailable",
+                ));
+            }
+            Ok(())
+        };
+        match control {
+            Some(fd) => wait(&mut [storage, PollFd::new(&fd, PollFlags::IN)]),
+            None => wait(&mut [storage]),
         }
-        if fds.iter().any(|fd| {
-            fd.revents()
-                .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
-        }) {
-            return Err(io::Error::other(
-                "storage or control descriptor unavailable",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -421,12 +437,11 @@ mod tests {
     }
 
     fn drain(ring: &mut Ring) -> io::Result<Vec<(usize, io::Result<()>)>> {
-        let (control, _peer) = UnixDatagram::pair()?;
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut results = Vec::new();
         while ring.active.iter().any(|s| s.transfer.is_some()) {
             assert!(Instant::now() < deadline, "io_uring completion timeout");
-            ring.wait(&control, Duration::from_secs(2))?;
+            ring.wait_io(Duration::from_secs(2))?;
             ring.poll(&mut |slot, result| results.push((slot, result)))?;
         }
         Ok(results)

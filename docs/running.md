@@ -100,6 +100,13 @@ commands reject error text, malformed JSON and the wrong top-level shape.
 `stop` requires the exact `stopping` acknowledgement. A failed reply does
 not establish whether an edit ran; inspect the session before retrying.
 
+`stopping` acknowledges the request. Check the recorder's exit status for
+the result. On orderly stop the recorder freezes the media clock and
+services outstanding transfers for up to one second before closing the
+event log. Unfinished transfers after that budget or a write error fail
+the run. Kernel buffer teardown can take longer. Completion does not
+imply durable storage after power loss.
+
 To inspect actual recorded coverage, use `replay available SESSION SOURCE_UUID [FROM]`:
 
 ```sh
@@ -1453,7 +1460,10 @@ Each number is the next recorder tick at write completion minus the
 source tick. Only explicit capture gaps become `null`. Missing attempts,
 missing completions, write errors or contradictory records in the window
 fail the export before any data is printed. Choose a window inside both
-cameras' retained history, before outstanding writes at shutdown.
+cameras' retained history, before writes completed during shutdown.
+These `drained_write` events count toward `inputs[i].recorded` and
+`inputs[i].drained_writes` in the summary. The arrival export rejects
+them because the frozen tick cannot date their availability.
 
 `replay events SESSION --summary` counts retained `present`, intentional
 `black` and `miss` rows separately for programme and preview. Each bus

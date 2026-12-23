@@ -230,6 +230,7 @@ struct Capture {
     evictions: u64,
     last_evicted_source: Option<u64>,
     recorded: u64,
+    drained_writes: u64,
     write_errors: u64,
     first_write_error: Option<StorageError>,
     input_gaps: u64,
@@ -250,9 +251,15 @@ impl Capture {
         // Completions may be out of order or belong to attempts that
         // rotated out of the log. Only attempts advance the source cursor.
         let kind = match row.kind {
-            "recorded" => {
+            "recorded" | "drained_write" => {
                 let input = &mut inputs[camera()?];
-                input.write_latency.observe(row, "recorded")?;
+                let kind = if row.kind == "drained_write" {
+                    input.drained_writes += 1;
+                    "drained_write"
+                } else {
+                    "recorded"
+                };
+                input.write_latency.observe(row, kind)?;
                 input.recorded += 1;
                 return Ok(());
             }

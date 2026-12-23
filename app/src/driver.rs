@@ -901,7 +901,7 @@ impl Driver {
         });
         while !STOP.load(Ordering::Relaxed) {
             self.check_ownership();
-            self.poll()?;
+            self.poll(false)?;
             let status = self.status();
             let tick = status.next;
             if self.service_control(&status)? {
@@ -926,11 +926,31 @@ impl Driver {
             self.capture(tick, target)?;
             self.metrics.capture.elapsed(start);
         }
+        self.drain_io()?;
         self.check_ownership();
         for schedule in &self.schedules {
             schedule.storage.assert_consistent();
         }
         Ok(())
+    }
+    // Stop advancing the media clock, but account for the final capture
+    // and any short-transfer continuations before closing telemetry.
+    fn drain_io(&mut self) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            self.check_ownership();
+            self.poll(true)?;
+            let remaining: usize = self.schedules.iter().map(|s| s.storage.inflight()).sum();
+            if remaining == 0 {
+                return Ok(());
+            }
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            ensure!(
+                !timeout.is_zero(),
+                "{remaining} unfinished transfers at shutdown"
+            );
+            self.ring.wait_io(timeout)?;
+        }
     }
     // Check before draining CQEs so even immediately completed operations
     // are checked. No disk index scan: at most 48 fixed buffers per turn.
@@ -964,7 +984,7 @@ impl Driver {
         }
         self.metrics.check(active);
     }
-    fn poll(&mut self) -> Result<()> {
+    fn poll(&mut self, draining: bool) -> Result<()> {
         let mut fatal = None;
         self.ring.poll(&mut |global, result| {
             let stride = self.buffers.stride();
@@ -984,7 +1004,11 @@ impl Driver {
             let kind = match (r.window, result) {
                 (None, Ok(())) => {
                     self.inputs[camera].health.record(r.source);
-                    "recorded"
+                    if draining {
+                        "drained_write"
+                    } else {
+                        "recorded"
+                    }
                 }
                 (None, Err(e)) => {
                     fatal = Some(e);

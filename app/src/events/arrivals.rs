@@ -23,6 +23,10 @@ fn window(segments: &[Segment; 2], first: u64) -> Result<Trace> {
         let Some(source) = row.source.filter(|n| (first..end).contains(n)) else {
             return Ok(());
         };
+        ensure!(
+            row.kind != "drained_write",
+            "source {source} completed after the recorder clock stopped"
+        );
         if !matches!(
             row.kind,
             "write" | "recorded" | "write_error" | "input_gap" | "capture_gap" | "disk_gap"
@@ -98,6 +102,11 @@ mod tests {
             }
         }
         assert!(window(&segments, 50).is_err());
+        emit(&mut segments[1], 0, 248, 251, "drained_write");
+        assert!(window(&segments, 50).is_err());
+        let input = &super::super::summarize(&segments)?.inputs[0];
+        assert_eq!((input.recorded, input.drained_writes), (200, 1));
+        segments[1].bytes.clear();
         emit(&mut segments[1], 0, 248, 251, "recorded");
         let trace = window(&segments, 50)?;
         assert_eq!(trace[198], [Some(3), None]);

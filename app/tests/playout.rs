@@ -546,7 +546,23 @@ fn delayed() -> Result<()> {
     delayed_pictures(path, epoch)?;
     check_delayed_session(path, slots)?;
     ensure!(command("stop", path).status()?.success());
-    engine.finish(3)
+    engine.finish(3)?;
+    let report = command("events", path).arg("--summary").output()?;
+    ensure!(report.status.success());
+    let summary: Value = serde_json::from_slice(&report.stdout)?;
+    for camera in 0..2 {
+        let input = &summary["inputs"][camera];
+        ensure!(input["queued"] == input["recorded"] && input["write_errors"] == 0);
+        let reads = &summary["reads"][camera];
+        ensure!(
+            reads["queued"].as_u64().context("missing read count")?
+                == reads["ready"].as_u64().context("missing ready count")?
+                    + reads["discarded"]
+                        .as_u64()
+                        .context("missing discarded count")?
+        );
+    }
+    Ok(())
 }
 
 fn slow_highlight(path: &Path, highlight: u64) -> Result<()> {

@@ -145,7 +145,15 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let (args, desk) = match args.as_slice() {
+    let (args, grading) = match args.as_slice() {
+        [rest @ .., flag, n, path] if flag == "--grade" => {
+            let lanes = n.parse::<usize>()?;
+            ensure!((1..=12).contains(&lanes), "expected 1–12 grade workers");
+            (rest, Some((lanes, std::path::Path::new(path))))
+        }
+        rest => (rest, None),
+    };
+    let (args, desk) = match args {
         [rest @ .., flag, n] if flag == "--desk-us" => {
             let (start, end) = n.split_once(':').unwrap_or((n, n));
             (rest, Some((start.parse::<u64>()?, end.parse::<u64>()?)))
@@ -170,7 +178,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf]]"
         )
     };
     let workers = workers.parse()?;
@@ -188,10 +196,10 @@ fn main() -> Result<()> {
     if let Some(lag) = lag {
         ensure!((1..=3).contains(&lag), "expected MXL lag 1–3");
         ensure!(phase <= 10_000, "expected HQ phase of 0–10000 us");
-        return mxl::trial(workers, count, lag, mode, phase, desk);
+        return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }
     ensure!(
-        mode == mxl::Mode::Hq && phase == 0,
+        mode == mxl::Mode::Hq && phase == 0 && grading.is_none(),
         "timing options require --mxl LAG"
     );
     let mut cameras = (0..CAMERAS).map(Camera::new).collect::<Vec<_>>();

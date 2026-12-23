@@ -458,6 +458,43 @@ The extra millisecond of HQ time at 3 ms looks useful, but a second
 14.830 ms, JPEG at 15.988 ms with only 1,499 complete sets. Retain the
 4 ms comparison point and evaluate the proxy wait budget separately.
 
+### Can the same host grade a selected picture every tick?
+
+```sh
+cargo build --release --offline --locked -p replay-app --features native-jpeg --example ram_window
+target/release/examples/ram_window 4 1500 --mxl 1 --shared-clips "$dir" \
+  --hq-phase-us 4000 --desk-us 2000:12000 --grade 5 cast.clf
+```
+
+This adds **one** private programme grade, not eight. Every 25 turns
+the two rotating reads move to another pair. The first picture of
+each pair (A, C, E, G) goes to a pool of 1–12 persistent whole-frame
+workers. The capture shard swaps its independent read buffer for an
+empty one, with twelve additional buffers total. A full pool drops the
+grade, never delays capture for an available worker, and fails the run.
+Late and missing grades use zero-based original source indices.
+
+The first 12 turns fill local history. Thus 1,500 turns require
+2,976 delayed reads and 1,488 verified grades. Each finish includes
+the capture pass up to handoff, worker queue, transform and verification,
+measured from the scheduled read tick before the HQ phase. That tick
+is 13 periods after the original picture at `--mxl 1`. The grade must
+finish strictly before another 12 periods (240 ms) have elapsed.
+Capture, publication and JPEG deadlines remain 20 ms. For moving clips
+the verifier precomputes 32 reference grades before starting the clock,
+compares every interior byte, and recomputes the stamped edge rows
+on each turn. This tests selection, ownership and timing, not independent
+CLF conformance. The grade-only mode discards the verified private result.
+
+In a 30-second trial with five workers and the 33³ cast, all 12,000
+HQ inputs, 2,976 reads and 1,488 grades passed. Grade p95 / peak was
+102.570 / 135.288 ms. **Combined acceptance failed**: the desk missed
+D at tick 1,047 and B at 1,078 despite a JPEG finish p95 of 8.369 ms.
+Both were second cameras in their shards. Capture peaked at 19.774 ms.
+Shorter 500-turn checks with four and six workers passed all local
+checks, with grade p95 / peak 136.763 / 156.443 and 102.272 / 120.033
+ms respectively. More workers need not improve the desk or ingest.
+
 ### How much time remains to send those JPEGs?
 
 `desk.payload_model` uses the measured release time and bytes of each

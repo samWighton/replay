@@ -3,6 +3,8 @@
 use super::{BYTES, CAMERAS, Camera, DELAY, SLOTS};
 use anyhow::{Context, Result, ensure};
 use replay_mxl::{ProxyPair, Reader, now, publication_offset_us, until};
+#[path = "grade.rs"]
+mod grade;
 #[path = "link.rs"]
 mod link;
 #[path = "proxies.rs"]
@@ -60,6 +62,7 @@ impl Mode<'_> {
 }
 
 struct Publisher {
+    grade: Option<grade::SendGrade>,
     sources: Vec<Source>,
     go: Receiver<u64>,
     split: Option<SyncSender<(u64, Source)>>,
@@ -117,7 +120,13 @@ impl Input {
         })
     }
 
-    fn receive(&mut self, tick: usize, index: u64) -> Result<bool> {
+    fn receive(
+        &mut self,
+        tick: usize,
+        index: u64,
+        lag: u64,
+        grade: Option<&grade::SendGrade>,
+    ) -> Result<bool> {
         let c = &mut self.camera;
         let slot = tick % SLOTS;
         let start = slot * BYTES;
@@ -133,13 +142,20 @@ impl Input {
             );
         }
         if tick >= DELAY && self.valid[(tick - DELAY) % SLOTS] {
+            let before = c.reads;
             c.select(tick);
+            if c.reads != before
+                && let Some(tx) = grade
+            {
+                tx.submit(c, tick, index + lag);
+            }
         }
         Ok(ok)
     }
 }
 
 struct Shard {
+    grade: Option<(bool, serde_json::Value)>,
     published: Vec<u64>,
     captured: Vec<u64>,
     gaps: Vec<u8>,
@@ -149,6 +165,7 @@ struct Shard {
 impl Shard {
     fn empty(count: usize) -> Self {
         Self {
+            grade: None,
             published: vec![0; count],
             captured: vec![0; count],
             gaps: vec![0; count],
@@ -189,6 +206,7 @@ fn shard(
     thread::scope(|scope| -> Result<Shard> {
         let (ready, wait) = sync_channel(1);
         let (start, epoch) = sync_channel(1);
+        let grade = publisher.grade.take();
         let consumer = scope.spawn(move || -> Result<_> {
             let mut inputs = (first..first + width)
                 .map(|i| Input::open(domain, i))
@@ -201,7 +219,7 @@ fn shard(
                 let index = base + tick as u64;
                 wake(index + lag, phase)?;
                 for input in &mut inputs {
-                    if !input.receive(tick, index)? {
+                    if !input.receive(tick, index, lag, grade.as_ref())? {
                         gaps[tick] |= 1 << input.camera.id;
                     }
                 }
@@ -240,6 +258,7 @@ fn shard(
             }
         }
         Ok(Shard {
+            grade: None,
             published,
             captured,
             gaps,
@@ -312,6 +331,7 @@ pub(super) fn trial(
     mode: Mode,
     phase: u64,
     desk: Option<(u64, u64)>,
+    grading: Option<(usize, &Path)>,
 ) -> Result<()> {
     let tmp = fixture()?;
     let domain = tmp.path();
@@ -319,16 +339,14 @@ pub(super) fn trial(
     let mut all = Shard::empty(count);
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, workers);
+    let pool = grading
+        .map(|(lanes, path)| grade::Pool::new(mode, lanes, path, count))
+        .transpose()?;
     thread::scope(|scope| -> Result<()> {
         let mut tasks = Vec::new();
         let mut proxy_tasks = Vec::new();
         for i in 0..workers {
-            let (split, source) = if mode.shared() {
-                let (tx, rx) = sync_channel(1);
-                (Some(tx), Some(rx))
-            } else {
-                (None, None)
-            };
+            let (split, source) = mode.shared().then(|| sync_channel(1)).unzip();
             if mode != Mode::Hq {
                 let (tx, rx) = sync_channel(1);
                 proxy_tasks.push((
@@ -340,6 +358,7 @@ pub(super) fn trial(
             }
             let (tx, rx) = sync_channel(1);
             let publisher = Publisher {
+                grade: pool.as_ref().map(|p| p.submit.clone()),
                 sources: mode.sources(i * width, width)?,
                 go: rx,
                 split,
@@ -371,6 +390,7 @@ pub(super) fn trial(
         }
         Ok(())
     })?;
+    all.grade = pool.map(|p| p.finish(count)).transpose()?;
     report(
         mode,
         workers,
@@ -392,6 +412,7 @@ fn report(
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
     let Shard {
+        grade,
         published,
         captured,
         gaps,
@@ -404,6 +425,7 @@ fn report(
         .filter(|(_, g)| **g != 0)
         .collect::<Vec<_>>();
     let clean = missing.is_empty()
+        && grade.as_ref().is_none_or(|(ok, _)| *ok)
         && desk
             .as_ref()
             .is_none_or(|(_, d)| d.rows.iter().all(|r| r.gaps == 0 && r.finish < 20_000))
@@ -430,7 +452,7 @@ fn report(
     });
     println!(
         "{}",
-        serde_json::json!({"synthetic":true,"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase,"shards":workers,"frames":count,"missing_masks":missing,
+        serde_json::json!({"synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase,"shards":workers,"frames":count,"missing_masks":missing,
         "delayed_reads":reads,"publisher_finish_us":timing(published),"capture_finish_us":timing(captured),"proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean})
     );
     ensure!(clean, "MXL window missed media or timing");

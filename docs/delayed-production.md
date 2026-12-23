@@ -811,6 +811,29 @@ A shot starts later. The receipt preserves both requested and
 previous cuts. The rehearsal accepts one replacement with the same
 number of cuts. J follows the angles that actually took effect.
 
+**Local recut decision (Linux rehearsal).** To choose between
+the two prepared edits during playback, bind a Unix datagram
+socket in a private directory before starting `ram_window`. Set
+`REPLAY_WINDOW_DECISION_SOCKET` to its absolute path and use
+`--recut` with 1–25 ticks of notice. At the start of this window
+a separate thread sends one JSON datagram with `dispatch_grain`,
+`first_change`, `previous`, `requested`, `previous_second` and
+`requested_second`. Cuts use the report's absolute output ordinals
+and zero-based cameras. `dispatch_grain` is the 50 Hz TAI index
+at which the first changed read is due.
+
+From the same socket, reply to the sender with exactly `take G`
+or `keep G`, replacing G with that decimal dispatch index. Send no
+newline. Only the first datagram counts. A take still needs the
+complete camera marks and must beat dispatch. A keep retains the
+original schedule. No reply, malformed data, the wrong index or a
+communication error retains the original and fails the decision
+check. The reader never waits for this thread. `grade.recut`
+records `dispatch_grain`, `controller` and the effective outcome;
+`start_us` measures the start of admission after the reply or
+failure, relative to window opening. Treat this as a trusted local
+test interface. It has no network listener or operator authentication.
+
 To slow just the action, use `--replay-at 600:100:25
 --replay-speed quarter:5:20 --replay-cut B:5:F:65:H`. The speed
 offsets count **original pictures** from the start of the mark,

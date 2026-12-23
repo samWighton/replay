@@ -940,6 +940,10 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     [--proof SOURCE]]]]";
 
 fn experiment_flags(phase: &mut mxl::Phase<'_>, mode: mxl::Mode<'_>, loan: bool) -> Result<()> {
+    ensure!(
+        std::env::var_os("REPLAY_WINDOW_DECISION_SOCKET").is_none() || phase.proposal.is_some(),
+        "external decision needs --recut"
+    );
     phase.rolling_loans =
         std::env::var_os("REPLAY_WINDOW_ROLLING_LOANS").as_deref() == Some("1".as_ref());
     ensure!(

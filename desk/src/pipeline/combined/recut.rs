@@ -9,6 +9,57 @@ enum Outcome {
     Accepted,
     Late,
     Unheld,
+    Kept,
+}
+
+#[derive(Deserialize, Copy, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Reply {
+    Take,
+    Keep,
+    Invalid,
+    Timeout,
+    Unavailable,
+}
+
+#[test]
+fn local_replies_bind_the_dispatch_grain_and_cannot_apply_a_refused_edit() {
+    let mut r = super::tests::fixture();
+    r.first_grain = Some(1000);
+    r.replay_start = Some(50);
+    r.grade.replay_cut = Some((50, 1, 57, 5));
+    r.held_camera_mask = Some(255);
+    let mut c = Receipt {
+        controller: Some(Reply::Keep),
+        dispatch_grain: Some(1050 + r.release_delay(4) as u64),
+        previous_second: None,
+        requested_second: None,
+        first_change: Some(50),
+        previous: (1, 57, 5),
+        requested: (7, 64, 0),
+        notice: 25,
+        held: 255,
+        start_us: 200,
+        finish_us: 210,
+        outcome: Outcome::Kept,
+    };
+    assert!(c.valid(&r) && c.problem().is_none());
+    assert_eq!(c.caption(|_| String::new()), "Operator kept B→F");
+    for reply in [Reply::Invalid, Reply::Timeout, Reply::Unavailable] {
+        c.controller = Some(reply);
+        assert!(c.valid(&r) && c.missed_at(Some(50), 50));
+        assert!(!c.missed_at(Some(50), 57));
+    }
+    c.controller = Some(Reply::Take);
+    assert!(!c.valid(&r));
+    c.outcome = Outcome::Accepted;
+    assert!(!c.valid(&r));
+    r.grade.replay_cut = Some((50, 7, 64, 0));
+    assert!(c.valid(&r));
+    c.dispatch_grain = Some(1050);
+    assert!(!c.valid(&r));
+    c.dispatch_grain = None;
+    assert!(!c.valid(&r));
 }
 
 #[test]
@@ -21,6 +72,8 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
     r.grade.second_cut = Some((70, 7));
     r.held_camera_mask = Some(255);
     let mut c = Receipt {
+        controller: None,
+        dispatch_grain: None,
         previous: (1, 57, 5),
         requested: (1, 57, 5),
         previous_second: Some((73, 0)),
@@ -64,6 +117,8 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
 #[test]
 fn moving_only_the_cut_names_both_positions_and_the_actual_deadline() {
     let mut c = Receipt {
+        controller: None,
+        dispatch_grain: None,
         previous_second: None,
         requested_second: None,
         previous: (1, 623, 5),
@@ -101,6 +156,8 @@ fn recut_receipt_binds_actual_holds_deadline_and_effective_edit() {
     r.replay_start = Some(50);
     r.grade.replay_cut = Some((50, 1, 57, 5));
     let mut c = Receipt {
+        controller: None,
+        dispatch_grain: None,
         previous_second: None,
         requested_second: None,
         first_change: None,
@@ -148,6 +205,8 @@ fn recut_receipt_binds_actual_holds_deadline_and_effective_edit() {
 
 #[derive(Deserialize)]
 pub(super) struct Receipt {
+    controller: Option<Reply>,
+    dispatch_grain: Option<u64>,
     previous_second: Option<(usize, usize)>,
     requested_second: Option<(usize, usize)>,
     first_change: Option<usize>,
@@ -168,7 +227,17 @@ impl Receipt {
     }
 
     pub fn missed_at(&self, entry: Option<usize>, ordinal: usize) -> bool {
-        self.late() && self.first_change.or(entry) == Some(ordinal)
+        self.problem().is_some() && self.first_change.or(entry) == Some(ordinal)
+    }
+
+    pub fn problem(&self) -> Option<&'static str> {
+        match self.controller {
+            Some(Reply::Timeout) => Some("No recut reply"),
+            Some(Reply::Invalid) => Some("Invalid recut reply"),
+            Some(Reply::Unavailable) => Some("Controller unavailable"),
+            _ if self.late() => Some("Recut deadline missed"),
+            _ => None,
+        }
     }
 
     pub fn late(&self) -> bool {
@@ -187,6 +256,10 @@ impl Receipt {
             || !valid(self.requested)
             || self.previous == self.requested && self.previous_second == self.requested_second
             || self.notice > 25
+            || self.controller.is_some() && (self.notice == 0 || self.first_change.is_none())
+            || (self.outcome == Outcome::Kept)
+                == matches!(self.controller, None | Some(Reply::Take))
+            || self.dispatch_grain.is_some() != self.controller.is_some()
             || self.start_us > self.finish_us
             || self.held & !r.held_camera_mask.unwrap_or_default() != 0
         {
@@ -206,6 +279,13 @@ impl Receipt {
         if self.first_change.is_some_and(|i| i != first) {
             return false;
         }
+        if self.dispatch_grain.is_some()
+            && r.first_grain
+                .and_then(|base| base.checked_add((first + r.release_delay(4)) as u64))
+                != self.dispatch_grain
+        {
+            return false;
+        }
         if !self.valid_second(r, start) {
             return false;
         }
@@ -221,6 +301,7 @@ impl Receipt {
                 Outcome::Accepted => complete && self.start_us < budget,
                 Outcome::Unheld => !complete && self.start_us < budget,
                 Outcome::Late => self.finish_us >= budget,
+                Outcome::Kept => true,
             }
     }
 
@@ -272,12 +353,19 @@ impl Receipt {
         };
         let take = label(self.requested, self.requested_second);
         let original = label(self.previous, self.previous_second);
+        if self.outcome == Outcome::Kept {
+            return self.problem().map_or_else(
+                || format!("Operator kept {original}"),
+                |reason| format!("Kept {original} · {reason}"),
+            );
+        }
         if take == original && !self.late() {
             if self.previous != self.requested && self.previous_second != self.requested_second {
                 return match self.outcome {
                     Outcome::Accepted => format!("{take} · Both cuts moved"),
                     Outcome::Late => format!("{take} · Both cuts kept · Too late"),
                     Outcome::Unheld => format!("{take} · Both cuts kept · Missing HQ"),
+                    Outcome::Kept => unreachable!(),
                 };
             }
             let (from, to) = if self.previous == self.requested
@@ -293,6 +381,7 @@ impl Receipt {
                 Outcome::Accepted => format!("{take} · Cut moved {old}→{new}"),
                 Outcome::Late => format!("{take} · Kept {old} · Too late"),
                 Outcome::Unheld => format!("{take} · Kept {old} · Missing HQ"),
+                Outcome::Kept => unreachable!(),
             };
         }
         if self.late() {
@@ -311,6 +400,7 @@ impl Receipt {
                 (self.notice * PERIOD - self.finish_us) as f64 / 1000.
             ),
             Outcome::Late => format!("Kept {original} · {take} too late"),
+            Outcome::Kept => unreachable!(),
             Outcome::Unheld => {
                 let absent: String = self
                     .requested_angles()
@@ -357,6 +447,15 @@ impl View {
         );
         if let Some((id, i)) = r.omit_hq {
             tip.push_str(&format!("\nOmitted {} {i}", char::from(b'A' + id as u8)));
+        }
+        if let Some(reply) = c.controller {
+            tip.push_str(match reply {
+                Reply::Take => "\nLocal controller requested the new edit",
+                Reply::Keep => "\nLocal controller chose the original edit",
+                Reply::Timeout => "\nNo controller reply before dispatch",
+                Reply::Invalid => "\nMalformed reply or wrong dispatch Grain",
+                Reply::Unavailable => "\nLocal controller communication failed",
+            });
         }
         div()
             .id("recut")

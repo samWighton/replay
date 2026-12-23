@@ -935,7 +935,7 @@ const NAMES: [&str; LANES] = [
     "Return JPEG",
 ];
 struct Point {
-    late_edit: bool,
+    edit_fault: Option<&'static str>,
     drain: Option<u64>,
     monitor: bool,
     declined: bool,
@@ -946,7 +946,7 @@ struct Point {
 }
 impl Point {
     fn spare(&self) -> u64 {
-        if self.missing != 0 || self.black || self.late_edit {
+        if self.missing != 0 || self.black || self.edit_fault.is_some() {
             return 0;
         }
         let spare = self.budget.saturating_sub(self.us.unwrap_or(self.budget));
@@ -990,8 +990,9 @@ impl Point {
         if self.black {
             s.push_str(" · Black staged");
         }
-        if self.late_edit {
-            s.push_str(" · Recut deadline missed");
+        if let Some(reason) = self.edit_fault {
+            s.push_str(" · ");
+            s.push_str(reason);
         }
         if let Some(us) = self.drain {
             s.push_str(&format!(
@@ -1480,10 +1481,11 @@ impl Report {
             _ => 0,
         };
         Some(Point {
-            late_edit: lane == 4
-                && g.recut
-                    .as_ref()
-                    .is_some_and(|c| c.missed_at(self.replay_start, i)),
+            edit_fault: g
+                .recut
+                .as_ref()
+                .filter(|c| lane == 4 && c.missed_at(self.replay_start, i))
+                .and_then(recut::Receipt::problem),
             drain: if lane == 4 {
                 i.checked_sub(self.frames - READ - self.retained_extra_ticks)
                     .and_then(|j| self.read_drain_us.get(j))
@@ -2814,9 +2816,9 @@ impl Render for View {
         let start = i / PAGE * PAGE;
         let n = r.width();
         let verdict = if self.output.longest == 0
-            && r.grade.recut.as_ref().is_some_and(recut::Receipt::late)
+            && let Some(reason) = r.grade.recut.as_ref().and_then(recut::Receipt::problem)
         {
-            text("Programme intact · Recut late", AMBER)
+            text(format!("Programme intact · {reason}"), AMBER)
         } else if r.clean {
             text("All local checks passed", MINT)
         } else if self.output.longest == 0 && p.monitor.as_ref().is_some_and(|m| !m.clean) {

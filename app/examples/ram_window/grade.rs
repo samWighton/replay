@@ -420,7 +420,11 @@ impl Looks {
             config.path,
             phase,
             0..frames,
-            phase.proposal.map(super::recut::Gate::new).map(Arc::new),
+            phase
+                .proposal
+                .map(super::recut::Gate::configured)
+                .transpose()?
+                .map(Arc::new),
         )?;
         let insert = if let Some((range, path)) = &config.look {
             let other = Reference::new(mode, path, phase, range.clone(), base.gate.clone())?;

@@ -7,6 +7,10 @@ use replay_pipeline::AngleCut;
 use replay_pipeline::RecutRefusal;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+#[path = "decision.rs"]
+mod decision;
+use decision::{Controller, Reply};
+
 const PENDING: u8 = 0;
 const ORIGINAL: u8 = 1;
 const REVISED: u8 = 2;
@@ -19,6 +23,33 @@ fn example() -> Proposal {
         replacement: Rotation::Edited(AngleCut::new(insert, [1, 5], 7).unwrap()),
         notice: 1,
         first_change: 574,
+    }
+}
+
+#[test]
+fn only_a_timely_take_can_apply_a_prepared_local_recut() {
+    let p = example();
+    for (reply, offset, expected) in [
+        (Reply::Take, 19999, "accepted"),
+        (Reply::Take, 20000, "late"),
+        (Reply::Keep, 100, "kept"),
+        (Reply::Invalid, 100, "kept"),
+        (Reply::Unavailable, 100, "kept"),
+        (Reply::Timeout, 20001, "kept"),
+    ] {
+        let g = Gate::new(p);
+        g.confirm(1);
+        g.confirm(5);
+        assert_eq!(g.resolve(Some(reply), offset).unwrap().1, expected);
+        assert_eq!(g.choose(0).1, Err(RecutRefusal::DispatchStarted));
+        assert_eq!(
+            g.freeze(),
+            if expected == "accepted" {
+                p.replacement
+            } else {
+                p.previous
+            }
+        );
     }
 }
 
@@ -164,6 +195,10 @@ impl Proposal {
 
 #[derive(serde::Serialize)]
 pub(super) struct Receipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    controller: Option<Reply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch_grain: Option<u64>,
     previous_second: Option<(u64, usize)>,
     requested_second: Option<(u64, usize)>,
     first_change: u64,
@@ -178,17 +213,28 @@ pub(super) struct Receipt {
 
 impl Receipt {
     pub fn timely(&self) -> bool {
-        self.notice == 0 || (self.outcome != "late" && self.finish_us < self.notice * 20_000)
+        matches!(self.controller, None | Some(Reply::Keep | Reply::Take))
+            && (self.notice == 0
+                || (self.outcome != "late" && self.finish_us < self.notice * 20_000))
     }
 }
 
 pub(super) struct Gate {
+    controller: Option<Controller>,
     proposal: Proposal,
     held: AtomicU8,
     state: AtomicU8,
 }
 
 impl Gate {
+    pub fn configured(proposal: Proposal) -> anyhow::Result<Self> {
+        let mut gate = Self::new(proposal);
+        if let Some(path) = std::env::var_os("REPLAY_WINDOW_DECISION_SOCKET") {
+            gate.controller = Some(Controller::open(path.as_ref(), proposal)?);
+        }
+        Ok(gate)
+    }
+
     pub fn first_change(&self) -> u64 {
         self.proposal.first_change
     }
@@ -197,17 +243,14 @@ impl Gate {
         let p = self.proposal;
         let tick = read_base + p.first_change - p.notice;
         super::wake(tick, 0)?;
+        let controller = self.controller.as_ref().map(|peer| peer.ask(p, tick));
         let start_us = super::publication_offset_us(tick)?;
-        let (held, result) = self.choose(start_us);
+        let (held, outcome) = self.resolve(controller, start_us)?;
         let finish_us = super::publication_offset_us(tick)?;
         ensure!(finish_us >= start_us, "TAI moved backwards during recut");
-        let outcome = match result {
-            Ok(()) => "accepted",
-            Err(RecutRefusal::Incomplete(_)) => "unheld",
-            Err(RecutRefusal::DispatchStarted) => "late",
-            Err(_) => anyhow::bail!("invalid recut proposal"),
-        };
         Ok(Receipt {
+            controller,
+            dispatch_grain: controller.map(|_| tick + p.notice),
             first_change: p.first_change,
             previous: p.previous.edit().unwrap(),
             requested: p.replacement.edit().unwrap(),
@@ -220,8 +263,27 @@ impl Gate {
             outcome,
         })
     }
+    fn resolve(
+        &self,
+        controller: Option<Reply>,
+        start_us: u64,
+    ) -> anyhow::Result<(u8, &'static str)> {
+        if !matches!(controller, None | Some(Reply::Take)) {
+            self.freeze();
+            return Ok((self.held.load(Ordering::Acquire), "kept"));
+        }
+        let (held, result) = self.choose(start_us);
+        let outcome = match result {
+            Ok(()) => "accepted",
+            Err(RecutRefusal::Incomplete(_)) => "unheld",
+            Err(RecutRefusal::DispatchStarted) => "late",
+            Err(_) => anyhow::bail!("invalid recut proposal"),
+        };
+        Ok((held, outcome))
+    }
     pub fn new(proposal: Proposal) -> Self {
         Self {
+            controller: None,
             proposal,
             held: AtomicU8::new(0),
             state: AtomicU8::new(PENDING),

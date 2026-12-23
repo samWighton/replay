@@ -20,6 +20,7 @@ use std::{
 pub struct Progress {
     delivery: delivery::Window,
     network: bool,
+    interval: Duration,
     last: Option<(u64, u64, Instant)>,
     notified: bool,
     confirmed: bool,
@@ -36,12 +37,13 @@ impl Progress {
     }
 
     pub fn delivery(&self) -> Option<(String, bool)> {
-        self.delivery.label()
+        self.delivery.label(self.interval)
     }
 
-    pub fn new(network: bool) -> Self {
+    pub fn new(network: bool, interval: Duration) -> Self {
         Self {
             network,
+            interval,
             ..Default::default()
         }
     }
@@ -403,6 +405,7 @@ fn pictures(packet: Packet) -> Result<Snapshot> {
 // association of its neighbour with the validated publication report.
 fn live_pictures(packet: Packet) -> Result<Snapshot> {
     let mut snapshot = decode(&packet.report)?;
+    snapshot.reply_bytes = packet.encoded_len();
     ensure!(
         snapshot.inspection.tick > 0
             && snapshot.programme_output.is_some()

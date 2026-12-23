@@ -77,6 +77,14 @@ pub struct Packet {
 }
 
 impl Packet {
+    /// Reply bytes before transport framing, encryption or compression.
+    pub fn encoded_len(&self) -> usize {
+        MAGIC.len()
+            + 3 * size_of::<u32>()
+            + self.report.len()
+            + self.images.iter().map(Vec::len).sum::<usize>()
+    }
+
     pub fn write(&self, mut out: impl Write) -> Result<()> {
         ensure!(
             (1..=MAX_REPORT).contains(&self.report.len())
@@ -133,6 +141,7 @@ mod tests {
         };
         let mut wire = vec![];
         packet.write(&mut wire)?;
+        assert_eq!(packet.encoded_len(), wire.len());
         for i in 0..wire.len() {
             let error = Packet::read(&wire[..i]).err().expect("truncated packet");
             let slot = match i {

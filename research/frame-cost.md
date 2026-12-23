@@ -108,6 +108,31 @@ showed zero capture gaps, misses or late outputs. The desk still requests
 at 40 ms intervals. This comparison measures development build overhead,
 not a change in release performance, SSH latency or presentation delay.
 
+### How old is the return between updates?
+
+Four consecutive 50-pair windows on one local run, same adapter and
+development desk, 80 disk slots, 12 writes per camera, six feed ticks,
+12 ticks of delay. Each window excluded one setup request. The last two
+columns are **estimated upper bounds** from the scheduled output boundary
+using [bridge and desk timestamps](../docs/remote-desk.md), not camera age.
+
+| Request interval | Request p95 | At decode p95 | Before next reply p95 |
+|---|---:|---:|---:|
+| 40 ms | 15.73 ms | 23.34 ms | 63.32 ms |
+| 20 ms | 14.76 ms | 24.00 ms | 44.00 ms |
+| 20 ms | 13.22 ms | 27.15 ms | 47.15 ms |
+| 40 ms | 14.58 ms | 26.87 ms | 66.85 ms |
+
+All 200 pairs decoded. No repeated ticks within windows, capture gaps,
+misses or late outputs. The shorter interval mainly reduced how long a
+picture was held. It doubles requests, so test with the actual footage,
+transport and display before enabling `--50fps` on a live desk.
+
+For a separate deterministic basketball proxy fixture, ten framed replies
+totalled 295,947 bytes at either cadence: 5.92 Mbit/s at 25 Hz or
+11.84 Mbit/s at 50 Hz before transport overhead. This is a payload
+comparison, not a sustained network test or an eight-camera projection.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

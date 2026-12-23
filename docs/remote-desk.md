@@ -58,6 +58,11 @@ connection sharing and requires an already trusted host key.
 "$desk" --remote "$host" "$session" --png > buses.png
 "$desk" --remote "$host" "$session"
 "$desk" --remote "$host" "$session" --preview
+
+# Compare the faster cadence before opting into it.
+"$desk" --measure-remote "$host" "$session" 50 --50fps
+"$desk" --remote "$host" "$session" --50fps
+"$desk" --remote "$host" "$session" --preview --50fps
 ```
 
 To bind the desk to one recorder run, set `REPLAY_EXPECT_EPOCH` in
@@ -86,12 +91,19 @@ pair cannot enter comparison history. Packet framing or metadata failures
 still invalidate the entire update. The check and remote still commands
 reject malformed images.
 
-`--measure-remote HOST SESSION COUNT` uses the read-only picture channel.
+`--measure-remote HOST SESSION COUNT [--50fps]` uses the read-only picture channel.
 It reports one setup request separately (`setup_us`, including SSH attach)
-then measures 2–100 requests, targeting 40 ms between starts. JSON includes
+then measures 2–100 requests, targeting 40 ms between starts. `--50fps`
+tests a 20 ms interval with the same single outstanding request. Add the
+flag separately to the live desk to use that cadence. `--50fps` alone
+keeps the connection read-only; only `--preview` enables edits. JSON includes
 median, p95 and maximum elapsed microseconds, the longest gap between
-completed samples, requests exceeding 40 ms, repeated monitor ticks and
+completed samples, requests exceeding the chosen interval, repeated monitor ticks and
 decoded counts per bus. `preview_decoded: null` means no Preview bus.
+`reply_bytes` totals framed monitor and JPEG replies, excluding setup.
+`target_reply_bps` projects that mean packet size at the requested rate
+in bits per second before SSH and network overhead. Compare like footage
+and check for missing images; a missing proxy reduces packet size.
 Clock confirmation is independent of JPEG validity. A successful command
 can report a stopped clock or a missing bus image; inspect the counts.
 An exchange failure, epoch change, backwards clock or changed camera
@@ -107,6 +119,12 @@ hosts. Only fully decoded replies with usable timings count toward
 `samples`, `p95_upper_us` and `max_upper_us`. No usable samples gives
 `null`, including with an older bridge. The timing extension is optional
 when the monitor report is near its packet limit.
+
+`before_next_reply` adds the time to the next reply to each usable
+output-age estimate, excluding the last sample. This estimates how old
+the previous return can get between updates. Compare it at both rates;
+faster polling can reduce this age even when request latency is unchanged.
+Check decoded counts and repeated ticks before interpreting the result.
 
 **Engineering** shows the latest 100 accepted remote picture replies,
 including attachment. Amber indicates a missing decode, p95 over the
@@ -399,7 +417,8 @@ no longer resolves the uncertainty, check the server log before rebooking.
   This allowlist limits the bridge, not the permissions of an SSH account
   with shell access.
 * **Backpressure:** one request in flight per channel, no media backlog.
-  The desk targets a minimum 40 ms between picture requests. Each response
+  The desk targets a minimum 40 ms between picture requests by default,
+  or 20 ms with `--50fps`. Each response
   must complete before the next request, so WAN round trips can reduce
   cadence. A stationary publication clock for 500 ms marks the remote
   view stale and disables editing. The desk releases superseded proxy

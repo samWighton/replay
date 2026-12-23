@@ -32,6 +32,8 @@ use std::{
 
 #[derive(Deserialize)]
 struct Snapshot {
+    #[serde(skip)]
+    reply_bytes: usize,
     return_timing: Option<remote::ReturnTiming>,
     inspection: Inspection,
     programme_output: Option<output::Report>,
@@ -1186,9 +1188,14 @@ impl Render for Desk {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let [flag, host, path, count] = args.as_slice()
+    if let [flag, host, path, count, rest @ ..] = args.as_slice()
         && flag == "--measure-remote"
     {
+        let interval = match rest {
+            [] => remote::PICTURE_INTERVAL,
+            [rate] if rate == "--50fps" => Duration::from_millis(20),
+            _ => anyhow::bail!("expected --measure-remote HOST SESSION COUNT [--50fps]"),
+        };
         return remote::Remote::new(
             host.to_str().unwrap_or_default(),
             path.to_str().unwrap_or_default(),
@@ -1196,6 +1203,7 @@ fn main() -> Result<()> {
         .measure(
             count.to_str().unwrap_or_default().parse()?,
             expected_epoch()?,
+            interval,
         );
     }
     if let [flag, rest @ ..] = args.as_slice()
@@ -1256,6 +1264,17 @@ fn main() -> Result<()> {
         return compare::open(clf.as_ref(), frame.as_ref());
     }
     let (requested, args) = Role::startup(&args)?;
+    let (args, picture_interval) = match args {
+        [flag, _, _, rate] if flag == "--remote" && rate == "--50fps" => {
+            (&args[..3], Duration::from_millis(20))
+        }
+        [flag, _, _, preview, rate]
+            if flag == "--remote" && preview == "--preview" && rate == "--50fps" =>
+        {
+            (&args[..4], Duration::from_millis(20))
+        }
+        _ => (args, remote::PICTURE_INTERVAL),
+    };
     let (session, snapshot, edit) = match args {
         [flag, host, path, extra @ ..]
             if (flag == "--remote" || flag == "--remote-still")
@@ -1315,7 +1334,7 @@ fn main() -> Result<()> {
             true,
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk --pipeline\n       replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview|--png] | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk --pipeline\n       replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk --measure-remote HOST SESSION COUNT [--50fps]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview] [--50fps] | --remote HOST SESSION --png | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
     let expected = if snapshot.is_none() {
@@ -1364,7 +1383,10 @@ fn main() -> Result<()> {
                             reviewing: None,
                         };
                     }
-                    let remote = Some(remote::Progress::new(session.remote.is_some()));
+                    let remote = Some(remote::Progress::new(
+                        session.remote.is_some(),
+                        picture_interval,
+                    ));
                     {
                         cx.spawn(async move |this, cx| {
                             loop {
@@ -1410,7 +1432,7 @@ fn main() -> Result<()> {
                             let interval = if state.is_err() {
                                 Duration::from_secs(1)
                             } else if session.remote.is_some() {
-                                remote::PICTURE_INTERVAL
+                                picture_interval
                             } else {
                                 Duration::from_millis(250)
                             };

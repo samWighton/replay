@@ -1,8 +1,11 @@
 //! Desk-side return service time, not capture-to-display age.
-use super::{PICTURE_INTERVAL, Progress, Remote, Snapshot};
+use super::{Progress, Remote, Snapshot};
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 const LIMIT: usize = 100;
 
@@ -23,6 +26,7 @@ impl ReturnTiming {
 }
 
 struct Sample {
+    reply_bytes: usize,
     received: Instant,
     epoch: u64,
     tick: u64,
@@ -37,7 +41,10 @@ pub(super) struct Window(VecDeque<Sample>);
 
 #[derive(Serialize)]
 struct Summary {
+    reply_bytes: usize,
+    target_reply_bps: u64,
     output_age: Option<Age>,
+    before_next_reply: Option<Age>,
     epoch: u64,
     first_tick: u64,
     last_tick: u64,
@@ -59,6 +66,23 @@ struct Age {
     max_upper_us: u64,
 }
 
+impl Age {
+    fn from_samples(samples: impl Iterator<Item = u64>) -> Option<Self> {
+        let mut ages = [0; LIMIT];
+        let mut count = 0;
+        for age in samples {
+            ages[count] = age;
+            count += 1;
+        }
+        ages[..count].sort_unstable();
+        (count > 0).then(|| Self {
+            samples: count,
+            p95_upper_us: ages[(95 * count).div_ceil(100) - 1],
+            max_upper_us: ages[count - 1],
+        })
+    }
+}
+
 impl Window {
     pub fn clear(&mut self) {
         self.0.clear();
@@ -75,6 +99,7 @@ impl Window {
             .map(|r| r.as_ref().is_some_and(|bus| bus.proxy.is_some()));
         let dual = s.inputs[1].is_some();
         self.push(Sample {
+            reply_bytes: s.reply_bytes,
             received,
             epoch: s.inspection.epoch,
             tick: s.inspection.tick,
@@ -103,31 +128,33 @@ impl Window {
         self.0.push_back(sample);
     }
 
-    fn summary(&self) -> Option<Summary> {
+    fn summary(&self, interval: Duration) -> Option<Summary> {
         let first = self.0.front()?;
         let mut times = [0; LIMIT];
-        let mut ages = [0; LIMIT];
-        let mut count = 0;
         let n = self.0.len();
         let mut last = None;
         let mut repeats = 0;
         for (t, s) in times.iter_mut().zip(&self.0) {
             *t = s.elapsed_us;
-            if let Some(age) = s.age_bound_us {
-                ages[count] = age;
-                count += 1;
-            }
             repeats += usize::from(last.replace(s.tick) == Some(s.tick));
         }
         times[..n].sort_unstable();
-        ages[..count].sort_unstable();
+        let adjacent = self.0.iter().zip(self.0.iter().skip(1));
         let decoded = |index: usize| self.0.iter().filter(|s| s.decoded[index]).count();
+        let reply_bytes: usize = self.0.iter().map(|s| s.reply_bytes).sum();
         Some(Summary {
-            output_age: (count > 0).then(|| Age {
-                samples: count,
-                p95_upper_us: ages[(95 * count).div_ceil(100) - 1],
-                max_upper_us: ages[count - 1],
-            }),
+            reply_bytes,
+            target_reply_bps: (reply_bytes as u128 * 8_000_000_000)
+                .div_ceil(n as u128 * interval.as_nanos()) as u64,
+            output_age: Age::from_samples(self.0.iter().filter_map(|s| s.age_bound_us)),
+            before_next_reply: Age::from_samples(adjacent.clone().filter_map(|(a, b)| {
+                let gap = b
+                    .received
+                    .duration_since(a.received)
+                    .as_nanos()
+                    .div_ceil(1000);
+                a.age_bound_us?.checked_add(gap.try_into().ok()?)
+            })),
             epoch: first.epoch,
             first_tick: first.tick,
             last_tick: last?,
@@ -138,10 +165,7 @@ impl Window {
             p50_us: times[(n - 1) / 2],
             p95_us: times[(95 * n).div_ceil(100) - 1],
             max_us: times[n - 1],
-            longest_gap_us: self
-                .0
-                .iter()
-                .zip(self.0.iter().skip(1))
+            longest_gap_us: adjacent
                 .map(|(a, b)| {
                     b.received
                         .duration_since(a.received)
@@ -152,13 +176,13 @@ impl Window {
                 .max(),
             over_interval: times[..n]
                 .iter()
-                .filter(|&&t| u128::from(t) > PICTURE_INTERVAL.as_micros())
+                .filter(|&&t| u128::from(t) > interval.as_micros())
                 .count(),
         })
     }
 
-    pub fn label(&self) -> Option<(String, bool)> {
-        let s = self.summary()?;
+    pub fn label(&self, interval: Duration) -> Option<(String, bool)> {
+        let s = self.summary(interval)?;
         let preview = s
             .preview_decoded
             .map_or_else(String::new, |n| format!("   Preview {n}/{}", s.samples));
@@ -172,12 +196,13 @@ impl Window {
         });
         let warn = s.programme_decoded < s.samples
             || s.preview_decoded.is_some_and(|n| n < s.samples)
-            || u128::from(s.p95_us) > PICTURE_INTERVAL.as_micros()
+            || u128::from(s.p95_us) > interval.as_micros()
             || s.longest_gap_us
                 .is_some_and(|gap| u128::from(gap) >= Progress::LIMIT.as_micros());
         Some((
             format!(
-                "Proxy requests  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{age}",
+                "Proxy target {} Hz  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{age}",
+                1000 / interval.as_millis(),
                 s.p95_us.div_ceil(1000),
                 s.max_us.div_ceil(1000),
                 s.longest_gap_us
@@ -192,7 +217,7 @@ impl Window {
 }
 
 impl Remote {
-    pub fn measure(&self, count: usize, expected: Option<u64>) -> Result<()> {
+    pub fn measure(&self, count: usize, expected: Option<u64>, interval: Duration) -> Result<()> {
         ensure!(
             (2..=LIMIT).contains(&count),
             "choose 2–{LIMIT} picture samples"
@@ -201,9 +226,9 @@ impl Remote {
         let first = self.sample()?;
         first.check_epoch(expected)?;
         let setup_us = connected.elapsed().as_micros();
-        let mut progress = Progress::new(true);
+        let mut progress = Progress::new(true, interval);
         progress.observe(first.inspection.epoch, first.inspection.tick, connected);
-        std::thread::sleep(PICTURE_INTERVAL.saturating_sub(connected.elapsed()));
+        std::thread::sleep(interval.saturating_sub(connected.elapsed()));
         for i in 0..count {
             let start = Instant::now();
             let s = self.sample()?;
@@ -214,14 +239,14 @@ impl Remote {
             );
             progress.record(&s, start);
             if i + 1 < count {
-                std::thread::sleep(PICTURE_INTERVAL.saturating_sub(start.elapsed()));
+                std::thread::sleep(interval.saturating_sub(start.elapsed()));
             }
         }
         println!(
             "{}",
             serde_json::json!({
-                "setup_us":setup_us, "picture_requests":progress.delivery.summary(), "clock_confirmed":!progress.stale(),
-                "interval_ms":PICTURE_INTERVAL.as_millis()
+                "setup_us":setup_us, "picture_requests":progress.delivery.summary(interval), "clock_confirmed":!progress.stale(),
+                "interval_ms":interval.as_millis()
             })
         );
         Ok(())
@@ -231,7 +256,7 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use crate::remote::PICTURE_INTERVAL;
 
     #[test]
     fn return_age_charges_all_unknown_transit_to_the_response() {
@@ -249,6 +274,7 @@ mod tests {
         let mut window = Window::default();
         let base = Instant::now();
         let sample = |i: u64| Sample {
+            reply_bytes: 20_000,
             epoch: 1,
             tick: i.max(1),
             dual: true,
@@ -260,14 +286,31 @@ mod tests {
         for i in 0..100 {
             window.push(sample(i));
         }
-        let s = window.summary().unwrap();
+        let s = window.summary(PICTURE_INTERVAL).unwrap();
+        assert_eq!(s.target_reply_bps, 4_000_000);
+        assert_eq!(
+            window
+                .summary(Duration::from_millis(20))
+                .unwrap()
+                .target_reply_bps,
+            8_000_000
+        );
         assert_eq!(
             (s.programme_decoded, s.preview_decoded, s.repeats),
             (100, Some(99), 1)
         );
         assert_eq!(s.longest_gap_us, Some(640_000));
         window.push(sample(100));
-        let s = window.summary().unwrap();
+        let s = window.summary(PICTURE_INTERVAL).unwrap();
+        let held = s.before_next_reply.unwrap();
+        assert_eq!((held.samples, held.max_upper_us), (98, 144_000));
+        assert_eq!(
+            window
+                .summary(Duration::from_millis(20))
+                .unwrap()
+                .over_interval,
+            80
+        );
         assert_eq!((s.p50_us, s.p95_us, s.over_interval), (50_000, 95_000, 60));
         let age = s.output_age.unwrap();
         assert_eq!(
@@ -280,7 +323,7 @@ mod tests {
             dual: false,
             ..sample(1)
         });
-        let s = window.summary().unwrap();
+        let s = window.summary(PICTURE_INTERVAL).unwrap();
         assert!(s.output_age.is_none());
         assert_eq!(
             (s.samples, s.preview_decoded, s.longest_gap_us),

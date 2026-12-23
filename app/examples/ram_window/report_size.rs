@@ -10,11 +10,30 @@ pub(super) fn encode(mut report: Value) -> String {
     if bytes.len() < LIMIT {
         return bytes;
     }
+    if let Some(images) = report.pointer_mut("/grade/programme/proof/cameras") {
+        *images = json!({"omitted":"report_limit"});
+        let smaller = report.to_string();
+        if smaller.len() < LIMIT {
+            return smaller;
+        }
+    }
     if let Some(images) = report.pointer_mut("/grade/programme/monitor/images") {
         *images = json!({"omitted":"report_limit"});
         return report.to_string();
     }
     bytes
+}
+
+#[test]
+fn camera_sequence_yields_to_actual_programme_returns() {
+    let report = json!({"grade":{"programme":{
+        "proof":{"cameras":{"samples":[[0,123,"A".repeat(LIMIT)]]}},
+        "monitor":{"images":{"jpeg_base64":[null,"AQID"]}}
+    }}});
+    let saved: Value = serde_json::from_str(&encode(report)).unwrap();
+    let programme = &saved["grade"]["programme"];
+    assert_eq!(programme["proof"]["cameras"]["omitted"], "report_limit");
+    assert_eq!(programme["monitor"]["images"]["jpeg_base64"][1], "AQID");
 }
 
 #[test]

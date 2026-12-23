@@ -69,6 +69,9 @@ impl Report {
         let returned = programme.monitor.as_ref()?.turn_us.get(output)?.2;
         Some(ReplayCell {
             source,
+            proxy_missing: mask(&self.desk.missing_masks, source)
+                & (1 << self.grade.camera(output))
+                != 0,
             camera: self.grade.angle(output),
             cut: self.replay_start != Some(output)
                 && self.grade.camera(output - 1) != self.grade.camera(output),
@@ -112,6 +115,7 @@ impl Report {
 
 struct ReplayCell {
     source: usize,
+    proxy_missing: bool,
     camera: char,
     cut: bool,
     fault: Option<&'static str>,
@@ -128,9 +132,14 @@ impl ReplayCell {
             ),
         };
         format!(
-            "{} source {} · Programme: {} · {delivery}",
+            "{} source {}{} · Programme: {} · {delivery}",
             self.camera,
             self.source,
+            if self.proxy_missing {
+                " · Proxy missing"
+            } else {
+                ""
+            },
             self.fault.unwrap_or("On time")
         )
     }
@@ -163,7 +172,7 @@ impl View {
             caption = format!("I  After replay ›   ·   {:.2} s old", age as f64 / 50.);
         }
         if self.showing_return {
-            bar = bar.child(text("Programme / Return", MUTED));
+            bar = bar.child(text("Proxy / Programme / Return", MUTED));
         } else {
             bar = bar.child(text(caption, color).id("retention").when(
                 r.replay_start.is_some(),
@@ -209,6 +218,13 @@ impl View {
                         .flex_col()
                         .border_l_1()
                         .border_color(rgb(if cell.cut { 0xf2f6fa } else { PANEL }))
+                        .when(self.showing_return, |el| {
+                            el.child(div().h(px(4.)).bg(rgb(if cell.proxy_missing {
+                                AMBER
+                            } else {
+                                0x758ca2
+                            })))
+                        })
                         .child(div().flex_1().bg(rgb(upper)))
                         .child(div().h(px(5.)).bg(rgb(lower)))
                         .when(output == selected, |el| {

@@ -767,10 +767,18 @@ and `--proof`, press **I** to select the insert, then **Space** to
 inspect each JPEG sampled by the independent Programme monitor.
 Use **← / →**, **Home / End**, **J** for the angle change, or click
 the strip. **Esc** or **Space** returns to timing on the same lane
-at the selected picture. A received black JPEG remains visible;
+at the selected picture. In this view the three strip bands show
+camera proxy, Programme and return from top to bottom. **N** jumps
+to the next fault in any of those bands within the insert.
+A received black JPEG remains visible;
 an absent return has an empty position even if **P** shows a good
-readback. If the sequence would exceed the 4 MiB report limit, the
-desk shows **Images over limit** and keeps the timing evidence.
+readback. With `--desk-us`, the left picture shows the original
+camera proxy for the effective edit. The right picture is the
+independent Programme return. **HQ gap** identifies the first
+missing picture that ruled out the complete angle. A proxy can
+still be visible there. If the sequences would exceed the 4 MiB
+report limit, the camera sequence is omitted first, then the
+return sequence if necessary. Timing evidence stays in the report.
 
 **Check monitor latency separately.** Start with `--return-us 2000:12000`
 before `--proof`. An independent reader starts at +2 ms and can wait

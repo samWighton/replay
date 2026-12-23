@@ -21,33 +21,73 @@ pub(super) struct Frame {
     image: Option<Arc<gpui::RenderImage>>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Cameras {
+    Samples(#[serde(deserialize_with = "camera_frames")] Vec<(usize, u64, Frame)>),
+    Omitted(Reason),
+}
+
+impl Cameras {
+    pub(super) fn valid(&self, r: &Report, base: u64) -> bool {
+        let Some(start) = r.replay_start else {
+            return false;
+        };
+        let Self::Samples(frames) = self else {
+            return true;
+        };
+        frames.len() == r.mark_len()
+            && frames.iter().enumerate().all(|(j, (id, grain, frame))| {
+                let source = r.mark().start + j;
+                *id == r.grade.camera(start + j)
+                    && *id < 8
+                    && base.checked_add(source as u64) == Some(*grain)
+                    && frame.image.is_none()
+                        == (mask(&r.desk.missing_masks, source) & (1 << id) != 0)
+            })
+    }
+}
+
+fn camera_frames<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<(usize, u64, Frame)>, D::Error> {
+    use serde::de::Error;
+    let rows = Vec::<(usize, u64, Option<String>)>::deserialize(d)?;
+    if !(2..=50).contains(&rows.len()) {
+        return Err(D::Error::custom("Invalid original proxy count"));
+    }
+    rows.into_iter()
+        .map(|(id, grain, entry)| Ok((id, grain, frame(entry)?)))
+        .collect()
+}
+
 fn decode<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Frame>, D::Error> {
     use serde::de::Error;
     let data = Vec::<Option<String>>::deserialize(d)?;
     if !(2..=50).contains(&data.len()) {
         return Err(D::Error::custom("Invalid replay JPEG count"));
     }
-    data.into_iter()
-        .map(|entry| {
-            let Some(encoded) = entry else {
-                return Ok(Frame {
-                    bytes: 0,
-                    image: None,
-                });
-            };
-            let bytes = STANDARD.decode(encoded).map_err(D::Error::custom)?;
-            if bytes.len() > replay_processing::proxy::MAX_JPEG {
-                return Err(D::Error::custom("Oversized return JPEG"));
-            }
-            let image = crate::jpeg::live(&bytes)
-                .and_then(crate::compare::image_from_bgra)
-                .map_err(D::Error::custom)?;
-            Ok(Frame {
-                bytes: bytes.len(),
-                image: Some(image),
-            })
-        })
-        .collect()
+    data.into_iter().map(frame).collect()
+}
+
+fn frame<E: serde::de::Error>(entry: Option<String>) -> std::result::Result<Frame, E> {
+    let Some(encoded) = entry else {
+        return Ok(Frame {
+            bytes: 0,
+            image: None,
+        });
+    };
+    let bytes = STANDARD.decode(encoded).map_err(E::custom)?;
+    if bytes.len() > replay_processing::proxy::MAX_JPEG {
+        return Err(E::custom("Oversized return JPEG"));
+    }
+    let image = crate::jpeg::live(&bytes)
+        .and_then(crate::compare::image_from_bgra)
+        .map_err(E::custom)?;
+    Ok(Frame {
+        bytes: bytes.len(),
+        image: Some(image),
+    })
 }
 
 impl Images {
@@ -65,6 +105,35 @@ impl Images {
 }
 
 impl Report {
+    fn replay_faults(&self, i: usize) -> (Option<&'static str>, bool, Option<&'static str>) {
+        let p = &self.grade.programme;
+        let proxy = self.replayed(i).is_some_and(|source| {
+            mask(&self.desk.missing_masks, source) & (1 << self.grade.camera(i)) != 0
+        });
+        let monitor = p.monitor.as_ref().and_then(|m| match m.turn_us[i].2 {
+            None => Some("missing"),
+            Some(us) if us >= PERIOD => Some("late"),
+            _ => None,
+        });
+        (p.fault_at(i), proxy, monitor)
+    }
+
+    fn next_replay_issue(&self, i: usize) -> Option<usize> {
+        let first = self.replay_start?;
+        let end = first + self.mark_len();
+        (i + 1..end).chain(first..i).find(|&at| {
+            let (programme, proxy, monitor) = self.replay_faults(at);
+            let (old, missed, returned) = if at == first {
+                (None, false, None)
+            } else {
+                self.replay_faults(at - 1)
+            };
+            programme.is_some() && programme != old
+                || proxy && !missed
+                || monitor.is_some() && monitor != returned
+        })
+    }
+
     fn return_step(&self, i: usize, key: &str) -> Option<usize> {
         let first = self.replay_start?;
         let last = first + self.mark_len() - 1;
@@ -73,6 +142,7 @@ impl Report {
             "end" => Some(last),
             "left" if i > first => Some(i - 1),
             "right" if i < last => Some(i + 1),
+            "n" => self.next_replay_issue(i),
             "j" => {
                 (first + 1..=last).find(|&at| self.grade.camera(at) != self.grade.camera(at - 1))
             }
@@ -125,6 +195,41 @@ impl View {
             unreachable!()
         };
         let fault = p.fault_at(i);
+        let cameras = p.proof.as_ref().and_then(|proof| proof.cameras.as_ref());
+        let pictures = match cameras {
+            Some(Cameras::Samples(samples)) => {
+                let (_, grain, input) = &samples[j];
+                let angle = r.grade.angle(i);
+                let gap = r.mark_gap(i);
+                let hq = gap.map_or_else(|| "HQ held".to_owned(), |gap| format!("HQ gap at {gap}"));
+                let side = || div().flex_1().min_w(px(0.)).flex().flex_col().gap_1();
+                row()
+                    .child(
+                        side()
+                            .child(text(
+                                format!("Camera {angle} proxy · {hq}"),
+                                if gap.is_some() { AMBER } else { MUTED },
+                            ))
+                            .child(proof::picture(
+                                &input.image,
+                                240.,
+                                "Camera proxy not sampled",
+                            ))
+                            .child(text(format!("Original Grain {grain}"), MUTED)),
+                    )
+                    .child(
+                        side()
+                            .child(text("Independent Programme return", MUTED))
+                            .child(proof::picture(&frames[j].image, 240., "No JPEG received"))
+                            .child(text(format!("Output Grain {}", p.first + i as u64), MUTED)),
+                    )
+            }
+            _ => div()
+                .when(cameras.is_some(), |el| {
+                    el.child(text("Camera sequence over report limit", MUTED))
+                })
+                .child(proof::picture(&frames[j].image, 320., "No JPEG received")),
+        };
         let received = p.monitor.as_ref().unwrap().turn_us[i].2;
         let status = match received {
             None => "Missing return".to_owned(),
@@ -153,12 +258,55 @@ impl View {
                     .child(format!("Planned {} · Source {source} · {:.2} s old",r.grade.angle(i),(i+r.programme_delay()-source) as f64/50.))
                     .child(text(format!("Programme: {}",fault.unwrap_or("On time")),if fault.is_some(){AMBER}else{MINT}))
                     .child(text(status,if received.is_none_or(|us|us>=PERIOD){AMBER}else{BLUE})))
-                .child(proof::picture(&frames[j].image,320.,"No JPEG received"))
+                .child(pictures)
                 .child(self.retention_row(String::new(),MUTED,cx))
                 .child(p.monitor_detail(i))
-                .child(text(format!("Output Grain {}   ·   Flow {}",p.first+i as u64,p.flow.as_deref().unwrap()),MUTED))
-                .child(text("← →  Picture     Home / End  Bounds     J  Angle change     Space  Back to timing",BLUE)))
+                .child(text(format!("Output {}   ·   Flow {}",p.first+i as u64,p.flow.as_deref().unwrap()),MUTED))
+                .child(row().flex_wrap()
+                    .child(text("← →  Picture     Home / End  Bounds     J  Angle change     Space  Back to timing",BLUE))
+                    .when_some(r.next_replay_issue(i),|el,next|el.child(
+                        text(format!("N  Issue at {} ›",r.replayed(next).unwrap()),AMBER)
+                        .id("return-issue").cursor_pointer().on_click(cx.listener(move|v,_,_,cx|{
+                            v.slot=next+v.report.delay(v.anchor);
+                            cx.notify();
+                        }))
+                    ))))
     }
+}
+
+#[test]
+fn next_issue_skips_an_ongoing_black_run_but_stops_for_a_new_proxy_miss() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(50);
+    r.replay_source = Some(8);
+    r.grade.replay_cut = Some((50, 1, 57, 5));
+    r.grade.programme.black_staged = (57..75).collect();
+    r.desk.missing_masks = vec![(19, 32)];
+    assert_eq!(r.next_replay_issue(50), Some(57));
+    assert_eq!(r.next_replay_issue(57), Some(61));
+    assert_eq!(r.next_replay_issue(61), Some(57));
+    assert_eq!(r.next_replay_issue(74), Some(57));
+}
+
+#[test]
+fn original_proxy_sequence_follows_original_ticks_even_for_missing_hq() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(574);
+    r.replay_source = Some(127);
+    r.grade.replay_len = Some(2);
+    r.grade.replay_cut = Some((574, 1, 575, 5));
+    r.desk.missing_masks = vec![(127, 2), (128, 32)];
+    r.missing_masks = vec![(127, 32)];
+    let cameras: Cameras =
+        serde_json::from_value(serde_json::json!({"samples":[[1,1127,null],[5,1128,null]]}))
+            .unwrap();
+    assert!(cameras.valid(&r, 1000));
+    assert!(!cameras.valid(&r, 1001));
+    r.grade.replay_cut = Some((574, 1, 575, 0));
+    assert!(!cameras.valid(&r, 1000));
+    r.grade.replay_cut = Some((574, 1, 575, 5));
+    r.desk.missing_masks.pop();
+    assert!(!cameras.valid(&r, 1000));
 }
 
 #[test]

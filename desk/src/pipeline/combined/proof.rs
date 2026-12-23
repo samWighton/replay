@@ -6,6 +6,7 @@ type Pictures = [Option<Arc<gpui::RenderImage>>; 3];
 
 #[derive(Deserialize)]
 pub(super) struct Proof {
+    pub(super) cameras: Option<returns::Cameras>,
     inputs: Option<Inputs>,
     source: usize,
     flow: String,
@@ -27,26 +28,27 @@ impl Report {
             return true;
         };
         let Some(inputs) = &p.inputs else {
-            return true;
+            return p.cameras.is_none();
         };
         let Some(base) = self.first_grain else {
             return false;
         };
-        inputs
-            .labels
-            .iter()
-            .enumerate()
-            .all(|(j, (id, grain, ids))| {
-                let ordinal = p.source - 1 + j;
-                let source = self.replayed(ordinal).unwrap_or(ordinal);
-                *id == self.grade.camera(ordinal)
-                    && base.checked_add(source as u64) == Some(*grain)
-                    && ids.iter().zip(['a', 'b', 'c']).all(|(label, kind)| {
-                        label == &format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7{kind}{id}")
-                    })
-                    && inputs.jpeg[j].is_none()
-                        == (mask(&self.desk.missing_masks, source) & (1 << id) != 0)
-            })
+        p.cameras.as_ref().is_none_or(|c| c.valid(self, base))
+            && inputs
+                .labels
+                .iter()
+                .enumerate()
+                .all(|(j, (id, grain, ids))| {
+                    let ordinal = p.source - 1 + j;
+                    let source = self.replayed(ordinal).unwrap_or(ordinal);
+                    *id == self.grade.camera(ordinal)
+                        && base.checked_add(source as u64) == Some(*grain)
+                        && ids.iter().zip(['a', 'b', 'c']).all(|(label, kind)| {
+                            label == &format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7{kind}{id}")
+                        })
+                        && inputs.jpeg[j].is_none()
+                            == (mask(&self.desk.missing_masks, source) & (1 << id) != 0)
+                })
     }
 }
 
@@ -145,6 +147,7 @@ fn camera_proof_checks_original_grains_edit_and_proxy_gaps_separately() {
         )
     });
     r.grade.programme.proof = Some(Proof {
+        cameras: None,
         inputs: Some(Inputs {
             labels,
             jpeg: [None, None, None],
@@ -209,6 +212,7 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
     let flow = "3223289a-7d9b-42cd-bb86-060dd191e260".to_owned();
     p.flow = Some(flow.clone());
     p.proof = Some(Proof {
+        cameras: None,
         inputs: None,
         source: 13,
         flow,

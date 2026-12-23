@@ -1967,10 +1967,12 @@ At 100 Mbit/s the respective peaks were 15.388, 16.271 and
 17.123 ms, excluding network transit, decoding and display.
 
 When `--desk-us` and `--proof` are both set, the sampler swaps out
-the three corresponding camera JPEGs after accounting for their
-bytes. A proposed recut can require up to three additional candidates
-because camera sampling precedes the decision. The spare destinations
-are allocated before the epoch, at most six × 256 KiB. Once the
+the three corresponding camera JPEGs and the selected originals for
+the replay sequence after accounting for their bytes. Sampling
+precedes the recut decision, so both candidate edits are included.
+Reserve one spare per unique camera and original timestamp before
+the epoch: at most 100 × 256 KiB for a replay and three more for
+proof positions outside it. Once the
 decision is final, only the selected camera samples are included in
 `grade.programme.proof.inputs`. Each label records the camera index,
 original Grain index and `[Source, HQ Flow, proxy Flow]` UUIDs. The
@@ -1978,6 +1980,13 @@ desk checks these against the rehearsal identities, effective edit,
 original timestamps and proxy gap masks. The images are unauthenticated.
 A null input means no JPEG was sampled for that camera. It makes no
 claim about the HQ read or the Programme receiver.
+
+`grade.programme.proof.cameras.samples` holds
+`[camera, original Grain, JPEG as base64 or null]` in effective
+replay order. The desk checks the camera against the final cut,
+the timestamp against the original mark and missing samples against
+the camera JPEG gap masks. If the combined report exceeds the size
+limit, the camera sequence is omitted before the return sequence.
 
 With a retained insert and `--proof`, the independent monitor keeps
 the actual JPEG at every replay position. After verifying the
@@ -1990,6 +1999,20 @@ would take the report over 4 MiB, `images` becomes
 `{"omitted":"report_limit"}`. The desk checks sequence length,
 presence, individual byte counts and 320 × 180 JPEG decoding. As
 with the three-picture readback, this does not authenticate pixels.
+
+With the monitor sequence enabled, one five-minute 30-second trial
+changed only the last angle from F to A, 640.061 ms after replay
+entry. It delivered 49 B pictures and the final A with 19.939 ms
+decision margin and 226.229 ms render margin on A. The 50 retained
+JPEGs totalled 707,483 bytes. All 120,000 captures, 29,976 checked
+reads, 14,988 Programme pictures and returns and 600 cuts survived.
+**Combined acceptance failed**: publishers finished late on ticks
+0–4, 11 camera samples were missing across ticks 2–5, and five full
+capture turns finished late between ticks 35 and 48. The worst
+publisher reached +31.592 ms. Both steps used over 11 ms of thread
+CPU with zero recorded run queue delay. Last capture attempts stayed
+within +18.422 ms but the longest full turn reached +24.706 ms.
+The early concentration alone does not establish a cause.
 
 For B143 → F144, the three sampled JPEGs matched byte for byte
 across a scripted cut, accepted recut and late refusal that kept

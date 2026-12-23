@@ -123,6 +123,13 @@ fn main() -> Result<()> {
         measure("thumbnail_rgb", || {
             v210::thumbnail_rgb(black_box(&src), black_box(&mut rgb))
         })?;
+        let mut small = vec![0; v210::SMALL_BYTES];
+        measure("small_frame", || {
+            v210::small_frame(black_box(&src), black_box(&mut small))
+        })?;
+        measure("small_rgb", || {
+            v210::small_rgb(black_box(&small), black_box(&mut rgb))
+        })?;
         return Ok(());
     }
     let transform = clf::load(Path::new(&path))?;

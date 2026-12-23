@@ -104,6 +104,29 @@ Two other accumulation layouts were slower here: summing three complete
 word planes before unpacking took about 2.9 ms and combining Cb/Cr into
 halfwords took about 1.6 ms for BGRA. Keep the compact per-column sums.
 
+With release overflow checks enabled, explicitly using `wrapping_add`
+on the three bounded accumulators removed another cost. The input block
+has six rows with six ten-bit luma samples and three of each chroma
+component per row. The largest sum is 36,828, so no `u32` wrap is
+possible. The noisy-padding reference test checks every BGRA output,
+RGB order, packed v210 codes and trailing padding. No global compiler
+flags or safety policies changed.
+
+`--proxy` also measures `small_frame` (1080p v210 to 320×180 v210)
+and `small_rgb` (small v210 to RGB). Mean of two 40-run medians per
+case, reversing the executable order:
+
+| ms/picture | Wide before → after | Isolation before → after |
+| --- | ---: | ---: |
+| BGRA thumbnail | 1.448 → 0.976 | 1.437 → 0.976 |
+| RGB thumbnail | 1.453 → 0.976 | 1.438 → 0.976 |
+| Small v210 | 1.121 → 0.656 | 1.113 → 0.654 |
+| Small v210 to RGB | 0.534 → 0.530 | 0.531 → 0.531 |
+
+The last stage does not use the accumulator. Changing the half-code
+rounding through a signed intermediate gave little further benefit and
+was discarded.
+
 ## Picture bridge: pair latency
 
 ```sh

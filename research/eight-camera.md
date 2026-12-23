@@ -378,3 +378,11 @@ was 17.230 ms but peak HQ capture rose to **19.547 ms**. Less than half
 a millisecond of remaining capture margin argues for keeping proxy work
 independently schedulable and testing under real contention. Neither run
 qualifies this host for live production.
+
+After [removing redundant overflow branches](frame-cost.md#proxy-follow-up)
+in proxy scaling, the same 1,500-turn `4000:12000` test again passed
+every input and read. Last checked MXL proxy p95 fell from 9.537 to
+**3.521 ms**, last JPEG from 13.128 to **10.510 ms**. Peak HQ capture
+was 18.873 ms. Immediate sampling at +4 ms still dropped pictures:
+230/250 complete sets in a separate short test, versus 55/250 before.
+The bounded wait still matters even when p95 looks good.

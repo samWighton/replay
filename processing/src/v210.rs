@@ -345,15 +345,17 @@ fn block_sums(band: &[u8; 6 * ROW_BYTES]) -> [[u32; 3]; PROXY_WIDTH] {
     for line in band.as_chunks::<ROW_BYTES>().0 {
         for (block, sum) in line.as_chunks::<16>().0.iter().zip(&mut sums) {
             // One v210 group spans exactly one proxy column. Drop
-            // padding before adding; the largest sum is 36 × 1023.
+            // padding before adding. Six lines × six luma codes ×
+            // 1023 = 36,828 maximum; chroma has half as many terms.
+            // No sum can wrap. Avoid a per-column overflow branch.
             let words = block.as_chunks::<4>().0;
             let [a, b, c, d] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
             let lo = |v: u32| v & 1023;
             let mid = |v: u32| (v >> 10) & 1023;
             let hi = |v: u32| (v >> 20) & 1023;
-            sum[0] += mid(a) + lo(b) + hi(b) + mid(c) + lo(d) + hi(d);
-            sum[1] += lo(a) + mid(b) + hi(c);
-            sum[2] += hi(a) + lo(c) + mid(d);
+            sum[0] = sum[0].wrapping_add(mid(a) + lo(b) + hi(b) + mid(c) + lo(d) + hi(d));
+            sum[1] = sum[1].wrapping_add(lo(a) + mid(b) + hi(c));
+            sum[2] = sum[2].wrapping_add(hi(a) + lo(c) + mid(d));
         }
     }
     sums

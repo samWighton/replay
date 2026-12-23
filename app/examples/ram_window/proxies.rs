@@ -68,6 +68,8 @@ pub(super) struct Batch {
     check_us: u64,
     encode_us: u64,
     encode_cpu_us: u64,
+    sample_runqueue_us: Option<u32>,
+    encode_runqueue_us: Option<u32>,
 }
 
 impl Desk {
@@ -118,6 +120,7 @@ fn last_group_keeps_its_own_start_and_cpu_while_all_payloads_count() {
                 check_us,
                 encode_us: finish - cpu,
                 encode_cpu_us: cpu,
+                ..Batch::default()
             },
         });
     }
@@ -199,9 +202,11 @@ fn sample(
         .collect::<Result<Vec<_>>>()?;
     let mut rgb = Vec::new();
     let mut jpeg = Vec::new();
+    let queue = super::RunQueue::open();
     for (tick, row) in rows.iter_mut().enumerate() {
         let index = base + tick as u64;
         super::wake(index, phase)?;
+        let mut start = None;
         // Take every local sample before doing any JPEG work. A miss
         // must not get extra time from another camera's encoder.
         for (i, (reader, buf)) in inputs.iter_mut().enumerate() {
@@ -209,11 +214,14 @@ fn sample(
             if i == 0 {
                 row.last.first = first;
                 row.last.check_us = check_us;
+                start = queue.sample();
             }
             let budget = if end == phase {
                 0
             } else {
-                end.saturating_sub(check_us)
+                // Scheduler observation consumes the same sampling budget,
+                // even when the diagnostic read fails.
+                end.saturating_sub(publication_offset_us(index)?)
             };
             let observed =
                 reader.observe_for(index, buf, std::time::Duration::from_micros(budget))?;
@@ -235,7 +243,9 @@ fn sample(
                 }
             }
         }
+        row.last.sample_runqueue_us = queue.elapsed_us(start);
         row.last.encode_us = publication_offset_us(index)?;
+        let start = queue.sample();
         let cpu = super::thread_us();
         for (i, (_, buf)) in inputs.iter().enumerate() {
             if row.gaps & (1 << (first + i)) == 0 {
@@ -244,6 +254,7 @@ fn sample(
             }
         }
         row.last.encode_cpu_us = super::thread_us().saturating_sub(cpu);
+        row.last.encode_runqueue_us = queue.elapsed_us(start);
         row.finish = publication_offset_us(index)?;
     }
     Ok(())

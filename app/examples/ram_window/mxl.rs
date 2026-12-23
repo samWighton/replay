@@ -9,6 +9,9 @@ mod grade;
 mod link;
 #[path = "proxies.rs"]
 mod proxies;
+#[path = "runqueue.rs"]
+mod runqueue;
+use runqueue::RunQueue;
 use std::{
     fs::File,
     path::Path,
@@ -127,6 +130,7 @@ impl Publisher {
         published: &mut [Transfer],
     ) -> Result<()> {
         let count = published.len();
+        let queue = RunQueue::open();
         for (tick, finish) in published.iter_mut().enumerate() {
             let index = base + tick as u64;
             let release = index + phase.offset;
@@ -134,9 +138,10 @@ impl Publisher {
             let source = self.prepare(first, tick, release + us / 20_000, us % 20_000)?;
             *finish = Transfer::begin(first, release)?;
             for (local, (frame, writer)) in source.iter().zip(&mut *outputs).enumerate() {
+                let start = queue.sample();
                 let cpu_start = thread_us();
                 writer.publish(index, frame)?;
-                finish.mark(local, release, cpu_start)?;
+                finish.mark(local, release, cpu_start, &queue, start)?;
             }
         }
         Ok(())
@@ -241,6 +246,7 @@ struct Transfer {
     start: u64,
     through: [u64; CAMERAS],
     cpu: [u64; CAMERAS],
+    wait: [Option<u32>; CAMERAS],
     // Only the two members of the selected pair perform delayed reads.
     read_start: [Option<u64>; 2],
 }
@@ -261,8 +267,16 @@ impl Transfer {
             ..Self::default()
         })
     }
-    fn mark(&mut self, local: usize, index: u64, cpu_start: u64) -> Result<()> {
+    fn mark(
+        &mut self,
+        local: usize,
+        index: u64,
+        cpu_start: u64,
+        queue: &RunQueue,
+        start: Option<u64>,
+    ) -> Result<()> {
         self.cpu[local] = thread_us().saturating_sub(cpu_start);
+        self.wait[local] = queue.elapsed_us(start);
         self.through[local] = publication_offset_us(index)?;
         Ok(())
     }
@@ -287,6 +301,7 @@ fn transfers(rows: Vec<Transfer>, width: usize) -> serde_json::Value {
             let t = &rows[i];
             serde_json::json!({"source":i,"first_camera":t.first,"start_us":t.start,
             "through_us":&t.through[..width],"step_cpu_us":&t.cpu[..width],
+            "step_runqueue_us":&t.wait[..width],
             "read_start_us":t.read_start})
         })
         .collect::<Vec<_>>()
@@ -305,6 +320,7 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
             t.through[0] = t.start + 3_000;
             t.through[1] = 19_960 + i as u64 + first as u64;
             t.cpu[1] = 2000 + first as u64;
+            t.wait[1] = Some(1000 + u32::try_from(first).unwrap());
         }
         all.merge(s, 2, false);
     }
@@ -314,7 +330,7 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
     assert_eq!(slow.len(), 32);
     assert_eq!(
         slow[0],
-        serde_json::json!({"first_camera":2,"source":39,"start_us":4000,"through_us":[7000,20001],"step_cpu_us":[0,2002],"read_start_us":[null,null]})
+        serde_json::json!({"first_camera":2,"source":39,"start_us":4000,"through_us":[7000,20001],"step_cpu_us":[0,2002],"step_runqueue_us":[null,1002],"read_start_us":[null,null]})
     );
     assert_eq!(slow[31]["source"], 8);
 }
@@ -561,6 +577,7 @@ fn shard(
                 .map(|i| Input::open(domain, i, phase.offset))
                 .collect::<Result<Vec<_>>>()?;
             let mut captured = vec![Transfer::default(); count];
+            let queue = RunQueue::open();
             let mut gaps = vec![0; count];
             ready.send(())?;
             let base: u64 = epoch.recv()?;
@@ -569,11 +586,12 @@ fn shard(
                 wake(index + lag, phase.capture)?;
                 let mut transfer = Transfer::begin(first, index + lag)?;
                 for (local, input) in inputs.iter_mut().enumerate() {
+                    let start = queue.sample();
                     let cpu_start = thread_us();
                     if !input.receive(tick, index, lag, grade.as_ref(), &mut transfer)? {
                         gaps[tick] |= 1 << input.camera.id;
                     }
-                    transfer.mark(local, index + lag, cpu_start)?;
+                    transfer.mark(local, index + lag, cpu_start, &queue, start)?;
                 }
                 captured[tick] = transfer;
             }

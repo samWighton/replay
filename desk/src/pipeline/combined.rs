@@ -70,6 +70,7 @@ struct Transfer {
     start_us: u64,
     through_us: Vec<u64>,
     step_cpu_us: Option<Vec<u64>>,
+    step_runqueue_us: Option<Vec<Option<u32>>>,
     read_start_us: [Option<u64>; 2],
 }
 
@@ -120,18 +121,24 @@ impl CutCheck {
 
 impl Transfer {
     fn valid_cpu(&self) -> bool {
+        if let Some(waits) = &self.step_runqueue_us
+            && (waits.len() != self.through_us.len() || self.step_cpu_us.is_none())
+        {
+            return false;
+        }
         let Some(cpu) = &self.step_cpu_us else {
             return true;
         };
         let starts = std::iter::once(&self.start_us).chain(&self.through_us);
         cpu.len() == self.through_us.len()
-            && starts
-                .zip(&self.through_us)
-                .zip(cpu)
-                .all(|((&start, &end), &used)| {
+            && starts.zip(&self.through_us).zip(cpu).enumerate().all(
+                |(i, ((&start, &end), &used))| {
                     let wall = end - start;
-                    used <= clock_allowance(wall)
-                })
+                    let wait = self.step_runqueue_us.as_ref().and_then(|v| v[i]);
+                    used.saturating_add(u64::from(wait.unwrap_or_default()))
+                        <= clock_allowance(wall)
+                },
+            )
     }
 
     fn reads_match(&self, gaps: Option<&[(usize, u8)]>) -> bool {
@@ -210,7 +217,7 @@ impl Timing {
             shard.push(camera(t.through_us.len() - 1));
         }
         let mut line = format!(
-            "{name} group {shard}   ·   Start +{:.3} ms   ·   Longest step {} {:.3} ms",
+            "{name} {shard} · Start +{:.3} ms · Longest {} {:.3} ms",
             t.start_us as f64 / 1000.,
             camera(longest.0),
             longest.1 as f64 / 1000.
@@ -218,6 +225,9 @@ impl Timing {
         let id = t.first_camera + longest.0;
         if let Some(cpu) = &t.step_cpu_us {
             line.push_str(&format!(" ({:.3} ms CPU)", cpu[longest.0] as f64 / 1000.));
+        }
+        if let Some(q) = t.step_runqueue_us.as_ref().and_then(|v| v[longest.0]) {
+            line.push_str(&format!(" · Run queue {:.3} ms", f64::from(q) / 1000.));
         }
         if t.source >= READ
             && pair(t.source - READ) == id / 2 * 2
@@ -247,6 +257,8 @@ struct Desk {
 
 #[derive(Deserialize)]
 struct Batch {
+    sample_runqueue_us: Option<u32>,
+    encode_runqueue_us: Option<u32>,
     first: usize,
     check_us: u64,
     encode_us: u64,
@@ -294,7 +306,11 @@ impl Desk {
                     && self.phase_us <= b.check_us
                     && b.check_us <= b.encode_us
                     && b.encode_us <= finish
-                    && b.encode_cpu_us <= clock_allowance(finish - b.encode_us)
+                    && b.encode_cpu_us
+                        .saturating_add(u64::from(b.encode_runqueue_us.unwrap_or_default()))
+                        <= clock_allowance(finish - b.encode_us)
+                    && u64::from(b.sample_runqueue_us.unwrap_or_default())
+                        <= clock_allowance(b.encode_us - b.check_us)
                     && self.misses(i).iter().all(|miss| {
                         !(b.first..b.first + width).contains(&miss.camera)
                             || (b.check_us <= miss.check_us
@@ -316,12 +332,17 @@ impl Desk {
             cameras.push(char::from(b'A' + (b.first + width - 1) as u8));
         }
         let ms = |n: u64| n as f64 / 1000.;
+        let queue = |q: Option<u32>| {
+            q.map_or_else(String::new, |us| format!(", {:.3} queued", ms(us.into())))
+        };
         Some(format!(
-            "Last JPEG group {cameras} · Start +{:.3} ms · Read {:.3} ms · Encode {:.3} ms ({:.3} CPU)",
+            "JPEG {cameras} · Start +{:.3} ms · Read {:.3} ms{} · Encode {:.3} ms ({:.3} CPU{})",
             ms(b.check_us),
             ms(b.encode_us - b.check_us),
+            queue(b.sample_runqueue_us),
             ms(self.finish_us.samples[source] - b.encode_us),
-            ms(b.encode_cpu_us)
+            ms(b.encode_cpu_us),
+            queue(b.encode_runqueue_us)
         ))
     }
 
@@ -2406,6 +2427,7 @@ mod tests {
                     start_us: 500,
                     through_us: vec![1500, t.samples[i]],
                     step_cpu_us: None,
+                    step_runqueue_us: None,
                 })
                 .collect(),
         );
@@ -2418,6 +2440,16 @@ mod tests {
         t.slowest_shards.as_mut().unwrap()[0].step_cpu_us = Some(vec![900, 8100]);
         t.check_transfers(2, Some(&[])).unwrap();
         assert!(t.detail(51, "Capture").unwrap().contains("8.100 ms CPU"));
+        t.slowest_shards.as_mut().unwrap()[0].step_runqueue_us = Some(vec![None, Some(9900)]);
+        t.check_transfers(2, Some(&[])).unwrap();
+        assert!(
+            t.detail(51, "Capture")
+                .unwrap()
+                .contains("Run queue 9.900 ms")
+        );
+        t.slowest_shards.as_mut().unwrap()[0].step_runqueue_us = Some(vec![Some(300), None]);
+        assert!(t.check_transfers(2, Some(&[])).is_err());
+        t.slowest_shards.as_mut().unwrap()[0].step_runqueue_us = None;
         t.slowest_shards.as_mut().unwrap()[0].step_cpu_us = Some(vec![1100, 8100]);
         assert!(t.check_transfers(2, Some(&[])).is_err());
         let peak = &mut t.slowest_shards.as_mut().unwrap()[0];
@@ -2463,6 +2495,8 @@ mod tests {
                     (
                         i,
                         Batch {
+                            sample_runqueue_us: Some(20),
+                            encode_runqueue_us: Some(300),
                             first: 4,
                             check_us: 100,
                             encode_us: 200,
@@ -2475,6 +2509,14 @@ mod tests {
         assert!(r.desk.valid_batches(2));
         let line = r.desk.batch_detail(90, 2).unwrap();
         assert!(line.contains("E–F") && line.contains("16.800 ms"));
+        assert!(line.contains("0.020 queued") && line.contains("0.300 queued"));
+        r.desk.slowest_batches.as_mut().unwrap()[0]
+            .1
+            .encode_runqueue_us = Some(16_800);
+        assert!(!r.desk.valid_batches(2));
+        r.desk.slowest_batches.as_mut().unwrap()[0]
+            .1
+            .encode_runqueue_us = None;
         let rows = r.desk.slowest_batches.as_mut().unwrap();
         rows[0].1.first = 5;
         assert!(!r.desk.valid_batches(2));
@@ -2513,6 +2555,8 @@ mod tests {
                     (
                         i,
                         Batch {
+                            sample_runqueue_us: None,
+                            encode_runqueue_us: None,
                             first: 2,
                             check_us: 1500,
                             encode_us: 1800,

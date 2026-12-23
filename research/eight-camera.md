@@ -1244,6 +1244,37 @@ can include blocking and preemption. A close match still includes
 memory stalls and work inside the SDK. Neither isolates memory-copy
 cost. Older reports omit CPU time. A different shard can win on every turn.
 
+For a Linux scheduler diagnostic prefix `ram_window` with
+`REPLAY_WINDOW_RUNQUEUE=1`. Each HQ and JPEG worker opens its own
+`/proc/thread-self/schedstat` and samples the second field, nanoseconds
+spent runnable on a CPU queue. The delta is converted to microseconds
+after subtraction. The 32 ranked HQ transfers include `step_runqueue_us`
+in camera order. The 32 JPEG groups have `sample_runqueue_us` covering
+the group's reads and `encode_runqueue_us` covering encoding. Each queue
+duration is **inside** the corresponding wall interval. Don't add it to
+end-to-end latency. The reads add instrumentation overhead; use matched
+unobserved runs for comparison. Missing or unusable readings are null,
+and zero means no measured delay at this resolution. A sleeping MXL
+reader can spend milliseconds off CPU without being runnable. Neither
+the residual nor this counter identifies a competing task. See the
+[kernel scheduler statistics](https://docs.kernel.org/scheduler/sched-stats.html).
+
+Two observed 1,500-turn, 10 s delay trials with four grade workers
+passed locally. The inherited 16 logical CPUs allowed one F publish
+step (source 1,014) to take 11.306 ms, of which 0.632 ms was thread
+CPU and **10.649 ms runnable wait**. That shard finished at +19.472 ms.
+In the 32 worst-finishing two-camera publishing shards, runnable wait
+accounted for 44.867 of 48.720 ms outside thread CPU in aggregate.
+For capture the corresponding sum was 30.796 of 34.414 ms. These
+are selected tails, not averages or an explanation of earlier runs.
+
+Restricting the **whole process** to CPUs 0–7 (one thread per physical
+core here) raised those wait sums to 82.732 and 130.966 ms. JPEG E
+at source 766 spent 4.123 of 4.883 ms of its encode step waiting
+runnable. Conversely H at 646 spent 5.192 ms sampling with zero
+measured runnable wait. Do not count the entire sampling interval
+as scheduler delay or treat this as evidence for pinning.
+
 In a 3,000-turn loan trial (same timing as the five-minute run), the
 late capture at source 423 finished at 20.691 ms. Its C/D shard started
 at 4.068 ms and used 6.449 ms of thread CPU over 16.623 ms elapsed.
@@ -1261,6 +1292,26 @@ distinct, inside the inherited affinity mask and in worker order.
 Each worker checks its effective mask. `grade.worker_cpus` records the
 list or null for the default inherited mask. This does not reserve cores,
 change other threads' masks or give media work real-time priority.
+
+After [batching CLF cell coordinates](frame-cost.md#selecting-the-clf-tetrahedron)
+we repeated the 10 s paired test with **6, 5, 4, 4, 5, 6** independent
+whole-picture grade workers, inherited affinity, 5 ms quiet, 15 ticks of
+lead, loans, +470/+472, four HQ and eight proxy shards, +4 ms HQ and
+unshifted programme. All six 1,500-turn runs passed (72,000 HQ, 9,000
+JPEG sets and 8,928 programme pictures). Across the 2,000 concurrent
+release turns per setting:
+
+| Workers | Grade p95 / peak ms | JPEG p95 / peak ms | HQ capture p95 / peak ms | Programme p95 / peak ms |
+|---:|---:|---:|---:|---:|
+| 4 | 70.826 / 90.785 | 4.700 / 11.028 | 10.788 / 12.361 | 2.088 / 3.949 |
+| 5 | 88.108 / 110.984 | 4.803 / 7.726 | 10.835 / 14.015 | 2.158 / 4.700 |
+| 6 | 95.725 / 117.650 | 4.942 / 9.281 | 10.908 / 12.486 | 2.289 / 4.734 |
+
+Four had the lowest p95 on each lane, despite occasionally starting
+grades later. Among the 32 slowest grades per run, maximum queue wait
+was 3.287 ms with four workers and 0.426 ms with six. These are ranked
+subsets, not maxima over every submission. Six did not buy more
+throughput at the fixed 50 fps; this does not measure burst capacity.
 
 Four 60-second loan runs in inherited/pinned/pinned/inherited order
 used the same 320 ms grade budget and 5 ms quiet interval. Pinning to

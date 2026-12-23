@@ -8,6 +8,42 @@ use std::ops::Range;
 mod coverage;
 
 #[test]
+fn an_early_edit_after_unopened_feed_windows_remains_dispatchable() {
+    let mut store = Residency::new(128);
+    for source in 0..128 {
+        let write = store.capture(source).unwrap();
+        store.complete(write.buffer, true);
+    }
+    let req = |source, earliest| Requirement {
+        source,
+        window: Window {
+            earliest,
+            deadline: Some(earliest),
+            expiry: earliest + 2,
+        },
+    };
+    let mut plan = vec![req(95, 0)];
+    plan.extend((0..100).map(|i| req(i, 10 + i)));
+    store.replace(&plan).unwrap();
+    assert!(store.active_by_open > 90);
+    assert_eq!(store.next_prefetch(), Some(plan[0]));
+    assert_eq!(store.backlog().due, 1);
+    assert_eq!(store.read_queue().hard, 1);
+    assert_eq!(store.occupancy().demanded_only, 100);
+    // An inversion inside the feed invalidates the opening-time hint.
+    plan[43] = req(42, 0);
+    store.replace(&plan).unwrap();
+    assert_eq!(store.next_prefetch(), Some(plan[43]));
+    assert_eq!(store.read_queue().hard, 2);
+    store.advance_to(2);
+    assert_eq!(store.next_prefetch(), None);
+    assert_eq!(store.occupancy().demanded_only, 99);
+    store.advance_to(105);
+    assert_eq!(store.read_queue().hard, 2);
+    store.assert_consistent();
+}
+
+#[test]
 fn live_feed_prefix_matches_sort_and_coalesce_with_expired_edits() {
     let mut store = Residency::new(MAX_FRAMES);
     let key = |r: &Requirement| (r.source, r.window.earliest);
@@ -54,6 +90,8 @@ fn live_feed_prefix_matches_sort_and_coalesce_with_expired_edits() {
                 }
                 assert_eq!(store.scratch, expected);
                 store.commit();
+                let open = |r: &&Requirement| r.window.contains(expiry);
+                assert!(store.demand().filter(open).eq(expected.iter().filter(open)));
                 store.assert_consistent();
             }
         }
@@ -232,10 +270,10 @@ pub struct Residency {
     writes: usize,
     active: Active,
     scratch: Vec<Requirement>,
-    // True only for strictly increasing sources with nondecreasing
-    // opening times. Keep the hint private until all Flows pass admission.
-    active_by_open: bool,
-    scratch_by_open: bool,
+    // Length of the prefix with strictly increasing sources and ordered
+    // opening times. Commit the hint only after all Flows pass admission.
+    active_by_open: usize,
+    scratch_by_open: usize,
     // An empty dispatch scan remains valid until time, demand or I/O changes.
     idle: bool,
     next: u64,
@@ -290,8 +328,8 @@ impl Residency {
                 skipped: 0,
             },
             scratch: Vec::with_capacity(MAX_FRAMES),
-            active_by_open: true,
-            scratch_by_open: true,
+            active_by_open: 0,
+            scratch_by_open: 0,
             idle: true,
             next: 0,
             last_capture: None,
@@ -317,7 +355,8 @@ impl Residency {
         }
         let start = self.active.first()?.source;
         let end = self.active.last()?.source.checked_add(1)?;
-        (self.active_by_open && end - start == self.active.len() as u64).then_some(start..end)
+        (self.active_by_open == self.active.len() && end - start == self.active.len() as u64)
+            .then_some(start..end)
     }
 
     fn oldest_evictable_index(&self) -> Option<usize> {
@@ -786,7 +825,7 @@ impl Residency {
             self.active.skipped = 0;
         }
         self.active.entries.push(Requirement { source, window });
-        self.active_by_open = true;
+        self.active_by_open = self.active.len();
         self.idle = false;
         Ok(())
     }
@@ -836,7 +875,7 @@ impl Residency {
         // windows untouched. Edits can still supply any order or overlap.
         let mut split = 0;
         let mut previous = None;
-        let mut by_open = true;
+        let mut ordered_from = 0;
         let mut last_open = 0;
         for (i, r) in plan.iter().enumerate() {
             let w = r.window;
@@ -851,16 +890,21 @@ impl Residency {
                 split = i;
             }
             previous = Some(r.source);
-            by_open &= last_open <= w.earliest;
+            if last_open > w.earliest {
+                ordered_from = i;
+            }
             last_open = w.earliest;
         }
-        self.scratch_by_open = split == 0 && by_open;
         self.scratch.clear();
         let grains = if split == 0 {
+            self.scratch_by_open = if ordered_from == 0 { plan.len() } else { 0 };
             self.scratch.extend_from_slice(plan);
             plan.len()
         } else {
             let unique = self.order_windows(plan, split);
+            // Only the untouched part of the feed is safe to search.
+            // An edit can open much earlier than either neighbour.
+            self.scratch_by_open = if ordered_from <= split { unique } else { 0 };
             self.merge_windows(unique)
         };
         let proposal = self.scratch.as_slice();
@@ -1009,34 +1053,33 @@ impl Residency {
         Some((req, evicted))
     }
     // Future windows still protect disk slots. Only delivery and
-    // backlog scans can ignore the unopened suffix. Expiry removes
-    // entries in place and preserves any ordering established at commit.
-    fn demand(&self) -> &[Requirement] {
-        if self.active_by_open {
-            let n = self
-                .active
-                .partition_point(|r| r.window.earliest <= self.next);
-            &self.active[..n]
-        } else {
-            &self.active
-        }
+    // backlog scans can ignore unopened entries in the ordered prefix.
+    // Always inspect the remaining windows, including earlier edits.
+    fn open_prefix(&self) -> &[Requirement] {
+        let prefix = &self.active[..self.active_by_open];
+        let n = prefix.partition_point(|r| r.window.earliest <= self.next);
+        &prefix[..n]
+    }
+
+    fn demand(&self) -> impl Iterator<Item = &Requirement> {
+        self.open_prefix()
+            .iter()
+            .chain(&self.active[self.active_by_open..])
     }
 
     fn read_candidates(&self) -> impl Iterator<Item = (usize, u64, Window)> + '_ {
         // Reading cells (including cancelled I/O) are never candidates.
-        self.demand()
-            .iter()
-            .filter_map(|&Requirement { source, window }| {
-                if !window.contains(self.next)
-                    || self.buffers[self.writes..]
-                        .iter()
-                        .any(|b| matches!(b,Buffer::Ready(r)|Buffer::Failed(r) if r.source==source))
-                {
-                    return None;
-                }
-                let i = self.find(source)?;
-                matches!(self.disk[i], Cell::Recorded(_)).then_some((i, source, window))
-            })
+        self.demand().filter_map(|&Requirement { source, window }| {
+            if !window.contains(self.next)
+                || self.buffers[self.writes..]
+                    .iter()
+                    .any(|b| matches!(b,Buffer::Ready(r)|Buffer::Failed(r) if r.source==source))
+            {
+                return None;
+            }
+            let i = self.find(source)?;
+            matches!(self.disk[i], Cell::Recorded(_)).then_some((i, source, window))
+        })
     }
 
     fn priority(&(_, source, w): &(usize, u64, Window)) -> (u64, u64, u64) {
@@ -1240,11 +1283,13 @@ impl Residency {
         // usually loses one leading Grain per turn.
         // An edit may let a later window expire ahead of a longer one.
         let expired = |r: &Requirement| r.window.expiry <= self.next;
-        if self.active_by_open {
-            let open = self.demand();
+        let ordered = self.active_by_open == self.active.len();
+        if ordered {
+            let open = self.open_prefix();
             let count = open.iter().take_while(|r| expired(r)).count();
             if !open[count..].iter().any(expired) {
                 self.active.skipped += count;
+                self.active_by_open -= count;
                 return;
             }
         }
@@ -1252,13 +1297,15 @@ impl Residency {
         // removes the previously skipped prefix as well as new holes.
         self.active.entries.retain(|r| !expired(r));
         self.active.skipped = 0;
+        self.active_by_open = if ordered { self.active.len() } else { 0 };
     }
 
     /// Full cross-table audit for simulation and shutdown, not the dispatch
     /// path. Reconstruct ownership independently of the cached counters.
     pub fn assert_consistent(&self) {
-        assert!(!self.active_by_open || self.active.is_sorted_by_key(|r| r.window.earliest));
-        assert!(!self.active_by_open || self.active.windows(2).all(|w| w[0].source < w[1].source));
+        let prefix = &self.active[..self.active_by_open];
+        assert!(prefix.is_sorted_by_key(|r| r.window.earliest));
+        assert!(prefix.windows(2).all(|w| w[0].source < w[1].source));
         let mut indexed = Occupancy::default();
         let mut scanned = Occupancy::default();
         self.count_slots(&mut indexed);

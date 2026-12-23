@@ -57,6 +57,18 @@ steady append path was unchanged. Reversing the order gave burst
 p99 of 87.46/78.09 µs with the change and 106.01/108.63 without.
 The median improvement repeated in both orders; the tails varied.
 
+Track the final opening-time inversion as well. If the borrowed
+feed has ordered openings, binary search its untouched leading
+portion for ready demand. Scan the remaining windows, since an
+edit at a later source can be due now. Disk protection still covers
+the full plan. Mixed expiry discards the hint until the next
+replacement. Differential checks include the open demand set.
+
+Across the same comparison and its reverse, mixed medians fell from
+32.01–34.08 to 17.63–17.98 µs between bursts and 69.83–76.94 to
+56.95–58.19 µs on edit bursts. The reversed runs measured p99
+37.91/37.50 versus 22.86/21.48 µs between bursts.
+
 ## Committed coverage at the feed boundary
 
 For the sorted committed slots below an exclusive feed end, the distance

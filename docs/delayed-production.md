@@ -191,6 +191,21 @@ All comparison runs, resets and pasted settings retain the loaded trace.
 Share it separately from the recipe, or extract `arrival_offsets` from
 the JSON report. Put `--arrivals` before `--sample` when combining them.
 
+To use a stopped dual recorder's retained events, choose the first
+source tick of a complete four-second window:
+
+```sh
+replay events "$session" --arrivals 1800 > observed.json &&
+replay-desk --pipeline DMFP1:30:0:1:20:100:0:cut-grade:70:10 --arrivals observed.json
+```
+
+Frame 0 now corresponds to source tick 1800. The recorder exports observed
+availability including capture lag and write completion, so **HQ arrival**
+starts at zero in this recipe. The rehearsal applies its ordering rule even
+if physical writes completed out of order. It does not reproduce the original
+read contention, edits or output clock. The copied recipe contains no media
+or session identity; keep the epoch and start tick with the trace.
+
 ### Test a cut or grade with local pictures
 
 Supply two 1920×1080 v210 files and a supported CLF. The first picture of

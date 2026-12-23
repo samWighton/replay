@@ -84,6 +84,29 @@ work or delayed completion servicing caused it. Record completion tails
 and check output after the holes reach playout before sizing a production
 pool. More recording seconds alone cannot replace a dropped capture.
 
+### Follow-up with completion telemetry
+
+Two fresh rings, same host and four write buffers per camera. Times run
+from driver tracking through observed completion, not device-only latency.
+
+| Delay / slots per camera | Completed writes | Write p99 / max | Read max | Capture gaps |
+|---|---:|---:|---:|---:|
+| 10 s / 650 | 2,682 | 14.61 / 21.80 ms | 9.64 ms | 0 |
+| 30 s / 1,800 | 4,526 | 19.97 / 205.50 ms | 11.08 ms | 14 |
+
+The second session continued reading delayed pictures throughout a write
+stall. All eight writes for sources 1863–1866 took 182–206 ms. Both
+cameras lost `[1867,1874)`. The monitor identified that exact upcoming gap
+on both feeds at tick 2270. The session ended before its delayed output
+tick 3367. Rehearsing the [exported window](../docs/delayed-production.md#rehearse-uneven-hq-delivery)
+starting at 1800 with a graded cut at frame 70 missed seven handoffs at
+both 10 and 30 seconds. **Those misses are simulated.** Neither changing
+camera nor adding render lead could retrieve these pictures.
+
+The trials differ in duration, working set and desk activity. They do not
+isolate delay as the cause. Testing only the p99 against a 20 ms period
+would have missed the write backlog.
+
 ## Sydney cost screen (USD per running hour)
 
 Use a rolling store, inputs already inside the cluster, local NVMe, x86 Linux,

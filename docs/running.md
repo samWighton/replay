@@ -1423,6 +1423,14 @@ row to verify the epoch. Without it, an empty snapshot is valid.
 It warns on stderr and skips an unterminated final row after a crash.
 Logs from before per-row epoch tagging must be read directly.
 
+`replay events SESSION --arrivals FIRST` exports 200 consecutive A/B pairs
+starting at the specified source tick for [pipeline rehearsal](delayed-production.md#rehearse-uneven-hq-delivery).
+Each number is the next recorder tick at write completion minus the
+source tick. Only explicit capture gaps become `null`. Missing attempts,
+missing completions, write errors or contradictory records in the window
+fail the export before any data is printed. Choose a window inside both
+cameras' retained history, before outstanding writes at shutdown.
+
 `replay events SESSION --summary` counts retained `present`, intentional
 `black` and `miss` rows separately for programme and preview. Each bus
 reports the first and last retained output ticks, `first_miss` and

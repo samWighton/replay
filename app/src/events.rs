@@ -1,8 +1,10 @@
 //! Read the two retained segments after playout has stopped.
+mod arrivals;
 mod cue;
 use crate::metrics::{CameraOutput, Gap, MissCounts, MissReason, Origin, Runs};
 use crate::telemetry::{ROW_BYTES, SEGMENT_BYTES, SEGMENTS};
 use anyhow::{Context, Result, ensure};
+pub use arrivals::arrivals;
 pub use cue::cue;
 #[cfg(all(test, feature = "bridge"))]
 pub(crate) use cue::verify_drill;

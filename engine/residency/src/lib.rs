@@ -93,6 +93,21 @@ fn live_feed_prefix_matches_sort_and_coalesce_with_expired_edits() {
                 let open = |r: &&Requirement| r.window.contains(expiry);
                 assert!(store.demand().filter(open).eq(expected.iter().filter(open)));
                 store.assert_consistent();
+                for next in [
+                    expiry + 1,
+                    expiry + 4,
+                    expiry + 10,
+                    expiry + 17,
+                    expiry + 1510,
+                    expiry + 1600,
+                ] {
+                    store.advance_to(next);
+                    expected.retain(|r| r.window.expiry > next);
+                    assert_eq!(&*store.active, &expected);
+                    let open = |r: &&Requirement| r.window.contains(next);
+                    assert!(store.demand().filter(open).eq(expected.iter().filter(open)));
+                    store.assert_consistent();
+                }
             }
         }
     }
@@ -1305,10 +1320,19 @@ impl Residency {
         // An edit may let a later window expire ahead of a longer one.
         let expired = |r: &Requirement| r.window.expiry <= self.next;
         let ordered = self.active_by_open == self.active.len();
-        if ordered {
+        if self.active_by_open != 0 {
             let open = self.open_prefix();
             let count = open.iter().take_while(|r| expired(r)).count();
             if !open[count..].iter().any(expired) {
+                if !ordered {
+                    // Later edits may expire independently. Compact only
+                    // their tail; preserve unopened feed windows in place.
+                    let tail = self.active.skipped + self.active_by_open;
+                    self.active
+                        .entries
+                        .extract_if(tail.., |r| expired(r))
+                        .for_each(drop);
+                }
                 self.active.skipped += count;
                 self.active_by_open -= count;
                 return;

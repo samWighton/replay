@@ -61,8 +61,7 @@ Track the final opening-time inversion as well. If the borrowed
 feed has ordered openings, binary search its untouched leading
 portion for ready demand. Scan the remaining windows, since an
 edit at a later source can be due now. Disk protection still covers
-the full plan. Mixed expiry discards the hint until the next
-replacement. Differential checks include the open demand set.
+the full plan. Differential checks include the open demand set.
 
 Across the same comparison and its reverse, mixed medians fell from
 32.01–34.08 to 17.63–17.98 µs between bursts and 69.83–76.94 to
@@ -80,6 +79,19 @@ At 1,500 ticks the first comparison was noisy: mixed medians
 15.89/15.92 µs and 57.91/57.73 → 51.14/51.18 µs. Burst p99
 reached 123.50 µs before and 104.60 µs after across the two
 orders. This avoids a redundant copy of delivery metadata only.
+
+Expiry can retain the opening order of the leading feed windows.
+When expired entries there are consecutive from the start, advance
+the start index and compact only the mixed tail. An interior hole
+in the leading run still requires a full scan. The differential
+test advances six more times through each subscription, comparing
+both the surviving windows and the subset open for delivery.
+
+The next alternating comparison and its reverse measured mixed
+medians of 15.97–18.08 → 13.33–13.59 µs and burst medians of
+51.17–58.49 → 48.22–49.27 µs. Burst p99 varied from 56.60–102.01
+before and 54.08–71.09 µs after. The trials cover local scheduling
+with immediate completions; disk latency remains unmeasured here.
 
 ## Committed coverage at the feed boundary
 

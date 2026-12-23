@@ -73,7 +73,7 @@ impl Grade {
         let rev = self.revision.as_ref()?;
         let remaining = (self.input_slots - rev.after) as f64 * 20. - rev.offset_us as f64 / 1000.;
         Some(format!(
-            "Source {} · At decision: {remaining:+.3} ms to grade deadline · {} HQ reused",
+            "Output index {} · At decision: {remaining:+.3} ms to grade deadline · {} HQ reused",
             look.start,
             rev.reused.len()
         ))
@@ -100,14 +100,23 @@ impl Grade {
         }
     }
 
-    pub(super) fn loan_count(&self, end: usize) -> usize {
-        self.finish_us.samples[..end].iter().flatten().count()
-            + self.declined.partition_point(|&i| i < end)
+    pub(super) fn loan_count(&self, end: usize, eligible: impl Fn(usize) -> bool) -> usize {
+        self.finish_us.samples[..end]
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| t.is_some() && eligible(*i))
+            .count()
+            + self
+                .declined
+                .iter()
+                .filter(|&&i| i < end && eligible(i))
+                .count()
             + self.revision.as_ref().map_or(0, |rev| {
                 rev.reused
                     .iter()
                     .filter(|(i, _, _)| {
                         *i < end
+                            && eligible(*i)
                             && self.finish_us.samples[*i].is_none()
                             && self.declined.binary_search(i).is_err()
                     })
@@ -277,7 +286,7 @@ fn a_replacement_cannot_be_dispatched_before_the_decision_or_finish_before_dispa
     assert!(!g.valid_revision());
     g.declined_at_us = Some(vec![140_080]);
     assert!(g.valid_revision());
-    assert_eq!(g.loan_count(14), 14);
+    assert_eq!(g.loan_count(14, |_| true), 14);
     g.revision.as_mut().unwrap().reused[0].1 = 140_069;
     assert!(!g.valid_revision());
     g.revision.as_mut().unwrap().reused[0].1 = 157_000;

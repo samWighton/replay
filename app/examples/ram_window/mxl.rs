@@ -188,6 +188,7 @@ fn pair(i: usize) -> Result<ProxyPair> {
 }
 
 struct Input {
+    replay: Option<replay_pipeline::Insert>,
     reference: Vec<Vec<u8>>,
     camera: Camera,
     reader: Reader,
@@ -215,13 +216,14 @@ impl Input {
             replay_mxl::publication_offset(reader.definition())? == phase.offset,
             "wrong HQ publication offset"
         );
-        let mut camera = Camera::with_history(i, phase.extra);
+        let mut camera = Camera::with_history(i, phase.slots() - SLOTS);
         camera.rotation = phase.rotation;
         Ok(Self {
+            replay: phase.replay,
             camera,
             reference,
             reader,
-            index: Index::new(SLOTS + phase.extra, phase.hold),
+            index: Index::new(phase.slots(), phase.mark_len()),
         })
     }
 
@@ -243,11 +245,12 @@ impl Input {
         })
     }
 
-    // The editorial clock always starts at source + DELAY. Extra
-    // residency moves its release, never the requested source.
+    // `tick` follows the camera cut schedule. `now` is the actual ring
+    // clock; an insert changes only which stored picture is requested.
     fn dispatch(
         &mut self,
         tick: usize,
+        now: usize,
         release: u64,
         grade: Option<&grade::SendGrade>,
         transfer: &mut Transfer,
@@ -256,25 +259,34 @@ impl Input {
         if !c.selected(tick) {
             return Ok(());
         }
-        let source = tick - DELAY;
-        let now = tick + c.ring.len() - SLOTS;
+        let ordinal = tick - DELAY;
+        let replay = self.replay.and_then(|r| r.timestamp(ordinal as u64));
+        if replay.is_some() && !self.index.marked() {
+            return Ok(());
+        }
+        let source = replay.map(usize::try_from).transpose()?.unwrap_or(ordinal);
+        // An incomplete clip leaves 25 extra rolling cells. Waiting for
+        // wrap on that camera would exhaust the processor's spare pool.
+        let lend = c.id == c.rotation.camera(tick)
+            && (self.replay.is_none() || self.index.marked())
+            && grade.is_some_and(|g| g.lends(ordinal));
         self.index.read(source, now, |slot| {
             transfer.read_start[c.id % 2] = Some(publication_offset_us(release)?);
             c.select_at(
                 source,
                 slot,
-                c.id == c.rotation.camera(tick) && grade.is_some_and(|g| g.lends(tick - DELAY)),
+                lend,
                 (!self.reference.is_empty())
-                    .then(|| self.reference[(tick - DELAY) % self.reference.len()].as_slice()),
+                    .then(|| self.reference[source % self.reference.len()].as_slice()),
             );
             ensure!(
                 c.invalid == 0,
                 "retained HQ mismatch: camera {} source {}",
                 c.id,
-                tick - DELAY
+                source
             );
             if let Some(tx) = grade {
-                tx.submit_at(c, tick, release, slot)?;
+                tx.submit_at(c, tick, release, slot, lend)?;
             }
             Ok(())
         })?;
@@ -461,9 +473,9 @@ impl Shard {
         }
     }
     fn verify_tail(&mut self, histories: Vec<History>, phase: Phase<'_>) -> Result<()> {
-        let slots = SLOTS + phase.extra - phase.mark_len();
+        let slots = phase.slots() - phase.mark_len();
         let count = self.gaps.len();
-        let expected = expected_reads(&self.gaps, phase.rotation);
+        let expected = expected_reads(&self.gaps, phase.rotation, phase.replay);
         for (camera, _) in histories.iter().flat_map(|h| &h.rings) {
             ensure!(
                 camera.reads == expected[camera.id],
@@ -476,9 +488,9 @@ impl Shard {
             self.checked += checked;
             self.held |= held;
         }
-        if phase.hold {
+        if phase.mark_len() > 0 {
             ensure!(
-                self.held == !(self.gaps[0] | self.gaps[1]),
+                self.held == held_mask(&self.gaps, phase.mark_len()),
                 "protected camera mask mismatch"
             );
         }
@@ -496,15 +508,42 @@ impl Shard {
 
 // Count scheduled deliveries independently of the dispatch loop. The final
 // DELAY captures have no read; extra history changes only the release time.
-fn expected_reads(gaps: &[u8], rotation: Rotation) -> [usize; CAMERAS] {
+fn held_mask(gaps: &[u8], len: usize) -> u8 {
+    !gaps[..len].iter().fold(0, |mask, &gap| mask | gap)
+}
+fn expected_reads(
+    gaps: &[u8],
+    rotation: Rotation,
+    replay: Option<replay_pipeline::Insert>,
+) -> [usize; CAMERAS] {
     let mut counts = [0; CAMERAS];
     for (source, &mask) in gaps[..gaps.len() - DELAY].iter().enumerate() {
+        let mask = if replay.is_some_and(|r| r.presentation().contains(&(source as u64))) {
+            !held_mask(gaps, history::CLIP)
+        } else {
+            mask
+        };
         let first = rotation.camera(source + DELAY) & !1;
         for camera in [first, first + 1] {
             counts[camera] += usize::from(mask & (1 << camera) == 0);
         }
     }
     counts
+}
+
+#[test]
+fn incomplete_held_angle_cannot_fall_back_to_current_hq() {
+    let mut gaps = [0; 600];
+    gaps[13] = 1;
+    gaps[450] = 2;
+    let insert = replay_pipeline::Insert::new(0..25, 447);
+    let phase = Phase {
+        replay: insert,
+        ..Phase::default()
+    };
+    assert_eq!(phase.loan_mask(&gaps), 254);
+    let counts = expected_reads(&gaps, Rotation::Ab, insert);
+    assert_eq!(counts, [562, 588, 0, 0, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -515,15 +554,15 @@ fn both_pair_members_account_for_their_own_gaps_even_after_capture_ends() {
     gaps[187] = 128;
     gaps[188] = 255;
     assert_eq!(
-        expected_reads(&gaps, Rotation::All),
+        expected_reads(&gaps, Rotation::All, None),
         [37, 38, 50, 49, 50, 50, 50, 49]
     );
     assert_eq!(
-        expected_reads(&gaps, Rotation::Ab),
+        expected_reads(&gaps, Rotation::Ab, None),
         [186, 188, 0, 0, 0, 0, 0, 0]
     );
     assert_eq!(
-        expected_reads(&gaps, Rotation::Gh),
+        expected_reads(&gaps, Rotation::Gh, None),
         [0, 0, 0, 0, 0, 0, 188, 187]
     );
 }
@@ -538,6 +577,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub replay: Option<replay_pipeline::Insert>,
     pub hold: bool,
     pub rotation: Rotation,
     pub check_reads: bool,
@@ -553,8 +593,48 @@ pub(super) struct Phase<'a> {
 }
 
 impl Phase<'_> {
+    pub(super) fn schedule(
+        &mut self,
+        at: u64,
+        lag: u64,
+        count: usize,
+        grade: Option<&GradeConfig<'_>>,
+    ) -> Result<()> {
+        let grade = grade
+            .filter(|g| g.programme.is_some() && g.return_us.is_some())
+            .context("replay requires Programme and return")?;
+        ensure!(
+            !self.hold && self.check_reads && (13..=23).contains(&self.extra),
+            "replay needs --retain-extra 13–23 --check-reads and replaces --hold-first"
+        );
+        ensure!(
+            (500..=1500).contains(&at) && at + (history::CLIP as u64) < count as u64,
+            "replay needs a 500–1500 tick start and a return during capture"
+        );
+        let delay = lag + (self.extra + DELAY + grade.lead + 1) as u64;
+        self.replay = Some(
+            replay_pipeline::Insert::new(0..history::CLIP as u64, at - delay)
+                .context("invalid replay")?,
+        );
+        Ok(())
+    }
+
+    fn slots(self) -> usize {
+        SLOTS + self.extra + usize::from(self.replay.is_some()) * history::CLIP
+    }
+    fn loan_mask(self, gaps: &[u8]) -> u8 {
+        if self.replay.is_some() {
+            held_mask(gaps, history::CLIP)
+        } else {
+            u8::MAX
+        }
+    }
     fn mark_len(self) -> usize {
-        usize::from(self.hold) * history::MARK
+        if self.replay.is_some() {
+            history::CLIP
+        } else {
+            usize::from(self.hold) * history::MARK
+        }
     }
     // Delay just the shard carrying the incoming programme angle.
     // Source indices, nominal releases and receiver clocks never move.
@@ -670,12 +750,12 @@ impl History {
                 })
             };
             if index.marked() {
-                for source in 0..history::MARK {
+                for source in 0..phase.mark_len() {
                     ensure!(check(&mut index, source)?, "lost protected picture");
                 }
                 held |= 1 << id;
             }
-            for source in count - SLOTS - phase.extra + phase.mark_len()..count {
+            for source in count - phase.slots() + phase.mark_len()..count {
                 checked += usize::from(check(&mut index, source)?);
             }
             index.finish()?;
@@ -736,7 +816,7 @@ fn shard(
                         gaps[tick] |= 1 << input.camera.id;
                     }
                     if let Some(read) = tick.checked_sub(phase.extra) {
-                        input.dispatch(read, index + lag, grade.as_ref(), &mut transfer)?;
+                        input.dispatch(read, tick, index + lag, grade.as_ref(), &mut transfer)?;
                     }
                     transfer.mark(local, index + lag, cpu_start, &queue, start)?;
                 }
@@ -1064,7 +1144,8 @@ pub(super) fn trial(
         }
         Ok((base, setup_us))
     })?;
-    all.grade = pool.map(|p| p.finish(count)).transpose()?;
+    let eligible = phase.loan_mask(&all.gaps);
+    all.grade = pool.map(|p| p.finish(count, eligible)).transpose()?;
     all.verify_tail(histories, phase)?;
     report(
         mode,
@@ -1121,9 +1202,10 @@ fn report(
     println!(
         "{}",
         serde_json::json!({
-            "schema":if phase.hold {"replay-window-4"}else if phase.extra==0 {"replay-window-2"}else{"replay-window-3"},"verified_tail_slots":checked,"synthetic":true,
-            "held_camera_mask":phase.hold.then_some(held),
-            "retained_extra_ticks":phase.extra,"slots_per_input":SLOTS+phase.extra,"read_drain_us":drain,
+            "schema":if phase.replay.is_some() {"replay-window-5"}else if phase.hold {"replay-window-4"}else if phase.extra==0 {"replay-window-2"}else{"replay-window-3"},"verified_tail_slots":checked,"synthetic":true,
+            "held_camera_mask":(phase.mark_len()>0).then_some(held),
+            "replay_start":phase.replay.map(|r|r.presentation().start),
+            "retained_extra_ticks":phase.extra,"slots_per_input":phase.slots(),"read_drain_us":drain,
             "read_cycle":phase.rotation.cycle(),
             "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
             "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},

@@ -4,21 +4,24 @@ use anyhow::{Context, Result, ensure};
 use replay_engine::residency::{Hold, Requirement, Residency, Window};
 
 pub(super) const MARK: usize = 2;
-const OPEN: Hold = Hold {
-    start: 0,
-    end: MARK as u64,
-    until: u64::MAX,
-};
+pub(super) const CLIP: usize = 25;
 
 pub(super) enum Index {
     Circular(Vec<Option<usize>>),
-    Protected(Box<Residency>),
+    Protected(Box<Residency>, Hold),
 }
 
 impl Index {
-    pub fn new(slots: usize, protect: bool) -> Self {
-        if protect {
-            Self::Protected(Box::new(Residency::new(slots)))
+    pub fn new(slots: usize, mark: usize) -> Self {
+        if mark > 0 {
+            Self::Protected(
+                Box::new(Residency::new(slots)),
+                Hold {
+                    start: 0,
+                    end: mark as u64,
+                    until: u64::MAX,
+                },
+            )
         } else {
             Self::Circular(vec![None; slots])
         }
@@ -29,8 +32,8 @@ impl Index {
         tick: usize,
         write: impl FnOnce(usize) -> Result<bool>,
     ) -> Result<bool> {
-        let flow = match self {
-            Self::Protected(flow) => flow,
+        let (flow, hold) = match self {
+            Self::Protected(flow, hold) => (flow, *hold),
             Self::Circular(owners) => {
                 let slot = tick % owners.len();
                 let ok = write(slot)?;
@@ -44,8 +47,8 @@ impl Index {
             .context("no capture slot during protected replay")?;
         let result = write(req.disk);
         flow.complete(req.buffer, matches!(result, Ok(true)));
-        if tick + 1 == MARK && flow.recorded(OPEN.start..OPEN.end) {
-            flow.hold(OPEN).map_err(anyhow::Error::msg)?;
+        if tick as u64 + 1 == hold.end && flow.recorded(hold.start..hold.end) {
+            flow.hold(hold).map_err(anyhow::Error::msg)?;
         }
         result
     }
@@ -59,7 +62,7 @@ impl Index {
         consume: impl FnOnce(usize) -> Result<()>,
     ) -> Result<bool> {
         let flow = match self {
-            Self::Protected(flow) => flow,
+            Self::Protected(flow, _) => flow,
             Self::Circular(owners) => {
                 let slot = source % owners.len();
                 if owners[slot] != Some(source) {
@@ -99,13 +102,13 @@ impl Index {
     }
 
     pub fn marked(&self) -> bool {
-        matches!(self, Self::Protected(flow) if flow.holds() == [OPEN])
+        matches!(self, Self::Protected(flow,hold) if flow.holds() == [*hold])
     }
 
     pub fn finish(&mut self) -> Result<()> {
-        if let Self::Protected(flow) = self {
-            if flow.holds() == [OPEN] {
-                flow.release(OPEN).map_err(anyhow::Error::msg)?;
+        if let Self::Protected(flow, hold) = self {
+            if flow.holds() == [*hold] {
+                flow.release(*hold).map_err(anyhow::Error::msg)?;
             }
             ensure!(
                 flow.holds().is_empty() && flow.inflight() == 0,
@@ -119,7 +122,7 @@ impl Index {
 
 #[test]
 fn protected_pair_survives_wrap_and_a_failed_replacement_cannot_resurrect_bytes() {
-    let mut index = Index::new(8, true);
+    let mut index = Index::new(8, MARK);
     let mut bytes = [usize::MAX; 8];
     for i in 0..100 {
         let ok = index
@@ -161,7 +164,7 @@ fn protected_pair_survives_wrap_and_a_failed_replacement_cannot_resurrect_bytes(
 #[test]
 fn incomplete_mark_never_pins_a_partial_range() {
     for gap in 0..MARK {
-        let mut index = Index::new(8, true);
+        let mut index = Index::new(8, MARK);
         for i in 0..32 {
             index.capture(i, |_| Ok(i != gap)).unwrap();
         }

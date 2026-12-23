@@ -166,6 +166,10 @@ impl Report {
             "Choose the first source of a camera or look change"
         );
         let start = i.saturating_sub(FRAMES / 2).min(self.frames - FRAMES);
+        ensure!(
+            !self.overlaps_insert(start),
+            "Lab requires continuous camera time"
+        );
         // Only the last capture completion across all shards is known.
         // An overrun cannot be attributed to either chosen angle.
         ensure!(
@@ -175,6 +179,10 @@ impl Report {
             "Capture overrun in cut window"
         );
         Ok(start)
+    }
+    fn overlaps_insert(&self, start: usize) -> bool {
+        self.replay_start
+            .is_some_and(|s| s < start + FRAMES && s + 25 > start)
     }
 
     pub(in crate::pipeline) fn rehearsal(&self, i: usize) -> Result<Setup> {
@@ -279,7 +287,18 @@ impl View {
             );
         }
         if r.cut_start(source).is_err() {
-            return Some(text("Capture overrun · No test", AMBER).into_any_element());
+            let start = source.saturating_sub(FRAMES / 2).min(r.frames - FRAMES);
+            return Some(
+                text(
+                    if r.overlaps_insert(start) {
+                        "Replay in window · No lab"
+                    } else {
+                        "Capture overrun · No test"
+                    },
+                    AMBER,
+                )
+                .into_any_element(),
+            );
         }
         let label = if self.failed_open {
             "R · Retry opening test".to_string()

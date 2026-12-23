@@ -54,8 +54,11 @@ fn encode_into(_: &[u8], _: &mut Vec<u8>, _: &mut Vec<u8>) -> Result<()> {
 // All offsets are measured from presentation, not from the observer wake.
 // No picture means no JPEG or byte charge.
 type Turn = (u64, u64, Option<u64>, usize);
+type Replay = (u64, Vec<(u64, usize, usize)>);
 
 pub(super) struct Evidence {
+    // Exact output Grains and the camera/fixture index verified on receipt.
+    replay: Option<Replay>,
     costs: return_cost::Accounting,
     wait_until: u64,
     rechecks: Vec<usize>,
@@ -66,6 +69,23 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
+    fn new(looks: &Looks, first: u64, frames: usize, monitor: &Monitor) -> Self {
+        Self {
+            replay: looks.base.replay.map(|r| {
+                (
+                    first + r.presentation().start,
+                    Vec::with_capacity(super::super::history::CLIP),
+                )
+            }),
+            costs: return_cost::Accounting::new(frames),
+            wait_until: monitor.wait_until,
+            rechecks: Vec::with_capacity(frames),
+            misses: Vec::with_capacity(32),
+            phase: monitor.phase,
+            rows: Vec::with_capacity(frames),
+            black: Vec::with_capacity(frames),
+        }
+    }
     pub fn attach(self, output: &mut Value) -> Result<()> {
         let staged: Vec<usize> = serde_json::from_value(output["black_staged"].clone())?;
         let received = self.rows.iter().filter(|r| r.2.is_some()).count();
@@ -86,7 +106,8 @@ impl Evidence {
         let clean = received == self.rows.len() && late == 0;
         let slowest = self.costs.slowest(&self.rows);
         output["monitor"] = json!({"phase_us":self.phase,"turn_us":self.rows,"received":received,"late":late,"black":self.black,"clean":clean,"slowest":slowest,
-            "wait_until_us":self.wait_until,"slice_rechecks":self.rechecks,"miss_checks":self.misses});
+            "wait_until_us":self.wait_until,"slice_rechecks":self.rechecks,"miss_checks":self.misses,
+            "replay":self.replay});
         Ok(())
     }
 }
@@ -120,15 +141,7 @@ impl Monitor {
         let mut rgb = Vec::new();
         let mut jpeg = Vec::new();
         encode_into(&black, &mut rgb, &mut jpeg)?;
-        let mut evidence = Evidence {
-            costs: return_cost::Accounting::new(frames),
-            wait_until: self.wait_until,
-            rechecks: Vec::with_capacity(frames),
-            misses: Vec::with_capacity(32),
-            phase: self.phase,
-            rows: Vec::with_capacity(frames),
-            black: Vec::with_capacity(frames),
-        };
+        let mut evidence = Evidence::new(looks, first, frames, self);
         for i in 0..frames {
             let index = first + i as u64;
             if stop.load(Ordering::Relaxed) {
@@ -169,7 +182,12 @@ impl Monitor {
                 ensure!(frame == black, "wrong black return at {i}");
                 evidence.black.push(i);
             } else {
-                self.verify(looks, i, &frame)?;
+                let (camera, media) = self.verify(looks, i, &frame)?;
+                if media != i
+                    && let Some((_, rows)) = &mut evidence.replay
+                {
+                    rows.push((index, camera, media));
+                }
             }
         }
         Ok(evidence)
@@ -196,17 +214,23 @@ impl Monitor {
         })
     }
 
-    fn verify(&self, looks: &Looks, source: usize, frame: &[u8]) -> Result<()> {
+    fn verify(&self, looks: &Looks, source: usize, frame: &[u8]) -> Result<(usize, usize)> {
         let (reference, _) = looks.select(source);
         let camera = reference.rotation.camera(source + DELAY);
         let pictures = &reference.outputs[camera];
-        let picture = source % pictures.len();
+        let media = reference
+            .replay
+            .and_then(|r| r.timestamp(source as u64))
+            .map(usize::try_from)
+            .transpose()?
+            .unwrap_or(source);
+        let picture = media % pictures.len();
         let middle = ROW_BYTES..BYTES - ROW_BYTES;
         ensure!(
             frame[middle.clone()] == pictures[picture][middle],
             "wrong return body at {source}"
         );
-        let stamp = Camera::tag(source, camera);
+        let stamp = Camera::tag(media, camera);
         let mut row = [0; ROW_BYTES];
         let mut expected = [0; ROW_BYTES];
         for (j, at) in [0, BYTES - ROW_BYTES].into_iter().enumerate() {
@@ -219,6 +243,6 @@ impl Monitor {
                 "wrong return edge at {source}"
             );
         }
-        Ok(())
+        Ok((camera, media))
     }
 }

@@ -800,13 +800,14 @@ fn main() -> Result<()> {
     let (args, proxy_cpus) = option(args, "--proxy-cpus");
     let (args, proxy_shards) = option(args, "--proxy-shards");
     let (args, mode, mut phase) = fixture_mode(args)?;
+    let (args, replay) = option(args, "--replay-at");
     let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
         rest => (rest, None),
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|--retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D|[--replay-at TURN] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;
@@ -842,10 +843,16 @@ fn main() -> Result<()> {
             count.saturating_sub(phase.extra),
         )?;
         phase.validate(workers)?;
+        if let Some(value) = replay {
+            phase.schedule(value.parse()?, lag, count, grading.as_ref())?;
+        }
         return mxl::trial(workers, count, lag, mode, phase, desk, grading);
     }
     ensure!(
-        mode == mxl::Mode::Hq && phase == mxl::Phase::default() && grading.is_none(),
+        replay.is_none()
+            && mode == mxl::Mode::Hq
+            && phase == mxl::Phase::default()
+            && grading.is_none(),
         "timing options require --mxl LAG"
     );
     let mut cameras = (0..CAMERAS).map(Camera::new).collect::<Vec<_>>();

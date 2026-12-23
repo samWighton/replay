@@ -188,6 +188,7 @@ pub(super) struct SendGrade {
     // Once capture stops the ring no longer wraps. Lending the remaining
     // tail would pin every processor spare until the final verification.
     loans: std::ops::Range<usize>,
+    replay: Option<replay_pipeline::Insert>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -197,6 +198,14 @@ enum Refusal {
     PoolBusy,
     InputsHeld,
     QueueFull,
+}
+
+fn loanable(
+    range: &std::ops::Range<usize>,
+    replay: Option<replay_pipeline::Insert>,
+    source: usize,
+) -> bool {
+    range.contains(&source) && !replay.is_some_and(|r| r.presentation().contains(&(source as u64)))
 }
 
 impl SendGrade {
@@ -217,12 +226,18 @@ impl SendGrade {
     }
 
     pub fn lends(&self, source: usize) -> bool {
-        self.loan && self.loans.contains(&source)
+        self.loan && loanable(&self.loans, self.replay, source)
     }
 
     #[cfg(test)]
     fn submit(&self, camera: &mut Camera, tick: usize, released: u64) -> Result<()> {
-        self.submit_at(camera, tick, released, (tick - DELAY) % camera.ring.len())
+        self.submit_at(
+            camera,
+            tick,
+            released,
+            (tick - DELAY) % camera.ring.len(),
+            self.lends(tick - DELAY),
+        )
     }
 
     pub fn submit_at(
@@ -231,6 +246,7 @@ impl SendGrade {
         tick: usize,
         released: u64,
         slot: usize,
+        lend: bool,
     ) -> Result<()> {
         if camera.id != camera.rotation.camera(tick) {
             return Ok(());
@@ -244,7 +260,7 @@ impl SendGrade {
         let Some(spare) = pool.iter_mut().find(|s| Arc::strong_count(s) == 1) else {
             return self.refuse(source, Refusal::InputsHeld);
         };
-        if self.lends(source) {
+        if lend {
             camera.lend(slot, spare);
         } else {
             std::mem::swap(Arc::get_mut(spare).unwrap(), &mut camera.output);
@@ -267,6 +283,7 @@ impl SendGrade {
 }
 
 struct Reference {
+    replay: Option<replay_pipeline::Insert>,
     rotation: super::Rotation,
     transform: clf::Transform,
     outputs: Vec<Vec<Vec<u8>>>,
@@ -284,7 +301,7 @@ impl Looks {
         mode: Mode<'_>,
         frames: usize,
         config: &super::GradeConfig<'_>,
-        rotation: super::Rotation,
+        phase: super::Phase<'_>,
     ) -> Result<Self> {
         if let Some((range, _)) = &config.look {
             ensure!(
@@ -292,9 +309,9 @@ impl Looks {
                 "look return must have a scheduled picture"
             );
         }
-        let base = Reference::new(mode, config.path, rotation)?;
+        let base = Reference::new(mode, config.path, phase)?;
         let insert = if let Some((range, path)) = &config.look {
-            let other = Reference::new(mode, path, rotation)?;
+            let other = Reference::new(mode, path, phase)?;
             ensure!(
                 base.transform.id != other.transform.id,
                 "expected distinct look ProcessList IDs"
@@ -345,6 +362,7 @@ fn drain_copies_do_not_pin_spares_when_capture_stops_wrapping() {
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
         loan: true,
         loans: 0..0,
+        replay: None,
     };
     for i in 0..4 {
         c.copy(i);
@@ -370,6 +388,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
         loan: true,
         loans: 0..usize::MAX,
+        replay: None,
     };
     let original = c.ring[0].as_ptr();
     tx.submit(&mut c, DELAY, 100).unwrap();
@@ -395,7 +414,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
 }
 
 impl Reference {
-    fn new(mode: Mode<'_>, path: &Path, rotation: super::Rotation) -> Result<Self> {
+    fn new(mode: Mode<'_>, path: &Path, phase: super::Phase<'_>) -> Result<Self> {
         let transform = clf::load(path)?;
         let mut outputs = Vec::new();
         for id in 0..CAMERAS {
@@ -410,7 +429,8 @@ impl Reference {
         Ok(Self {
             transform,
             outputs,
-            rotation,
+            rotation: phase.rotation,
+            replay: phase.replay,
         })
     }
 
@@ -425,7 +445,13 @@ impl Reference {
         };
         ensure!(j.angle == expected_camera, "wrong camera at cut");
         let angle = &self.outputs[expected_camera];
-        let expected = &angle[j.source % angle.len()];
+        let media = self
+            .replay
+            .and_then(|r| r.timestamp(j.source as u64))
+            .map(usize::try_from)
+            .transpose()?
+            .unwrap_or(j.source);
+        let expected = &angle[media % angle.len()];
         let middle = ROW_BYTES..BYTES - ROW_BYTES;
         ensure!(
             expected[middle.clone()] == output[middle],
@@ -620,7 +646,7 @@ impl Pool {
             .transpose()?;
         let revision = Revision::new(&config)?.map(Arc::new);
         let results = config.programme.map(|_| Arc::new(Results::new(lead)));
-        let reference = Arc::new(Looks::new(mode, count - DELAY, &config, phase.rotation)?);
+        let reference = Arc::new(Looks::new(mode, count - DELAY, &config, phase)?);
         let (jobs, rx) = sync_channel::<Job>(lead);
         let rx = Arc::new(Mutex::new(rx));
         let free = (0..lead).map(|_| Arc::new(vec![0xff; BYTES])).collect();
@@ -663,6 +689,7 @@ impl Pool {
                 revision,
                 loan: config.loan,
                 loans: phase.mark_len()..count - DELAY - phase.extra,
+                replay: phase.replay,
                 jobs,
                 refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),
                 free: Arc::new(Mutex::new(free)),
@@ -698,7 +725,7 @@ impl Pool {
         Ok(())
     }
 
-    pub fn finish(mut self, count: usize) -> Result<(bool, serde_json::Value)> {
+    pub fn finish(mut self, count: usize, loan_mask: u8) -> Result<(bool, serde_json::Value)> {
         let budget = self.lead as u64 * 20_000;
         drop(self.submit.jobs);
         let mut results = vec![None; count - DELAY];
@@ -737,8 +764,10 @@ impl Pool {
             .map(|d| d.report(&drafts, &results))
             .transpose()?;
         let refused = refused_jobs(&self.submit.refusals);
-        let loaned = submitted(&results[..self.submit.loans.end], &declined, &drafts)
-            - submitted(&results[..self.submit.loans.start], &declined, &drafts);
+        let loaned = submitted(&results, &declined, &drafts, |i| {
+            loanable(&self.submit.loans, self.submit.replay, i)
+                && loan_mask & (1 << self.reference.base.rotation.camera(i + DELAY)) != 0
+        });
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
         let (missing, late) = failed_jobs(&results, budget);
@@ -769,10 +798,16 @@ impl Pool {
     }
 }
 
-fn submitted(results: &[Option<u64>], declined: &[usize], drafts: &[revision::Draft]) -> usize {
+fn submitted(
+    results: &[Option<u64>],
+    declined: &[usize],
+    drafts: &[revision::Draft],
+    lent: impl Fn(usize) -> bool,
+) -> usize {
     results
         .iter()
         .enumerate()
+        .filter(|(i, _)| lent(*i))
         .filter(|(i, t)| {
             t.is_some()
                 || declined.binary_search(i).is_ok()

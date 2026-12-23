@@ -144,8 +144,11 @@ impl View {
                     .bg(rgb(PANEL))
                     .child(text(
                         format!(
-                            "{} · Source {i} · Camera {}",
+                            "{} · {} · Camera {}",
                             ["Before", "Selected", "After"][j],
+                            self.report
+                                .replayed(i)
+                                .map_or_else(|| format!("Source {i}"), |s| format!("Replay {s}")),
                             grade.angle(i)
                         ),
                         if j == 1 { BLUE } else { MUTED },

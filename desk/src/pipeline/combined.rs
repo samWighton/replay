@@ -59,6 +59,7 @@ pub(super) struct Report {
     read_cycle: Option<[usize; 8]>,
     verified_read_bytes: Option<u64>,
     held_camera_mask: Option<u8>,
+    replay_start: Option<usize>,
     verified_tail_slots: Option<usize>,
     #[serde(default)]
     retained_extra_ticks: usize,
@@ -871,8 +872,9 @@ impl Report {
         let grade_left = self.grade.budget_us.checked_sub(grade)?;
         let output_left = PERIOD.checked_sub(output.us?)?;
         Some(format!(
-            "{} source {source}   ·   Grade {:.3} ms early   ·   Programme {:.3} ms before deadline",
+            "{} source {}   ·   Grade {:.3} ms early   ·   Programme {:.3} ms before deadline",
             self.grade.angle(source),
+            self.replayed(source).unwrap_or(source),
             grade_left as f64 / 1000.,
             output_left as f64 / 1000.
         ))
@@ -978,12 +980,19 @@ impl Report {
             format!("Camera {}", camera(i))
         };
         let outcome = self.grade.programme.fault_at(i)?;
-        let mut label = format!("{target}   ·   {outcome} at source {i}");
+        let mut label = format!(
+            "{target}   ·   {outcome} at source {}",
+            self.replayed(i).unwrap_or(i)
+        );
         if point.black {
             let g = &self.grade;
             let detail = match g.finish_us.samples[i] {
-                None if mask(&self.missing_masks, i) & (1 << g.camera(i)) != 0 => {
-                    "HQ missing".into()
+                None if self.read_mask(i) & (1 << g.camera(i)) != 0 => {
+                    if self.replayed(i).is_some() {
+                        "Incomplete held clip".into()
+                    } else {
+                        "HQ missing".into()
+                    }
                 }
                 None if g.declined.binary_search(&i).is_ok() => g.decline_detail(i),
                 None => g.refusal(i).into(),
@@ -1028,15 +1037,36 @@ impl Report {
             },
         );
         let checks = match self.held_camera_mask {
-            Some(mask) => format!("Full checks · Held 0–1: {}/8", mask.count_ones()),
+            Some(mask) => format!(
+                "Full checks · Held 0–{}: {}/8",
+                self.mark_len() - 1,
+                mask.count_ones()
+            ),
             None if self.verified_read_bytes.is_some() => "Full read checks".into(),
             None => "Stamp checks".into(),
         };
+        if let Some(start) = self.replay_start {
+            let passed = (start..start + 25)
+                .filter(|&i| self.grade.programme.fault_at(i).is_none())
+                .count();
+            return Some((
+                format!(
+                    "I   Replay at {:.2} s · {passed}/25 on time · {reads} · {checks} · Drain {:.3} ms ›",
+                    (start + self.programme_delay()) as f64 / 50.,
+                    peak as f64 / 1000.
+                ),
+                if passed < 25 || peak >= PERIOD || self.held_camera_mask != Some(255) {
+                    AMBER
+                } else {
+                    BLUE
+                },
+            ));
+        }
         Some((
             format!(
                 "RAM {} ms · {reads} · {} slots/cam · {checks} · Last {} peak {:.3} ms at {source}",
                 (READ + self.retained_extra_ticks) * 20,
-                16 + self.retained_extra_ticks,
+                self.slots_per_input.unwrap_or(16),
                 self.retained_extra_ticks,
                 peak as f64 / 1000.
             ),
@@ -1056,7 +1086,7 @@ impl Report {
         let n = self.cuts().count();
         let status = if self.cuts().any(|i| i == source) {
             let angle = self.grade.camera(source);
-            let captured = mask(&self.missing_masks, source) & (1 << angle) == 0;
+            let captured = self.read_mask(source) & (1 << angle) == 0;
             let outcome = if !captured {
                 "HQ missing"
             } else if self.point(5, source + self.delay(5)).unwrap().fault() {
@@ -1083,6 +1113,11 @@ impl Report {
     /// Follow the same picture, not the adjacent work at the current turn.
     fn counterpart(&self, slot: usize, lane: usize) -> Option<(usize, usize)> {
         let source = slot.checked_sub(self.delay(lane))?;
+        // The insert replaced the scheduled input. There is no matching
+        // output for this capture, even though the indices coincide.
+        if lane < 4 && self.replayed(source).is_some() {
+            return None;
+        }
         let target = if lane == 5 { 4 } else { 5 };
         let next = source + self.delay(target);
         self.point(target, next).map(|_| (next, target))
@@ -1223,7 +1258,7 @@ impl Report {
         ensure!(
             (match self.schema.as_str() {
                 "replay-window-1" => self.grade.camera_cycle.is_none(),
-                "replay-window-2" | "replay-window-3" | "replay-window-4" =>
+                "replay-window-2" | "replay-window-3" | "replay-window-4" | "replay-window-5" =>
                     self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
                 _ => false,
             }) && self.valid_retention()
@@ -1270,19 +1305,16 @@ impl Report {
         }
         let reads = (0..n - READ)
             .map(|i| {
-                2 - (mask(&self.missing_masks, i) & (3 << (self.grade.camera(i) & !1))).count_ones()
-                    as usize
+                2 - (self.read_mask(i) & (3 << (self.grade.camera(i) & !1))).count_ones() as usize
             })
             .sum::<usize>();
-        let surviving = (n - 16 - self.retained_extra_ticks + self.mark_len()..n)
+        let surviving = (n - self.slots_per_input.unwrap_or(16) + self.mark_len()..n)
             .map(|i| mask(&self.missing_masks, i).count_zeros() as usize)
             .sum::<usize>();
         ensure!(
             self.delayed_reads == reads
-                && self
-                    .held_camera_mask
-                    .is_none_or(|held| held
-                        == !(mask(&self.missing_masks, 0) | mask(&self.missing_masks, 1)))
+                && self.held_camera_mask.is_none_or(|held| held
+                    == !(0..self.mark_len()).fold(0, |m, i| m | mask(&self.missing_masks, i)))
                 && self
                     .verified_read_bytes
                     .is_none_or(|bytes| self.retained_extra_ticks > 0
@@ -1338,9 +1370,17 @@ impl Report {
                     .valid_batches(8 / self.proxy_shards.unwrap_or(self.shards)),
             "Invalid proxy sampling or JPEG batch evidence"
         );
+        let gaps = self.replay_start.map(|_| {
+            (0..n - READ)
+                .filter_map(|i| {
+                    let m = self.read_mask(i);
+                    (m != 0).then_some((i, m))
+                })
+                .collect::<Vec<_>>()
+        });
         self.capture_finish_us.check_history(
             8 / self.shards,
-            Some(&self.missing_masks),
+            Some(gaps.as_deref().unwrap_or(&self.missing_masks)),
             self.retained_extra_ticks,
             self.fixed(),
         )?;
@@ -1357,8 +1397,21 @@ impl Report {
         Ok(())
     }
 
+    fn replayed(&self, i: usize) -> Option<usize> {
+        let insert = replay_pipeline::Insert::new(0..25, self.replay_start? as u64)?;
+        insert.timestamp(i as u64).map(|s| s as usize)
+    }
+    fn read_mask(&self, i: usize) -> u8 {
+        if self.replayed(i).is_some() {
+            !self.held_camera_mask.unwrap_or_default()
+        } else {
+            mask(&self.missing_masks, i)
+        }
+    }
     fn mark_len(&self) -> usize {
-        if self.held_camera_mask.is_some() {
+        if self.replay_start.is_some() {
+            25
+        } else if self.held_camera_mask.is_some() {
             2
         } else {
             0
@@ -1367,7 +1420,24 @@ impl Report {
 
     fn valid_retention(&self) -> bool {
         let extra = self.retained_extra_ticks;
-        if self.schema == "replay-window-4" {
+        if (self.schema == "replay-window-5") != self.replay_start.is_some() {
+            return false;
+        }
+        if let Some(start) = self.replay_start {
+            if !(13..=23).contains(&extra)
+                || start > 1500
+                || self.mxl_lag > 3
+                || self.grade.input_slots > 50
+                || self.grade.programme.monitor.is_none()
+            {
+                return false;
+            }
+            let turn = start + self.programme_delay();
+            if !(500..=1500).contains(&turn) || turn + 25 >= self.frames {
+                return false;
+            }
+        }
+        if matches!(self.schema.as_str(), "replay-window-4" | "replay-window-5") {
             if self.held_camera_mask.is_none()
                 || self.verified_read_bytes.is_none()
                 || self.read_cycle.is_none()
@@ -1385,13 +1455,17 @@ impl Report {
         {
             return false;
         }
-        if !matches!(self.schema.as_str(), "replay-window-3" | "replay-window-4") {
+        if !matches!(
+            self.schema.as_str(),
+            "replay-window-3" | "replay-window-4" | "replay-window-5"
+        ) {
             return extra == 0
                 && self.read_drain_us.is_empty()
                 && self.slots_per_input.is_none_or(|n| n == 16);
         }
         (1..=48).contains(&extra)
-            && self.slots_per_input == Some(extra + 16)
+            && self.slots_per_input
+                == Some(extra + 16 + usize::from(self.replay_start.is_some()) * 25)
             && self.verified_tail_slots.is_some()
             && self.read_drain_us.len() == extra
             && !self.shared_source
@@ -1416,7 +1490,7 @@ impl Report {
                 && g.declined
                     .iter()
                     .all(|&i| g.missing.binary_search(&i).is_ok()
-                        && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)
+                        && self.read_mask(i) & (1 << g.camera(i)) == 0)
                 && samples.len() == n
                 && g.valid_look()
                 && g.valid_revision()
@@ -1433,6 +1507,10 @@ impl Report {
         ensure!(p.valid_proof(), "Inconsistent programme readback pictures");
         ensure!(p.valid_monitor(), "Invalid programme monitor samples");
         ensure!(
+            self.valid_replay_returns(),
+            "Inconsistent held replay readbacks"
+        );
+        ensure!(
             g.missing
                 .iter()
                 .copied()
@@ -1445,10 +1523,17 @@ impl Report {
                         .iter()
                         .copied()
                         .filter(|&i| g.declined.binary_search(&i).is_err()
-                            && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)))
+                            && self.read_mask(i) & (1 << g.camera(i)) == 0)))
                 && g.loaned
                     == if g.loan {
-                        g.loan_count(n - self.retained_extra_ticks) - g.loan_count(self.mark_len())
+                        g.loan_count(n - self.retained_extra_ticks, |i| {
+                            i >= self.mark_len()
+                                && self.replayed(i).is_none()
+                                && (self.replay_start.is_none()
+                                    || self.held_camera_mask.unwrap_or_default()
+                                        & (1 << g.camera(i))
+                                        != 0)
+                        })
                     } else {
                         0
                     }
@@ -1459,10 +1544,11 @@ impl Report {
             "Invalid grade counts"
         );
         ensure!(
-            (0..n).all(|i| (mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0
-                || samples[i].is_none())
-                && (samples[i].is_some_and(|t| t < g.budget_us)
-                    || p.black_staged.binary_search(&i).is_ok())),
+            (0..n).all(
+                |i| (self.read_mask(i) & (1 << g.camera(i)) == 0 || samples[i].is_none())
+                    && (samples[i].is_some_and(|t| t < g.budget_us)
+                        || p.black_staged.binary_search(&i).is_ok())
+            ),
             "Invalid substitution evidence"
         );
         let skipped = p.offset_us.iter().filter(|x| x.is_none()).count();
@@ -2093,6 +2179,23 @@ impl View {
                 )
             })
     }
+    fn jump_insert(&mut self, cx: &mut Context<Self>) {
+        if let Some(start) = self.report.replay_start {
+            let first = start + self.report.delay(5);
+            self.slot = if self.anchor >= 4
+                && self
+                    .report
+                    .replayed(self.slot - self.report.delay(self.anchor))
+                    .is_some()
+            {
+                first + 25
+            } else {
+                first
+            };
+            self.anchor = 5;
+            cx.notify();
+        }
+    }
     fn jump_cut(&mut self, cx: &mut Context<Self>) {
         if let Some((slot, lane)) = self
             .axis
@@ -2124,12 +2227,13 @@ impl View {
                     (p.us.unwrap() as f32 / p.budget as f32).max(0.12),
                 ),
             };
+            let replay = source.filter(|_| lane >= 4).and_then(|s| r.replayed(s));
             plot = plot.child(
                 div()
                     .id((NAMES[lane], i))
                     .tooltip(move |_, cx| {
                         cx.new(|_| {
-                            let location = match (source, angle) {
+                            let location = match (replay.or(source), angle) {
                                 (Some(s), Some(a)) if release => {
                                     format!("Turn {i} · {a} source {s}")
                                 }
@@ -2194,7 +2298,15 @@ impl View {
         let label = p.map_or_else(
             || r.unscheduled(lane, self.slot),
             |p| {
-                if lane >= 4 && r.release {
+                if lane >= 4
+                    && let Some(media) = r.replayed(self.slot - r.delay(lane))
+                {
+                    format!(
+                        "{} replay {media} · {}",
+                        r.grade.angle(self.slot - r.delay(lane)),
+                        p.label()
+                    )
+                } else if lane >= 4 && r.release {
                     let source = self.slot - r.delay(lane);
                     format!(
                         "{} source {source}   ·   {}",
@@ -2323,9 +2435,18 @@ impl Render for View {
         } else {
             text("Programme impaired", AMBER)
         };
-        let source = p.first - r.programme_delay() as u64 + i as u64;
+        let follow = i - r.delay(self.anchor);
+        let replay = if self.anchor >= 4 {
+            r.replayed(follow)
+        } else {
+            None
+        };
+        let source = p.first - r.programme_delay() as u64
+            + if r.release { i } else { replay.unwrap_or(i) } as u64;
         let cut = if r.release {
             format!("Turn {i}   ·   TAI tick {source}")
+        } else if self.anchor < 4 && r.replayed(i).is_some() {
+            "Replaced by replay".into()
         } else if i < n - READ {
             format!("{} → Programme {}", r.grade.angle(i), p.first + i as u64)
         } else {
@@ -2382,7 +2503,10 @@ impl Render for View {
         } else {
             NAMES[self.anchor]
         };
-        let follow = i - r.delay(self.anchor);
+        let selected = replay.map_or_else(
+            || format!("{anchor} · Source {follow}"),
+            |s| format!("{anchor} · Replay {s}"),
+        );
         let counterpart = r.counterpart(i, self.anchor);
         let axis = format!("T   {} ›", if r.release { "Source" } else { "Release" });
         let workers = if r.grade.worker_cpus.is_some() {
@@ -2443,7 +2567,9 @@ impl Render for View {
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child(title)).child(verdict.text_xl()))
             .child(self.continuity(cx))
-            .when_some(r.retention_label(),|el,(line,color)|el.child(text(line,color)))
+            .when_some(r.retention_label(),|el,(line,color)|el.child(text(line,color).id("retention")
+                .when(r.replay_start.is_some(),|el|el.cursor_pointer().bg(rgb(PANEL)).px_2()
+                    .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(|v,_,_,cx|v.jump_insert(cx))))))
             .when(history_warning,|el| el.child(text("Legacy 4-slot ring · 3 ticks can reach the writer’s reserved slot · Retest with 5 slots", AMBER)))
             .when(r.cut_slip_us>0, |el|el.child(text(r.slip_label(follow,self.output.missed_cuts.len()),BLUE)
                 .id("next-injection").cursor_pointer().bg(rgb(PANEL)).px_2()
@@ -2473,7 +2599,7 @@ impl Render for View {
                     format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late)
                 },if p.late+p.skipped>0{AMBER}else{MUTED})))
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
-            .child(row().flex_wrap().child(text(format!("{anchor} · Source {follow}"),BLUE))
+            .child(row().flex_wrap().child(text(selected,BLUE))
                 .when(self.sharing(),|el|el.child(self.shared_turn(cx)))
                 .when(!self.sharing(),|el|el.when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE)))
                 .when_some(counterpart, |el,(next,lane)|el.child(text(if lane==5 {"O  Output ›"}else{"O  Grade ›"},BLUE)
@@ -2522,6 +2648,7 @@ impl Render for View {
                 if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
                 if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
                 if e.keystroke.key=="r" && !e.is_held && e.keystroke.modifiers==Default::default() {v.rehearse(cx);return;}
+                if e.keystroke.key=="i" && !e.is_held && e.keystroke.modifiers==Default::default() {v.jump_insert(cx);return;}
                 if e.keystroke.key=="v" && !e.is_held && e.keystroke.modifiers==Default::default() {v.next_look(cx);return;}
                 if e.keystroke.key=="p" && !e.is_held && e.keystroke.modifiers==Default::default() {v.open_proof(cx);return;}
                 if matches!(e.keystroke.key.as_str(),"o"|"j") && e.is_held {return;}
@@ -2681,6 +2808,7 @@ mod tests {
             read_cycle: None,
             verified_read_bytes: None,
             held_camera_mask: None,
+            replay_start: None,
             verified_tail_slots: None,
             retained_extra_ticks: 0,
             slots_per_input: None,
@@ -3436,6 +3564,21 @@ mod tests {
         r.grade.loaned = 140;
         r.grade.programme.first += 48;
         r
+    }
+
+    #[test]
+    fn replay_uses_only_complete_angles_and_returns_to_the_running_clock() {
+        let mut r = retained_fixture();
+        r.replay_start = Some(447);
+        r.held_camera_mask = Some(253);
+        r.missing_masks = vec![(13, 2), (450, 4), (472, 8)];
+        assert_eq!(r.replayed(446), None);
+        assert_eq!(r.replayed(447), Some(0));
+        assert_eq!(r.read_mask(450), 2);
+        assert_eq!(r.replayed(471), Some(24));
+        assert_eq!(r.replayed(472), None);
+        assert_eq!(r.read_mask(472), 8);
+        assert!(!r.valid_retention());
     }
 
     #[test]

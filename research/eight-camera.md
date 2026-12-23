@@ -1730,6 +1730,65 @@ all 16 protected pictures remained intact while eight rolling tail
 positions were absent. The inspector must still reject that run:
 26 black pictures reached Programme.
 
+A five-minute rotating run protected all 16 early pictures through
+15,000 capture turns. All 120,000 captures, 29,976 delayed reads
+(165,755,289,600 bytes compared), 14,988 Programme pictures and
+confidence returns passed, including 599 cuts. Peak HQ publication,
+capture, Programme and return took 17.486, 16.266, 3.914 and
+15.663 ms. All 496 rolling tail pictures also matched.
+
+### Replaying captured HQ during ongoing recording
+
+`--mxl 2 --replay-at 1500 --retain-extra 23 --check-reads --paired-clips DIR`
+inserts a half-second replay at the 30-second mark. Use 500 for ten
+seconds. Include grading, Programme and the independent return reader.
+The start is measured from the first input Grain, in 50 Hz ticks.
+Require 500–1500 inclusive, at least one subsequent turn after the
+insert, and 13–23 extra ticks. This mode replaces `--hold-first`.
+With 23 extra ticks each camera has 25 protected and 39 rolling
+slots. The 25 protected pictures are actual MXL captures from the
+stamped eight-picture fixture loop. This demonstrates the age of a
+short replay; continuous 30-second retention remains untested here.
+
+At lag two, lead 15 and E=23 the normal Programme delay is 53 ticks.
+For a start at 1500, output indices 1447–1471 use captured pictures
+0–24. Programme then resumes at picture 1472. The camera cycle, CLF
+interval, revision and proof arguments use output indices throughout.
+The original picture index selects the stored bytes and expected
+stamp. The independent monitor checks the graded picture including
+both transformed edge rows. Its `replay` evidence records the first
+scheduled output Grain and triples of output Grain, zero-based camera
+and original picture index for each verified, unsubstituted return.
+The report is unauthenticated.
+
+A camera missing even one of the first 25 pictures is excluded
+from the replay. Its ordinary delayed reads continue by copying:
+without the hold, 25 more slots rotate and a loan could remain
+outstanding longer than the processor's entire spare pool allows.
+In an initial fixed GH test with lag one and 40 ms incoming cut
+slips this caused 269 extra input refusals. A missing selected
+angle during replay must give black, never a current picture.
+
+With that copy rule the same injection produced zero refusals. Both
+G and H lacked a complete mark, so 25 replay positions and 44 ordinary
+positions went black. All 588 returns arrived, including those 69
+black substitutions. In separate clean rotating trials at 10 and
+30 seconds, the monitor verified the original indices 0–15 from E
+and 16–24 from G in both inserts. The 25 JPEG sizes matched between
+trials (380,145 bytes per insert). The first eight inputs were reused
+after a look revision. Peak grade/Programme/return times within the
+insert were 216.902/2.591/6.327 and 218.667/1.815/7.827 ms respectively,
+against 300/20/20 ms budgets. All 588 and 1,588 outputs passed.
+
+One repeat at 30 seconds failed combined acceptance despite intact
+Programme and returns. At source 1015, A's proxy began rendering at
++0.878 ms and finished publication at +13.963 ms, after the sampler
+returned pending at +12.150 ms. Rendering used 2.883 ms of CPU.
+This is a missed camera set even though publication beat 20 ms.
+In a separate rotating fault test at 13 seconds, A supplied the
+first 15 replay pictures. The switch to C produced ten black
+pictures because its initial mark had a gap. Capture continued.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),

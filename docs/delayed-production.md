@@ -820,6 +820,16 @@ bytes again after wraparound. A smaller count means one or both
 initial pictures were missing on some cameras. This test uses RAM;
 it does not establish recovery after a restart.
 
+**I** in a held replay report jumps to the first replay picture on
+Programme. Press it again inside the replay to inspect the return
+to the running feed. The replay row counts timely graded outputs
+out of 25. Check the Return JPEG lane separately for monitor misses.
+**P** opens the receiver pictures if the report includes them.
+During replay, grade, Programme and return labels show the original
+picture number (0–24). Input lanes continue on the recording clock.
+The lab cannot model a jump in camera time, so **R** is unavailable
+for any 200-picture window that crosses the replay.
+
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock
 tick. On the source axis this can jump to a different picture. Use

@@ -1,8 +1,10 @@
 //! Portable planning for one 50 Hz output. No I/O, codec or wall clock.
 #![forbid(unsafe_code)]
 
+mod insert;
 pub mod rehearsal;
 pub mod renders;
+pub use insert::Insert;
 
 /// One registered Source and its two time-aligned Flow UUIDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

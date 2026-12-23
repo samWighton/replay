@@ -1,9 +1,11 @@
 //! The programme publisher may succeed even when an independent monitor
 //! samples too early or finishes its JPEG too late.
 use super::*;
+type Replay = (u64, Vec<(u64, usize, usize)>);
 
 #[derive(Deserialize)]
 pub(super) struct Monitor {
+    replay: Option<Replay>,
     slowest: Option<Vec<Cost>>,
     wait_until_us: Option<u64>,
     slice_rechecks: Option<Vec<usize>>,
@@ -42,6 +44,25 @@ impl Cost {
         }
         line.push_str(" ms");
         line
+    }
+}
+
+impl Report {
+    pub(super) fn valid_replay_returns(&self) -> bool {
+        let p = &self.grade.programme;
+        let Some(m) = &p.monitor else {
+            return self.replay_start.is_none();
+        };
+        let Some(start) = self.replay_start else {
+            return m.replay.is_none();
+        };
+        let Some((first, rows)) = &m.replay else {
+            return false;
+        };
+        *first == p.first + start as u64
+            && rows.iter().copied().eq((start..start + 25)
+                .filter(|&i| m.turn_us[i].2.is_some() && p.black_staged.binary_search(&i).is_err())
+                .map(|i| (p.first + i as u64, self.grade.camera(i), i - start)))
     }
 }
 
@@ -189,6 +210,50 @@ impl Programme {
 }
 
 #[test]
+fn replay_verification_binds_original_picture_to_actual_output_grain() {
+    let mut r = super::tests::fixture();
+    r.replay_start = Some(50);
+    let first = r.grade.programme.first + 50;
+    let mut rows = vec![(2000, 3000, Some(4000), 1000); 188];
+    rows[51] = (2000, 12000, None, 0);
+    r.grade.programme.black_staged = vec![52];
+    let verified = (50..75)
+        .filter(|&i| i != 51 && i != 52)
+        .map(|i| (first + (i - 50) as u64, r.grade.camera(i), i - 50))
+        .collect();
+    r.grade.programme.monitor = Some(Monitor {
+        replay: Some((first, verified)),
+        slowest: None,
+        wait_until_us: None,
+        slice_rechecks: None,
+        miss_checks: None,
+        phase_us: 2000,
+        turn_us: rows,
+        received: 187,
+        late: 0,
+        black: vec![52],
+        clean: false,
+    });
+    assert!(r.valid_replay_returns());
+    r.replay_start = Some(51);
+    assert!(!r.valid_replay_returns());
+    r.replay_start = Some(50);
+    let row = &mut r
+        .grade
+        .programme
+        .monitor
+        .as_mut()
+        .unwrap()
+        .replay
+        .as_mut()
+        .unwrap()
+        .1[1];
+    assert_eq!(row.2, 3);
+    row.2 = 53;
+    assert!(!r.valid_replay_returns());
+}
+
+#[test]
 fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity() {
     let mut r = super::tests::fixture();
     let p = &mut r.grade.programme;
@@ -197,6 +262,7 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
     rows[13] = (4000, 4100, None, 0);
     rows[14].2 = Some(PERIOD);
     p.monitor = Some(Monitor {
+        replay: None,
         slowest: None,
         wait_until_us: Some(6000),
         slice_rechecks: Some(vec![12]),

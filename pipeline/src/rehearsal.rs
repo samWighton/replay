@@ -7,6 +7,9 @@ use inputs::Inputs;
 
 pub const FRAMES: usize = 200;
 pub const CUT: usize = 100;
+/// Additional HQ transport ticks per source timestamp, in A/B order.
+/// None is a declared loss, not an instruction to wait indefinitely.
+pub type ArrivalTrace = [[Option<u16>; 2]; FRAMES];
 const A: Pair = Pair {
     source: 1,
     proxy: 2,
@@ -67,12 +70,35 @@ impl Default for Scenario {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub plan: Plan,
+    /// Modelled recording tick after per-Flow ordering, even beyond playout.
+    pub recorded: Option<u64>,
     pub resident: Option<u64>,
     pub started: Option<u64>,
     pub finished: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Miss {
+    Lost,
+    LateArrival,
+    Read,
+    Render,
+}
+
 impl Outcome {
+    /// First stage that failed its deadline, not a diagnosis of hardware.
+    pub fn miss(&self) -> Option<Miss> {
+        if self.finished.is_some() {
+            return None;
+        }
+        Some(match self.recorded {
+            None => Miss::Lost,
+            Some(t) if t > self.plan.latest_dispatch => Miss::LateArrival,
+            _ if self.resident.is_none() => Miss::Read,
+            _ => Miss::Render,
+        })
+    }
+
     /// Resolve only a completed revised output of the two-Source fixture.
     pub fn revised_output(&self) -> Option<Change> {
         let d = self.plan.decision;
@@ -149,7 +175,13 @@ impl Scenario {
         }
     }
 
-    fn frame(self, index: usize, changed: bool, now: u64) -> Result<Outcome, Refusal> {
+    fn frame(
+        self,
+        index: usize,
+        changed: bool,
+        now: u64,
+        inputs: &Inputs,
+    ) -> Result<Outcome, Refusal> {
         let (pair, transform) = match (changed, self.change) {
             (false, _) => (A, 0),
             (true, Change::Angle) => (B, 0),
@@ -164,8 +196,10 @@ impl Scenario {
             transform,
             revision: u64::from(changed),
         };
+        let plan = self.budget().plan(now, pair, decision)?;
         Ok(Outcome {
-            plan: self.budget().plan(now, pair, decision)?,
+            recorded: inputs.recorded(plan.production),
+            plan,
             resident: None,
             started: None,
             finished: None,
@@ -175,12 +209,17 @@ impl Scenario {
     /// Starts take independent ownership so that
     /// read buffers can be released before the next dispatch.
     pub fn run(self) -> Result<Report, Refusal> {
+        self.run_with(None)
+    }
+
+    pub fn run_with(self, trace: Option<&ArrivalTrace>) -> Result<Report, Refusal> {
         self.validate()?;
         if self.notice < self.minimum_notice() {
             return Err(Refusal::Late);
         }
+        let mut inputs = Inputs::new(self.arrival, trace);
         let mut frames = (0..FRAMES)
-            .map(|i| self.frame(i, false, 0))
+            .map(|i| self.frame(i, false, 0, &inputs))
             .collect::<Result<Vec<_>, _>>()?
             .into_boxed_slice();
         let first = frames[0].plan.render_by;
@@ -196,7 +235,6 @@ impl Scenario {
         ));
         let mut pipeline: Vec<[Option<Lease<usize>>; 2]> =
             (0..latency).map(|_| [None, None]).collect();
-        let mut inputs = Inputs::new();
         let begin = edit.min(frames[0].plan.earliest);
         // Anchor the fractional service phase to session tick zero. An
         // earlier edit can start simulation sooner without moving capacity
@@ -204,12 +242,12 @@ impl Scenario {
         let mut credit = u8::try_from(begin * u64::from(self.capacity_fps) % 50).unwrap();
         let last = frames[FRAMES - 1].plan.render_by;
         for tick in begin..=last {
-            inputs.advance(tick, self);
+            inputs.advance(tick);
             pool.advance_to(tick);
             if tick == edit {
                 invalidated = pool.invalidate_from(frames[self.at].plan.decision.presentation);
                 for (i, frame) in frames.iter_mut().enumerate().skip(self.at) {
-                    *frame = self.frame(i, true, tick)?;
+                    *frame = self.frame(i, true, tick, &inputs)?;
                 }
             }
             if tick == edit || tick == begin {

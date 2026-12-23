@@ -55,6 +55,46 @@ fn spare_capacity_rebuilds_lead_between_stalls_without_speeding_up_output() {
 }
 
 #[test]
+fn hq_burst_blocks_only_its_own_flow_and_declared_loss_does_not_stall() {
+    let mut trace = [[Some(0); 2]; FRAMES];
+    trace[CUT][1] = Some(450);
+    trace[CUT + 10][1] = None;
+    let s = Scenario {
+        stall: 0,
+        ..Scenario::default()
+    };
+    let report = s.run_with(Some(&trace)).unwrap();
+    let missed: Vec<_> = report
+        .frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| f.finished.is_none().then_some(i))
+        .collect();
+    assert_eq!(missed, [100, 101, 102, 110]);
+    assert_eq!(report.frames[103].recorded, Some(600));
+    assert_eq!(report.frames[103].plan.latest_dispatch, 600);
+    assert_eq!(report.frames[110].recorded, None);
+    assert_eq!(report.frames[111].recorded, Some(600));
+    assert!(report.frames[111].finished.is_some());
+    let grade = Scenario {
+        change: Change::Grade,
+        ..s
+    }
+    .run_with(Some(&trace))
+    .unwrap();
+    assert_eq!(grade.misses, 0);
+    assert_eq!(grade.frames[CUT].recorded, Some(150));
+    let delayed = Scenario {
+        delay_seconds: 11,
+        ..s
+    }
+    .run_with(Some(&trace))
+    .unwrap();
+    assert_eq!(delayed.misses, 1);
+    assert_eq!(delayed.frames[110].revised_output(), None);
+}
+
+#[test]
 fn graded_cut_changes_both_flows_and_transform_at_one_boundary() {
     let code = "DMFP2:10:50:1:20:50:0:cut-grade:100:6:4";
     let s: Scenario = code.parse().unwrap();

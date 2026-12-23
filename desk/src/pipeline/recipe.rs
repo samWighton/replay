@@ -1,9 +1,24 @@
 use super::{AMBER, BLUE, Lab, MINT, MUTED, Scenario, open, row, sample, text};
 use anyhow::{Context as _, Result, bail};
 use gpui::{Bounds, Context, MouseButton, Pixels, canvas, div, prelude::*, px, relative, rgb};
-use replay_pipeline::{Refusal, rehearsal::FRAMES};
+use replay_pipeline::{
+    Refusal,
+    rehearsal::{ArrivalTrace, FRAMES, Miss},
+};
 use serde_json::{Value, json};
-use std::{cell::Cell, ffi::OsString, rc::Rc};
+use std::{cell::Cell, ffi::OsString, io::Read, rc::Rc};
+
+fn load_trace(path: &OsString) -> Result<Box<ArrivalTrace>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(16385)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= 16384, "Arrival trace exceeds 16 KiB");
+    let rows: Vec<[Option<u16>; 2]> = serde_json::from_slice(&bytes)?;
+    rows.into_boxed_slice()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Expected {FRAMES} A/B arrival pairs"))
+}
 
 pub fn run(args: &[OsString]) -> Result<()> {
     let (args, mode) = match args {
@@ -14,6 +29,10 @@ pub fn run(args: &[OsString]) -> Result<()> {
         [rest @ .., flag, a, b, clf] if flag == "--sample" => (rest, Some((a, b, clf))),
         _ => (args, None),
     };
+    let (args, trace) = match args {
+        [rest @ .., flag, file] if flag == "--arrivals" => (rest, Some(load_trace(file)?)),
+        _ => (args, None),
+    };
     let draft = match args {
         [] => Scenario::default(),
         [code] => code
@@ -22,28 +41,37 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .parse::<Scenario>()
             .map_err(anyhow::Error::msg)?,
         _ => bail!(
-            "usage: replay-desk --pipeline [RECIPE] [--sample A.v210 B.v210 FILE.clf] [--json|--hq]"
+            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample A.v210 B.v210 FILE.clf] [--json|--hq]"
         ),
     };
     let fixture = paths
         .map(|(a, b, clf)| sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref()))
         .transpose()?;
     match mode {
-        Some("--hq") => fixture.context("--hq requires --sample")?.export(draft),
+        Some("--hq") => fixture
+            .context("--hq requires --sample")?
+            .export(draft, trace.as_deref()),
         Some("--json") => {
-            let mut report = evidence(draft)?;
+            let mut report = evidence(draft, trace.as_deref())?;
+            if let Some(rows) = trace {
+                report["arrival_offsets"] = json!(&rows[..]);
+            }
             if let Some(fixture) = fixture {
                 report["sample"] = fixture.describe(draft)?;
             }
             println!("{report}");
             Ok(())
         }
-        _ => open(draft, fixture.map(sample::Fixture::pictures).transpose()?),
+        _ => open(
+            draft,
+            fixture.map(sample::Fixture::pictures).transpose()?,
+            trace,
+        ),
     }
 }
 
-fn evidence(s: Scenario) -> Result<Value> {
-    let report = match s.run() {
+fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
+    let report = match s.run_with(trace) {
         Ok(report) => report,
         Err(Refusal::Late) => {
             return Ok(json!({
@@ -58,12 +86,19 @@ fn evidence(s: Scenario) -> Result<Value> {
         .iter()
         .map(|f| {
             let p = f.plan;
+            let miss = f.miss().map(|cause| match cause {
+                Miss::Lost => "lost",
+                Miss::LateArrival => "late_arrival",
+                Miss::Read => "read",
+                Miss::Render => "render",
+            });
             json!({
+                "miss": miss,
                 "source": p.decision.source, "source_tick": p.decision.timestamp,
                 "proxy_flow": p.proxy.flow, "hq_flow": p.production.flow,
                 "revision": p.decision.revision, "transform": p.decision.transform,
                 "earliest": p.earliest, "latest_dispatch": p.latest_dispatch,
-                "delivery_due": p.delivery, "resident": f.resident,
+                "delivery_due": p.delivery, "recorded": f.recorded, "resident": f.resident,
                 "started": f.started, "finished": f.finished,
                 "handoff_due": p.render_by, "presentation": p.decision.presentation
             })

@@ -166,6 +166,31 @@ has `lead + render duration` slots. At 20 + 4 this is 132.7 MB of v210
 payload per output including work in progress; the chart's 110.6 MB counts
 only ready results. Cancelled jobs keep their slots until completion.
 
+### Rehearse uneven HQ delivery
+
+`--arrivals` loads a JSON array of 200 `[A, B]` pairs, one per source
+tick (16 KiB maximum). Each integer is **extra** delay in 20 ms ticks
+above **HQ arrival**; `null` means a known loss. Use a base of zero for
+absolute transport delays. Each Flow records in timestamp order: a late
+picture holds following pictures on that Flow, while a declared gap is
+skipped. The model allows an instantaneous recording burst on recovery.
+It does not simulate a reorder buffer, loss detection or write bandwidth.
+Proxy timing is independent.
+
+```sh
+jq -n '[range(200) | [0, (if . == 100 then 450 elif . == 110 then null else 0 end)]]' > arrivals.json
+replay-desk --pipeline DMFP1:10:50:1:20:100:0:cut:100:10 --arrivals arrivals.json --json
+```
+
+This synthetic B interruption misses frames 100–102 and 110. At 11 seconds
+only 110 misses; grading A instead misses none. More render capacity cannot
+repair an absent recording. Press **M** in the desk to inspect each miss.
+`recorded` is the modelled local recording tick (even beyond playout);
+`resident` is when the read result became usable within the start window.
+All comparison runs, resets and pasted settings retain the loaded trace.
+Share it separately from the recipe, or extract `arrival_offsets` from
+the JSON report. Put `--arrivals` before `--sample` when combining them.
+
 ### Test a cut or grade with local pictures
 
 Supply two 1920×1080 v210 files and a supported CLF. The first picture of

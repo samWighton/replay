@@ -58,9 +58,9 @@ impl Fixture {
         }))
     }
 
-    pub fn export(&self, s: Scenario) -> Result<()> {
+    pub fn export(&self, s: Scenario, trace: Option<&super::ArrivalTrace>) -> Result<()> {
         let report = s
-            .run()
+            .run_with(trace)
             .map_err(|e| anyhow::anyhow!("edit refused: {e:?}"))?;
         let frame = report.frames[s.at];
         ensure!(frame.finished.is_some(), "no HQ handoff at frame {}", s.at);

@@ -1,18 +1,32 @@
 //! Exercise production residency, substituting tick-stepped completions
 //! for the Linux I/O ring. No file descriptors and no picture allocations.
-use super::{A, B, FRAMES, Outcome, Refusal, Scenario};
+use super::{A, ArrivalTrace, B, FRAMES, Outcome, Refusal};
 use crate::Grain;
 use replay_residency::{READS, Requirement, Residency, WRITES};
 
 struct Camera {
+    recorded: Vec<Option<u64>>,
+    next: usize,
     store: Residency,
     plan: Vec<Requirement>,
     pending: [Option<u64>; READS],
 }
 
 impl Camera {
-    fn new() -> Self {
+    fn new(base: u16, trace: Option<&ArrivalTrace>, index: usize) -> Self {
+        // The recorder accepts increasing timestamps. Later pictures wait
+        // behind a delayed Grain on this Flow only. Gaps are already known.
+        let mut last = 0;
+        let recorded = (0..FRAMES)
+            .map(|i| {
+                let extra = trace.map_or(Some(0), |rows| rows[i][index])?;
+                last = last.max(i as u64 + u64::from(base) + u64::from(extra));
+                Some(last)
+            })
+            .collect();
         Self {
+            recorded,
+            next: 0,
             store: Residency::new(FRAMES + WRITES),
             plan: Vec::with_capacity(FRAMES),
             pending: [None; READS],
@@ -40,7 +54,6 @@ impl Camera {
 
 pub(super) struct Inputs {
     cameras: [Camera; 2],
-    next: u64,
     pub pressure_ticks: usize,
 }
 
@@ -50,25 +63,30 @@ fn camera(grain: Grain) -> usize {
 }
 
 impl Inputs {
-    pub fn new() -> Self {
+    pub fn new(base: u16, trace: Option<&ArrivalTrace>) -> Self {
         Self {
-            cameras: [Camera::new(), Camera::new()],
-            next: 0,
+            cameras: std::array::from_fn(|i| Camera::new(base, trace, i)),
             pressure_ticks: 0,
         }
     }
 
-    pub fn advance(&mut self, tick: u64, scenario: Scenario) {
+    pub fn recorded(&self, grain: Grain) -> Option<u64> {
+        self.cameras[camera(grain)].recorded[usize::try_from(grain.timestamp).unwrap()]
+    }
+
+    pub fn advance(&mut self, tick: u64) {
         for c in &mut self.cameras {
             c.advance(tick);
-        }
-        // Include all recorded history before the first simulated dispatch.
-        while self.next < FRAMES as u64 && self.next + u64::from(scenario.arrival) <= tick {
-            for c in &mut self.cameras {
-                let write = c.store.capture(self.next).expect("bounded fixture");
-                c.store.complete(write.buffer, true);
+            while let Some(&arrival) = c.recorded.get(c.next) {
+                if arrival.is_some_and(|due| due > tick) {
+                    break;
+                }
+                if arrival.is_some() {
+                    let write = c.store.capture(c.next as u64).expect("bounded fixture");
+                    c.store.complete(write.buffer, true);
+                }
+                c.next += 1;
             }
-            self.next += 1;
         }
     }
 

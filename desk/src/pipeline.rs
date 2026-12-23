@@ -4,7 +4,7 @@ use gpui::{
     App, Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
     rgb, size,
 };
-use replay_pipeline::rehearsal::{Change, FRAMES, Report, Scenario};
+use replay_pipeline::rehearsal::{ArrivalTrace, Change, FRAMES, Miss, Report, Scenario};
 mod recipe;
 mod sample;
 pub use recipe::run;
@@ -35,6 +35,7 @@ const HELP: [&str; 9] = [
 ];
 
 struct Lab {
+    trace: Option<Box<ArrivalTrace>>,
     sample: Option<sample::Pictures>,
     inspect: Option<usize>,
     focus: gpui::FocusHandle,
@@ -50,13 +51,13 @@ struct Model {
 }
 
 impl Model {
-    fn new(s: Scenario) -> Option<Self> {
-        let report = s.run().ok()?;
+    fn new(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Self> {
+        let report = s.run_with(trace).ok()?;
         let count = |variant: Scenario| {
             if variant == s {
                 Some(report.misses)
             } else {
-                Some(variant.run().ok()?.misses)
+                Some(variant.run_with(trace).ok()?.misses)
             }
         };
         let misses = [
@@ -165,7 +166,7 @@ impl Lab {
         self.notice = None;
         if self.draft != draft {
             self.inspect = None;
-            self.model = Model::new(draft);
+            self.model = Model::new(draft, self.trace.as_deref());
             self.draft = draft;
         }
     }
@@ -332,19 +333,25 @@ fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
             .iter()
             .position(|f| f.finished.is_none())
             .unwrap();
-        let unavailable = report
-            .frames
-            .iter()
-            .filter(|f| f.resident.is_none())
-            .count();
-        let advice = if u16::from(s.delay_seconds) * 50 < s.arrival + u16::from(s.minimum_notice())
-        {
+        let [lost, late, read, render] = [Miss::Lost, Miss::LateArrival, Miss::Read, Miss::Render]
+            .map(|cause| {
+                report
+                    .frames
+                    .iter()
+                    .filter(|f| f.miss() == Some(cause))
+                    .count()
+            });
+        let advice = if late > 0 && lost > 0 {
+            "More delay can help late arrivals, not lost pictures."
+        } else if lost > 0 {
+            "Missing HQ in trace. More delay cannot restore lost pictures."
+        } else if late > 0 {
             "HQ arrives too late. Increase output delay."
-        } else if unavailable > 0 && s.read_ticks > 8 {
+        } else if read > 0 && s.read_ticks > 8 {
             "Read time exceeds the 8-slot budget. Try ≤160 ms."
         } else if s.capacity_fps < 50 {
             "Below output rate. Try at least 50 fps."
-        } else if unavailable > 0 {
+        } else if read > 0 {
             "Shorten reads or reduce contention."
         } else if s.capacity_fps < 100 && s.ahead >= s.stall {
             "Increase capacity to rebuild lead between stalls."
@@ -355,8 +362,7 @@ fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
             AMBER,
             format!("{} missed / {FRAMES}", report.misses),
             format!(
-                "First miss: {first}   ·   No HQ: {unavailable}   ·   No render: {}\n{advice}",
-                report.misses - unavailable
+                "First: {first}   ·   Lost {lost}   ·   Late HQ {late}   ·   Read {read}   ·   Render {render}\n{advice}"
             ),
         )
     }
@@ -423,11 +429,16 @@ fn inspection(panel: gpui::Div, report: &Report, i: usize, cx: &Context<Lab>) ->
     let f = report.frames[i];
     let p = f.plan;
     let tick = |t: Option<u64>| t.map_or_else(|| "—".to_string(), |n| n.to_string());
-    let state = match (f.resident, f.finished) {
-        (None, _) => "HQ unavailable by latest start".to_string(),
-        (_, None) => "No render start in time".to_string(),
-        (_, Some(t)) if t == p.render_by => "Ready at deadline".to_string(),
-        (_, Some(t)) => format!("Ready {} ms early", (p.render_by - t) * 20),
+    let state = match f.miss() {
+        Some(Miss::Lost) => "HQ missing from trace".to_string(),
+        Some(Miss::LateArrival) => "HQ arrived too late".to_string(),
+        Some(Miss::Read) => "Read missed latest start".to_string(),
+        Some(Miss::Render) => "No render start in time".to_string(),
+        None if f.finished == Some(p.render_by) => "Ready at deadline".to_string(),
+        None => format!(
+            "Ready {} ms early",
+            (p.render_by - f.finished.unwrap()) * 20
+        ),
     };
     panel
         .child(
@@ -447,7 +458,8 @@ fn inspection(panel: gpui::Div, report: &Report, i: usize, cx: &Context<Lab>) ->
                 ),
         )
         .child(format!(
-            "HQ ready {}   →   Start {}   →   Finish {}",
+            "Recorded {}   →   Ready {}   →   Start {}   →   Finish {}",
+            tick(f.recorded),
             tick(f.resident),
             tick(f.started),
             tick(f.finished)
@@ -506,6 +518,7 @@ impl Render for Lab {
             .on_key_down(cx.listener(Self::key)).bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
             .child(div().p_4().flex().flex_col().gap_3()
                 .child(self.header(cx))
+                .when(self.trace.is_some(), |el| el.child(text("A/B arrival trace added to HQ arrival   ·   Copy recipe excludes trace", BLUE)))
                 .child(if let Some(sample) = &self.sample {
                     sample.panel(s, self.model.as_ref(), self.inspect)
                 } else { div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
@@ -518,7 +531,11 @@ impl Render for Lab {
     }
 }
 
-fn open(draft: Scenario, sample: Option<sample::Pictures>) -> anyhow::Result<()> {
+fn open(
+    draft: Scenario,
+    sample: Option<sample::Pictures>,
+    trace: Option<Box<ArrivalTrace>>,
+) -> anyhow::Result<()> {
     Application::new().run(move |cx: &mut App| {
         let height = if sample.is_some() { 808. } else { 704. };
         let bounds = Bounds::centered(None, size(px(940.), px(height)), cx);
@@ -542,7 +559,8 @@ fn open(draft: Scenario, sample: Option<sample::Pictures>) -> anyhow::Result<()>
                     focus,
                     field: 2,
                     draft,
-                    model: Model::new(draft),
+                    model: Model::new(draft, trace.as_deref()),
+                    trace,
                     notice: None,
                 })
             },

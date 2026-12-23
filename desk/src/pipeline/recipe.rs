@@ -31,7 +31,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
         _ => (args, None, None),
     };
     let (args, paths) = match args {
-        [rest @ .., flag, a, b, clf] if flag == "--sample" => (rest, Some((a, b, clf))),
+        [rest @ .., flag, a, b, clf] if flag == "--sample" || flag == "--clips" => {
+            (rest, Some((a, b, clf, flag == "--clips")))
+        }
         _ => (args, None),
     };
     let (args, trace) = match args {
@@ -46,18 +48,18 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .parse::<Scenario>()
             .map_err(anyhow::Error::msg)?,
         _ => bail!(
-            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample A.v210 B.v210 FILE.clf] [--json|--hq [FRAME]]"
+            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample|--clips A.v210 B.v210 FILE.clf] [--json|--hq [FRAME]]"
         ),
     };
     let fixture = paths
-        .map(|(a, b, clf)| sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref()))
+        .map(|(a, b, clf, clips)| {
+            sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref(), clips)
+        })
         .transpose()?;
     match mode {
-        Some("--hq") => fixture.context("--hq requires --sample")?.export(
-            draft,
-            trace.as_deref(),
-            frame.unwrap_or(draft.at),
-        ),
+        Some("--hq") => fixture
+            .context("--hq requires --sample or --clips")?
+            .export(draft, trace.as_deref(), frame.unwrap_or(draft.at)),
         Some("--json") => {
             let mut report = evidence(draft, trace.as_deref())?;
             if let Some(rows) = trace {
@@ -69,11 +71,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
             println!("{report}");
             Ok(())
         }
-        _ => open(
-            draft,
-            fixture.map(sample::Fixture::pictures).transpose()?,
-            trace,
-        ),
+        _ => open(draft, fixture.map(sample::Monitor::new), trace),
     }
 }
 

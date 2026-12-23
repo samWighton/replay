@@ -225,8 +225,8 @@ or session identity; keep the epoch and start tick with the trace.
 
 ### Test a cut or grade with local pictures
 
-Supply two 1920×1080 v210 files and a supported CLF. The first picture of
-each file stands in for its Source throughout the rehearsal. The screen
+Supply two 1920×1080 v210 files and a supported CLF. `--sample` repeats
+the first picture of each file throughout the rehearsal. The screen
 shows both ungraded proxies and a scaled view of the simulated edit's HQ
 handoff. Select **Edit** and use Left/Right to choose B, graded A or
 graded B. `cut-grade` changes Source and transform on the same tick.
@@ -241,6 +241,24 @@ replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --json
 replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --hq > result.v210
 ```
 
+For moving pictures replace `--sample` with `--clips`. Each regular file
+must contain exactly 200 consecutive packed pictures (1,105,920,000 bytes,
+four seconds at 50 fps). Align the two files to the same first Source tick
+as each other and any arrival trace. Raw v210 carries no clock or Flow
+identity; the desk cannot check alignment. Keep files immutable while open.
+
+```sh
+replay-desk --pipeline DMFP3:10:50:1:20:100:0:cut-grade:100:8:2:103 \
+  --clips camera-a.v210 camera-b.v210 correction.clf
+```
+
+Step across the edit and return with comma and period. The desk reads
+the selected pair by offset, skipping intermediate requests during a
+scrub. Both ungraded proxies can appear before the selected HQ grade.
+The desk keeps one displayed pair, at most one incoming pair and one
+grade job. It blanks stale pictures rather than showing the wrong tick.
+`--json` reports `sample.mode` and the frame used for comparison.
+
 `--hq` writes the first revised picture by default. `--hq FRAME` selects
 one picture (0–199), including the original before or after an insert.
 Both write exactly 5,529,600 bytes or fail with empty stdout on refusal
@@ -253,8 +271,8 @@ cmp A.v210 returned.v210
 ```
 
 `--json` compares the candidate against A even when the edit fails; check
-`status` and `edit_handoff` for the timing outcome. The grade runs once per
-Source on the full picture at load time, outside simulated time. This checks actual
+`status` and `edit_handoff` for the timing outcome. The grade runs on
+the full picture on demand, outside simulated time. This checks actual
 pixels and simulated routing, not live processing speed. Recipe codes do
 not contain file paths or CLF data; supply the same files to reproduce.
 

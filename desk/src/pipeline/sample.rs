@@ -1,47 +1,65 @@
-//! One still per Source, repeated across the rehearsal. Only the timing is simulated.
-use super::{AMBER, BLUE, MINT, MUTED, Model, PANEL, Scenario, row, text};
-use crate::compare::{image_from_bgra, read_picture};
-use anyhow::{Result, ensure};
+//! Paired raw clips or repeated stills. Only the timing is simulated.
+use super::{AMBER, BLUE, FRAMES, Lab, MINT, MUTED, Model, PANEL, Scenario, row, text};
+use crate::compare::image_from_bgra;
+use anyhow::{Context as _, Result, ensure};
 use gpui::{RenderImage, div, img, prelude::*, px, rgb};
 use replay_pipeline::rehearsal::{Change, Picture};
 use replay_processing::{clf, v210};
 use serde_json::{Value, json};
-use std::{io::Write, path::Path, sync::Arc};
+use std::{fs::File, io::Write, os::unix::fs::FileExt, path::Path, sync::Arc};
 
 pub(super) struct Fixture {
-    a: Vec<u8>,
-    b: Vec<u8>,
-    graded: Vec<u8>,
-    graded_b: Vec<u8>,
-    process: String,
-    edge: u8,
+    a: File,
+    b: File,
+    clips: bool,
+    transform: clf::Transform,
 }
 
 impl Fixture {
-    pub fn load(a: &Path, b: &Path, file: &Path) -> Result<Self> {
+    pub fn load(a: &Path, b: &Path, file: &Path, clips: bool) -> Result<Self> {
+        let input = |path: &Path| -> Result<File> {
+            let file = File::open(path)?;
+            let meta = file.metadata()?;
+            let bytes = v210::FRAME_BYTES as u64;
+            ensure!(
+                meta.is_file() && meta.len() >= bytes,
+                "expected a regular v210 picture file"
+            );
+            if clips {
+                ensure!(
+                    meta.len() == bytes * FRAMES as u64,
+                    "expected exactly {FRAMES} packed 1080p v210 pictures"
+                );
+            }
+            Ok(file)
+        };
+        let a = input(a).context("Source A")?;
+        let b = input(b).context("Source B")?;
         let transform = clf::load(file)?;
-        let a = read_picture(a)?;
-        let b = read_picture(b)?;
-        let mut graded = vec![0; v210::FRAME_BYTES];
-        transform.frame(&a, &mut graded)?;
-        let mut graded_b = vec![0; v210::FRAME_BYTES];
-        transform.frame(&b, &mut graded_b)?;
         Ok(Self {
             a,
             b,
-            graded,
-            graded_b,
-            edge: transform.edge(),
-            process: transform.id.to_string(),
+            clips,
+            transform,
         })
     }
 
-    fn candidate(&self, change: Change) -> &[u8] {
-        match change {
-            Change::Angle => &self.b,
-            Change::Grade => &self.graded,
-            Change::GradedCut => &self.graded_b,
-        }
+    fn read(&self, file: &File, at: usize) -> Result<Vec<u8>> {
+        let mut frame = vec![0; v210::FRAME_BYTES];
+        let offset = if self.clips {
+            at * v210::FRAME_BYTES
+        } else {
+            0
+        };
+        file.read_exact_at(&mut frame, offset as u64)
+            .with_context(|| format!("reading v210 frame {at}"))?;
+        Ok(frame)
+    }
+
+    fn grade(&self, src: &[u8]) -> Result<Vec<u8>> {
+        let mut dst = vec![0; v210::FRAME_BYTES];
+        self.transform.frame(src, &mut dst)?;
+        Ok(dst)
     }
 
     pub fn describe(&self, s: Scenario) -> Result<Value> {
@@ -50,11 +68,18 @@ impl Fixture {
             Change::Grade => "graded_a",
             Change::GradedCut => "graded_b",
         };
+        let a = self.read(&self.a, s.at)?;
+        let candidate = match s.change {
+            Change::Angle => self.read(&self.b, s.at)?,
+            Change::Grade => self.grade(&a)?,
+            Change::GradedCut => self.grade(&self.read(&self.b, s.at)?)?,
+        };
         Ok(json!({
-            "mode": "repeated_stills",
+            "mode": if self.clips { "paired_clips" } else { "repeated_stills" },
+            "frame": s.at,
             "candidate": name,
-            "process_list": (s.change != Change::Angle).then_some(&self.process),
-            "candidate_vs_a": v210::difference(&self.a, self.candidate(s.change))?,
+            "process_list": (s.change != Change::Angle).then_some(&self.transform.id),
+            "candidate_vs_a": v210::difference(&a, &candidate)?,
         }))
     }
 
@@ -73,27 +98,33 @@ impl Fixture {
             "no HQ handoff at frame {at}"
         );
         let pixels = match picture {
-            Picture::Original => &self.a,
-            Picture::Revised(change) => self.candidate(change),
+            Picture::Original => self.read(&self.a, at)?,
+            Picture::Revised(Change::Angle) => self.read(&self.b, at)?,
+            Picture::Revised(Change::Grade) => self.grade(&self.read(&self.a, at)?)?,
+            Picture::Revised(Change::GradedCut) => self.grade(&self.read(&self.b, at)?)?,
         };
-        std::io::stdout().lock().write_all(pixels)?;
+        std::io::stdout().lock().write_all(&pixels)?;
         Ok(())
     }
 
-    pub fn pictures(self) -> Result<Pictures> {
-        let proxy = |frame: &[u8]| {
-            let mut pixels = vec![0; v210::PROXY_BYTES];
-            v210::thumbnail(frame, &mut pixels)?;
-            image_from_bgra(pixels)
-        };
+    fn pictures(&self, at: usize) -> Result<Pictures> {
+        let a = self.read(&self.a, at)?;
+        let b = self.read(&self.b, at)?;
         Ok(Pictures {
-            a: proxy(&self.a)?,
-            b: proxy(&self.b)?,
-            graded: proxy(&self.graded)?,
-            graded_b: proxy(&self.graded_b)?,
-            edge: self.edge,
+            a: proxy(&a)?,
+            b: proxy(&b)?,
+            raw: [Arc::new(a), Arc::new(b)],
+            grades: [None, None],
+            edge: self.transform.edge(),
+            clips: self.clips,
         })
     }
+}
+
+fn proxy(frame: &[u8]) -> Result<Arc<RenderImage>> {
+    let mut pixels = vec![0; v210::PROXY_BYTES];
+    v210::thumbnail(frame, &mut pixels)?;
+    image_from_bgra(pixels)
 }
 
 fn expected(s: Scenario, at: usize) -> Picture {
@@ -104,12 +135,128 @@ fn expected(s: Scenario, at: usize) -> Picture {
     }
 }
 
-pub(super) struct Pictures {
+pub(super) struct Monitor {
+    source: Arc<Fixture>,
+    shown: Option<(usize, Result<Pictures>)>,
+    pending: bool,
+    grading: bool,
+}
+
+impl Monitor {
+    pub fn new(source: Fixture) -> Self {
+        Self {
+            source: Arc::new(source),
+            shown: None,
+            pending: false,
+            grading: false,
+        }
+    }
+
+    pub fn panel(
+        &mut self,
+        s: Scenario,
+        model: Option<&Model>,
+        inspect: Option<usize>,
+        cx: &mut gpui::Context<Lab>,
+    ) -> gpui::Div {
+        let at = inspect.unwrap_or(s.at);
+        let index = if self.source.clips { at } else { 0 };
+        let placeholder = |label, color| {
+            text(label, color)
+                .bg(rgb(PANEL))
+                .rounded_md()
+                .h(px(148.))
+                .p_3()
+        };
+        if let Some((i, result)) = &self.shown
+            && *i == index
+        {
+            return match result {
+                Ok(pictures) => {
+                    if !self.grading
+                        && let Some(camera) = grade_camera(expected(s, at))
+                        && pictures.grades[camera].is_none()
+                        && model
+                            .is_some_and(|m| m.report.frames[at].picture() == Some(expected(s, at)))
+                    {
+                        self.grading = true;
+                        let raw = pictures.raw[camera].clone();
+                        let input = raw.clone();
+                        let source = self.source.clone();
+                        cx.spawn(async move |this, cx| {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move { proxy(&source.grade(&input)?) })
+                                .await;
+                            let _ = this.update(cx, |lab, cx| {
+                                let Some(monitor) = &mut lab.sample else {
+                                    return;
+                                };
+                                monitor.grading = false;
+                                if let Some((_, Ok(pair))) = &mut monitor.shown
+                                    && Arc::ptr_eq(&pair.raw[camera], &raw)
+                                {
+                                    pair.grades[camera] = Some(result);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    pictures.panel(s, model, inspect)
+                }
+                Err(error) => placeholder(format!("Frame {at} unavailable: {error:#}"), AMBER),
+            };
+        }
+        // One outstanding pair. When scrubbing, the next render requests only
+        // the newest selection. Never label an older pair with a newer tick.
+        if !self.pending {
+            self.pending = true;
+            let source = self.source.clone();
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { source.pictures(index) })
+                    .await;
+                let _ = this.update(cx, |lab, cx| {
+                    let Some(monitor) = &mut lab.sample else {
+                        return;
+                    };
+                    monitor.pending = false;
+                    if (!monitor.source.clips || lab.inspect.unwrap_or(lab.draft.at) == index)
+                        && let Some((_, Ok(old))) = monitor.shown.replace((index, result))
+                    {
+                        for image in [old.a, old.b]
+                            .into_iter()
+                            .chain(old.grades.into_iter().flatten().flatten())
+                        {
+                            cx.drop_image(image, None);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        placeholder(format!("Loading frame {at}…"), MUTED)
+    }
+}
+
+struct Pictures {
     a: Arc<RenderImage>,
     b: Arc<RenderImage>,
-    graded: Arc<RenderImage>,
-    graded_b: Arc<RenderImage>,
+    raw: [Arc<Vec<u8>>; 2],
+    grades: [Option<Result<Arc<RenderImage>>>; 2],
     edge: u8,
+    clips: bool,
+}
+
+fn grade_camera(picture: Picture) -> Option<usize> {
+    match picture {
+        Picture::Revised(Change::Grade) => Some(0),
+        Picture::Revised(Change::GradedCut) => Some(1),
+        _ => None,
+    }
 }
 
 impl Pictures {
@@ -129,22 +276,35 @@ impl Pictures {
                 )
         };
         let at = inspect.unwrap_or(s.at);
-        let (candidate, stage) = match s.change {
-            _ if at >= s.end => (&self.a, "Return to A".to_owned()),
-            _ if at < s.at => (&self.a, "Original A".to_owned()),
-            Change::Angle => (&self.b, "Cut to B".to_owned()),
-            Change::Grade => (&self.graded, format!("Grade A · {}³ CLF", self.edge)),
-            Change::GradedCut => (
-                &self.graded_b,
-                format!("Cut → Grade B · {}³ CLF", self.edge),
-            ),
+        let picture = expected(s, at);
+        let stage = match picture {
+            Picture::Original if at >= s.end => "Return to A".to_owned(),
+            Picture::Original => "Original A".to_owned(),
+            Picture::Revised(Change::Angle) => "Cut to B".to_owned(),
+            Picture::Revised(Change::Grade) => format!("Grade A · {}³ CLF", self.edge),
+            Picture::Revised(Change::GradedCut) => format!("Cut → Grade B · {}³ CLF", self.edge),
         };
         let (label, image, color) = match model {
             None => ("Edit refused", None, AMBER),
             Some(m) if m.report.frames[at].picture() != Some(expected(s, at)) => {
                 ("Missed handoff", None, AMBER)
             }
-            Some(_) => ("HQ result · scaled", Some(candidate), MINT),
+            Some(_) => match grade_camera(picture) {
+                Some(camera) => match &self.grades[camera] {
+                    Some(Ok(image)) => ("HQ result · scaled", Some(image), MINT),
+                    Some(Err(_)) => ("Grade failed", None, AMBER),
+                    None => ("Grading…", None, MUTED),
+                },
+                None => (
+                    "HQ result · scaled",
+                    Some(if picture == Picture::Original {
+                        &self.a
+                    } else {
+                        &self.b
+                    }),
+                    MINT,
+                ),
+            },
         };
         row()
             .flex_wrap()
@@ -158,7 +318,14 @@ impl Pictures {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(text("REPEATED STILLS", MUTED))
+                    .child(text(
+                        if self.clips {
+                            "PAIRED CLIPS"
+                        } else {
+                            "REPEATED STILLS"
+                        },
+                        MUTED,
+                    ))
                     .child(stage)
                     .child(format!("Frame {at} → +{} s", s.delay_seconds)),
             )

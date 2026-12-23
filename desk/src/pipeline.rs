@@ -36,7 +36,7 @@ const HELP: [&str; 9] = [
 
 struct Lab {
     trace: Option<Box<ArrivalTrace>>,
-    sample: Option<sample::Pictures>,
+    sample: Option<sample::Monitor>,
     inspect: Option<usize>,
     focus: gpui::FocusHandle,
     field: usize,
@@ -573,8 +573,8 @@ impl Render for Lab {
             .child(div().p_4().flex().flex_col().gap_3()
                 .child(self.header(cx))
                 .when(self.trace.is_some(), |el| el.child(text("A/B arrival trace added to HQ arrival   ·   Copy recipe excludes trace", BLUE)))
-                .child(if let Some(sample) = &self.sample {
-                    sample.panel(s, self.model.as_ref(), self.inspect)
+                .child(if let Some(sample) = &mut self.sample {
+                    sample.panel(s, self.model.as_ref(), self.inspect, cx)
                 } else { div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
                     .child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
                     .child(format!("HQ    →    Store    →    {} at frame {}    →    Render    →    Programme +{} s", value(s, 5), s.at, s.delay_seconds)) })
@@ -587,7 +587,7 @@ impl Render for Lab {
 
 fn open(
     draft: Scenario,
-    sample: Option<sample::Pictures>,
+    sample: Option<sample::Monitor>,
     trace: Option<Box<ArrivalTrace>>,
 ) -> anyhow::Result<()> {
     Application::new().run(move |cx: &mut App| {

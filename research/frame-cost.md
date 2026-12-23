@@ -487,11 +487,17 @@ the comparison because that probe overran, even though all its reads
 succeeded. Keep these as separate observations. A clean proxy check,
 a completed transform and a timely receiver read are different tests.
 
-For the next trial, keep eight workers and compare lag 58 with 59
-on the same production samples. Lag 59 is the last admissible setting
-for offset 50 and ten-Grain histories. Check for history eviction
-as well as late grades. Another tick of receiver slack buys 20 ms
-at the cost of the same amount of downstream processing time.
+Next compare lag 58 with 59 using eight workers. Lag 59 is the last
+admissible setting for offset 50 and ten-Grain histories. The first
+trial read every original and grade but the later reader overran
+twice (peak 21.523 ms). Reject the timing comparison. A repeat had no
+overruns and neither receiver missed on 1,449 common pictures, but
+one current proxy B check failed across the full 1,500 inputs.
+The later receiver's slowest turn finished at 14.263 ms: awake at
+3.746 ms, first HQ complete at 11.354 ms, second at 14.262 ms. These
+are elapsed intervals including any scheduling delays, not isolated
+copy costs. Keep lag 58 as the comparison point. An extra tick spent
+waiting for HQ leaves 20 ms less for downstream work.
 
 ## Eight paced proxies competing with one eager HQ programme
 

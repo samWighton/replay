@@ -737,6 +737,24 @@ press **M** for the next incomplete set, and use Page Up/Down to move
 a later check. A probe overrun is reported separately: one late pass
 can affect different proxy and HQ source indices.
 
+For the baseline reader, `sample.slowest_checks` keeps up to eight
+turns by descending finish time, oldest first on ties. Each row uses
+the same scheduled tick `first_probe_tick + turn`. All times are
+microseconds from that boundary, in order: `wake_us`, `after_proxy_us`,
+`after_first_hq_us` (null when no HQ was scheduled), `after_hq_us` and
+`finish_us`. Subtract adjacent values **in the same row** to locate a
+long interval. `followups` counts diagnostic reads after initial checks.
+In a paired probe the baseline proxy Grain is tick − 1 and the HQ
+Grain is tick − capture lag when those checks are scheduled. A long
+interval can include descheduling as well as MXL access and copying;
+it does not establish that a producer was late. `sample.current` runs
+independently and does not contribute to this list.
+
+For an overrun, the desk names the slowest turn and its longest
+interval when these timings are present. `HQ 1` and `HQ 2` follow
+the command's input order (relay and grade for a processor probe).
+A paired-input or receiver overrun still blocks the lag comparison.
+
 With at least 200 pictures and no clock overruns, select a picture and
 press **R** to open an offline A → B cut there. The original report stays
 open. The lab takes 200 pictures centred on the selection where possible,

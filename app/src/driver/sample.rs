@@ -25,7 +25,34 @@ pub(super) struct Probe {
     peak_wake_us: u64,
     peak_finish_us: u64,
     overruns: Vec<usize>,
+    slowest_checks: Vec<Check>,
     pub clean: bool,
+}
+
+/// Offsets from one scheduled boundary, not independent maxima. Keep
+/// bounded evidence even when every turn misses its deadline.
+#[derive(serde::Serialize)]
+struct Check {
+    turn: usize,
+    wake_us: u64,
+    after_proxy_us: u64,
+    after_first_hq_us: Option<u64>,
+    after_hq_us: u64,
+    finish_us: u64,
+    followups: usize,
+}
+
+const SLOWEST: usize = 8;
+impl Check {
+    fn retain(self, checks: &mut Vec<Self>) {
+        let at = checks.partition_point(|c| c.finish_us >= self.finish_us);
+        if at < SLOWEST {
+            if checks.len() == SLOWEST {
+                checks.pop();
+            }
+            checks.insert(at, self);
+        }
+    }
 }
 
 impl Angle {
@@ -97,6 +124,7 @@ impl Probe {
             peak_wake_us: 0,
             peak_finish_us: 0,
             overruns: Vec::with_capacity(lead + count + 1),
+            slowest_checks: Vec::with_capacity(SLOWEST),
             clean: false,
         }
     }
@@ -173,6 +201,67 @@ pub(super) fn run(
     })
 }
 
+struct Primary {
+    timing: Check,
+    missing: [bool; 2],
+    proxy_missing: [bool; 2],
+}
+
+impl Probe {
+    fn primary(
+        &mut self,
+        turn: usize,
+        lead: usize,
+        readers: &mut [Reader],
+        proxies: &mut [ProxyReader],
+        frame: &mut [u8],
+    ) -> Result<Primary> {
+        let tick = self.first_probe_tick + turn as u64;
+        std::thread::sleep(until(tick)?);
+        let wake_us = publication_offset_us(tick)?;
+        self.peak_wake_us = self.peak_wake_us.max(wake_us);
+        let mut missing = [false; 2];
+        let mut proxy_missing = [false; 2];
+        let mut after_proxy_us = wake_us;
+        if !proxies.is_empty() && turn < self.frames {
+            for (n, reader) in proxies.iter_mut().enumerate() {
+                if !reader.try_read(tick - 1, &mut frame[..PROXY_BYTES])? {
+                    self.proxies[n].unavailable.push(turn);
+                    proxy_missing[n] = true;
+                }
+            }
+            after_proxy_us = publication_offset_us(tick)?;
+        }
+        let mut after_first_hq_us = None;
+        let mut after_hq_us = after_proxy_us;
+        if let Some(i) = turn.checked_sub(lead).filter(|&i| i < self.frames) {
+            for (n, reader) in readers.iter_mut().enumerate() {
+                if !reader.try_read(self.first_grain + i as u64, frame)? {
+                    self.angles[n].unavailable.push(i);
+                    missing[n] = true;
+                }
+                after_hq_us = publication_offset_us(tick)?;
+                if n == 0 {
+                    after_first_hq_us = Some(after_hq_us);
+                }
+            }
+        }
+        Ok(Primary {
+            missing,
+            proxy_missing,
+            timing: Check {
+                turn,
+                wake_us,
+                after_proxy_us,
+                after_first_hq_us,
+                after_hq_us,
+                finish_us: after_hq_us,
+                followups: 0,
+            },
+        })
+    }
+}
+
 fn probe(
     readers: &mut [Reader],
     proxies: &mut [ProxyReader],
@@ -205,28 +294,17 @@ fn probe(
             continue;
         }
         let tick = first + turn as u64;
-        std::thread::sleep(until(tick)?);
-        report.peak_wake_us = report.peak_wake_us.max(publication_offset_us(tick)?);
-        let hq = turn.checked_sub(lead).filter(|&i| i < count);
         // Take both current samples before any diagnostic follow-up.
-        let mut missing = [false; 2];
-        let mut proxy_missing = [false; 2];
-        if turn < count {
-            for (n, reader) in proxies.iter_mut().enumerate() {
-                if !reader.try_read(tick - 1, &mut frame[..PROXY_BYTES])? {
-                    report.proxies[n].unavailable.push(turn);
-                    proxy_missing[n] = true;
-                }
-            }
-        }
-        if let Some(i) = hq {
-            for (n, reader) in readers.iter_mut().enumerate() {
-                if !reader.try_read(tick - lag, &mut frame)? {
-                    report.angles[n].unavailable.push(i);
-                    missing[n] = true;
-                }
-            }
-        }
+        let Primary {
+            missing,
+            proxy_missing,
+            mut timing,
+        } = report.primary(turn, lead, readers, proxies, &mut frame)?;
+        timing.followups = pending
+            .iter()
+            .chain(&proxy_pending)
+            .filter(|&&miss| miss)
+            .count();
         for (n, reader) in proxies.iter_mut().enumerate() {
             if proxy_pending[n] && reader.try_read(tick - 2, &mut frame[..PROXY_BYTES])? {
                 report.proxies[n].seen_one_tick_later.push(turn - 1);
@@ -240,6 +318,8 @@ fn probe(
         pending = missing;
         proxy_pending = proxy_missing;
         let finish = publication_offset_us(tick)?;
+        timing.finish_us = finish;
+        timing.retain(&mut report.slowest_checks);
         report.peak_finish_us = report.peak_finish_us.max(finish);
         if finish >= 20_000 {
             report.overruns.push(turn);

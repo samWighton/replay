@@ -64,6 +64,8 @@ impl ProbeWindow {
 
 #[derive(Deserialize)]
 struct Sample {
+    #[serde(default)]
+    slowest_checks: Vec<Check>,
     first_grain: u64,
     first_probe_tick: u64,
     frames: usize,
@@ -73,6 +75,49 @@ struct Sample {
     overruns: Vec<usize>,
     peak_finish_us: u64,
     clean: bool,
+}
+
+#[derive(Deserialize)]
+struct Check {
+    turn: usize,
+    wake_us: u64,
+    after_proxy_us: u64,
+    after_first_hq_us: Option<u64>,
+    after_hq_us: u64,
+    finish_us: u64,
+    followups: usize,
+}
+
+fn overrun_detail(checks: &[Check], overruns: &[usize], first: u64, peak: u64) -> Option<String> {
+    let c = checks.first()?;
+    let tick = first.checked_add(c.turn as u64)?;
+    let first_hq = c.after_first_hq_us.unwrap_or(c.after_proxy_us);
+    let ends = [
+        c.wake_us,
+        c.after_proxy_us,
+        first_hq,
+        c.after_hq_us,
+        c.finish_us,
+    ];
+    if c.finish_us != peak || !overruns.contains(&c.turn) || !ends.is_sorted() || c.followups > 4 {
+        return None;
+    }
+    let names = ["wake", "proxies", "HQ 1", "HQ 2", "follow-up / reporting"];
+    let mut prev = 0;
+    let (name, us) = names
+        .into_iter()
+        .zip(ends)
+        .map(|(name, end)| {
+            let elapsed = end - prev;
+            prev = end;
+            (name, elapsed)
+        })
+        .max_by_key(|&(_, us)| us)?;
+    Some(format!(
+        "Tick {tick}: {:.3} ms total, longest interval {name} {:.3} ms",
+        peak as f64 / 1000.,
+        us as f64 / 1000.
+    ))
 }
 
 #[derive(Deserialize)]
@@ -271,6 +316,14 @@ impl Report {
                 s.first_grain + *turn as u64
             )
         } else if let Some(turn) = s.overruns.first() {
+            if let Some(detail) = overrun_detail(
+                &s.slowest_checks,
+                &s.overruns,
+                s.first_probe_tick,
+                s.peak_finish_us,
+            ) {
+                return format!("{detail}. Repeat the probe.");
+            }
             format!(
                 "Probe exceeded 20 ms at tick {}. Repeat before judging input timing.",
                 s.first_probe_tick + *turn as u64
@@ -691,6 +744,7 @@ mod tests {
             input_flows: [id(3), id(4)],
             input_sources: Some([Some(id(5)), Some(id(6))]),
             sample: Sample {
+                slowest_checks: vec![],
                 frames: 201,
                 first_grain: 1000,
                 first_probe_tick: 1001,
@@ -702,6 +756,27 @@ mod tests {
                 clean: false,
             },
         }
+    }
+
+    #[test]
+    fn probe_diagnosis_uses_one_turn_and_rejects_backwards_intervals() {
+        let mut checks = [Check {
+            turn: 31,
+            wake_us: 3100,
+            after_proxy_us: 3200,
+            after_first_hq_us: Some(5100),
+            after_hq_us: 20990,
+            finish_us: 21000,
+            followups: 0,
+        }];
+        let detail = overrun_detail(&checks, &[7, 31], 1000, 21000).unwrap();
+        assert_eq!(
+            detail,
+            "Tick 1031: 21.000 ms total, longest interval HQ 2 15.890 ms"
+        );
+        assert!(overrun_detail(&checks, &[7], 1000, 21000).is_none());
+        checks[0].after_first_hq_us = Some(3000);
+        assert!(overrun_detail(&checks, &[31], 1000, 21000).is_none());
     }
 
     #[test]

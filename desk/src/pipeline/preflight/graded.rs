@@ -25,6 +25,8 @@ struct Grade {
 }
 #[derive(Deserialize)]
 struct Sample {
+    #[serde(default)]
+    slowest_checks: Vec<super::Check>,
     first_grain: u64,
     first_probe_tick: u64,
     frames: usize,
@@ -106,10 +108,20 @@ impl Receiver {
             "Inconsistent receiver evidence"
         );
         let a = &input.sample;
-        ensure!(
-            a.overruns() == 0 && s.overruns.is_empty(),
-            "Repeat both probes without clock overruns before comparing"
-        );
+        if !s.overruns.is_empty() {
+            let detail = super::overrun_detail(
+                &s.slowest_checks,
+                &s.overruns,
+                s.first_probe_tick,
+                s.peak_finish_us,
+            )
+            .unwrap_or_else(|| format!("{} receiver overruns", s.overruns.len()));
+            anyhow::bail!(
+                "Receiver lag {}: {detail}. Repeat before comparing.",
+                self.capture_lag
+            );
+        }
+        ensure!(a.overruns() == 0, "Input probe overran. {}", input.advice());
         let first = a.first_grain.max(s.first_grain);
         let last = (a.first_grain + a.frames as u64).min(s.first_grain + s.frames as u64);
         ensure!(first < last, "No common source Grains");

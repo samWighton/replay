@@ -949,6 +949,20 @@ Grade p99 fell from 119.274 to 94.673 ms. The proxy trade-off repeated:
 proxy MXL p95 4.082 → 5.822 ms, JPEG p95 9.062 → 9.888 ms. All
 four reports retained the same 20 ms acceptance threshold.
 
+The first uninterrupted five-minute trial at 1 MiB **failed** the
+combined check on two turns. All 120,000 HQ pictures, 29,976 delayed
+reads and 128 surviving cells verified. All 14,988 graded outputs
+were timely (grade peak 115.532 ms, programme peak 3.296 ms).
+
+* Turn 945: F was unavailable to the JPEG sampler. The final proxy
+  verification finished at 15.596 ms and the incomplete JPEG set at
+  16.119 ms. Neither aggregate identifies F's publication time.
+* Turn 5,538: capture of source 5,537 finished at 21.785 ms. The
+  G/H shard started at 4.059 ms and spent 4.962 ms on CPU over
+  17.726 ms elapsed. Neither camera made a delayed read on that turn.
+
+The last three minutes passed in isolation. They are not a five-minute pass.
+
 ### Following a picture in the inspector
 
 Use **T** or click the time-axis label to align by **scheduled release
@@ -1027,6 +1041,13 @@ outcomes count once per source. A missed cut is a failed first picture
 after a scheduled camera change, not a claim about switcher tally.
 
 ### How much time remains to send those JPEGs?
+
+Select **Desk JPEG** in the eight-input inspector. **L** or a click
+on the model line cycles through 100, 150, 250, 50 and 75 Mbit/s.
+The p95 and late counts cover the whole run, not the selected picture.
+Hover for the minimum whole rates. A missing set suppresses the model;
+**N** then visits JPEG incidents. The local verdict and the measured
+lane timings do not change when the model rate changes.
 
 `desk.payload_model` uses the measured release time and bytes of each
 shard's complete JPEG reply. It orders replies by release across turns

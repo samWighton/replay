@@ -9,6 +9,8 @@ use gpui::{
 use serde::Deserialize;
 use std::{io::Read, path::Path};
 
+mod payload;
+
 const READ: usize = 12;
 const PAGE: usize = 150;
 const MINUTE: usize = 3000;
@@ -170,6 +172,7 @@ impl Timing {
 }
 #[derive(Deserialize)]
 struct Desk {
+    payload_model: Option<payload::Model>,
     phase_us: u64,
     wait_until_us: u64,
     finish_us: Timing,
@@ -627,6 +630,11 @@ impl Report {
                     .is_none_or(|slots| slots == surviving)
                 && self.desk.phase_us <= self.desk.wait_until_us
                 && self.desk.wait_until_us < PERIOD
+                && self
+                    .desk
+                    .payload_model
+                    .as_ref()
+                    .is_none_or(|model| model.valid(n, self.desk.complete_sets))
                 && self.desk.complete_sets == n - self.desk.missing_masks.len(),
             "Inconsistent delivery counts"
         );
@@ -727,6 +735,7 @@ impl Report {
 }
 
 struct View {
+    rate: usize,
     axis: Axis,
     other_axis: Axis,
     anchor: usize,
@@ -905,6 +914,47 @@ impl Report {
 }
 
 impl View {
+    fn cycle_link(&mut self, cx: &mut Context<Self>) {
+        if self.anchor == 1 && self.report.desk.payload_model.is_some() {
+            self.rate = (self.rate + 1) % 5;
+            cx.notify();
+        }
+    }
+
+    fn diagnosis(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        if self.anchor != 1 {
+            return self
+                .report
+                .detail(self.anchor, self.slot)
+                .into_any_element();
+        }
+        let desk = &self.report.desk;
+        if let Some(model) = &desk.payload_model {
+            let tip = model.tip();
+            return text(model.summary(self.rate), BLUE)
+                .id("jpeg-link")
+                .cursor_pointer()
+                .bg(rgb(PANEL))
+                .px_2()
+                .hover(|el| el.bg(rgb(0x25435b)))
+                .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
+                .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)))
+                .into_any_element();
+        }
+        let missing = self.report.frames - desk.complete_sets;
+        if missing > 0 {
+            text(
+                format!(
+                    "No link estimate · JPEG sets incomplete: {missing} · N next JPEG incident"
+                ),
+                AMBER,
+            )
+            .into_any_element()
+        } else {
+            text("No JPEG link estimate in this report", MUTED).into_any_element()
+        }
+    }
+
     fn overview(&self, cx: &Context<Self>) -> impl IntoElement {
         let current = self.slot / PAGE;
         let mut strip = div().flex().flex_1().h(px(15.)).gap(px(1.));
@@ -1216,7 +1266,7 @@ impl Render for View {
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
             .child(self.continuity(cx))
-            .child(r.detail(self.anchor,i))
+            .child(self.diagnosis(cx))
             .when(black>0,|el|el.child(text(substitutions,AMBER)))
             .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
@@ -1240,6 +1290,7 @@ impl Render for View {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
                 if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
+                if e.keystroke.key=="l" && !e.is_held {v.cycle_link(cx);return;}
                 if e.keystroke.key=="o" && e.is_held {return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
@@ -1288,6 +1339,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    rate: 2,
                     axis,
                     other_axis,
                     anchor,
@@ -1333,6 +1385,7 @@ mod tests {
             publisher_finish_us: timing(),
             capture_finish_us: timing(),
             desk: Desk {
+                payload_model: None,
                 phase_us: 2000,
                 wait_until_us: 12000,
                 finish_us: timing(),

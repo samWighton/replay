@@ -15,6 +15,7 @@ pub(super) struct Fixture {
     transform: clf::Transform,
     second: Option<clf::Transform>,
     names: [String; 2],
+    initial: Order,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,11 @@ impl Fixture {
             b,
             clips,
             transform,
+            initial: if second.is_some() {
+                Order::Both
+            } else {
+                Order::First
+            },
             second,
             names: [name(file), then.map_or_else(String::new, name)],
         })
@@ -82,12 +88,38 @@ impl Fixture {
         Ok(frame)
     }
 
-    fn order(&self) -> Order {
-        if self.second.is_some() {
-            Order::Both
-        } else {
-            Order::First
+    fn stages(&self, order: Order) -> Vec<&clf::Transform> {
+        let first = &self.transform;
+        match order {
+            Order::First => vec![first],
+            Order::Second => vec![self.second.as_ref().unwrap()],
+            Order::Both => vec![first, self.second.as_ref().unwrap()],
+            Order::Reverse => vec![self.second.as_ref().unwrap(), first],
         }
+    }
+
+    fn selection(&self, order: Order) -> Selection {
+        Selection {
+            clips: self.clips,
+            process_lists: self
+                .stages(order)
+                .into_iter()
+                .map(|t| t.id.clone())
+                .collect(),
+        }
+    }
+
+    pub(super) fn selected(&self) -> Selection {
+        self.selection(self.initial)
+    }
+
+    pub(super) fn restore(&mut self, selection: &Selection) -> Result<()> {
+        self.initial = [Order::First, Order::Second, Order::Both, Order::Reverse]
+            .into_iter()
+            .filter(|o| *o == Order::First || self.second.is_some())
+            .find(|&o| self.selection(o) == *selection)
+            .context("Expected matching fixture type and CLF ProcessList IDs")?;
+        Ok(())
     }
 
     fn grade(&self, src: &[u8], order: Order) -> Result<Vec<u8>> {
@@ -112,11 +144,12 @@ impl Fixture {
         let a = self.read(&self.a, s.at)?;
         let candidate = match s.change {
             Change::Angle => self.read(&self.b, s.at)?,
-            Change::Grade => self.grade(&a, self.order())?,
-            Change::GradedCut => self.grade(&self.read(&self.b, s.at)?, self.order())?,
+            Change::Grade => self.grade(&a, self.initial)?,
+            Change::GradedCut => self.grade(&self.read(&self.b, s.at)?, self.initial)?,
         };
-        let stages = std::iter::once(&self.transform)
-            .chain(&self.second)
+        let stages = self
+            .stages(self.initial)
+            .into_iter()
             .filter(|_| s.change != Change::Angle)
             .map(|t| json!({"id":t.id,"edge":t.edge(),"clipping":t.clipping.token()}))
             .collect::<Vec<_>>();
@@ -124,7 +157,7 @@ impl Fixture {
             "mode": if self.clips { "paired_clips" } else { "repeated_stills" },
             "frame": s.at,
             "candidate": name,
-            "process_list": (stages.len() == 1).then_some(&self.transform.id),
+            "process_list": (stages.len() == 1).then(||&stages[0]["id"]),
             "stages": stages,
             "candidate_vs_a": v210::difference(&a, &candidate)?,
         }))
@@ -148,10 +181,10 @@ impl Fixture {
             Picture::Original => self.read(&self.a, at)?,
             Picture::Revised(Change::Angle) => self.read(&self.b, at)?,
             Picture::Revised(Change::Grade) => {
-                self.grade(&self.read(&self.a, at)?, self.order())?
+                self.grade(&self.read(&self.a, at)?, self.initial)?
             }
             Picture::Revised(Change::GradedCut) => {
-                self.grade(&self.read(&self.b, at)?, self.order())?
+                self.grade(&self.read(&self.b, at)?, self.initial)?
             }
         };
         std::io::stdout().lock().write_all(&pixels)?;
@@ -185,6 +218,13 @@ fn expected(s: Scenario, at: usize) -> Picture {
     }
 }
 
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Selection {
+    clips: bool,
+    process_lists: Vec<String>,
+}
+
 pub(super) struct Monitor {
     order: Order,
     source: Arc<Fixture>,
@@ -194,9 +234,12 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
+    pub(super) fn selected(&self) -> Selection {
+        self.source.selection(self.order)
+    }
     pub fn new(source: Fixture) -> Self {
         Self {
-            order: source.order(),
+            order: source.initial,
             source: Arc::new(source),
             shown: None,
             pending: false,

@@ -751,6 +751,7 @@ fn open(
     draft: Scenario,
     sample: Option<sample::Monitor>,
     trace: Option<Box<ArrivalTrace>>,
+    inspect: Option<usize>,
 ) -> anyhow::Result<()> {
     Application::new().run(move |cx: &mut App| {
         let height = if sample.is_some() { 808. } else { 704. };
@@ -774,7 +775,7 @@ fn open(
                     redo: Vec::new(),
                     sweep: Default::default(),
                     sample,
-                    inspect: None,
+                    inspect,
                     focus,
                     field: 2,
                     draft,

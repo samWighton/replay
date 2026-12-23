@@ -367,7 +367,27 @@ The desk keeps one displayed pair, at most one incoming pair and one
 grade job. It blanks stale pictures rather than showing the wrong tick.
 `--json` reports `sample.mode` and the frame used for comparison.
 
-`--hq` writes the first revised picture by default. `--hq FRAME` selects
+**Copy test** captures the recipe, inspected frame, arrival trace, fixture
+type and selected CLF order as `replay-test-1` JSON. Save the clipboard
+as `test.json` or use `--test-json` to produce the same format from a
+command. **Copy recipe** and **Paste recipe** transfer timing and edit only.
+
+```sh
+replay-desk --pipeline "$recipe" --sample A.v210 B.v210 cast.clf \
+  --then correct.clf --test-json > test.json
+replay-desk --pipeline --test test.json --sample A.v210 B.v210 cast.clf \
+  --then correct.clf --hq > inspected.v210
+```
+
+Supply media locally: the test contains no file locations or pixels.
+The desk checks stills versus clips and resolves the selected stages by
+ProcessList ID, including reversed order or second only. IDs are not
+content checksums. Use the same immutable media, CLFs and alignment.
+An embedded trace cannot be overridden with `--arrivals`. With `--test`,
+`--hq` defaults to the inspected frame if saved. `--json` keeps the
+candidate comparison at the edit and adds `inspection_frame` separately.
+
+Otherwise `--hq` writes the first revised picture by default. `--hq FRAME` selects
 one picture (0–199), including the original before or after an insert.
 Both write exactly 5,529,600 bytes or fail with empty stdout on refusal
 or a miss there. Other frames can still miss. To verify the return:

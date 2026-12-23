@@ -20,6 +20,63 @@ fn load_trace(path: &OsString) -> Result<Box<ArrivalTrace>> {
         .map_err(|_| anyhow::anyhow!("Expected {FRAMES} A/B arrival pairs"))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Test {
+    schema: String,
+    recipe: String,
+    inspect: Option<usize>,
+    arrivals: Option<Vec<[Option<u16>; 2]>>,
+    fixture: Option<sample::Selection>,
+}
+
+impl Test {
+    fn new(
+        draft: Scenario,
+        inspect: Option<usize>,
+        trace: Option<&ArrivalTrace>,
+        fixture: Option<sample::Selection>,
+    ) -> Self {
+        Self {
+            schema: "replay-test-1".into(),
+            recipe: draft.to_string(),
+            inspect,
+            arrivals: trace.map(|t| t.to_vec()),
+            fixture,
+        }
+    }
+    fn load(
+        file: &OsString,
+        fixture: Option<&mut sample::Fixture>,
+    ) -> Result<(Scenario, Option<Box<ArrivalTrace>>, Option<usize>)> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(file)?
+            .take(32769)
+            .read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() <= 32768, "Test exceeds 32 KiB");
+        let t: Self = serde_json::from_slice(&bytes)?;
+        anyhow::ensure!(
+            t.schema == "replay-test-1" && t.inspect.is_none_or(|i| i < FRAMES),
+            "Invalid pipeline test"
+        );
+        let draft = t.recipe.parse::<Scenario>().map_err(anyhow::Error::msg)?;
+        let trace = t
+            .arrivals
+            .map(|rows| {
+                rows.into_boxed_slice()
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("Expected {FRAMES} A/B arrival pairs"))
+            })
+            .transpose()?;
+        match (fixture, t.fixture) {
+            (Some(f), Some(order)) => f.restore(&order)?,
+            (None, None) => (),
+            _ => bail!("Supply the same --sample or --clips fixture type as the copied test"),
+        }
+        Ok((draft, trace, t.inspect))
+    }
+}
+
 pub fn run(args: &[OsString]) -> Result<()> {
     if let [flag, file] = args
         && flag == "--inputs"
@@ -37,7 +94,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
             anyhow::ensure!(i < FRAMES, "HQ frame must be 0–199");
             (rest, mode.to_str(), Some(i))
         }
-        [rest @ .., mode] if mode == "--json" || mode == "--hq" || mode == "--sweep" => {
+        [rest @ .., mode]
+            if mode == "--json" || mode == "--hq" || mode == "--sweep" || mode == "--test-json" =>
+        {
             (rest, mode.to_str(), None)
         }
         _ => (args, None, None),
@@ -53,32 +112,35 @@ pub fn run(args: &[OsString]) -> Result<()> {
         _ if then.is_some() => bail!("--then requires --sample or --clips with the first CLF"),
         _ => (args, None),
     };
-    let (args, trace) = match args {
-        [rest @ .., flag, file] if flag == "--arrivals" => (rest, Some(load_trace(file)?)),
-        _ => (args, None),
-    };
-    let draft = match args {
-        [] => Scenario::default(),
-        [code] => code
-            .to_str()
-            .context("expected a pipeline code")?
-            .parse::<Scenario>()
-            .map_err(anyhow::Error::msg)?,
-        _ => bail!(
-            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample|--clips A.v210 B.v210 FILE.clf [--then SECOND.clf]] [--json|--hq [FRAME]|--sweep]"
-        ),
-    };
-    let fixture = paths
+    let mut fixture = paths
         .map(|(a, b, clf, clips)| {
             sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref(), then, clips)
         })
         .transpose()?;
+    let (draft, trace, inspect) = settings(args, fixture.as_mut())?;
     match mode {
+        Some("--test-json") => {
+            let t = Test::new(
+                draft,
+                inspect,
+                trace.as_deref(),
+                fixture.as_ref().map(sample::Fixture::selected),
+            );
+            println!("{}", serde_json::to_string(&t)?);
+            Ok(())
+        }
         Some("--hq") => fixture
             .context("--hq requires --sample or --clips")?
-            .export(draft, trace.as_deref(), frame.unwrap_or(draft.at)),
+            .export(
+                draft,
+                trace.as_deref(),
+                frame.or(inspect).unwrap_or(draft.at),
+            ),
         Some("--json" | "--sweep") => {
             let mut report = evidence(draft, trace.as_deref())?;
+            if let Some(at) = inspect {
+                report["inspection_frame"] = json!(at);
+            }
             if mode == Some("--sweep") && report["status"] == "simulated" {
                 let sweep = super::sweep::compare(draft, trace.as_deref())
                     .context("Cannot evaluate every render lead")?;
@@ -93,8 +155,35 @@ pub fn run(args: &[OsString]) -> Result<()> {
             println!("{report}");
             Ok(())
         }
-        _ => open(draft, fixture.map(sample::Monitor::new), trace),
+        _ => open(draft, fixture.map(sample::Monitor::new), trace, inspect),
     }
+}
+
+fn settings(
+    args: &[OsString],
+    fixture: Option<&mut sample::Fixture>,
+) -> Result<(Scenario, Option<Box<ArrivalTrace>>, Option<usize>)> {
+    if let [flag, file] = args
+        && flag == "--test"
+    {
+        return Test::load(file, fixture);
+    }
+    let (args, trace) = match args {
+        [rest @ .., flag, file] if flag == "--arrivals" => (rest, Some(load_trace(file)?)),
+        _ => (args, None),
+    };
+    let draft = match args {
+        [] => Scenario::default(),
+        [code] => code
+            .to_str()
+            .context("expected a pipeline code")?
+            .parse::<Scenario>()
+            .map_err(anyhow::Error::msg)?,
+        _ => bail!(
+            "usage: replay-desk --pipeline [RECIPE [--arrivals TRACE.json] | --test TEST.json] [--sample|--clips A.v210 B.v210 FILE.clf [--then SECOND.clf]] [--json|--hq [FRAME]|--sweep|--test-json]"
+        ),
+    };
+    Ok((draft, trace, None))
 }
 
 fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
@@ -170,6 +259,8 @@ impl Lab {
 
     pub(super) fn header(&self, cx: &Context<Self>) -> gpui::Div {
         let shown = self.draft;
+        let inspect = self.inspect;
+        let grade = self.sample.as_ref().map(sample::Monitor::selected);
         let history = |redo: bool| {
             let label = if redo { "Redo" } else { "Undo" };
             let enabled = if redo {
@@ -193,7 +284,7 @@ impl Lab {
                 })
         };
         let action = |paste| {
-            let label = if paste { "Paste" } else { "Copy recipe" };
+            let label = if paste { "Paste recipe" } else { "Copy recipe" };
             text(label, BLUE)
                 .id(label)
                 .p_1()
@@ -219,7 +310,26 @@ impl Lab {
                         el.child(text(notice, color))
                     })
                     .child(action(false))
-                    .child(action(true)),
+                    .child(action(true))
+                    .child(
+                        text("Copy test", BLUE)
+                            .id("copy-test")
+                            .p_1()
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x25435b)))
+                            .on_click(cx.listener(move |lab, _, _, cx| {
+                                let current = lab.sample.as_ref().map(sample::Monitor::selected);
+                                if lab.draft == shown && lab.inspect == inspect && current == grade
+                                {
+                                    let test =
+                                        Test::new(shown, inspect, lab.trace.as_deref(), current);
+                                    let json = serde_json::to_string(&test).unwrap();
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
+                                    lab.notice = Some(("Save as test.json", MINT));
+                                    cx.notify();
+                                }
+                            })),
+                    ),
             )
     }
 }

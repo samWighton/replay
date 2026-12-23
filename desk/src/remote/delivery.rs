@@ -47,7 +47,14 @@ impl Cadence {
         if phase >= 20_000 || elapsed >= nominal || u128::from(t.service_us) > elapsed.as_micros() {
             return nominal;
         }
-        Duration::from_micros((22_000 - phase).max(17_000))
+        // Phase is circular. At 19 ms we likely arrived just before the
+        // boundary. Shortening the next interval here would keep sending
+        // early and spend bandwidth re-requesting the same picture.
+        Duration::from_micros(if phase > 14_000 {
+            24_000
+        } else {
+            (24_000 - phase).max(17_000)
+        })
     }
 }
 
@@ -101,6 +108,8 @@ struct Summary {
     expired_replies: usize,
     reply_bytes: usize,
     target_reply_bps: u64,
+    observed_reply_bps: Option<f64>,
+    unsampled_ticks: u64,
     replies_per_second: Option<f64>,
     fresh_sets_per_second: Option<f64>,
     output_age: Option<Age>,
@@ -223,6 +232,11 @@ impl Window {
             replies_per_second: rate(n - 1),
             fresh_sets_per_second: rate(fresh),
             reply_bytes,
+            observed_reply_bps: rate((reply_bytes - first.reply_bytes) * 8),
+            unsampled_ticks: adjacent
+                .clone()
+                .map(|(a, b)| b.tick.saturating_sub(a.tick).saturating_sub(1))
+                .fold(0, u64::saturating_add),
             target_reply_bps: (reply_bytes as u128 * 8_000_000_000)
                 .div_ceil(n as u128 * interval.as_nanos()) as u64,
             output_age: Age::from_samples(self.0.iter().filter_map(|s| s.age_bound_us)),
@@ -368,10 +382,11 @@ mod tests {
                 )
                 .as_micros()
         };
-        assert_eq!(period(5000, 5000, elapsed), 22_000);
-        assert_eq!(period(7000, 5000, elapsed), 20_000);
-        assert_eq!(period(8000, 5000, elapsed), 19_000);
-        assert_eq!(period(24000, 5000, elapsed), 17_000);
+        assert_eq!(period(5000, 5000, elapsed), 24_000);
+        assert_eq!(period(9000, 5000, elapsed), 20_000);
+        assert_eq!(period(10000, 5000, elapsed), 19_000);
+        assert_eq!(period(15000, 5000, elapsed), 17_000);
+        assert_eq!(period(24000, 5000, elapsed), 24_000);
         assert_eq!(period(25000, 5000, elapsed), 20_000);
         assert_eq!(period(4000, 5000, elapsed), 20_000);
         assert_eq!(period(16000, 11000, elapsed), 20_000);
@@ -455,6 +470,8 @@ mod tests {
             (100, Some(99), 1)
         );
         assert_eq!(s.longest_gap_us, Some(640_000));
+        assert!((s.observed_reply_bps.unwrap() * 4.56 - 99. * 20_000. * 8.).abs() < 1e-6);
+        assert_eq!(s.unsampled_ticks, 0);
         assert!((s.replies_per_second.unwrap() * 4.56 - 99.).abs() < 1e-9);
         assert_eq!(s.expired_replies, 1);
         assert!((s.fresh_sets_per_second.unwrap() * 4.56 - 96.).abs() < 1e-9);
@@ -476,6 +493,11 @@ mod tests {
             (99, 101_000, 105_000)
         );
         assert_eq!((s.longest_gap_us, s.repeats), (Some(40_000), 0));
+        window.push(Sample {
+            tick: 105,
+            ..sample(101)
+        });
+        assert_eq!(window.summary(PICTURE_INTERVAL).unwrap().unsampled_ticks, 4);
         window.push(Sample {
             epoch: 2,
             dual: false,

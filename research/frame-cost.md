@@ -524,7 +524,8 @@ picture age: request phase relative to publication matters too.
 
 Using the same local recorder setup and 50-pair windows, ran fixed /
 aligned / aligned / fixed per encoder. Each cell shows **p95 estimated
-upper age immediately before the next reply** in ms. The measured
+upper age immediately before the next reply** in ms with the initial
+2 ms phase target. The measured
 boundary is scheduled MXL publication, not camera exposure or display.
 
 | Encoder | Fixed 20 ms | Aligned | Aligned | Fixed 20 ms |
@@ -537,3 +538,30 @@ aligned windows each covered 50 consecutive ticks. Each fixed window
 spanned 51 ticks for 50 samples. Neither recording reported capture
 gaps, bus misses, late outputs or dropped events. This favours testing
 `--align50` on the intended link; it does not measure SSH or WAN jitter.
+
+The initial target broke down under synthetic variation. In a local
+adapter with independent uniform 3 ± 2 ms sleeps each way, 3 ms of
+simulated service and real rehearsal JPEG decoding, 7/100 aligned
+requests repeated a tick. Reply rate rose to 53.44/s. An arrival just
+before a boundary was treated as late in the previous period and the
+next request sent even earlier. The revised loop aims for +4 ms,
+lengthening the interval when it lands just before a boundary.
+
+| Injected delay each way | Repeats fixed → aligned | Fresh pairs/s fixed → aligned | Held age p95 bound (ms) fixed → aligned |
+|---|---:|---:|---:|
+| 1 ms | 0 → 0 | 49.63 → 49.90 | 43.78 → 32.77 |
+| 3 ± 2 ms | 5 → 0 | 47.12 → 50.03 | 52.32 → 39.51 |
+| 5 ± 4 ms | 6 → 3 | 46.17 → 48.64 | 57.71 → 51.76 |
+| 14 ± 7 ms | 0 → 0 | 28.83 → 28.85 | 94.61 → 94.71 |
+
+100 replies per cell, same seed, synthetic clock and delays. At the
+longest delay no correction applied and both runs skipped 73 ticks.
+Zero repeats alone is a poor measure of delivery. Short windows can
+report slightly above 50/s because first and last reply latency differ.
+
+Back on the real local recorder with libjpeg, the revised fixed /
+aligned / aligned / fixed trial returned all 200 decoded pairs. Each
+window had one unsampled tick, no repeats and 5.37–5.46 Mbit/s observed
+framed payload. Held-age p95 bounds were 50.48 / 35.67 / 35.46 / 50.54
+ms. Both cameras recorded 235/235 pictures, with no late or missed
+outputs. This path still uses local exec rather than SSH.

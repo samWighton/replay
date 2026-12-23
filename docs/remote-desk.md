@@ -91,9 +91,10 @@ connection sharing and requires an already trusted host key.
 "$desk" --remote "$host" "$session" --preview --align50
 ```
 
-`--align50` tries to reach the bridge 2 ms after each programme tick.
+`--align50` tries to reach the bridge 4 ms after each programme tick.
 It subtracts the bridge's service duration from its output-boundary age,
-then adjusts the next start interval to 17–22 ms. No synchronised desk
+then adjusts the next start interval to 17–24 ms. A request just before
+the boundary lengthens the interval to cross it. No synchronised desk
 clock is needed. Missing, inconsistent or out-of-period timing and
 requests taking 20 ms or more revert to the nominal interval. One
 request remains outstanding at most. This is a phase target, not a
@@ -142,6 +143,11 @@ decoded counts per bus. `preview_decoded: null` means no Preview bus.
 `target_reply_bps` projects that mean packet size at the requested rate
 in bits per second before SSH and network overhead. Compare like footage
 and check for missing images; a missing proxy reduces packet size.
+`observed_reply_bps` counts framed bits received after the first reply
+through the last, divided by the elapsed time between those replies.
+`unsampled_ticks` counts recorder ticks between consecutive replies that
+the desk did not sample. This is expected at 25 Hz and is not a count
+of missing recordings, failed publications or network packet losses.
 `replies_per_second` measures the actual arrival rate between the first
 and last reply. `fresh_sets_per_second` counts only subsequent replies
 with an advancing tick, unexpired monitor and every expected proxy

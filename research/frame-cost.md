@@ -172,6 +172,20 @@ and production IDs in place of proxies were refused. The recorder
 confirmed 280/280 pictures with no gaps, bus misses or late outputs.
 This short run tests the local read path, not independent WAN links.
 
+With `practice paired … --hq-lag 5`, the producer held back HQ by
+100 ms and the recorder sampled it at 120 ms. At 100 matching early
+indices, direct HQ thumbnail requests returned **zero** complete
+camera pairs; the dedicated proxy Flows returned **100**. The recorder
+subsequently confirmed 274/274 captures without gaps, misses or late
+outputs. An early reader seeing no HQ is not evidence of a recording
+gap. The proxy bridge median in this trial was 4.599 ms, p95 4.912 ms.
+
+Separate `verify-pairs` runs at 0, 5 and 8 ticks of producer delay each
+verified 150 pictures per angle, including a loop boundary: 900/900
+matched the regenerated proxy bytes. No verification pass crossed a
+tick. Deliberately testing the five-tick producer with zero allowance
+failed all 24 HQ reads while all 24 proxy reads succeeded.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

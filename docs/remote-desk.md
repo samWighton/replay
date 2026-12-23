@@ -510,6 +510,30 @@ frame before its boundary and publishes proxies first. This tests
 the pairing and separate readers, not independent network arrival.
 The final hop to the desk still uses JPEG over SSH.
 
+To rehearse a slower production path, run the producer below, then
+use its printed domain in a second Linux shell. No recorder is needed
+for the check.
+
+```sh
+target/release/examples/practice paired A.mp4 B.mp4 --hq-lag 5
+target/release/examples/practice verify-pairs "$domain" 5 150
+```
+
+`--hq-lag` delays production publication by 0–8 ticks (here 100 ms).
+The original Grain index stays intact. Each extra tick uses two more
+full-size buffers in the producer. Use the **printed** recorder `--lag`
+value, which leaves at least one tick for publication. The verifier
+instead takes the **producer** lag and 1–1500 pictures per camera.
+
+The check reads each proxy one period after its boundary, then reads
+the same HQ index after the specified additional lag. It regenerates
+the small frame and checks every byte including padding. At lags of
+two ticks or more, HQ must still be unavailable at the first probe.
+JSON lists zero-based missing or different pictures per angle. The
+check exits unsuccessfully on any mismatch, unexpected early HQ or
+verification pass crossing the next boundary. This checks two sample
+times, not the exact instant HQ arrived.
+
 The viewer targets 20 ms between requests with one outstanding at a time.
 Input age is estimated from the scheduled Grain boundary at render time,
 not camera exposure or physical screen refresh. The desk hides stale

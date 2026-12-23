@@ -1,6 +1,8 @@
 //! Stream two synchronised local practice proxies into an isolated MXL domain.
 #[path = "practice/cues.rs"]
 mod cues;
+#[path = "practice/verify.rs"]
+mod verify;
 use anyhow::{Context, Result, ensure};
 use replay_mxl::{BYTES, ProxyPair, ProxyWriter, Writer, now, until};
 use replay_processing::v210::{SMALL_BYTES, small_frame};
@@ -125,10 +127,13 @@ struct Camera {
     decoder: Child,
     picture: Vec<u8>,
     writer: Writer,
+    pending: Vec<Vec<u8>>,
+    next: usize,
+    filled: usize,
 }
 
 impl Camera {
-    fn open(path: &Path, writer: Writer) -> Result<Self> {
+    fn open(path: &Path, writer: Writer, delay: usize) -> Result<Self> {
         let decoder = Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-xerror", "-stream_loop", "-1"])
             .args(["-threads", "2", "-protocol_whitelist", "file", "-i"])
@@ -143,7 +148,33 @@ impl Camera {
             decoder,
             picture: vec![0; BYTES],
             writer,
+            pending: (0..delay).map(|_| vec![0xff; BYTES]).collect(),
+            next: 0,
+            filled: 0,
         })
+    }
+
+    fn advance(&mut self, index: u64, on_time: bool) -> Result<()> {
+        let delay = self.pending.len();
+        if delay == 0 {
+            if on_time {
+                self.writer.publish(index, &self.picture)?;
+            }
+            return Ok(());
+        }
+        // Rotate once per decoded source tick, including missed boundaries.
+        // Never publish a later decode under an earlier timestamp.
+        let due = &mut self.pending[self.next];
+        if self.filled == delay {
+            if on_time {
+                self.writer.publish(index - u64::try_from(delay)?, due)?;
+            }
+        } else {
+            self.filled += 1;
+        }
+        std::mem::swap(due, &mut self.picture);
+        self.next = (self.next + 1) % delay;
+        Ok(())
     }
 
     fn decode(&mut self) -> Result<()> {
@@ -165,17 +196,32 @@ impl Drop for Camera {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).take(7).collect();
+    if let [op, domain, lag, count] = args.as_slice()
+        && op == "verify-pairs"
+    {
+        let parse = |arg: &std::ffi::OsStr| -> Result<usize> {
+            Ok(arg.to_str().context("invalid number")?.parse()?)
+        };
+        return verify::run(Path::new(domain), parse(lag)?, parse(count)?);
+    }
     if let Some(op) = args
         .first()
         .filter(|arg| *arg == "cues" || *arg == "upcoming")
     {
         return cues::run(&args[1..], op == "upcoming");
     }
-    let (left, right, check) = match args.as_slice() {
-        [left, right] => (left, right, false),
-        [op, left, right] if op == "check" => (left, right, true),
-        [op, left, right] if op == "paired" => (left, right, false),
-        _ => anyhow::bail!("usage: practice [check|paired] ANGLE_A.mp4 ANGLE_B.mp4"),
+    let (left, right, check, paired) = match args.as_slice() {
+        [left, right] => (left, right, false, None),
+        [op, left, right] if op == "check" => (left, right, true, None),
+        [op, left, right] if op == "paired" => (left, right, false, Some(0)),
+        [op, left, right, flag, ticks] if op == "paired" && flag == "--hq-lag" => {
+            let lag = ticks.to_str().context("invalid HQ lag")?.parse::<usize>()?;
+            ensure!(lag <= 8, "HQ lag must be 0–8 ticks");
+            (left, right, false, Some(lag))
+        }
+        _ => {
+            anyhow::bail!("usage: practice [check|paired] ANGLE_A.mp4 ANGLE_B.mp4 [--hq-lag 0..8]")
+        }
     };
     let (left, right) = (Path::new(left), Path::new(right));
     let count = probe(left)?;
@@ -185,20 +231,22 @@ fn main() -> Result<()> {
         return Ok(());
     }
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
+    play(left, right, count, paired)
+}
+
+fn play(left: &Path, right: &Path, count: u64, paired: Option<usize>) -> Result<()> {
+    let lag = paired.unwrap_or_default();
     let domain = tempfile::Builder::new()
         .prefix("practice-")
         .tempdir_in("/dev/shm")?;
     replay_app::shm::Budget::practice(&std::fs::File::open(domain.path())?)?.check()?;
-    let pairs = [
-        ProxyPair::new(replay_app::SOURCE, A, PA)?,
-        ProxyPair::new(replay_app::SOURCE_B, B, PB)?,
-    ];
+    let pairs = pairs()?;
     let mut cameras = [
-        Camera::open(left, pairs[0].production_writer(domain.path())?)?,
-        Camera::open(right, pairs[1].production_writer(domain.path())?)?,
+        Camera::open(left, pairs[0].production_writer(domain.path())?, lag)?,
+        Camera::open(right, pairs[1].production_writer(domain.path())?, lag)?,
     ];
     let mut proxies = Vec::new();
-    if args.len() == 3 {
+    if paired.is_some() {
         for pair in pairs {
             proxies.push((ProxyWriter::new(domain.path(), pair)?, vec![0; SMALL_BYTES]));
         }
@@ -214,7 +262,11 @@ fn main() -> Result<()> {
         let index = *next.get_or_insert_with(|| {
             let first = now() + 2;
             println!("first={first} loop_frames={count}");
-            println!("--input {} {A} {B} --lag 3", domain.path().display());
+            println!(
+                "--input {} {A} {B} --lag {}",
+                domain.path().display(),
+                (lag + 1).max(3)
+            );
             if !proxies.is_empty() {
                 println!("--proxies {PA} {PB}");
             }
@@ -223,16 +275,24 @@ fn main() -> Result<()> {
         next = Some(index.checked_add(1).context("clock exhausted")?);
         thread::sleep(until(index)?);
         // Never relabel a late picture as a later instant of the match.
-        if now() == index {
+        let on_time = now() == index;
+        if on_time {
             for (writer, small) in &mut proxies {
                 writer.publish(index, small)?;
             }
-            for camera in &mut cameras {
-                camera.writer.publish(index, &camera.picture)?;
-            }
+        }
+        for camera in &mut cameras {
+            camera.advance(index, on_time)?;
         }
     }
     Ok(())
+}
+
+fn pairs() -> Result<[ProxyPair; 2]> {
+    Ok([
+        ProxyPair::new(replay_app::SOURCE, A, PA)?,
+        ProxyPair::new(replay_app::SOURCE_B, B, PB)?,
+    ])
 }
 
 #[cfg(test)]

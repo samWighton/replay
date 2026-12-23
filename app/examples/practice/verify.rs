@@ -1,0 +1,131 @@
+//! Independent, read-only check of the practice producer's paired paths.
+use super::{A, B, BYTES, SMALL_BYTES, now, pairs, small_frame, until};
+use anyhow::{Result, ensure};
+use replay_mxl::{ProxyReader, Reader};
+use std::path::Path;
+
+struct Pending {
+    bytes: Vec<u8>,
+    index: Option<u64>,
+}
+
+struct Check {
+    hq: Reader,
+    proxy: ProxyReader,
+    queue: Vec<Pending>,
+    verified: usize,
+    early: usize,
+    missing_proxy: Vec<usize>,
+    missing_hq: Vec<usize>,
+    different: Vec<usize>,
+}
+
+impl Check {
+    fn sample(&mut self, i: usize, index: u64, frame: &mut [u8]) -> Result<()> {
+        let len = self.queue.len();
+        let slot = &mut self.queue[i % len];
+        if self.proxy.try_read(index, &mut slot.bytes)? {
+            slot.index = Some(index);
+        } else {
+            self.missing_proxy.push(i);
+            slot.index = None;
+        }
+        if len > 2 && self.hq.try_read(index, frame)? {
+            self.early += 1;
+        }
+        Ok(())
+    }
+
+    fn compare(
+        &mut self,
+        i: usize,
+        index: u64,
+        frame: &mut [u8],
+        reference: &mut [u8],
+    ) -> Result<()> {
+        let slot = &self.queue[i % self.queue.len()];
+        if !self.hq.try_read(index, frame)? {
+            self.missing_hq.push(i);
+        } else if slot.index == Some(index) {
+            small_frame(frame, reference)?;
+            if reference == slot.bytes {
+                self.verified += 1;
+            } else {
+                self.different.push(i);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn run(domain: &Path, lag: usize, count: usize) -> Result<()> {
+    ensure!(
+        lag <= 8 && (1..=1500).contains(&count),
+        "expected HQ lag 0–8 and 1–1500 comparisons"
+    );
+    let path = replay_app::shm::external_domain(domain)?;
+    let mut checks = Vec::new();
+    for ((id, source), pair) in [(A, replay_app::SOURCE), (B, replay_app::SOURCE_B)]
+        .into_iter()
+        .zip(pairs()?)
+    {
+        let hq = Reader::new(&path, id)?;
+        ensure!(
+            hq.definition()["source_id"] == source,
+            "production Source mismatch"
+        );
+        checks.push(Check {
+            hq,
+            proxy: ProxyReader::new(&path, pair)?,
+            queue: (0..=lag)
+                .map(|_| Pending {
+                    bytes: vec![0; SMALL_BYTES],
+                    index: None,
+                })
+                .collect(),
+            verified: 0,
+            early: 0,
+            missing_proxy: Vec::new(),
+            missing_hq: Vec::new(),
+            different: Vec::new(),
+        });
+    }
+    let mut frame = vec![0xff; BYTES];
+    let mut reference = vec![0xff; SMALL_BYTES];
+    let first = now() + 2;
+    let mut overruns = Vec::new();
+    for i in 0..count + lag {
+        let tick = first + u64::try_from(i)? + 1;
+        std::thread::sleep(until(tick)?);
+        if i < count {
+            for check in &mut checks {
+                check.sample(i, tick - 1, &mut frame)?;
+            }
+        }
+        if let Some(j) = i.checked_sub(lag) {
+            for check in &mut checks {
+                check.compare(j, first + u64::try_from(j)?, &mut frame, &mut reference)?;
+            }
+        }
+        if now() != tick {
+            overruns.push(i);
+        }
+    }
+    let clean = overruns.is_empty() && checks.iter().all(|c| c.verified == count && c.early == 0);
+    let cameras = checks
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "verified":c.verified,"missing_proxy":c.missing_proxy,"missing_hq":c.missing_hq,
+                "different":c.different,"unexpected_early_hq":c.early
+            })
+        })
+        .collect::<Vec<_>>();
+    println!(
+        "{}",
+        serde_json::json!({"first":first,"frames":count,"hq_lag":lag,"early_check":lag>=2,
+        "overruns":overruns,"cameras":cameras,"clean":clean})
+    );
+    ensure!(clean, "pair verification failed");
+    Ok(())
+}

@@ -340,7 +340,7 @@ fn observe(clock: &mut Progress, r: &Report, start: Instant) -> Result<()> {
 
 struct View {
     focus: gpui::FocusHandle,
-    copied: Option<(u64, Instant)>,
+    copy_notice: Option<(String, Instant)>,
     missing: [Option<(u64, Instant)>; 2],
     sample: Option<Sample>,
     identity: Option<Setup>,
@@ -369,7 +369,7 @@ impl View {
         match result {
             Ok(s) => {
                 if self.identity.as_ref() != Some(&s.report.setup) {
-                    self.copied = None;
+                    self.copy_notice = None;
                     self.missing = [None; 2];
                     self.identity = Some(s.report.setup.clone());
                 }
@@ -433,7 +433,7 @@ impl View {
         .detach();
         Self {
             focus: cx.focus_handle(),
-            copied: None,
+            copy_notice: None,
             missing: [None; 2],
             sample: None,
             identity: None,
@@ -486,28 +486,43 @@ impl Render for View {
         };
         let r = &s.report;
         let stale = self.clock.stale();
-        if !stale
-            && s.images.iter().all(Option::is_some)
-            && let Some(spot) =
-                crate::spot::Spot::new(r.setup.epoch, r.grain, &r.setup.sources, &r.setup.flows)
-            && let Some((_, _, origin)) = self.clock.last
-        {
+        if r.setup.flows.len() == 2 {
+            let spot = (!stale && s.images.iter().all(Option::is_some))
+                .then(|| {
+                    crate::spot::Spot::new(r.setup.epoch, r.grain, &r.setup.sources, &r.setup.flows)
+                })
+                .flatten();
+            let sampled = self.clock.last;
             let r_epoch = r.setup.epoch;
             view = view.on_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, _, cx| {
                 if !event.is_held
                     && event.keystroke.modifiers == Default::default()
                     && event.keystroke.key == "c"
-                    && !v.clock.stale()
-                    && origin.elapsed() < Progress::LIMIT
-                    && v.identity.as_ref().is_some_and(|a| a.epoch == r_epoch)
                 {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(spot.code()));
-                    v.copied = Some((spot.tick, Instant::now()));
+                    let notice = if let Some(spot) = &spot
+                        && !v.clock.stale()
+                        && sampled.is_some_and(|(_, _, origin)| origin.elapsed() < Progress::LIMIT)
+                        && v.identity.as_ref().is_some_and(|a| a.epoch == r_epoch)
+                    {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(spot.code()));
+                        format!("Copied {} · Paste in Replay", spot.tick)
+                    } else {
+                        "Not copied · Need fresh A + B".into()
+                    };
+                    v.copy_notice = Some((notice, Instant::now()));
                     cx.notify();
                 }
             }));
         }
-        let mut strip = div().flex().flex_1().min_h_0().gap_3();
+        // Pick the layout giving two uncropped 16:9 pictures more area.
+        let stack = r.setup.flows.len() == 2
+            && size.width < (size.height - px(if compact { 112. } else { 210. })) * (16. / 9.);
+        let mut strip = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .when(stack, |v| v.flex_col());
         for i in 0..r.setup.flows.len() {
             let mut panel = div()
                 .flex()
@@ -578,15 +593,18 @@ impl Render for View {
                 } else {
                     format!("{age}   ·   Source tick {}", r.grain - r.setup.epoch)
                 })
-                .when(!stale && s.images.iter().all(Option::is_some), |el| {
-                    el.child(
-                        self.copied
-                            .filter(|(_, at)| at.elapsed() < Duration::from_secs(3))
-                            .map_or_else(
-                                || "C · Copy moment".to_string(),
-                                |(n, _)| format!("Copied {n} · Paste in Replay"),
-                            ),
-                    )
+                .when(r.setup.flows.len() == 2, |el| {
+                    if let Some((notice, _)) = self
+                        .copy_notice
+                        .as_ref()
+                        .filter(|(_, at)| at.elapsed() < Duration::from_secs(3))
+                    {
+                        el.child(notice.clone())
+                    } else if !stale && s.images.iter().all(Option::is_some) {
+                        el.child("C · Copy moment")
+                    } else {
+                        el
+                    }
                 })
                 .when(!compact, |el| {
                     el.child(div().text_color(muted).child(format!(

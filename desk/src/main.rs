@@ -1221,10 +1221,10 @@ fn main() -> Result<()> {
     if let [flag, host, path, count, rest @ ..] = args.as_slice()
         && flag == "--measure-remote"
     {
-        let interval = match rest {
-            [] => remote::PICTURE_INTERVAL,
-            [rate] if rate == "--50fps" => Duration::from_millis(20),
-            _ => anyhow::bail!("expected --measure-remote HOST SESSION COUNT [--50fps]"),
+        let cadence = match rest {
+            [] => remote::Cadence::Normal,
+            [rate] if let Some(cadence) = remote::Cadence::parse(rate) => cadence,
+            _ => anyhow::bail!("expected --measure-remote HOST SESSION COUNT [--50fps|--align50]"),
         };
         return remote::Remote::new(
             host.to_str().unwrap_or_default(),
@@ -1233,7 +1233,7 @@ fn main() -> Result<()> {
         .measure(
             count.to_str().unwrap_or_default().parse()?,
             expected_epoch()?,
-            interval,
+            cadence,
         );
     }
     if let [flag, rest @ ..] = args.as_slice()
@@ -1294,16 +1294,15 @@ fn main() -> Result<()> {
         return compare::open(clf.as_ref(), frame.as_ref());
     }
     let (requested, args) = Role::startup(&args)?;
-    let (args, picture_interval) = match args {
-        [flag, _, _, rate] if flag == "--remote" && rate == "--50fps" => {
-            (&args[..3], Duration::from_millis(20))
-        }
-        [flag, _, _, preview, rate]
-            if flag == "--remote" && preview == "--preview" && rate == "--50fps" =>
+    let (args, cadence) = match args {
+        [flag, _, _, extra @ .., rate]
+            if flag == "--remote"
+                && (extra.is_empty() || matches!(extra,[p] if p=="--preview"))
+                && let Some(cadence) = remote::Cadence::parse(rate) =>
         {
-            (&args[..4], Duration::from_millis(20))
+            (&args[..args.len() - 1], cadence)
         }
-        _ => (args, remote::PICTURE_INTERVAL),
+        _ => (args, remote::Cadence::Normal),
     };
     let (session, snapshot, edit) = match args {
         [flag, host, path, extra @ ..]
@@ -1364,7 +1363,7 @@ fn main() -> Result<()> {
             true,
         ),
         _ => anyhow::bail!(
-            "usage: replay-desk --pipeline\n       replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk --measure-remote HOST SESSION COUNT [--50fps]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview] [--50fps] | --remote HOST SESSION --png | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
+            "usage: replay-desk --pipeline\n       replay-desk --check-remote HOST SESSION [--preview]\n       replay-desk --measure-remote HOST SESSION COUNT [--50fps|--align50]\n       replay-desk [--role replay|director|engineering] (--remote HOST SESSION [--preview] [--50fps|--align50] | --remote HOST SESSION --png | --remote-still HOST FILE.rpl [--png] | [--preview] SESSION | --snapshot FILE [--png|--waveform|--vectorscope])\n       replay-desk --review HOST DIRECTORY [TICK LEFT RIGHT | --cut CODE | --angles TICK --png] [--png] | --compare FILE.clf FRAME.v210 [--png|--waveform|--vectorscope] | --diff REFERENCE.v210 CANDIDATE.v210 [--png] | --verify-grade FILE.clf FILE.rpl [--png|--json]"
         ),
     };
     let expected = if snapshot.is_none() {
@@ -1413,10 +1412,7 @@ fn main() -> Result<()> {
                             reviewing: None,
                         };
                     }
-                    let remote = Some(remote::Progress::new(
-                        session.remote.is_some(),
-                        picture_interval,
-                    ));
+                    let remote = Some(remote::Progress::new(session.remote.is_some(), cadence));
                     {
                         cx.spawn(async move |this, cx| {
                             loop {
@@ -1462,7 +1458,10 @@ fn main() -> Result<()> {
                             let interval = if state.is_err() {
                                 Duration::from_secs(1)
                             } else if session.remote.is_some() {
-                                picture_interval
+                                cadence.next(
+                                    state.as_ref().ok().and_then(|s| s.return_timing.as_ref()),
+                                    start.elapsed(),
+                                )
                             } else {
                                 Duration::from_millis(250)
                             };

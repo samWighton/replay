@@ -161,7 +161,7 @@ impl Remote {
         let link = self.open_with_stderr(mode, Stdio::from(OwnedFd::from(peer)))?;
         let result = (|| -> Result<Snapshot> {
             let mut first: Option<Snapshot> = None;
-            let mut progress = super::Progress::new(true, super::PICTURE_INTERVAL);
+            let mut progress = super::Progress::new(true, super::Cadence::Normal);
             for attempt in 0..4 {
                 if attempt > 0 {
                     std::thread::sleep(super::PICTURE_INTERVAL.saturating_sub(start.elapsed()));

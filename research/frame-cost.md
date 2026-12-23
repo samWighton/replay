@@ -519,3 +519,21 @@ recorded without gaps, late outputs, misses or event drops. Estimated
 age immediately before the next reply had p95s of **43.52 / 45.96 /
 46.43 / 48.09 ms**. Faster encoding did not consistently lower held
 picture age: request phase relative to publication matters too.
+
+### Align picture requests to the output boundary
+
+Using the same local recorder setup and 50-pair windows, ran fixed /
+aligned / aligned / fixed per encoder. Each cell shows **p95 estimated
+upper age immediately before the next reply** in ms. The measured
+boundary is scheduled MXL publication, not camera exposure or display.
+
+| Encoder | Fixed 20 ms | Aligned | Aligned | Fixed 20 ms |
+|---|---:|---:|---:|---:|
+| libjpeg | 50.98 | 35.98 | 37.12 | 50.42 |
+| image | 52.55 | 37.27 | 44.17 | 52.78 |
+
+All 400 pairs decoded and advanced with no expired replies. The four
+aligned windows each covered 50 consecutive ticks. Each fixed window
+spanned 51 ticks for 50 samples. Neither recording reported capture
+gaps, bus misses, late outputs or dropped events. This favours testing
+`--align50` on the intended link; it does not measure SSH or WAN jitter.

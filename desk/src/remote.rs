@@ -2,7 +2,7 @@
 //! request. Discard a failed stream; never resend a control operation.
 mod check;
 mod delivery;
-pub(crate) use delivery::ReturnTiming;
+pub(crate) use delivery::{Cadence, ReturnTiming};
 pub const PICTURE_INTERVAL: Duration = Duration::from_millis(40);
 use crate::{Snapshot, compare, decode};
 use anyhow::{Context, Result, ensure};
@@ -20,7 +20,7 @@ use std::{
 pub struct Progress {
     delivery: delivery::Window,
     network: bool,
-    interval: Duration,
+    cadence: Cadence,
     last: Option<(u64, u64, Instant)>,
     notified: bool,
     confirmed: bool,
@@ -37,13 +37,13 @@ impl Progress {
     }
 
     pub fn delivery(&self) -> Option<(String, bool)> {
-        self.delivery.label(self.interval)
+        self.delivery.label(self.cadence)
     }
 
-    pub fn new(network: bool, interval: Duration) -> Self {
+    pub fn new(network: bool, cadence: Cadence) -> Self {
         Self {
             network,
-            interval,
+            cadence,
             ..Default::default()
         }
     }

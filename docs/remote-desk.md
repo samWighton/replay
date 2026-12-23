@@ -85,7 +85,23 @@ connection sharing and requires an already trusted host key.
 "$desk" --measure-remote "$host" "$session" 50 --50fps
 "$desk" --remote "$host" "$session" --50fps
 "$desk" --remote "$host" "$session" --preview --50fps
+
+# Compare phase-aware 50 Hz requests on low-jitter links.
+"$desk" --measure-remote "$host" "$session" 50 --align50
+"$desk" --remote "$host" "$session" --preview --align50
 ```
+
+`--align50` tries to reach the bridge 2 ms after each programme tick.
+It subtracts the bridge's service duration from its output-boundary age,
+then adjusts the next start interval to 17–22 ms. No synchronised desk
+clock is needed. Missing, inconsistent or out-of-period timing and
+requests taking 20 ms or more revert to the nominal interval. One
+request remains outstanding at most. This is a phase target, not a
+guarantee: network jitter can move requests across a boundary. Compare
+`before_next_reply`, repeats and decoded counts as well as elapsed
+time. `phase_adjustments` counts non-nominal interval targets between
+measured requests, excluding setup. Freshness and edit guards are
+identical at every cadence.
 
 To bind the desk to one recorder run, set `REPLAY_EXPECT_EPOCH` in
 the laptop shell to the decimal epoch from Linux `replay status`.
@@ -113,7 +129,7 @@ pair cannot enter comparison history. Packet framing or metadata failures
 still invalidate the entire update. The check and remote still commands
 reject malformed images.
 
-`--measure-remote HOST SESSION COUNT [--50fps]` uses the read-only picture channel.
+`--measure-remote HOST SESSION COUNT [--50fps|--align50]` uses the read-only picture channel.
 It reports one setup request separately (`setup_us`, including SSH attach)
 then measures 2–100 requests, targeting 40 ms between starts. `--50fps`
 tests a 20 ms interval with the same single outstanding request. Add the
@@ -463,7 +479,7 @@ no longer resolves the uncertainty, check the server log before rebooking.
   with shell access.
 * **Backpressure:** one request in flight per channel, no media backlog.
   The desk targets a minimum 40 ms between picture requests by default,
-  or 20 ms with `--50fps`. Each response
+  20 ms with `--50fps`, or the phase-aware interval above with `--align50`. Each response
   must complete before the next request, so WAN round trips can reduce
   cadence. The 500 ms freshness budget starts at request dispatch or
   earlier if the bridge reports pre-request output age. An advancing

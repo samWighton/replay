@@ -9,6 +9,48 @@ use std::{
 
 const LIMIT: usize = 100;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Cadence {
+    #[default]
+    Normal,
+    Fast,
+    Aligned,
+}
+
+impl Cadence {
+    pub fn parse(flag: &std::ffi::OsStr) -> Option<Self> {
+        match flag.to_str()? {
+            "--50fps" => Some(Self::Fast),
+            "--align50" => Some(Self::Aligned),
+            _ => None,
+        }
+    }
+
+    pub fn interval(self) -> Duration {
+        match self {
+            Self::Normal => super::PICTURE_INTERVAL,
+            Self::Fast | Self::Aligned => Duration::from_millis(20),
+        }
+    }
+
+    pub fn next(self, timing: Option<&ReturnTiming>, elapsed: Duration) -> Duration {
+        let nominal = self.interval();
+        let (Self::Aligned, Some(t)) = (self, timing) else {
+            return nominal;
+        };
+        // boundary - service estimates the phase at which the bridge
+        // received our request. No shared workstation clock is required.
+        // Aim just after the next tick. Never queue catch-up requests.
+        let Some(phase) = t.boundary_us.checked_sub(t.service_us) else {
+            return nominal;
+        };
+        if phase >= 20_000 || elapsed >= nominal || u128::from(t.service_us) > elapsed.as_micros() {
+            return nominal;
+        }
+        Duration::from_micros((22_000 - phase).max(17_000))
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub(crate) struct ReturnTiming {
     service_us: u64,
@@ -218,7 +260,13 @@ impl Window {
         })
     }
 
-    pub fn label(&self, interval: Duration) -> Option<(String, bool)> {
+    pub fn label(&self, cadence: Cadence) -> Option<(String, bool)> {
+        let interval = cadence.interval();
+        let pacing = if matches!(cadence, Cadence::Aligned) {
+            "phase target"
+        } else {
+            "target"
+        };
         let s = self.summary(interval)?;
         let fresh = s
             .fresh_sets_per_second
@@ -247,7 +295,7 @@ impl Window {
                 .is_some_and(|gap| u128::from(gap) >= Progress::LIMIT.as_micros());
         Some((
             format!(
-                "Proxy target {} Hz{fresh}  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{expired}{age}",
+                "Proxy {pacing} {} Hz{fresh}  ·  p95 {} ms  ·  Peak {} ms  ·  Gap {}  ·  Programme {}/{}{preview} decoded  ·  Repeats {}{expired}{age}",
                 1000 / interval.as_millis(),
                 s.p95_us.div_ceil(1000),
                 s.max_us.div_ceil(1000),
@@ -263,7 +311,8 @@ impl Window {
 }
 
 impl Remote {
-    pub fn measure(&self, count: usize, expected: Option<u64>, interval: Duration) -> Result<()> {
+    pub fn measure(&self, count: usize, expected: Option<u64>, cadence: Cadence) -> Result<()> {
+        let interval = cadence.interval();
         ensure!(
             (2..=LIMIT).contains(&count),
             "choose 2–{LIMIT} picture samples"
@@ -272,9 +321,11 @@ impl Remote {
         let first = self.sample()?;
         first.check_epoch(expected)?;
         let setup_us = connected.elapsed().as_micros();
-        let mut progress = Progress::new(true, interval);
+        let mut progress = Progress::new(true, cadence);
+        let mut adjustments = 0;
         progress.observe_sample(&first, connected);
-        std::thread::sleep(interval.saturating_sub(connected.elapsed()));
+        let next = cadence.next(first.return_timing.as_ref(), connected.elapsed());
+        std::thread::sleep(next.saturating_sub(connected.elapsed()));
         for i in 0..count {
             let start = Instant::now();
             let s = self.sample()?;
@@ -282,14 +333,17 @@ impl Remote {
             ensure!(progress.observe_sample(&s, start), "backwards monitor tick");
             progress.record(&s, start);
             if i + 1 < count {
-                std::thread::sleep(interval.saturating_sub(start.elapsed()));
+                let next = cadence.next(s.return_timing.as_ref(), start.elapsed());
+                adjustments += usize::from(next != interval);
+                std::thread::sleep(next.saturating_sub(start.elapsed()));
             }
         }
         println!(
             "{}",
             serde_json::json!({
                 "setup_us":setup_us, "picture_requests":progress.delivery.summary(interval), "clock_confirmed":!progress.stale(),
-                "interval_ms":interval.as_millis()
+                "interval_ms":interval.as_millis(),"align50":matches!(cadence,Cadence::Aligned),
+                "phase_adjustments":adjustments
             })
         );
         Ok(())
@@ -299,12 +353,37 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase_correction_is_bounded_and_ignores_untrusted_or_old_samples() {
+        let elapsed = Duration::from_millis(10);
+        let period = |age, service, elapsed| {
+            Cadence::Aligned
+                .next(
+                    Some(&ReturnTiming {
+                        boundary_us: age,
+                        service_us: service,
+                    }),
+                    elapsed,
+                )
+                .as_micros()
+        };
+        assert_eq!(period(5000, 5000, elapsed), 22_000);
+        assert_eq!(period(7000, 5000, elapsed), 20_000);
+        assert_eq!(period(8000, 5000, elapsed), 19_000);
+        assert_eq!(period(24000, 5000, elapsed), 17_000);
+        assert_eq!(period(25000, 5000, elapsed), 20_000);
+        assert_eq!(period(4000, 5000, elapsed), 20_000);
+        assert_eq!(period(16000, 11000, elapsed), 20_000);
+        assert_eq!(period(8000, 5000, elapsed * 2), 20_000);
+        assert_eq!(Cadence::Aligned.next(None, elapsed), elapsed * 2);
+    }
     use crate::remote::PICTURE_INTERVAL;
 
     #[test]
     fn advancing_but_old_outputs_need_two_fresh_samples_to_recover() {
         let mut s = crate::decode(include_bytes!("../../monitor-example.json")).unwrap();
-        let mut progress = Progress::new(true, PICTURE_INTERVAL);
+        let mut progress = Progress::new(true, Cadence::Normal);
         let now = Instant::now();
         for (us, stale) in [
             (0, false),

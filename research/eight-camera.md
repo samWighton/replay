@@ -1939,6 +1939,20 @@ edit. A one-tick proxy stall on F176 instead left three camera
 positions empty. Both failed combined acceptance while delivering
 all 915 Programme outputs and independent returns on time.
 
+The five-minute 30-second-age quarter-speed trial **failed**
+combined acceptance. All 120,000 HQ captures, 29,976 reads and
+14,988 Programme outputs and returns were present. All 200 replay
+images survived, with 145 shared grades and 594 cuts overall.
+The recut was accepted 3,600.063 ms after scheduled entry. But
+36 proxy samples were missing in the first eight sets, two HQ
+publication turns were late and 20 complete capture turns were
+late. The slowest capture finished at +36.279 ms on turn 55.
+Its two steps recorded 1,663 and 789 major faults with zero
+measured runnable wait. All 32 ranked capture turns recorded
+faults. Even with private writer prefault enabled, publisher turn
+1 reached +22.276 ms with 1,106 and 1,004 major faults on E/F.
+Touching pages ahead of time does not guarantee residency.
+
 With B:17:F at half speed, the cut landed on the second presentation
 of picture 135. The 727-turn trial delivered all 715 outputs and
 returns but failed capture turn 157: C/D finished at +30.269 ms

@@ -419,6 +419,29 @@ relay from that same immutable input. Only one picture is in flight.
 Once all bands succeed, the MXL writer copies their rows into one
 Grain and commits it once. No intermediate assembled frame is needed.
 
+To balance variable row costs, try `--bands 8:128` with the same
+`--catch-up` setting. This keeps eight workers but divides the picture
+into 128 bands of eight or nine rows each. A free worker claims the
+next band without waiting for the coordinator. The workers can finish
+out of order; the writer still receives the rows in raster order.
+`--bands 8` retains fixed assignment, one band per worker. A parallel
+configuration takes 2–16 workers and between that many and 128 bands.
+The opening report distinguishes `workers` from `bands`. Output memory
+still totals one packed picture, plus per-band and worker bookkeeping.
+
+For an in-memory comparison, feed **eight** consecutive 1080p v210
+pictures to the processing example:
+
+```sh
+cargo build --offline --locked --release -p replay-processing --example frame_cost
+target/release/examples/frame_cost grade.clf --bands 8 < eight.v210
+```
+
+It checks all eight against the serial transform at each setting,
+then times 40 grades cycling through the pictures. Fixed assignment
+runs first and last. Timings include worker dispatch and completion
+but exclude verification, MXL reads and publication.
+
 `--catch-up` (0–8, default 0) allows starting an unattempted Grain
 that many periods behind its scheduled sample. The sum of sampling
 slack and catch-up must stay below input history. A slow turn can be

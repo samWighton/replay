@@ -436,7 +436,7 @@ impl Writer {
         let mut parts = [Part {
             bytes: std::ptr::null(),
             len: 0,
-        }; 16];
+        }; 128];
         let mut count = 0;
         let mut remaining = BYTES;
         for band in bands {

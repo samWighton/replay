@@ -48,13 +48,14 @@ impl Grade {
         domain: &Path,
         flow: FlowId,
         transform: Transform,
-        bands: usize,
+        (workers, bands): (usize, usize),
     ) -> Result<Self> {
         let transform = Arc::new(transform);
-        let output = if bands == 1 {
+        let output = if workers == 1 {
+            ensure!(bands == 1, "serial grade requires one band");
             Output::Serial(vec![0; BYTES])
         } else {
-            Output::Parallel(Bands::new(&transform, bands)?)
+            Output::Parallel(Bands::partitioned(&transform, workers, bands)?)
         };
         let original = input.relay(domain)?;
         let corrected = input.graded_writer(
@@ -145,7 +146,7 @@ fn stage(
             .context("missing input Flow")?,
     )?;
     let flow = fresh_id()?;
-    let mut grade = Grade::new(reader, output, flow, transform, 1)?;
+    let mut grade = Grade::new(reader, output, flow, transform, (1, 1))?;
     let mut original = Reader::new(output, parent.text())?;
     let mut corrected = Reader::new(output, flow.text())?;
     ensure!(
@@ -262,12 +263,15 @@ fn main() -> Result<()> {
         rest => (rest, 0),
     };
     let (args, bands) = match args {
-        [rest @ .., flag, n] if flag == "--bands" => (rest, n.parse::<usize>()?),
-        rest => (rest, 1),
+        [rest @ .., flag, n] if flag == "--bands" => {
+            let (workers, parts) = n.split_once(':').unwrap_or((n, n));
+            (rest, (workers.parse::<usize>()?, parts.parse::<usize>()?))
+        }
+        rest => (rest, (1, 1)),
     };
     let [domain, parent, file, lag] = args else {
         anyhow::bail!(
-            "usage: grade INPUT_DOMAIN INPUT_FLOW FILE.clf INPUT_LAG [--bands 1..16] [--catch-up TICKS] | grade --still FILE.clf | grade --pair FIRST.clf SECOND.clf < input.v210 > output.v210"
+            "usage: grade INPUT_DOMAIN INPUT_FLOW FILE.clf INPUT_LAG [--bands WORKERS[:PARTS]] [--catch-up TICKS] | grade --still FILE.clf | grade --pair FIRST.clf SECOND.clf < input.v210 > output.v210"
         );
     };
     live(domain, parent, file, lag, bands, catch_up)
@@ -278,10 +282,15 @@ fn live(
     parent: &str,
     file: &str,
     lag: &str,
-    bands: usize,
+    (workers, bands): (usize, usize),
     catch_up: u64,
 ) -> Result<()> {
-    ensure!((1..=16).contains(&bands), "expected 1–16 bands");
+    ensure!(
+        (1..=16).contains(&workers)
+            && (workers..=128).contains(&bands)
+            && (workers != 1 || bands == 1),
+        "expected 1 or 2–16 workers and up to 128 bands"
+    );
     let transform = clf::load(Path::new(file))?;
     let parent = FlowId::parse(parent)?;
     let input = Reader::new(&external_domain(Path::new(domain))?, parent.text())?;
@@ -301,11 +310,11 @@ fn live(
         .prefix("replay-grade-")
         .tempdir_in("/dev/shm")?;
     Budget::practice(&File::open(out.path())?)?.check()?;
-    let grade = Grade::new(input, out.path(), flow, transform, bands)?;
+    let grade = Grade::new(input, out.path(), flow, transform, (workers, bands))?;
     println!(
         "{}",
         serde_json::json!({
-            "kind":"grade_open","domain":out.path(),"original":parent,"graded":flow,"bands":bands,"catch_up":catch_up,
+            "kind":"grade_open","domain":out.path(),"original":parent,"graded":flow,"workers":workers,"bands":bands,"catch_up":catch_up,
             "input_source":grade.input.source_id()?,"publication_offset":offset,"sampling_slack":lag-offset,
             "inverse_of":grade.transform.inverse_of,
             "curves":grade.transform.curves(),
@@ -545,7 +554,7 @@ mod tests {
             Clipping::SdiClip,
             Cube::new(vec![[64. / 1023.; 3]; 33 * 33 * 33].into())?,
         );
-        let mut grade = Grade::new(source, output.path(), FlowId::parse(b)?, transform, 1)?;
+        let mut grade = Grade::new(source, output.path(), FlowId::parse(b)?, transform, (1, 1))?;
         let mut original = Reader::new(output.path(), a)?;
         let mut corrected = Reader::new(output.path(), b)?;
         for reader in [&original, &corrected] {
@@ -591,7 +600,8 @@ mod tests {
             Clipping::SdiClip,
             Cube::new(samples.into())?,
         ));
-        let mut pool = Bands::new(&transform, 7)?;
+        let mut pool = Bands::partitioned(&transform, 7, 128)?;
+        let mut fixed = Bands::new(&transform, 7)?;
         let mut input = Arc::new(vec![0; BYTES]);
         let mut serial = vec![0; BYTES];
         let domain = fixture_domain()?;
@@ -609,6 +619,10 @@ mod tests {
             assert!(!reader.try_read(tick, &mut actual)?);
             replay_app::fixture::generate(Arc::get_mut(&mut input).unwrap(), tick);
             transform.frame(&input, &mut serial)?;
+            ensure!(
+                fixed.render(&input)?.flatten().eq(serial.iter()),
+                "fixed bands differ"
+            );
             writer.publish_bands(tick, pool.render(&input)?)?;
             ensure!(
                 reader.try_read(tick, &mut actual)?,
@@ -644,7 +658,7 @@ mod tests {
             output.path(),
             b,
             transform,
-            7,
+            (7, 61),
         )?;
         let mut original = Reader::new(output.path(), a.text())?;
         let mut corrected = Reader::new(output.path(), b.text())?;

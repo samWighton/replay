@@ -81,7 +81,7 @@ int replay_publish(Endpoint *ep, uint64_t index, const uint8_t *bytes, size_t le
 int replay_publish_bands(Endpoint *ep, uint64_t index, const Part *parts, size_t count) {
     const size_t bytes = 5120 * 1080;
     size_t remaining = bytes;
-    if (!parts || count > 16) return -3;
+    if (!parts || count > 128) return -3;
     for (size_t i = 0; i < count; ++i) {
         if (!parts[i].bytes || !parts[i].len || parts[i].len % 5120 ||
             parts[i].len > remaining) return -3;

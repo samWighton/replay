@@ -391,6 +391,41 @@ versus 37.950 ms, both **before** the downstream observation window
 started. Include startup when sizing headroom. These are two local
 observations, not controlled estimates of tail probability.
 
+### Balance rows without another frame buffer
+
+Instead of reserving 135 rows for each of eight workers, let idle
+workers claim groups of eight or nine rows. All 128 groups together
+still hold one picture. The coordinator can still relay the original
+while grading; MXL commits the ordered groups once all workers succeed.
+See [reproduction](../docs/processing.md) (`frame_cost --bands` takes
+the CLF path before the option). Timings are milliseconds for the
+in-memory grade, 40 timed pictures per setting after checking all eight
+fixture pictures byte for byte against serial output.
+
+| Workers : bands | Wide cast 33³ mean / p95 | Isolation highlights 65³ mean / p95 |
+| --- | ---: | ---: |
+| 8:8 fixed | 9.996 / 10.529 | 9.772 / 10.038 |
+| 8:32 | 9.405 / 9.465 | 9.353 / 9.469 |
+| 8:64 | 9.273 / 9.975 | 9.073 / 9.790 |
+| 8:128 | 9.458 / 9.697 | 8.010 / 8.374 |
+| 8:8 fixed again | 10.130 / 10.389 | 10.434 / 10.476 |
+
+Repeated the live MXL test at input +54 and receiver +58 with
+`--catch-up 3`, alternating the order of fixed and dynamic assignment.
+Each trial used one camera with an unchanged relay and a 33³ rendition.
+
+| Workers : bands | Published pairs | Work ≥20 ms | Finish ≥20 ms | Worst finish |
+| --- | ---: | ---: | ---: | ---: |
+| 8:8 | 1,512 | 14 | 30 | 64.945 ms |
+| 8:128 | 1,512 | 5 | 7 | 29.285 ms |
+| 8:128 | 1,513 | 8 | 16 | 33.444 ms |
+| 8:8 | 1,513 | 7 | 16 | 38.227 ms |
+
+All 6,000 receiver checks passed and neither mode skipped an input.
+Both dynamic runs stayed inside two periods even including startup;
+one fixed run did too. Smaller groups helped on these fixtures, but
+do not remove the need to allow more than one tick for processing.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

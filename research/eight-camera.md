@@ -2380,6 +2380,26 @@ respectively, then shut down normally. D paused at zero for 25
 ticks and resumed at 26: waking at a boundary does not guarantee
 the worker has released its queue before the next offer.
 
+`REPLAY_WINDOW_LATEST_PROXY=1` selects a second handoff policy for
+shared motion clips. It keeps one pending picture per proxy worker.
+The next input can replace that picture while it is still queued.
+It cannot replace an input the worker has taken. If the worker has
+the slot locked, HQ drops the new proxy offer immediately. The
+report records `superseded` against the old source and `busy`
+against the new one. Either still fails aggregate acceptance.
+The original queue remains the default.
+
+In 16 trials of 727 turns each, off / on / on / off for each stall
+length, F131 proxy stalls of 2, 9 and 25 ticks lost exactly that
+many samples in all six replacement trials. The default queue
+lost one extra sample in three of six trials. No other camera
+lost a sample. All twelve injected trials failed aggregate checks
+as expected, with all 715 Programme pictures and returns intact.
+All four unstalled trials delivered every camera set and Programme
+picture. One default run missed the independent return at 54.
+No `busy` drops occurred. These boundary races are timing-dependent;
+the small sample cannot establish a recovery guarantee.
+
 `ingest_finish_us` measures the last capture attempt across the eight
 cameras at each source index. The stamp check and residency completion
 are included. Earlier cameras in each shard may already have delivered

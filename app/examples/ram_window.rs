@@ -909,6 +909,17 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] \
     [--proof SOURCE]]]]";
 
+fn experiment_flags(phase: &mut mxl::Phase<'_>, mode: mxl::Mode<'_>) -> Result<()> {
+    phase.prefault_hq = std::env::var_os("REPLAY_WINDOW_PREFAULT").as_deref() == Some("1".as_ref());
+    phase.latest_proxy =
+        std::env::var_os("REPLAY_WINDOW_LATEST_PROXY").as_deref() == Some("1".as_ref());
+    ensure!(
+        !phase.latest_proxy || matches!(mode, mxl::Mode::Clips(_)),
+        "latest proxy needs --shared-clips"
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let (args, grading) = grade_options(&args)?;
@@ -955,8 +966,7 @@ fn main() -> Result<()> {
         );
     }
     if let Some(lag) = lag {
-        phase.prefault_hq =
-            std::env::var_os("REPLAY_WINDOW_PREFAULT").as_deref() == Some("1".as_ref());
+        experiment_flags(&mut phase, mode)?;
         validate_lag(
             lag,
             phase.offset,

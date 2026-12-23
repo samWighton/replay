@@ -78,6 +78,8 @@ pub(super) struct Report {
     #[serde(default)]
     proxy_drops: Vec<(usize, drops::DropMasks)>,
     proxy_slip: Option<drops::Slip>,
+    #[serde(default)]
+    latest_proxy: bool,
     publisher_finish_us: Timing,
     capture_finish_us: Timing,
     ingest_finish_us: Option<Vec<u64>>,
@@ -3187,6 +3189,7 @@ mod tests {
             proxy_finish_us: timing(),
             proxy_drops: vec![],
             proxy_slip: None,
+            latest_proxy: false,
             publisher_finish_us: timing(),
             capture_finish_us: timing(),
             ingest_finish_us: None,

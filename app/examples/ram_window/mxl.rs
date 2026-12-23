@@ -56,9 +56,9 @@ pub(super) enum Mode<'a> {
 type Source = Vec<Arc<Vec<u8>>>;
 
 impl Mode<'_> {
-    fn feeds(self, sources: &[Source], width: usize) -> (Split, Vec<proxies::Feed>) {
+    fn feeds(self, sources: &[Source], width: usize, latest: bool) -> (Split, Vec<proxies::Feed>) {
         if self.shared() {
-            handoff::channels(sources[0].len() / width)
+            handoff::channels(sources[0].len() / width, latest)
         } else if matches!(self, Self::PairedClips(_)) {
             // The delayed partner must not pin the live bank for
             // seconds. Clone the eight fixture frames before start,
@@ -109,7 +109,7 @@ fn split_proxy_banks_keep_camera_and_time_order_without_borrowing_hq() {
     let mut sources: Vec<_> = (0..3u8)
         .map(|i| vec![Arc::new(vec![i, 0]), Arc::new(vec![i, 1])])
         .collect();
-    let (split, feeds) = Mode::PairedClips(Path::new(".")).feeds(&sources, 1);
+    let (split, feeds) = Mode::PairedClips(Path::new(".")).feeds(&sources, 1, false);
     assert!(split.is_empty());
     assert_eq!(feeds.len(), 2);
     for frame in sources.iter_mut().flatten() {
@@ -151,8 +151,13 @@ impl Publisher {
             let index = base + tick as u64;
             let release = index + phase.offset;
             let us = phase.publish_at(first, outputs.len(), tick, count);
-            let (source, leased, loss) =
-                self.prepare(first, tick, release + us / 20_000, us % 20_000)?;
+            let (source, leased, loss) = self.prepare(
+                first,
+                tick,
+                release + us / 20_000,
+                us % 20_000,
+                &mut losses[..tick],
+            )?;
             losses[tick] = loss;
             *finish = Transfer::begin(first, release)?;
             for (local, (frame, writer)) in source.iter().zip(&mut *outputs).enumerate() {
@@ -186,6 +191,7 @@ impl Publisher {
         tick: usize,
         index: u64,
         phase: u64,
+        previous: &mut [Loss],
     ) -> Result<(&Source, u8, Loss)> {
         let bank = tick % self.sources.len();
         let source = &mut self.sources[bank];
@@ -198,7 +204,7 @@ impl Publisher {
                 leased |= 1 << (first + i);
             }
         }
-        let loss = handoff::send(&self.split, index, first, source, leased)?;
+        let loss = handoff::send(&self.split, index, first, source, leased, previous)?;
         if !self.split.is_empty() && phase > 0 {
             wake(index, phase)?;
         }
@@ -742,6 +748,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 pub(super) struct Phase<'a> {
     pub share_grades: bool,
     pub prefault_hq: bool,
+    pub latest_proxy: bool,
     pub capture_first: bool,
     pub proposal: Option<recut::Proposal>,
     pub omit_hq: Option<(usize, usize)>,
@@ -1479,7 +1486,7 @@ pub(super) fn trial(
             Vec::with_capacity(workers + proxy_count * (1 + usize::from(desk.is_some())));
         for i in 0..workers {
             let sources = mode.sources(i * width, width)?;
-            let (split, feeds) = mode.feeds(&sources, proxy_width);
+            let (split, feeds) = mode.feeds(&sources, proxy_width, phase.latest_proxy);
             for mut source in feeds {
                 source.inject(phase.proxy_slip);
                 let shard_id = proxy_tasks.len();
@@ -1602,6 +1609,7 @@ fn report(
         "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
     });
     report["prefault_hq"] = phase.prefault_hq.into();
+    report["latest_proxy"] = phase.latest_proxy.into();
     println!("{}", report_size::encode(report));
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

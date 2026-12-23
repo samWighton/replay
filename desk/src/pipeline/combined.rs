@@ -1319,8 +1319,9 @@ impl Report {
         };
         Some(Point {
             late_edit: lane == 4
-                && self.replay_start == Some(i)
-                && g.recut.as_ref().is_some_and(recut::Receipt::late),
+                && g.recut
+                    .as_ref()
+                    .is_some_and(|c| c.missed_at(self.replay_start, i)),
             drain: if lane == 4 {
                 i.checked_sub(self.frames - READ - self.retained_extra_ticks)
                     .and_then(|j| self.read_drain_us.get(j))

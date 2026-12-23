@@ -1,5 +1,5 @@
-//! One pre-dispatch proposal for an already protected insert. Capture
-//! shards never wait for a decision, or for each other.
+//! One replacement before the first affected dispatch. The clocks of
+//! any unchanged pictures keep running while the proposal is pending.
 use super::Rotation;
 use anyhow::{Context, ensure};
 use replay_pipeline::{AngleCut, RecutRefusal};
@@ -16,8 +16,35 @@ fn example() -> Proposal {
         previous: AngleCut::new(insert, [7, 0], 14).unwrap(),
         replacement: AngleCut::new(insert, [1, 5], 7).unwrap(),
         notice: 1,
-        start: 574,
+        first_change: 574,
         recorded_end: 152,
+    }
+}
+
+#[test]
+fn moving_a_cut_does_not_freeze_the_unchanged_prefix() {
+    let insert = replay_pipeline::Insert::new(127..177, 574).unwrap();
+    let old = AngleCut::new(insert, [1, 5], 30).unwrap();
+    for (request, first) in [
+        ("B:49:A:1", 604),
+        ("B:17:F:1", 591),
+        ("B:30:A:1", 604),
+        ("H:30:F:1", 574),
+    ] {
+        let p = Proposal::parse(request, old, insert).unwrap();
+        let g = Gate::new(p);
+        assert_eq!(g.first_change(), first);
+        for i in 574..first {
+            assert_eq!(g.rotation().camera(i as usize + super::DELAY), 1);
+        }
+        for id in p.replacement.angles() {
+            g.confirm(id);
+        }
+        assert!(g.choose(19_999).1.is_ok());
+        assert_ne!(
+            g.freeze().camera(first as usize + super::DELAY),
+            Rotation::Edited(old).camera(first as usize + super::DELAY)
+        );
     }
 }
 
@@ -62,7 +89,7 @@ pub(crate) struct Proposal {
     pub previous: AngleCut<usize>,
     pub replacement: AngleCut<usize>,
     pub notice: u64,
-    pub start: u64,
+    pub first_change: u64,
     pub recorded_end: u64,
 }
 
@@ -85,7 +112,9 @@ impl Proposal {
             previous,
             replacement,
             notice,
-            start: insert.presentation().start,
+            first_change: previous
+                .first_change(replacement)
+                .map_err(|_| anyhow::anyhow!("invalid recut"))?,
             recorded_end: insert.recorded().end,
         })
     }
@@ -93,6 +122,7 @@ impl Proposal {
 
 #[derive(serde::Serialize)]
 pub(super) struct Receipt {
+    first_change: u64,
     previous: (usize, u64, usize),
     requested: (usize, u64, usize),
     notice: u64,
@@ -118,13 +148,13 @@ impl Gate {
     pub fn recorded_end(&self) -> u64 {
         self.proposal.recorded_end
     }
-    pub fn start(&self) -> u64 {
-        self.proposal.start
+    pub fn first_change(&self) -> u64 {
+        self.proposal.first_change
     }
 
     pub fn decide(&self, read_base: u64) -> anyhow::Result<Receipt> {
         let p = self.proposal;
-        let tick = read_base + p.start - p.notice;
+        let tick = read_base + p.first_change - p.notice;
         super::wake(tick, 0)?;
         let start_us = super::publication_offset_us(tick)?;
         let (held, result) = self.choose(start_us);
@@ -137,6 +167,7 @@ impl Gate {
             Err(_) => anyhow::bail!("invalid recut proposal"),
         };
         Ok(Receipt {
+            first_change: p.first_change,
             previous: Rotation::Edited(p.previous).edit().unwrap(),
             requested: Rotation::Edited(p.replacement).edit().unwrap(),
             notice: p.notice,

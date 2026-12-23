@@ -1834,11 +1834,20 @@ then an independent thread actually makes the decision on the MXL
 clock. A camera becomes eligible only after its capture owner has
 confirmed a complete storage hold. Both requested cameras must be
 eligible. A late or ineligible request preserves the old plan.
-The first shard to dispatch closes any undecided request; the
-remaining shards, grade checks and receiver use that same decision.
+The first shard to dispatch an affected picture closes any undecided
+request. The other shards, grade checks and receiver use that decision.
 The look revision remains independent and can occur after dispatch.
 
-`grade.recut` reports previous and requested camera/change/camera
+If both edits start with the same camera, the deadline moves to
+the earlier of their two angle changes. For example, with a 50-frame
+insert and lead 15, `--replay-cut B:49:F --recut B:49:A:1` requests
+the change 32 ticks after replay entry. Only the last picture changes.
+Extending the opening angle must still be decided before the old
+change is dispatched. Both requested cameras need complete holds
+even when only the final picture differs.
+
+`grade.recut` reports `first_change` (the first affected output
+ordinal), previous and requested camera/change/camera
 triples, notice, the held mask observed at decision, start and
 finish offsets from the request tick in microseconds, and outcome.
 `grade.replay_cut` is the effective schedule. A nonzero-notice
@@ -1925,6 +1934,14 @@ desk checks these against the rehearsal identities, effective edit,
 original timestamps and proxy gap masks. The images are unauthenticated.
 A null input means no JPEG was sampled for that camera. It makes no
 claim about the HQ read or the Programme receiver.
+
+For B143 → F144, the three sampled JPEGs matched byte for byte
+across a scripted cut, accepted recut and late refusal that kept
+the same cut. Withholding F144 HQ left those JPEGs unchanged.
+Programme substituted black on the first ordinary F144 read and
+on all 33 F positions in the insert. Stalling only the F144 proxy
+instead left the middle input image absent; all three Programme
+JPEGs still matched the baseline and all 715 returns arrived.
 
 With `--loan`, a protected replay picture and the same picture on
 its first ordinary read can share the retained bytes directly. The

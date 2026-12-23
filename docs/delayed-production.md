@@ -865,8 +865,12 @@ does not qualify the HQ mark.
 
 For timed recuts, the heading names the angles that actually
 played or the original plan that was kept. Hover to compare the
-requested and original change positions and see the decision time.
-Click it to inspect the effective cut. **I**, then **J** reaches
+requested and original change positions and see the decision time
+relative to scheduled replay entry. A positive time means the
+entry tick had already passed. If the opening camera stays the
+same, the ending can still change until the first affected picture
+is dispatched. The earlier of the two cuts sets that limit.
+Click the heading to inspect the effective cut. **I**, then **J** reaches
 the same picture from outside replay. A deliberately late edit
 can be refused with uninterrupted Programme and all media checks
 passing. A missing camera still fails capture even if the new cut

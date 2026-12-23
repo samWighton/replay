@@ -501,7 +501,7 @@ impl Shard {
                     if tick as u64 + 1 == gate.recorded_end() && input.index.marked() {
                         gate.confirm(input.camera.id);
                     }
-                    if tick as u64 == gate.start() + (phase.extra + DELAY) as u64 {
+                    if tick as u64 == gate.first_change() + (phase.extra + DELAY) as u64 {
                         input.camera.rotation = gate.freeze();
                     }
                 }

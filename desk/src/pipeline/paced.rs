@@ -10,6 +10,9 @@ use std::{cell::Cell, io::Read, path::Path, rc::Rc};
 
 #[derive(Deserialize)]
 struct Trial {
+    #[serde(default = "legacy_budget")]
+    render_ticks: usize,
+    stages: Option<Vec<Stage>>,
     schema: String,
     offline: bool,
     hz: usize,
@@ -27,6 +30,15 @@ struct Trial {
     proxies: Option<Proxies>,
     clean: bool,
     hq_clean: bool,
+}
+
+fn legacy_budget() -> usize {
+    5
+}
+
+#[derive(Deserialize)]
+struct Stage {
+    edge: usize,
 }
 
 #[derive(Deserialize)]
@@ -50,9 +62,15 @@ impl Trial {
                 && self.frames == 150
                 && (1..=8).contains(&self.workers)
                 && self.lead <= 24
+                && (1..=16).contains(&self.render_ticks)
+                && self
+                    .stages
+                    .as_ref()
+                    .is_none_or(|stages| (1..=2).contains(&stages.len())
+                        && stages.iter().all(|s| matches!(s.edge, 33 | 65)))
                 && self.pause_ticks <= 20
                 && self.pause_offsets == [35, 60]
-                && self.edit_offset == 91
+                && (51..=99 - self.render_ticks).contains(&self.edit_offset)
                 && self.insert == [100, 103],
             "Expected a replay-paced-1 trial"
         );
@@ -85,7 +103,7 @@ impl Trial {
             ensure!(
                 p.cameras == 8
                     && matches!(p.lanes, 2 | 4 | 8)
-                    && p.preroll == self.lead + 6
+                    && p.preroll == self.preroll()
                     && p.sets == self.frames + p.preroll
                     && p.last_proxy_us.len() == p.sets
                     && p.complete == complete
@@ -102,7 +120,7 @@ impl Trial {
     }
 
     fn preroll(&self) -> usize {
-        self.lead + 6
+        self.lead + self.render_ticks + 1
     }
     fn len(&self) -> usize {
         self.preroll() + self.frames
@@ -331,6 +349,10 @@ impl Render for View {
             .child(div().flex().flex_col().gap_3().p_5()
                 .child(row().flex_wrap().child(div().text_2xl().child("Measured CPU trial")).child(verdict))
                 .child(text(format!("Offline   ·   50 Hz   ·   {} workers   ·   {} frames ahead   ·   2 × {} tick pause", t.workers,t.lead,t.pause_ticks),MUTED))
+                .when_some(t.stages.as_ref(), |el, stages| el.child(text(format!(
+                    "CLF {}   ·   {} ms render budget   ·   {} ms edit notice",
+                    stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "), t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20
+                ),MUTED)))
                 .child(format!("HQ margin   ·   Higher is better   ·   {} missed   ·   {} verification overruns",t.missed.len(), t.verification_overran_presentation.len()))
                 .child(self.chart(false,cx))
                 .when_some(t.proxies.as_ref(), |el,p| el
@@ -416,6 +438,12 @@ mod tests {
         assert!(t.validate().is_err());
         t.proxies = None;
         t.validate().unwrap();
+        t.render_ticks = 10;
+        assert!(t.validate().is_err()); // Ten ticks of notice cannot cover twelve.
+        t.edit_offset = 89;
+        t.validate().unwrap();
+        assert!(t.stage(112).contains("Edit received"));
+        assert!(t.stage(123).contains("B insert"));
         t.finish_margin_us[73] = Some(-1);
         assert!(t.validate().is_err());
     }

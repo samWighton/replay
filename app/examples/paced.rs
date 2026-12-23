@@ -20,11 +20,35 @@ use std::{
 const COUNT: usize = 150;
 const PERIOD: Duration = Duration::from_millis(20);
 const FIRST: u64 = 499;
-const EDIT: u64 = 590;
 const PAUSES: [u64; 2] = [35, 60];
 const INSERT: std::ops::Range<usize> = 100..103;
-const RENDER: u64 = 5;
 type Pixels = Vec<u8>;
+
+struct Grade {
+    first: clf::Transform,
+    second: Option<clf::Transform>,
+}
+
+impl Grade {
+    fn frame(&self, src: &[u8], dst: &mut [u8]) -> Result<()> {
+        match &self.second {
+            Some(next) => self.first.frame_then(next, src, dst),
+            None => self.first.frame(src, dst),
+        }
+    }
+
+    // Independent full-frame stage boundary outside the timed path.
+    fn reference(&self, input: &[u8]) -> Result<Pixels> {
+        let mut dst = vec![0; FRAME_BYTES];
+        self.first.frame(input, &mut dst)?;
+        if let Some(next) = &self.second {
+            let mut final_frame = vec![0; FRAME_BYTES];
+            next.frame(&dst, &mut final_frame)?;
+            return Ok(final_frame);
+        }
+        Ok(dst)
+    }
+}
 
 struct Job {
     lease: Lease<Pixels>,
@@ -46,7 +70,7 @@ struct Worker {
 
 fn worker<'a>(
     scope: &'a thread::Scope<'a, '_>,
-    transform: &'a clf::Transform,
+    transform: &'a Grade,
     inputs: &'a [Pixels; 2],
 ) -> Worker {
     let (send, jobs) = sync_channel::<Job>(1);
@@ -76,6 +100,7 @@ fn worker<'a>(
 }
 
 struct Trial {
+    edit: u64,
     budget: Budget,
     pause: u64,
     pool: Pool<Pixels>,
@@ -93,7 +118,8 @@ struct Trial {
     overrun: Vec<usize>,
 }
 
-fn plan(budget: Budget, index: usize, revised: bool) -> Result<Plan> {
+fn plan(budget: Budget, index: usize, edit: Option<u64>) -> Result<Plan> {
+    let revised = edit.is_some();
     let source = if revised { 4 } else { 1 };
     let pair = Pair {
         source,
@@ -109,25 +135,30 @@ fn plan(budget: Budget, index: usize, revised: bool) -> Result<Plan> {
         revision: u64::from(revised),
     };
     budget
-        .plan(if revised { EDIT } else { 0 }, pair, decision)
+        .plan(edit.unwrap_or(0), pair, decision)
         .map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
 impl Trial {
-    fn new(eager: u64, pause: u64) -> Result<Self> {
+    fn new(eager: u64, pause: u64, process: u64, notice: u64) -> Result<Self> {
+        ensure!(
+            (1..=16).contains(&process) && (process + 2..=50).contains(&notice),
+            "render ticks must be 1–16 and notice must be render ticks + 2 through 50"
+        );
         let budget = Budget {
             read: 1,
-            process: RENDER,
+            process,
             publish: 1,
             eager,
         };
-        let slots = usize::try_from(eager + RENDER)?;
+        let slots = usize::try_from(eager + process)?;
         Ok(Self {
+            edit: FIRST + INSERT.start as u64 + 1 - notice,
             budget,
             pause,
             pool: Pool::new((0..slots).map(|_| vec![0; FRAME_BYTES])),
             plans: (0..COUNT)
-                .map(|i| plan(budget, i, false))
+                .map(|i| plan(budget, i, None))
                 .collect::<Result<_>>()?,
             sent: [false; COUNT],
             margin_us: [None; COUNT],
@@ -147,7 +178,7 @@ impl Trial {
         let start = self.plans[INSERT.start].decision.presentation;
         self.discarded = self.pool.invalidate(start..start + INSERT.len() as u64);
         for i in INSERT {
-            self.plans[i] = plan(self.budget, i, true)?;
+            self.plans[i] = plan(self.budget, i, Some(self.edit))?;
             self.sent[i] = false;
             self.margin_us[i] = None;
         }
@@ -244,7 +275,7 @@ impl Trial {
             thread::sleep(due.saturating_duration_since(Instant::now()));
             self.wake_us = self.wake_us.max(due.elapsed().as_micros());
             self.pool.advance_to(tick);
-            if tick == EDIT {
+            if tick == self.edit {
                 self.revise()?;
             }
             self.collect(workers, &clock, false)?;
@@ -277,8 +308,8 @@ impl Trial {
         }
         Ok(json!({
             "schema": "replay-paced-1", "hz": 50, "insert": [INSERT.start, INSERT.end],
-            "edit_offset": EDIT-FIRST, "pause_offsets": PAUSES,
-            "offline": true, "workers": workers, "lead": self.budget.eager,
+            "edit_offset": self.edit-FIRST, "pause_offsets": PAUSES,
+            "offline": true, "workers": workers, "lead": self.budget.eager, "render_ticks":self.budget.process,
             "pause_ticks": self.pause, "frames": COUNT, "missed": self.missed,
             "misses_by_stage": {"not_started":not_started, "late":late, "unavailable":unavailable},
             "finish_margin_us": &self.margin_us[..],
@@ -333,7 +364,7 @@ fn main() -> Result<()> {
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--proxy-lanes 2|4|8] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--proxy-lanes 2|4|8] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -341,6 +372,18 @@ fn main() -> Result<()> {
     };
     let workers = usize::try_from(parse(workers)?)?;
     let (lead, pause) = (parse(lead)?, parse(pause)?);
+    let (extra, then) = match extra {
+        [flag, file, rest @ ..] if flag == "--then" => (rest, Some(Path::new(file))),
+        _ => (extra, None),
+    };
+    let (extra, render) = match extra {
+        [flag, n, rest @ ..] if flag == "--render-ticks" => (rest, parse(n)?),
+        _ => (extra, 5),
+    };
+    let (extra, notice) = match extra {
+        [flag, n, rest @ ..] if flag == "--notice" => (rest, parse(n)?),
+        _ => (extra, 10),
+    };
     let lanes = match extra {
         [] => 0,
         [mode, n] if mode == "--proxy-lanes" && cfg!(feature = "bridge") => {
@@ -354,24 +397,50 @@ fn main() -> Result<()> {
         (1..=8).contains(&workers) && lead <= 24 && pause <= 20,
         "workers 1–8, lead 0–24, pause 0–20"
     );
-    let transform = clf::load(clf.as_ref())?;
+    let transform = Grade {
+        first: clf::load(clf.as_ref())?,
+        second: then.map(clf::load).transpose()?,
+    };
+    ensure!(
+        transform
+            .second
+            .as_ref()
+            .is_none_or(|t| t.id != transform.first.id),
+        "choose distinct ProcessList IDs"
+    );
     let inputs = [picture(a.as_ref())?, picture(b.as_ref())?];
-    let mut reference = [vec![0; FRAME_BYTES], vec![0; FRAME_BYTES]];
-    for (input, output) in inputs.iter().zip(&mut reference) {
-        transform.frame(input, output)?;
-    }
+    let mut trial = Trial::new(lead, pause, render, notice)?;
+    let report = measure(&mut trial, &transform, &inputs, workers, lanes)?;
+    println!("{report}");
+    ensure!(
+        !require_clean || report["clean"] == true,
+        "paced deadline check failed"
+    );
+    Ok(())
+}
+
+fn measure(
+    trial: &mut Trial,
+    transform: &Grade,
+    inputs: &[Pixels; 2],
+    workers: usize,
+    lanes: usize,
+) -> Result<serde_json::Value> {
+    let reference = [
+        transform.reference(&inputs[0])?,
+        transform.reference(&inputs[1])?,
+    ];
     ensure!(
         reference[0] != reference[1],
         "choose distinct graded pictures"
     );
-    let mut trial = Trial::new(lead, pause)?;
     let mut report = thread::scope(|scope| {
         let mut team = (0..workers)
-            .map(|_| worker(scope, &transform, &inputs))
+            .map(|_| worker(scope, transform, inputs))
             .collect::<Vec<_>>();
         if lanes > 0 {
             #[cfg(feature = "bridge")]
-            return proxies::run(lanes, &inputs, FIRST - trial.plans[0].earliest, |start| {
+            return proxies::run(lanes, inputs, FIRST - trial.plans[0].earliest, |start| {
                 trial.run(&mut team, &reference, start)
             });
             #[cfg(not(feature = "bridge"))]
@@ -381,8 +450,12 @@ fn main() -> Result<()> {
     })?;
     let clean = report["hq_clean"] == true && (lanes == 0 || report["proxies"]["clean"] == true);
     report["clean"] = json!(clean);
-    report["process_list"] = json!(transform.id);
-    println!("{report}");
-    ensure!(!require_clean || clean, "paced deadline check failed");
-    Ok(())
+    report["process_list"] = json!(transform.second.is_none().then_some(&transform.first.id));
+    report["stages"] = json!(
+        std::iter::once(&transform.first)
+            .chain(&transform.second)
+            .map(|t| json!({"id":t.id,"edge":t.edge(),"clipping":t.clipping.token()}))
+            .collect::<Vec<_>>()
+    );
+    Ok(report)
 }

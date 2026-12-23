@@ -426,9 +426,30 @@ the ten-second programme delay. Each input is an already loaded still,
 eligible one tick after its planned read opens. A worker grades one
 entire frame into its leased result buffer. There is no worker backlog.
 The coordinator samples completions every 20 ms and pauses new starts
-at handoff offsets 35 and 60. In-flight grades continue. At tick 590
+at handoff offsets 35 and 60. In-flight grades continue. By default at tick 590
 an edit replaces A with B at presentations 600–602, leaving the return
 at 603 intact. Only the affected private jobs are invalidated.
+
+To time a second colour function on **every** HQ picture, put `--then`
+after the pause argument. The serial references use full intermediate
+pictures; the workers use the packed scanline path. `--render-ticks`
+sets the budget for the entire chain, default five (100 ms). A larger
+budget advances the latest permissible start and increases pool size.
+Use `--notice` to move edit receipt earlier or later without moving
+the insert. Notice is relative to first **presentation**, one tick
+after the handoff. Allow one read, 1–16 render and one handoff tick,
+up to 50 ticks total notice. The default ten-tick notice therefore
+permits at most eight render ticks. It does not reserve a worker.
+
+```sh
+cargo build --offline --locked --release -p replay-app --features bridge --example paced
+target/release/examples/paced cast.clf A.v210 B.v210 8 20 0 \
+  --then correct.clf --render-ticks 10 --notice 25 --proxy-lanes 8 --require-clean
+```
+
+The report records the ordered `stages` and `render_ticks`. In the
+desk's measured view the proxy preroll is `lead + render_ticks + 1`.
+Older `replay-paced-1` files without `render_ticks` use five.
 
 `missed` lists zero-based picture indices without a valid result at
 handoff. `finished_late` counts jobs whose measured finish exceeded

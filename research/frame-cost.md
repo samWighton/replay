@@ -297,3 +297,30 @@ workers with 20 ticks and **two** proxy lanes failed despite 150 valid
 HQ handoffs: 43 complete proxy sets exceeded 20 ms, peaking at 41.17 ms.
 `finish_margin_us` for that run showed 90.76 ms still available at
 the HQ insert. Extra HQ slack is not usable proxy slack.
+
+### What if every HQ picture needs two functions?
+
+Used two linked 33³ CLFs (cast then correction), a packed scanline
+between functions, eight whole-frame workers and 20 ticks of eager lead.
+Compared each delivered picture against serial full-frame intermediates.
+With **no** pauses or proxy load, the first B picture still missed by
+37.91 ms at a five-tick render budget and 24.97 ms at eight ticks.
+The edit arrived ten ticks before presentation. After a one-tick read
+and one-tick publication allowance the replacement had at most **160 ms**,
+even though earlier pictures had several hundred milliseconds of lead.
+Measured job p95 was 183.58 and 185.44 ms respectively.
+
+Adding eight JPEG lanes with an eight-tick budget, the no-pause run
+verified 148/150 HQ pictures: B100 never started and B101 finished
+6.86 ms late. With two 12-tick pauses, only 130/150 verified (ten
+never started, ten late). All 179 proxy sets in each run met 20 ms.
+This is the converse failure to a clean HQ path hiding poor proxies.
+
+With the same eight proxy lanes, changing notice to 15 ticks (300 ms)
+and render budget to ten verified 150/150 with no pauses, including
+91–110 ms of margin at the insert and a 12.11 ms proxy peak. At 25
+ticks of notice with both interruptions, 20 lead missed frames 78–81;
+24 lead passed once. Repeating the latter with 40 ticks of notice
+lost five frames, including 81. Neither 24-lead run cancelled any
+prepared A pictures. The difference cannot be attributed to edit
+timing alone. A short pass after preroll does not prove steady state.

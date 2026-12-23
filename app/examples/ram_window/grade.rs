@@ -325,7 +325,12 @@ impl SendGrade {
         let Ok(mut pool) = self.free.try_lock() else {
             return self.refuse(source, Refusal::PoolBusy);
         };
-        if delivery == Delivery::Early {
+        // A mark can switch this camera from loans to copies before
+        // its last loans finish. Keep returning their spares through
+        // the prefix; waiting for wrap can exhaust the pool.
+        if delivery == Delivery::Early
+            || (self.loan && delivery == Delivery::Copy && source < self.hold_known)
+        {
             camera.reclaim(&mut pool);
         }
         let Some((index, spare)) = pool
@@ -519,6 +524,45 @@ fn drain_borrows_without_pinning_spares_when_capture_stops_wrapping() {
         assert_eq!(Arc::strong_count(&tx.free.lock().unwrap()[0]), 1);
         assert!(c.replacements[i].is_none());
     }
+}
+
+#[test]
+fn marked_prefix_reclaims_completed_loans_but_preserves_active_ones() {
+    let replay = replay_pipeline::Insert::new(1..51, 547).unwrap();
+    let (jobs, rx) = sync_channel(1);
+    let tx = SendGrade {
+        gate: None,
+        revision: None,
+        jobs,
+        refusals: Arc::new(std::array::from_fn::<_, 3, _>(|_| OnceLock::new())),
+        free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
+        loan: true,
+        loans: 51..865,
+        hold_known: 15,
+        replay: Some(replay),
+    };
+    let mut c = Camera::new(0);
+    for i in 0..3 {
+        c.copy(i);
+    }
+    assert_eq!(tx.delivery(0, false), Delivery::Early);
+    assert_eq!(tx.delivery(1, false), Delivery::Copy);
+    tx.submit(&mut c, DELAY, 100).unwrap();
+    let loan = rx.try_recv().unwrap();
+    let ptr = loan.pixels.as_ptr();
+    c.select(DELAY + 1, false, None);
+    tx.submit(&mut c, DELAY + 1, 101).unwrap();
+    assert_eq!(tx.refusals[1].get(), Some(&Refusal::InputsHeld));
+    assert_eq!(c.reclaimed, 0);
+    drop(loan);
+    c.select(DELAY + 2, false, None);
+    tx.submit(&mut c, DELAY + 2, 102).unwrap();
+    let copied = rx.try_recv().unwrap();
+    assert_eq!(copied.pixels[..4], Camera::tag(2, 0));
+    assert_eq!(c.reclaimed, 1);
+    assert_eq!(c.ring[0].as_ptr(), ptr);
+    assert_eq!(c.ring[0][..4], Camera::tag(0, 0));
+    assert!(c.replacements[0].is_none());
 }
 
 #[test]

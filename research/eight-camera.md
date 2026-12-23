@@ -2300,6 +2300,22 @@ of runnable wait. This failed combined acceptance before replay.
 One earlier startup refused admission with 1,382,940 KiB of
 anonymous memory swapped; no epoch was issued.
 
+**Returning loan spares before a hold.** When a mark begins at
+100, ordinary dispatch switches from early loans to copies for
+100–113 while waiting for the full mark. A loan that finished
+during this interval could leave a spare reserved until wrap.
+The capture owner now checks for completed loans on that camera
+during the copy interval too. A single-spare test forces refusal
+while the original is leased and verifies admission immediately
+after release, preserving the original bytes.
+
+Before / after / after / before returned 84 / 87 / 87 / 83 of
+100 early spares before wrap. All four runs and a fifth with
+partner views and retained grades passed 900 turns, 1,776 full
+reads and 888 outputs and returns, with matching replay evidence.
+The baseline refusal at 103 did not recur in these comparisons,
+so these runs alone cannot establish a reduction in failure rate.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

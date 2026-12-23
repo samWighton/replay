@@ -877,6 +877,14 @@ matched the same twelve v210 references. Serial wide improved from
 45.79 to 46.19 ms and 45.17 to 46.36 ms. Four-band isolation also
 regressed in both orders. Keep three floats per vertex.
 
+Checking all 3,840 output samples for finite values with a boolean
+reduction instead of exiting on the first failure saved 0.94–1.10 ms
+per serial wide picture and 0.66–1.11 ms on isolation. Four-band means
+improved in both orders on both fixtures. Eight-band isolation was
+mixed (7.98 → 8.55 and 8.50 → 7.92 ms). Same 40-picture comparison,
+same twelve byte-exact reference checks. A non-finite sample still
+rejects the entire row before the first output word is written.
+
 ### Clock the prepared pictures through MXL
 
 Added an isolated MXL output and synchronous readback to the timed

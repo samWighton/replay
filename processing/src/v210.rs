@@ -591,8 +591,11 @@ impl Transform {
                 last_odd = Some(b);
             }
         }
+        // Reduce the whole row without short-circuiting each sample,
+        // allowing a vectorised check before writing any output.
+        let finite = row.iter().map(|v| v.is_finite()).reduce(|a, b| a & b);
         ensure!(
-            row.iter().all(|v| v.is_finite()),
+            finite == Some(true),
             "non-finite LUT output before v210 clipping"
         );
         pack(&row, dst, &self.clipping);

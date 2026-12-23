@@ -46,6 +46,14 @@ pub(super) fn encode(mut report: Value) -> String {
             return bytes;
         }
     }
+    if let Some(Value::Object(proof)) = report.pointer_mut("/grade/programme/proof")
+        && proof.remove("other_edit").is_some()
+    {
+        bytes = report.to_string();
+        if bytes.len() < LIMIT {
+            return bytes;
+        }
+    }
     if let Some(images) = report.pointer_mut("/grade/programme/proof/cameras") {
         *images = json!({"omitted":"report_limit"});
         bytes = report.to_string();
@@ -77,6 +85,18 @@ fn compact_proof_before_sacrificing_a_sequence() {
     assert_eq!(proof["jpeg"], json!(["//4B", null, "Ag=="]));
     assert_eq!(proof["inputs"]["jpeg"], json!([null, "AQID", "BAUG"]));
     assert_eq!(proof["cameras"]["samples"], "kept");
+}
+
+#[test]
+fn other_edit_yields_to_the_selected_camera_and_return() {
+    let report = json!({"grade":{"programme":{"proof":{
+        "other_edit":[[1,100,"A".repeat(LIMIT)]],
+        "cameras":{"samples":"selected"}
+    }}}});
+    let saved: Value = serde_json::from_str(&encode(report)).unwrap();
+    let proof = &saved["grade"]["programme"]["proof"];
+    assert!(proof.get("other_edit").is_none());
+    assert_eq!(proof["cameras"]["samples"], "selected");
 }
 
 #[test]

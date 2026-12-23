@@ -993,6 +993,22 @@ Press **P** to see the camera counts in `grade.programme.proof.proxy_mark`.
 The desk checks them against the proxy gaps for the original interval.
 HQ eligibility still comes from the recorder.
 
+When a recut accompanies this mode, open **Space** and press **D**
+to step through differences. At a changed output, the middle picture
+shows the same original time from the other edit. The selected
+camera stays on the left and the independent Programme return on
+the right. During a scan both moving pictures keep their size.
+Pause with **L** to see the alternative. A preview can exist for a
+camera with a rejected HQ mark. Check the mark warning before
+judging availability.
+
+`proof.other_edit` holds one `[camera, original_grain, jpeg_base64]`
+row per distinct alternative, sorted by original Grain then camera.
+Null means the sampler missed that camera. Repeated presentations
+share the same picture. If the 4 MiB limit would be exceeded after
+compacting the proof, the report drops this optional comparison
+before dropping selected camera or independent return pictures.
+
 **Recheck every held angle.** Set `REPLAY_WINDOW_AUDIT_MARK=1` with
 `--replay-at` to compare every protected original against its source
 fixture after another full ring of captures. This includes shots that

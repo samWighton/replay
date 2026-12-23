@@ -42,7 +42,7 @@ impl Report {
 impl View {
     pub(super) fn gap_panel(&self, gap: Gap, cx: &Context<Self>) -> gpui::Div {
         let detail = format!(
-            "Missing camera samples: {}  ·  Affected outputs: {}",
+            "Missing originals: {} · Outputs: {}",
             gap.originals, gap.outputs
         );
         let panel = div()
@@ -57,7 +57,7 @@ impl View {
             .child(text(detail, AMBER));
         if let Some(next) = gap.resume {
             panel.child(
-                text("C   First camera sample after gap ›", BLUE)
+                text("C   Next camera sample ›", BLUE)
                     .id("proxy-resume")
                     .cursor_pointer()
                     .on_click(cx.listener(move |v, _, _, cx| {

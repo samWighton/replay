@@ -8,6 +8,7 @@ type Pictures = [Option<Arc<gpui::RenderImage>>; 3];
 
 #[derive(Deserialize)]
 pub(super) struct Proof {
+    pub(super) other_edit: Option<returns::Alternatives>,
     proxy_mark: Option<ProxyMark>,
     pub(super) cameras: Option<returns::Cameras>,
     inputs: Option<Inputs>,
@@ -85,6 +86,11 @@ impl Report {
         let Some(p) = &self.grade.programme.proof else {
             return true;
         };
+        if let Some(other) = &p.other_edit
+            && (p.proxy_mark.is_none() || !other.valid(self, p.cameras.as_ref()))
+        {
+            return false;
+        }
         if let Some(mark) = &p.proxy_mark
             && (p.inputs.is_none() || p.cameras.is_none() || !mark.valid(self, p.source))
         {
@@ -347,6 +353,7 @@ fn camera_proof_checks_original_grains_edit_and_proxy_gaps_separately() {
         )
     });
     r.grade.programme.proof = Some(Proof {
+        other_edit: None,
         proxy_mark: None,
         cameras: None,
         inputs: Some(Inputs {
@@ -413,6 +420,7 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
     let flow = "3223289a-7d9b-42cd-bb86-060dd191e260".to_owned();
     p.flow = Some(flow.clone());
     p.proof = Some(Proof {
+        other_edit: None,
         proxy_mark: None,
         cameras: None,
         inputs: None,

@@ -132,6 +132,7 @@ pub(super) struct Samples {
     #[cfg(any(feature = "bridge", test))]
     rolling: Option<Rolling>,
     snapshot: Option<(usize, usize)>,
+    edits: Option<(Rotation, Rotation)>,
     #[cfg(any(feature = "bridge", test))]
     preview: Option<Preview>,
     slots: Vec<Sample>,
@@ -311,6 +312,10 @@ fn rolling_history_freezes_all_angles_only_at_the_decision_even_if_that_sample_f
         proof["inputs"]["jpeg"],
         serde_json::json!([[12, 1], [13, 5], [14, 5]])
     );
+    assert_eq!(
+        proof["other_edit"],
+        serde_json::json!([[7, 1012, null], [7, 1013, "DQc="], [0, 1014, "DgA="]])
+    );
 }
 
 #[test]
@@ -456,6 +461,7 @@ impl Samples {
                 })
                 .collect();
             return Self {
+                edits: phase.proposal.map(|p| (p.previous, p.replacement)),
                 rolling: Some(Rolling {
                     first,
                     width,
@@ -571,6 +577,7 @@ impl Samples {
             assert_eq!(self.snapshot, other.snapshot);
         }
         self.snapshot = other.snapshot;
+        self.edits = other.edits;
         self.replay = other.replay;
         self.slots.extend(other.slots);
     }
@@ -606,6 +613,47 @@ impl Samples {
         Ok(())
     }
 
+    // Only include unique originals used in a differing part of the
+    // other edit. Repeats and rejoined shots need no extra JPEGs.
+    fn other_edit(
+        &self,
+        selected: Rotation,
+        epoch: u64,
+        proof: &mut serde_json::Value,
+    ) -> Result<()> {
+        let Some((old, new)) = self.edits else {
+            return Ok(());
+        };
+        ensure!(selected == old || selected == new, "unknown selected edit");
+        let other = if selected == old { new } else { old };
+        let replay = self.replay.unwrap();
+        let mut keys = Vec::new();
+        for ordinal in replay.presentation() {
+            let read = usize::try_from(ordinal)? + DELAY;
+            let camera = other.camera(read);
+            if selected.camera(read) != camera {
+                keys.push((usize::try_from(replay.timestamp(ordinal).unwrap())?, camera));
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let mut samples = Vec::with_capacity(keys.len());
+        for (source, id) in keys {
+            let index = self
+                .slots
+                .binary_search_by_key(&(source, id), |s| (s.source, s.camera))
+                .map_err(|_| anyhow::anyhow!("missing alternative sample"))?;
+            let bytes = &self.slots[index].jpeg;
+            samples.push((
+                id,
+                epoch + source as u64,
+                (!bytes.is_empty()).then(|| STANDARD.encode(bytes)),
+            ));
+        }
+        proof["other_edit"] = serde_json::to_value(samples)?;
+        Ok(())
+    }
+
     pub fn attach(
         mut self,
         rotation: Rotation,
@@ -619,6 +667,7 @@ impl Samples {
         self.slots.sort_unstable_by_key(|r| (r.source, r.camera));
         let proof = &mut grade["programme"]["proof"];
         self.inventory(rows, proof)?;
+        self.other_edit(rotation, epoch, proof)?;
         let centre = usize::try_from(
             proof["source"]
                 .as_u64()

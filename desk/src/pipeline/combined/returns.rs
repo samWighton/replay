@@ -74,6 +74,100 @@ impl Cameras {
     }
 }
 
+// At most one alternative per output. A camera Grain can serve
+// several repeats, including a cut away and back at reduced speed.
+#[derive(Deserialize)]
+pub(super) struct Alternatives(#[serde(deserialize_with = "candidates")] Vec<Candidate>);
+
+struct Candidate(usize, u64, Frame);
+
+fn candidates<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Candidate>, D::Error> {
+    use serde::de::Error;
+    let rows = Vec::<(usize, u64, Option<String>)>::deserialize(d)?;
+    if !(1..=200).contains(&rows.len()) {
+        return Err(D::Error::custom("Invalid alternative proxy count"));
+    }
+    rows.into_iter()
+        .map(|(id, grain, entry)| Ok(Candidate(id, grain, frame(entry.as_deref())?)))
+        .collect()
+}
+
+impl Alternatives {
+    pub(super) fn valid(&self, r: &Report, cameras: Option<&Cameras>) -> bool {
+        let (Some(receipt), Some(entry), Some(base), Some(Cameras::Samples(selected))) =
+            (&r.grade.recut, r.replay_start, r.first_grain, cameras)
+        else {
+            return false;
+        };
+        let mut keys = Vec::new();
+        for i in entry..entry + r.grade.replay_ticks() {
+            if let Some(id) = receipt.other_camera(i) {
+                let Some(source) = r.replayed(i) else {
+                    return false;
+                };
+                keys.push((source, id));
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        !keys.is_empty()
+            && self.0.len() == keys.len()
+            && self
+                .0
+                .iter()
+                .zip(keys)
+                .all(|(Candidate(id, grain, sample), (source, camera))| {
+                    *id == camera
+                        && camera < 8
+                        && base.checked_add(source as u64) == Some(*grain)
+                        && sample.image.is_none()
+                            == (mask(&r.desk.missing_masks, source) & (1 << camera) != 0)
+                        && selected.iter().all(|(other, time, chosen)| {
+                            (id, grain) != (other, time) || sample.agrees(&chosen.image)
+                        })
+                })
+    }
+
+    fn at(&self, r: &Report, i: usize) -> Option<&Candidate> {
+        let id = r.grade.recut.as_ref()?.other_camera(i)?;
+        let grain = r.first_grain? + r.replayed(i)? as u64;
+        let j = self
+            .0
+            .binary_search_by_key(&(grain, id), |c| (c.1, c.0))
+            .ok()?;
+        self.0.get(j)
+    }
+}
+
+impl Report {
+    fn other_picture(&self, i: usize) -> Option<gpui::Div> {
+        let proof = self.grade.programme.proof.as_ref()?;
+        let Candidate(id, grain, sample) = proof.other_edit.as_ref()?.at(self, i)?;
+        let angle = char::from(b'A' + *id as u8);
+        let issue = self.grade.recut.as_ref()?.alternate_issue(self, i);
+        Some(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(text(
+                    format!("Other edit · Camera {angle} proxy"),
+                    if issue.is_some() { AMBER } else { MUTED },
+                ))
+                .child(proof::picture(
+                    &sample.image,
+                    240.,
+                    "Other proxy not sampled",
+                ))
+                .child(text(format!("Grain {grain} · Not selected"), MUTED)),
+        )
+    }
+}
+
 fn camera_frames<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Vec<(usize, u64, Frame)>, D::Error> {
@@ -409,7 +503,7 @@ impl View {
                 let gap = r.mark_gap(i);
                 let hq = gap.map_or_else(
                     || "HQ held".to_owned(),
-                    |gap| format!("Mark rejected · HQ missing at {gap}"),
+                    |gap| format!("HQ rejected · Gap {gap}"),
                 );
                 let side = |id: &'static str| {
                     div()
@@ -427,7 +521,7 @@ impl View {
                         side("camera-sample")
                             .on_click(cx.listener(move |v, _, _, cx| v.inspect_proxy(i, cx)))
                             .child(text(
-                                format!("Camera {angle} proxy · {hq}"),
+                                format!("{angle} proxy · {hq}"),
                                 if gap.is_some() { AMBER } else { MUTED },
                             ))
                             .child(if let Some(gap) = r.proxy_gap(i) {
@@ -435,11 +529,11 @@ impl View {
                             } else {
                                 proof::picture(&input.image, 240., "Camera proxy not sampled")
                             })
-                            .child(text(
-                                format!("Original Grain {grain} · Inspect proxy ›"),
-                                BLUE,
-                            )),
+                            .child(text(format!("Grain {grain} · Inspect proxy ›"), BLUE)),
                     )
+                    // Keep both moving pictures at a constant size through cuts.
+                    // Pausing or jumping to a difference reveals the alternative.
+                    .when(!self.scan.running, |line| line.children(r.other_picture(i)))
                     .child(
                         side("programme-sample")
                             .on_click(cx.listener(move |v, _, _, cx| {
@@ -452,7 +546,7 @@ impl View {
                             .child(text("Independent Programme return", MUTED))
                             .child(proof::picture(&frames[j].image, 240., "No JPEG received"))
                             .child(text(
-                                format!("Output Grain {} · Inspect return ›", p.first + i as u64),
+                                format!("Grain {} · Inspect return ›", p.first + i as u64),
                                 BLUE,
                             )),
                     )
@@ -625,6 +719,44 @@ fn next_issue_skips_an_ongoing_black_run_but_stops_for_a_new_proxy_miss() {
     assert_eq!(r.scan_step(60), Some((61, true)));
     assert_eq!(r.scan_step(73), Some((74, true)));
     assert_eq!(r.scan_step(74), None);
+}
+
+#[test]
+fn alternative_proxy_is_bound_to_changed_camera_original_and_sampling_mask() {
+    use serde_json::json;
+    let mut r = super::tests::fixture();
+    r.first_grain = Some(1000);
+    r.replay_start = Some(50);
+    r.replay_source = Some(10);
+    r.grade.replay_len = Some(2);
+    r.grade.replay_repeats = Some(4);
+    r.grade.replay_cut = Some((50, 1, 53, 5));
+    r.grade.recut = Some(
+        serde_json::from_value(json!({
+            "previous":[1,55,5],"requested":[1,53,5],"first_change":53,
+            "notice":1,"held":255,"start_us":20,"finish_us":21,"outcome":"accepted"
+        }))
+        .unwrap(),
+    );
+    r.desk.missing_masks = vec![(10, 2), (11, 2)];
+    let selected = Cameras::Samples(Vec::new());
+    let read = |rows| serde_json::from_value::<Alternatives>(rows).unwrap();
+    let correct = read(json!([[1, 1010, null], [1, 1011, null]]));
+    assert!(correct.valid(&r, Some(&selected)));
+    assert!(correct.at(&r, 52).is_none());
+    assert_eq!(correct.at(&r, 53).unwrap().1, 1010);
+    assert_eq!(correct.at(&r, 54).unwrap().1, 1011);
+    assert!(correct.at(&r, 55).is_none());
+    for rows in [
+        json!([[1, 1010, null]]),
+        json!([[1, 1011, null], [1, 1010, null]]),
+        json!([[1, 1010, null], [1, 1010, null]]),
+        json!([[5, 1010, null], [1, 1011, null]]),
+    ] {
+        assert!(!read(rows).valid(&r, Some(&selected)));
+    }
+    r.desk.missing_masks.pop();
+    assert!(!correct.valid(&r, Some(&selected)));
 }
 
 #[test]

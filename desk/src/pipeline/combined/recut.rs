@@ -92,6 +92,9 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
     assert_eq!(c.next_difference(50, 75, 74), Some(70));
     assert_eq!(c.difference_label(70), "Recut accepted · F → H");
     assert_eq!(c.difference_label(73), "Recut accepted · A → H");
+    assert_eq!(c.other_camera(69), None);
+    assert_eq!(c.other_camera(70), Some(5));
+    assert_eq!(c.other_camera(73), Some(0));
     c.held = 254;
     r.missing_masks = vec![(0, 1), (1, 1), (2, 128)];
     assert_eq!(
@@ -113,6 +116,7 @@ fn suffix_recut_binds_both_shots_and_the_earliest_changed_output() {
     assert!(c.valid(&r));
     assert_eq!(c.caption(|i| i.to_string()), "Kept B→F→A · H not held");
     assert_eq!(c.difference_label(73), "Kept A · Proposed H");
+    assert_eq!(c.other_camera(73), Some(7));
     assert_eq!(
         c.alternate_issue(&r, 73).as_deref(),
         Some("H hold unconfirmed at decision")
@@ -285,16 +289,21 @@ impl Receipt {
             Some((old, new)) => format!("Kept {old} · Proposed {new}"),
         }
     }
-    // H follows the selected angle. Explain the other edit here, including
-    // a gap outside the part of its mark which that edit would have used.
-    pub(super) fn alternate_issue(&self, r: &Report, i: usize) -> Option<String> {
+    pub(super) fn other_camera(&self, i: usize) -> Option<usize> {
         let (old, new) = self.difference(i)?;
         let camera = if self.outcome == Outcome::Accepted {
             old
         } else {
             new
         };
-        let bit = 1 << (camera as u8 - b'A');
+        Some(usize::from(camera as u8 - b'A'))
+    }
+    // H follows the selected angle. Explain the other edit here, including
+    // a gap outside the part of its mark which that edit would have used.
+    pub(super) fn alternate_issue(&self, r: &Report, i: usize) -> Option<String> {
+        let id = self.other_camera(i)?;
+        let camera = char::from(b'A' + id as u8);
+        let bit = 1 << id;
         if self.held & bit != 0 {
             return None;
         }

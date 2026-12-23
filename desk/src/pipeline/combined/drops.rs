@@ -17,6 +17,79 @@ pub(super) struct Slip {
     camera: usize,
     source: usize,
     ticks: u64,
+    start_us: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Delayed {
+    camera: usize,
+    source: usize,
+    check_us: u64,
+    finish_us: u64,
+    production: Option<Production>,
+}
+
+#[derive(Deserialize)]
+struct Production {
+    render_start_us: u64,
+    render_cpu_us: u64,
+    render_wait_us: Option<u32>,
+    publish_start_us: u64,
+    published_us: u64,
+}
+
+impl Delayed {
+    pub(super) fn matches(&self, m: &ProxyMiss) -> bool {
+        (self.source, self.camera) == (m.source, m.camera)
+    }
+    fn valid(&self, r: &Report, start: u64, dropped: bool) -> bool {
+        let i = self.source;
+        let miss = r
+            .desk
+            .miss_checks
+            .iter()
+            .flatten()
+            .find(|m| self.matches(m));
+        // With eight workers, this batch describes exactly this camera.
+        // Its JPEG cannot start before the writer begins publication.
+        let batch = r
+            .desk
+            .slowest_batches
+            .iter()
+            .flatten()
+            .find(|(source, b)| *source == i && b.first == self.camera)
+            .map(|(_, b)| b);
+        if self.check_us < r.desk.phase_us
+            || self.check_us > self.finish_us
+            || self.finish_us > r.desk.finish_us.samples[i]
+            || batch.is_some_and(|b| {
+                b.check_us != self.check_us || self.finish_us != r.desk.finish_us.samples[i]
+            })
+            || miss.is_some_and(|m| m.check_us != self.check_us || m.miss_us > self.finish_us)
+        {
+            return false;
+        }
+        let Some(p) = &self.production else {
+            return dropped;
+        };
+        !dropped
+            && p.render_start_us >= start
+            && p.render_start_us <= p.publish_start_us
+            && p.render_cpu_us
+                .saturating_add(u64::from(p.render_wait_us.unwrap_or_default()))
+                <= clock_allowance(p.publish_start_us - p.render_start_us)
+            && p.publish_start_us <= p.published_us
+            && p.published_us <= r.proxy_finish_us.samples[i]
+            && (mask(&r.desk.missing_masks, i) & (1 << self.camera) != 0
+                || p.publish_start_us <= batch.map_or(self.finish_us, |b| b.encode_us))
+            && miss.is_none_or(|m| {
+                m.render_start_us == Some(p.render_start_us)
+                    && m.render_cpu_us == Some(p.render_cpu_us)
+                    && m.render_wait_us == p.render_wait_us
+                    && m.publish_start_us == Some(p.publish_start_us)
+                    && m.published_us == Some(p.published_us)
+            })
+    }
 }
 
 impl DropMasks {
@@ -64,6 +137,52 @@ impl DropMasks {
 }
 
 impl Report {
+    fn valid_slip(&self, workers: usize) -> bool {
+        let delayed = self.desk.delayed_proxy.as_ref();
+        let Some(s) = &self.proxy_slip else {
+            return delayed.is_none();
+        };
+        if workers != 8
+            || !self.shared_source
+            || !matches!(self.clip_frames, 8 | 50)
+            || s.camera >= 8
+            || s.source >= self.frames
+        {
+            return false;
+        }
+        let dropped = self.drops(s.source).all() & (1 << s.camera) != 0;
+        match (s.start_us, delayed) {
+            (None, None) => (1..=25).contains(&s.ticks) && dropped,
+            (Some(start), Some(d)) => {
+                s.ticks == 0
+                    && (1..PERIOD).contains(&start)
+                    && (s.camera, s.source) == (d.camera, d.source)
+                    && d.valid(self, start, dropped)
+            }
+            _ => false,
+        }
+    }
+    pub(super) fn delayed_detail(&self, i: usize) -> Option<(String, bool)> {
+        let d = self.desk.delayed_proxy.as_ref().filter(|d| d.source == i)?;
+        let p = d.production.as_ref()?;
+        let name = char::from(b'A' + d.camera as u8);
+        let ms = |us: u64| us as f64 / 1000.;
+        let missing = mask(&self.desk.missing_masks, i) & (1 << d.camera) != 0;
+        let status = if missing {
+            "Missed JPEG".to_string()
+        } else {
+            format!("JPEG +{:.2} ms", ms(d.finish_us))
+        };
+        Some((
+            format!(
+                "{name} delayed · Render +{:.2} ms · Published by +{:.2} ms · Wait limit +{:.2} ms · {status}",
+                ms(p.render_start_us),
+                ms(p.published_us),
+                ms(self.desk.wait_until_us)
+            ),
+            missing || d.finish_us >= PERIOD || p.published_us >= PERIOD,
+        ))
+    }
     pub(super) fn drops(&self, i: usize) -> DropMasks {
         self.proxy_drops
             .binary_search_by_key(&i, |v| v.0)
@@ -75,14 +194,7 @@ impl Report {
         if self.latest_proxy && (!self.shared_source || !matches!(self.clip_frames, 8 | 50)) {
             return false;
         }
-        if let Some(s) = &self.proxy_slip
-            && (workers != 8
-                || !matches!(self.clip_frames, 8 | 50)
-                || s.camera >= 8
-                || s.source >= self.frames
-                || !(1..=25).contains(&s.ticks)
-                || self.drops(s.source).all() & (1 << s.camera) == 0)
-        {
+        if !self.valid_slip(workers) {
             return false;
         }
         let mut prev = None;
@@ -128,10 +240,81 @@ impl Report {
             && i >= s.source
             && i <= s.source + s.ticks as usize
         {
-            line.push_str(&format!(" · Injected {} ms at {}", s.ticks * 20, s.source));
+            if let Some(start) = s.start_us {
+                line.push_str(&format!(" · Render held until +{start} µs"));
+            } else {
+                line.push_str(&format!(" · Injected {} ms at {}", s.ticks * 20, s.source));
+            }
         }
         Some(line)
     }
+}
+
+#[test]
+fn delayed_render_can_miss_the_desk_while_still_publishing_on_time() {
+    let mut r = super::tests::fixture();
+    r.proxy_shards = Some(8);
+    r.proxy_finish_us.samples[13] = 15600;
+    r.desk.finish_us.samples[13] = 16900;
+    r.proxy_slip = Some(Slip {
+        camera: 4,
+        source: 13,
+        ticks: 0,
+        start_us: Some(12000),
+    });
+    assert!(!r.valid_drops());
+    r.desk.delayed_proxy = Some(Delayed {
+        camera: 4,
+        source: 13,
+        check_us: 2200,
+        finish_us: 16400,
+        production: Some(Production {
+            render_start_us: 12080,
+            render_cpu_us: 2700,
+            render_wait_us: Some(50),
+            publish_start_us: 14920,
+            published_us: 15001,
+        }),
+    });
+    assert!(r.valid_drops());
+    assert!(r.delayed_detail(13).unwrap().0.contains("JPEG +16.40"));
+    assert!(r.delayed_detail(14).is_none());
+    r.desk.slowest_batches = Some(vec![(
+        13,
+        Batch {
+            first: 4,
+            check_us: 2200,
+            encode_us: 15300,
+            encode_cpu_us: 900,
+            encode_runqueue_us: None,
+            sample_runqueue_us: None,
+        },
+    )]);
+    assert!(!r.valid_drops());
+    r.desk.finish_us.samples[13] = 16400;
+    assert!(r.valid_drops());
+    r.desk.slowest_batches.as_mut().unwrap()[0].1.encode_us = 14800;
+    assert!(!r.valid_drops());
+    r.desk.slowest_batches = None;
+    r.desk.delayed_proxy.as_mut().unwrap().finish_us = 14200;
+    assert!(!r.valid_drops());
+    r.desk.missing_masks.push((13, 16));
+    assert!(r.valid_drops());
+    assert!(r.delayed_detail(13).unwrap().1);
+    r.proxy_slip.as_mut().unwrap().start_us = Some(13000);
+    assert!(!r.valid_drops());
+    r.proxy_slip.as_mut().unwrap().start_us = None;
+    r.proxy_slip.as_mut().unwrap().ticks = 1;
+    assert!(!r.valid_drops());
+    r.desk.delayed_proxy = None;
+    r.proxy_drops.push((
+        13,
+        DropMasks {
+            expired: 16,
+            ..Default::default()
+        },
+    ));
+    assert!(r.valid_drops());
 }
 
 #[test]

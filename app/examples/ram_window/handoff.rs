@@ -72,6 +72,8 @@ pub(crate) struct Slip {
     pub camera: usize,
     pub source: usize,
     pub ticks: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_us: Option<u64>,
 }
 impl Slip {
     pub fn parse(value: &str, count: usize) -> Result<Self> {
@@ -79,15 +81,28 @@ impl Slip {
         let camera = parts.next().unwrap_or("").as_bytes();
         ensure!(matches!(camera, [b'A'..=b'H']), "expected camera A–H");
         let source = parts.next().unwrap_or("").parse()?;
-        let ticks = parts.next().unwrap_or("").parse()?;
+        let value = parts.next().unwrap_or("");
+        let (ticks, start_us) = if let Some(us) = value.strip_suffix("us") {
+            let us = us.parse()?;
+            ensure!(
+                (1..20_000).contains(&us),
+                "expected a render start of 1–19999 us"
+            );
+            (0, Some(us))
+        } else {
+            let ticks = value.parse()?;
+            ensure!((1..=25).contains(&ticks), "expected 1–25 ticks");
+            (ticks, None)
+        };
         ensure!(
-            parts.next().is_none() && source < count && (1..=25).contains(&ticks),
-            "expected --proxy-slip CAMERA:SOURCE:TICKS with 1–25 ticks"
+            parts.next().is_none() && source < count,
+            "expected --proxy-slip CAMERA:SOURCE:TICKS or CAMERA:SOURCE:STARTus"
         );
         Ok(Self {
             camera: usize::from(camera[0] - b'A'),
             source,
             ticks,
+            start_us,
         })
     }
 }
@@ -120,12 +135,28 @@ impl Inbox {
 #[test]
 fn injected_pause_must_be_bounded_and_address_an_existing_camera_turn() {
     for invalid in [
-        "H:100:2", "I:1:2", "AB:1:2", "G:2:26", "G:2:0", "A:0:1:2", "A::1",
+        "E:0:0us",
+        "E:0:20000us",
+        "E:0:us",
+        "E:0:1us:2",
+        "H:100:2",
+        "I:1:2",
+        "AB:1:2",
+        "G:2:26",
+        "G:2:0",
+        "A:0:1:2",
+        "A::1",
     ] {
         assert!(Slip::parse(invalid, 100).is_err());
     }
     let s = Slip::parse("H:99:25", 100).unwrap();
     assert_eq!((s.camera, s.source, s.ticks), (7, 99, 25));
+    assert_eq!(s.start_us, None);
+    let delay = Slip::parse("E:0:12000us", 100).unwrap();
+    assert_eq!(
+        (delay.camera, delay.source, delay.ticks, delay.start_us),
+        (4, 0, 0, Some(12000))
+    );
 }
 
 #[derive(Clone, Copy, Default, serde::Serialize)]

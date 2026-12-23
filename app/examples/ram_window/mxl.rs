@@ -1559,6 +1559,7 @@ fn start_clock<T>(
 }
 
 struct Delivery {
+    delayed: Option<proxies::Delayed>,
     samples: samples::Samples,
     misses: Vec<proxies::Miss>,
     rows: Vec<proxies::Desk>,
@@ -1572,6 +1573,7 @@ impl Delivery {
         epoch: u64,
     ) -> serde_json::Value {
         let Self {
+            delayed,
             samples: _,
             rows,
             replies,
@@ -1589,6 +1591,7 @@ impl Delivery {
             .collect::<Vec<_>>();
         serde_json::json!({
             "phase_us":us,
+            "delayed_proxy":delayed,
             "miss_checks":misses,
             "slowest_batches":proxies::slowest(&rows),
             "slice_rechecks":rows.iter().map(|r|r.slice_rechecks.count_ones()).sum::<u32>(),
@@ -1606,6 +1609,7 @@ impl Delivery {
 
     fn new(count: usize, workers: usize) -> Self {
         Self {
+            delayed: None,
             samples: samples::Samples::default(),
             misses: Vec::with_capacity(workers * proxies::KEEP),
             rows: vec![proxies::Desk::default(); count],
@@ -1623,6 +1627,12 @@ fn combine(
         .join()
         .map_err(|_| anyhow::anyhow!("proxy worker panicked"))??;
     desk.misses.extend(result.misses);
+    if let Some(receipt) = result.delayed {
+        ensure!(
+            desk.delayed.replace(receipt).is_none(),
+            "duplicate delayed proxy evidence"
+        );
+    }
     desk.samples.merge(result.samples);
     for (loss, expired) in losses.iter_mut().zip(result.expired) {
         loss.expired |= expired;

@@ -935,7 +935,7 @@ const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shar
     --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] \
     (--shared-clips DIR|--shared-rows DIR|--paired-clips DIR [--cut-slip-us US])] \
     [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--capture-first] \
-    [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] \
+    [--proxy-slip CAMERA:SOURCE:TICKS|CAMERA:SOURCE:STARTus] [--proxy-shards COUNT] \
     [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] \
     [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS \
     [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] \

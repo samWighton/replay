@@ -849,6 +849,16 @@ E/F shard runnable wait 12.969 ms during F with no recorded page
 faults. There was no missing HQ. This comparison does not isolate
 the cause of that scheduling delay.
 
+One independent-reader experiment split each full-resolution copy
+into 256 KiB calls, below the rehearsal's 1 MiB non-temporal threshold.
+All four 800-turn runs delivered 788 returns and matched the 70 insert
+and three proof JPEGs. Median read duration rose from 1.177/1.155
+to 1.425/1.378 ms. Return p95 rose from +7.880/+7.757 to
++8.566/+8.757 ms. Keep the single copy. The first baseline also
+missed camera A's JPEG at 445: +14.129 ms end of sampling,
++16.052 ms end of publication and 12.013 ms runnable wait during
+rendering. Both block trials and the last baseline passed.
+
 To test how much variance a relaxed deadline absorbs, place
 `--grade-lead L` after any `--reserve-us` and before `--programme`.
 For `L` from 12 to 50 the experiment allocates L independent processor
@@ -2545,6 +2555,17 @@ pictures and returns, and the 70 replay JPEGs matched the
 corresponding earlier edits. Native **H** navigation returned to
 the same pixels after showing the recheck time for B100.
 
+Changing the first angle brought the decision request forward to
+capture turn 332. Two checks per turn (stride four) verified all
+200 originals over turns 189–288. Both interleaved and capture-first
+trials took the new edit, matched all 70 insert return pictures and
+delivered 788 independent returns. Peak complete capture during
+rechecks was +14.489 and +17.130 ms respectively. Capture-first
+passed. Interleaved **failed** before rechecking started: at turn 165
+camera E and H proxies published by +14.911 and +15.156 ms, after
+the +14 ms sampling budget. Their producers recorded 12.066 and
+8.420 ms of runnable wait during rendering.
+
 **One external choice.** A separate local process received the
 prepared B:5:F:69:A → B:5:F:65:H edit over a Unix datagram with
 500 ms of notice. A take and a keep both passed. A stale dispatch
@@ -2623,6 +2644,19 @@ Complete capture reached +14.441 ms p99 and +16.883 ms maximum;
 Programme publication +2.896 and +4.068 ms; independent JPEG return
 +8.895 and +14.691 ms. This one pass cannot establish the earlier
 scheduling failure has been resolved.
+
+An otherwise matched five-minute run with early copying also passed.
+All 14,988 Programme pictures were prepared; the latest copy ended
++12.171 ms after its handoff boundary. Commit p95 was +0.104 ms,
+versus direct publication at +2.719 ms. The immediate readback itself
+cost more after early copying (median 2.895 versus 1.088 ms), though
+its p95 finish improved to +3.318 from +3.775 ms. Independent return
+p95 was +7.872 versus +7.731 ms and peak +17.075 versus +14.691 ms.
+Peak capture reached +17.945 ms. Take completed with 2,346.389 ms
+spare. The replay return sequence and three proof JPEGs were
+byte-identical across the two runs. Earlier commit leaves more
+publication headroom; this pair supplies no evidence of faster JPEG
+returns at the same +2 ms observer phase.
 
 Seven subsequent 800-turn rehearsals delivered a separate receipt for
 the first changed output (612) to the native desk. Take and Keep
@@ -2850,6 +2884,54 @@ it borrows source 213 until the boundary ten ticks later. The test
 accepts 1–25 ticks and requires one proxy worker per camera. Only
 the proxy worker sleeps. HQ publication and the sampler keep their
 original clocks.
+
+For a delay within one frame, `--proxy-slip H:120:12500us` holds
+the start of H's render until +12.5 ms on source 120. It still
+expires at +20 ms if the worker has not begun rendering. The
+`us` suffix selects an offset of 1–19,999 µs from the source
+boundary. The receipt in `desk.delayed_proxy` carries that camera's
+render and publication observations, sampler check and finish, even
+when another camera was slower. A null production record means
+the worker did not publish. Check the desk missing mask before
+interpreting a finish as JPEG delivery. This lets a rehearsal
+separate the configured wait cutoff from the end of the frame.
+
+At +12.5 ms all four 800-turn runs (wait until +14, +16.5,
++16.5, +14 ms) sampled H120. Publication finished at
++13.524–13.973 ms and that worker's JPEG at +14.193–14.612 ms.
+All passed. At +17 ms render start, H published by +17.798 ms,
+after the sampler stopped at +16.612 ms. A one-tick stall instead
+expired the offer before rendering. Both failed with just H120
+missing in desk sampling. All six runs verified 200 protected HQ
+pictures, received 788 Programme returns and matched all 70 replay
+return JPEGs and all three proof JPEGs. An earlier attempt refused
+startup with 983,632 KiB anonymous swap and produced no measurements.
+
+Holding H120 until +14.1 ms separated the budgets. With the same
+ordering, both +14 ms trials missed just that JPEG (published by
++14.913 and +14.968 ms). Both +16.5 ms trials passed, delivering
+H120 by +15.425 and +15.602 ms. Every run delivered the same
+verified Programme pictures and all 788 returns. This is a controlled
+delay on one worker. The larger budget leaves only 3.5 ms after
+the wait for JPEG work and scheduling, and does not recover a
+skipped publication.
+
+**Five-minute combined check.** Keep early Programme copying, set
+`--desk-us 2000:16500 --return-us 0:12000`, and enable the retained
+mark audit. The 30-second replay protected originals 12100–12124
+on capture 12163. Turns 12189–12388 compared all 200 retained
+pictures (1,105,920,000 bytes), with a maximum individual recheck
+of 3.401 ms and peak complete turn of +16.059 ms during this sweep.
+The automatic final-shot recut had 19.850 ms spare.
+
+All 120,000 HQ pictures, 29,976 selected reads, 15,000 complete
+camera JPEG sets and 14,988 Programme pictures and returns passed.
+The proof and all 70 replay returns matched the earlier five-minute
+early-copy run. Capture p99/peak was +14.547/+17.510 ms, camera JPEG
+sets +7.306/+15.438 ms, Programme +0.131/+2.958 ms and independent
+returns +7.928/+14.097 ms. Publisher turn 2970 reached +19.142 ms
+with 9.482 ms runnable wait during B. Multiple settings changed;
+the run demonstrates the combination only.
 
 Each camera has a separate immutable reference. Full queues drop
 new offers without blocking the producer. Expired offers are

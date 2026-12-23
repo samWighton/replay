@@ -177,11 +177,48 @@ struct SamplerTiming {
 }
 
 pub(super) struct Evidence {
+    pub delayed: Option<Delayed>,
     pub samples: super::samples::Samples,
     pub expired: Vec<u8>,
     pub offsets: Vec<u64>,
     pub rows: Vec<Desk>,
     pub misses: Vec<Miss>,
+}
+
+// Preserve the selected worker even when another camera finishes last.
+#[derive(serde::Serialize)]
+pub(super) struct Delayed {
+    camera: usize,
+    source: usize,
+    production: Option<Production>,
+    check_us: u64,
+    finish_us: u64,
+}
+
+impl Feed {
+    fn delayed(
+        &self,
+        first: usize,
+        production: &[Production],
+        rows: &[Desk],
+        offsets: &[u64],
+    ) -> Option<Delayed> {
+        let Self::Shared(inbox) = self else {
+            return None;
+        };
+        let slip = inbox
+            .slip
+            .filter(|s| s.camera == first && s.start_us.is_some())?;
+        // This experiment requires eight independent workers and sampling.
+        let i = slip.source;
+        Some(Delayed {
+            camera: first,
+            source: i,
+            production: (offsets[i] != 0).then_some(production[i]),
+            check_us: rows[i].last.check_us,
+            finish_us: rows[i].finish,
+        })
+    }
 }
 
 fn publish(
@@ -357,7 +394,11 @@ impl Feed {
                 && let Some(slip) = inbox.slip
                 && (first, tick) == (slip.camera, slip.source)
             {
-                thread::sleep(until(index + slip.ticks)?);
+                if let Some(start) = slip.start_us {
+                    super::wake(index, start)?;
+                } else {
+                    thread::sleep(until(index + slip.ticks)?);
+                }
             }
             return Ok(frames);
         }
@@ -449,6 +490,7 @@ pub(super) fn run(
         }
     }
     Ok(Evidence {
+        delayed: source.delayed(first, &production, &rows, &offsets),
         samples,
         expired,
         offsets,

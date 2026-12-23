@@ -271,7 +271,7 @@ impl Timing {
         source: usize,
         name: &str,
         extra: usize,
-        grade: Option<&Grade>,
+        capture: Option<&Report>,
     ) -> Option<String> {
         let t = self
             .slowest_shards
@@ -312,17 +312,27 @@ impl Timing {
         if let Some(cpu) = &t.step_cpu_us {
             line.push_str(&format!(" ({:.3} ms CPU)", cpu[longest.0] as f64 / 1000.));
         }
-        if (!self.capture_first || longest.0 >= width)
+        let delivery = !self.capture_first || longest.0 >= width;
+        let audit = capture
+            .filter(|_| delivery)
+            .and_then(|r| r.audit_interval(source, id));
+        if delivery
             && t.source >= READ + extra
-            && grade.map_or_else(
+            && capture.map_or_else(
                 || pair(t.source - READ - extra),
-                |g| g.camera(t.source - READ - extra) & !1,
+                |r| r.grade.camera(t.source - READ - extra) & !1,
             ) == id / 2 * 2
             && let Some(start) = t.read_start_us[id % 2]
         {
             line.push_str(&format!(
                 " incl. read {:.3} ms",
-                (t.through_us[longest.0] - start) as f64 / 1000.
+                (audit.map_or(t.through_us[longest.0], |(begin, _)| begin) - start) as f64 / 1000.
+            ));
+        }
+        if let Some((begin, end)) = audit {
+            line.push_str(&format!(
+                " · Recheck {:.3} ms",
+                (end - begin) as f64 / 1000.
             ));
         }
         if let Some(q) = t.step_runqueue_us.as_ref().and_then(|v| v[longest.0]) {
@@ -340,6 +350,7 @@ impl Timing {
 }
 #[derive(Deserialize)]
 struct Desk {
+    delayed_proxy: Option<drops::Delayed>,
     with_return: Option<payload::Link>,
     slowest_batches: Option<Vec<(usize, Batch)>>,
     slice_rechecks: Option<usize>,
@@ -1057,6 +1068,11 @@ impl Report {
         {
             return text(line, AMBER);
         }
+        if lane == 0
+            && let Some((line, warning)) = self.delayed_detail(slot)
+        {
+            return text(line, if warning { AMBER } else { BLUE });
+        }
         if lane == 4
             && let Some(us) = self.point(lane, slot).and_then(|p| p.drain)
             && us >= PERIOD
@@ -1108,7 +1124,7 @@ impl Report {
                     i,
                     "Capture",
                     self.retained_extra_ticks,
-                    Some(&self.grade),
+                    Some(self),
                 )
             }),
             _ => None,
@@ -2272,9 +2288,13 @@ impl View {
             let ms = |v: u64| v as f64 / 1000.;
             let cam = char::from(b'A' + m.camera as u8);
             let status = m.status.map_or("missing", ProxyStatus::label);
+            let window = if desk.delayed_proxy.as_ref().is_some_and(|d| d.matches(m)) {
+                format!("Injected delay · Wait to +{:.2}", ms(desk.wait_until_us))
+            } else {
+                desk.sample_window(m.check_us)
+            };
             let mut summary = format!(
-                "{cam} {status} · {} · ms: Read {:.2}–{:.2}",
-                desk.sample_window(m.check_us),
+                "{cam} {status} · {window} · ms: Read {:.2}–{:.2}",
                 ms(m.check_us),
                 ms(m.miss_us)
             );
@@ -2941,8 +2961,10 @@ impl Render for View {
         );
         let evidence = match self.anchor {
             1 => r.desk.sampler_detail(follow, self.miss_index).or_else(|| {
-                r.desk
-                    .batch_detail(follow, 8 / r.proxy_shards.unwrap_or(r.shards))
+                r.delayed_detail(follow).map(|(line, _)| line).or_else(|| {
+                    r.desk
+                        .batch_detail(follow, 8 / r.proxy_shards.unwrap_or(r.shards))
+                })
             }),
             3 => r.ingest_detail(follow),
             5 | 6 => p.turn_detail(follow),
@@ -3277,6 +3299,7 @@ mod tests {
             capture_finish_us: timing(),
             ingest_finish_us: None,
             desk: Desk {
+                delayed_proxy: None,
                 with_return: None,
                 slice_rechecks: None,
                 slice_recovered: None,

@@ -79,7 +79,11 @@ impl Report {
                     } else {
                         row.through_us[step - 1]
                     };
-                    if begin < start || finish > row.through_us[step] {
+                    let read = tick
+                        .checked_sub(READ + self.retained_extra_ticks)
+                        .filter(|&source| self.grade.camera(source) / 2 == id / 2)
+                        .and_then(|_| row.read_start_us[id % 2]);
+                    if begin < read.unwrap_or(start) || finish > row.through_us[step] {
                         return false;
                     }
                 }
@@ -91,12 +95,17 @@ impl Report {
     pub(super) fn audit_receipt(&self, source: usize, id: usize) -> Option<(usize, u64)> {
         let a = self.mark_audit.as_ref()?;
         let tick = a.first + source.checked_sub(self.mark().start)? * a.stride + id % a.stride;
+        let (begin, end) = self.audit_interval(tick, id)?;
+        Some((tick, end - begin))
+    }
+    pub(super) fn audit_interval(&self, tick: usize, id: usize) -> Option<(u64, u64)> {
+        let a = self.mark_audit.as_ref()?;
         let i = a
             .checks
             .binary_search_by_key(&(tick, id), |r| (r.0, r.1))
             .ok()?;
         let (_, _, begin, end) = a.checks[i];
-        Some((tick, end - begin))
+        Some((begin, end))
     }
 }
 
@@ -122,6 +131,26 @@ fn retained_receipts_require_exact_coverage_and_order() {
     assert!(r.valid_audit());
     assert_eq!(r.audit_receipt(124, 7), Some((388, 700)));
     assert_eq!(r.audit_receipt(124, 6), None);
+    r.grade.camera_cycle = Some([0, 1, 0, 1, 0, 1, 0, 1]);
+    r.capture_finish_us.slowest_shards = Some(vec![Transfer {
+        source: 189,
+        first_camera: 0,
+        start_us: 4000,
+        through_us: vec![9600, 12000],
+        step_cpu_us: None,
+        step_runqueue_us: None,
+        step_faults: None,
+        read_start_us: [Some(7300), Some(11000)],
+    }]);
+    assert!(r.valid_audit());
+    let line = r
+        .capture_finish_us
+        .transfer_detail(189, "Capture", 23, Some(&r))
+        .unwrap();
+    assert!(line.contains("read 1.200 ms · Recheck 0.700 ms"));
+    r.capture_finish_us.slowest_shards.as_mut().unwrap()[0].read_start_us[0] = Some(8900);
+    assert!(!r.valid_audit());
+    r.capture_finish_us.slowest_shards = None;
     for bad in [
         (388, 0, 8500, 9200),
         (388, 7, 3999, 9200),

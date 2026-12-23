@@ -823,13 +823,14 @@ it does not establish recovery after a restart.
 **I** in a held replay report jumps to the first replay picture on
 Programme. Press it again inside the replay to inspect the return
 to the running feed. The replay row counts timely graded outputs
-out of 25. Check the Return JPEG lane separately for monitor misses.
+over the full mark. Check the Return JPEG lane separately for monitor misses.
 **P** opens the receiver pictures if the report includes them.
 During replay, grade, Programme and return labels show the original
 picture number. For example, a mark from 127 through 151 starts
 at **Replay 127**. Input lanes continue on the recording clock.
-On a replay picture, the 25-position strip shows the clip's age
-and the first and last camera. A white divider marks the cut.
+On a replay picture, the strip shows the clip's age and the first
+and last camera. Each position represents one picture (2–50 per
+clip, 25 by default). A white divider marks the cut.
 The upper band tracks Programme, the lower band the independent
 JPEG return. Amber in just the upper band can mean received black;
 amber in just the lower band means the return was missing or late.

@@ -191,6 +191,8 @@ pub(super) struct SendGrade {
     pub loan: bool,
     // Only this range can use a replacement that returns at wrap.
     loans: std::ops::Range<usize>,
+    // First ordinary output whose dispatch follows the mark decision.
+    hold_known: usize,
     replay: Option<replay_pipeline::Insert>,
 }
 
@@ -213,12 +215,14 @@ pub(super) enum Delivery {
 
 impl SendGrade {
     fn routes(&self, mask: u8, rotation: super::Rotation) -> impl Fn(usize) -> Delivery + use<> {
-        let (loan, loans, replay) = (self.loan, self.loans.clone(), self.replay);
+        let (loan, loans, replay, known) =
+            (self.loan, self.loans.clone(), self.replay, self.hold_known);
         move |i| {
             Self::route(
                 loan,
                 &loans,
                 replay,
+                known,
                 i,
                 mask & (1 << rotation.camera(i + DELAY)) != 0,
             )
@@ -241,13 +245,21 @@ impl SendGrade {
     }
 
     pub fn delivery(&self, source: usize, marked: bool) -> Delivery {
-        Self::route(self.loan, &self.loans, self.replay, source, marked)
+        Self::route(
+            self.loan,
+            &self.loans,
+            self.replay,
+            self.hold_known,
+            source,
+            marked,
+        )
     }
 
     fn route(
         loan: bool,
         loans: &std::ops::Range<usize>,
         replay: Option<replay_pipeline::Insert>,
+        known: usize,
         source: usize,
         marked: bool,
     ) -> Delivery {
@@ -259,12 +271,17 @@ impl SendGrade {
             return Delivery::Immutable;
         }
         if let Some(r) = replay {
+            if source < known && r.recorded().contains(&(source as u64)) {
+                // The last mark picture has not arrived yet. A rotating
+                // reservation could become pinned by a subsequent hold.
+                return Delivery::Copy;
+            }
             if r.timestamp(source as u64).is_some() && !marked {
                 // Such requests are rejected before submission.
                 return Delivery::Copy;
             }
             if !marked || (source as u64) < r.recorded().start {
-                // Without a hold, the 25 extra cells rotate too. Spare
+                // Without a hold, the extra cells rotate too. Spare
                 // capacity cannot depend on waiting for that longer wrap.
                 return Delivery::Early;
             }
@@ -424,7 +441,7 @@ impl Looks {
 #[test]
 fn protected_inputs_and_tail_do_not_require_wrap_to_release_a_permit() {
     let replay = replay_pipeline::Insert::new(127..152, 574);
-    let route = |i, marked| SendGrade::route(true, &(152..692), replay, i, marked);
+    let route = |i, marked| SendGrade::route(true, &(152..692), replay, 116, i, marked);
     for i in [127, 151, 574, 598] {
         assert_eq!(route(i, true), Delivery::Immutable);
         assert_eq!(
@@ -443,9 +460,24 @@ fn protected_inputs_and_tail_do_not_require_wrap_to_release_a_permit() {
     assert_eq!(route(126, true), Delivery::Early);
     assert_eq!(route(692, false), Delivery::Immutable);
     assert_eq!(
-        SendGrade::route(false, &(152..692), replay, 692, true),
+        SendGrade::route(false, &(152..692), replay, 116, 692, true),
         Delivery::Copy
     );
+}
+
+#[test]
+fn incomplete_prefix_cannot_reserve_a_spare_that_may_be_held() {
+    let replay = replay_pipeline::Insert::new(127..177, 574);
+    let route = |i, held| SendGrade::route(true, &(177..692), replay, 141, i, held);
+    assert_eq!(route(126, false), Delivery::Early);
+    for i in 127..141 {
+        assert_eq!(route(i, false), Delivery::Copy);
+        assert_eq!(route(i, true), Delivery::Copy);
+    }
+    assert_eq!(route(141, false), Delivery::Early);
+    assert_eq!(route(141, true), Delivery::Immutable);
+    assert_eq!(route(623, true), Delivery::Immutable);
+    assert_eq!(route(624, true), Delivery::Replace);
 }
 
 #[test]
@@ -460,6 +492,7 @@ fn drain_borrows_without_pinning_spares_when_capture_stops_wrapping() {
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
         loan: true,
         loans: 0..0,
+        hold_known: 0,
         replay: None,
     };
     for i in 0..4 {
@@ -491,6 +524,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
         loan: true,
         loans: 0..usize::MAX,
+        hold_known: 0,
         replay: None,
     };
     let original = c.ring[0].as_ptr();
@@ -735,6 +769,11 @@ pub(super) struct Pool {
 }
 
 impl super::GradeConfig<'_> {
+    fn monitor(&self, mode: Mode<'_>, frames: usize) -> Result<Option<return_feed::Monitor>> {
+        self.return_us
+            .map(|us| return_feed::Monitor::new(mode, us, frames))
+            .transpose()
+    }
     fn inherited_priority(&self) -> Result<i32> {
         let inherited = rustix::process::getpriority_process(None)?;
         super::check_cpus(self.cpus.as_deref())?;
@@ -756,10 +795,7 @@ impl Pool {
         let (lead, quiet_us, reserve_us, nice) =
             (config.lead, config.quiet_us, config.reserve_us, config.nice);
         let inherited = config.inherited_priority()?;
-        let monitor = config
-            .return_us
-            .map(|us| return_feed::Monitor::new(mode, us, count - DELAY))
-            .transpose()?;
+        let monitor = config.monitor(mode, count - DELAY)?;
         let proof = config
             .proof
             .map(|i| proof::Proof::new(i, count - DELAY))
@@ -811,6 +847,7 @@ impl Pool {
                 revision,
                 loan: config.loan,
                 loans: phase.mark().end..count - DELAY - phase.extra,
+                hold_known: phase.mark().end.saturating_sub(1 + DELAY + phase.extra),
                 replay: phase.replay,
                 jobs,
                 refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),
@@ -909,12 +946,9 @@ impl Pool {
         slowest.truncate(32);
         let (missing, late) = failed_jobs(&results, budget);
         let n = results.len() - missing.len();
-        let timely = self.recut.as_ref().is_none_or(|c| c.timely());
+        let timely = output_timely(self.recut.as_ref(), self.programme.as_ref());
         Ok((
-            missing.is_empty()
-                && timely
-                && late.is_empty()
-                && self.programme.as_ref().is_none_or(return_feed::clean),
+            missing.is_empty() && late.is_empty() && timely,
             serde_json::json!({
                 "process_list":self.reference.base.transform.id,"workers":lanes,"input_slots":self.lead,
                 "look":self.reference.report(alternate),
@@ -922,6 +956,7 @@ impl Pool {
                 "worker_cpus":self.cpus,
                 "refused":refused,
                 "camera_cycle":rotation.cycle(),"recut":self.recut,
+                "replay_len":self.reference.base.replay.map(|r|super::recorded(r).len()),
                 "replay_cut":self.reference.base.replay.zip(rotation.edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
@@ -935,6 +970,13 @@ impl Pool {
             }),
         ))
     }
+}
+
+fn output_timely(
+    recut: Option<&super::recut::Receipt>,
+    programme: Option<&serde_json::Value>,
+) -> bool {
+    recut.is_none_or(super::recut::Receipt::timely) && programme.is_none_or(return_feed::clean)
 }
 
 fn finish_times(results: &[Option<u64>]) -> serde_json::Value {

@@ -5,6 +5,7 @@ use replay_engine::residency::{Hold, Requirement, Residency, Window};
 
 pub(super) const MARK: usize = 2;
 pub(super) const CLIP: usize = 25;
+pub(crate) const MAX_CLIP: usize = 50;
 
 pub(super) enum Index {
     Circular(Vec<Option<usize>>),

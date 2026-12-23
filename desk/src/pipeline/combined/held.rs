@@ -10,6 +10,18 @@ pub(super) struct Trace {
 }
 
 impl Report {
+    pub(super) fn valid_length(&self) -> bool {
+        match self.grade.replay_len {
+            Some(n) if n != 25 => self.schema == "replay-window-8" && (2..=50).contains(&n),
+            _ => {
+                self.schema != "replay-window-8"
+                    && (self.replay_start.is_some() || self.grade.replay_len.is_none())
+            }
+        }
+    }
+    pub(super) fn awaiting_hold(&self, i: usize) -> bool {
+        self.mark().contains(&i) && i + READ + self.retained_extra_ticks + 1 < self.mark().end
+    }
     pub(super) fn valid_omission(&self) -> bool {
         self.omit_hq.is_none_or(|(id, source)| {
             self.grade.replay_cut.is_some()
@@ -35,9 +47,9 @@ impl Report {
 
     pub(super) fn valid_replay_cut(&self) -> bool {
         let Some((start, a, change, b)) = self.grade.replay_cut else {
-            return self.schema != "replay-window-7";
+            return !matches!(self.schema.as_str(), "replay-window-7" | "replay-window-8");
         };
-        self.schema == "replay-window-7"
+        matches!(self.schema.as_str(), "replay-window-7" | "replay-window-8")
             && self.replay_start == Some(start)
             && self.replay_source.is_some()
             && self.grade.camera_cycle == Some([0, 2, 4, 6, 1, 3, 5, 7])
@@ -48,7 +60,7 @@ impl Report {
             && a != b
             && start < MAX_FRAMES
             && change > start
-            && change < start + 25
+            && change < start + self.mark_len()
     }
     fn replay_cell(&self, output: usize) -> Option<ReplayCell> {
         let source = self.replayed(output)?;
@@ -153,7 +165,8 @@ impl View {
         ));
         if active && let Some(start) = r.replay_start {
             let mut strip = div().flex().flex_1().h(px(18.));
-            for output in start..start + 25 {
+            let len = r.mark_len();
+            for output in start..start + len {
                 let Some(cell) = r.replay_cell(output) else {
                     continue;
                 };
@@ -198,11 +211,11 @@ impl View {
                 );
             }
             let angle = r.grade.angle(start);
-            let end = r.grade.angle(start + 24);
+            let end = r.grade.angle(start + len - 1);
             bar = bar
                 .child(text(format!("{angle}"), MUTED))
                 .child(strip)
-                .child(text(format!("{end}   {}/25", selected - start + 1), BLUE).w(px(65.)));
+                .child(text(format!("{end}   {}/{len}", selected - start + 1), BLUE).w(px(65.)));
         }
         bar.children(self.trace_button(cx))
     }
@@ -273,6 +286,34 @@ impl View {
 }
 
 #[test]
+fn mark_length_moves_the_return_and_the_first_safe_loan_together() {
+    let mut r = super::tests::fixture();
+    r.schema = "replay-window-8".into();
+    r.replay_start = Some(574);
+    r.replay_source = Some(127);
+    r.retained_extra_ticks = 23;
+    r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+    r.grade.replay_cut = Some((574, 1, 623, 5));
+    for n in [0, 1, 25, 51, usize::MAX] {
+        r.grade.replay_len = Some(n);
+        assert!(!r.valid_length());
+    }
+    for n in [2, 36, 37, 50] {
+        r.grade.replay_len = Some(n);
+        assert!(r.valid_length());
+        assert_eq!(
+            r.mark().filter(|&i| r.awaiting_hold(i)).count(),
+            n.saturating_sub(36)
+        );
+        assert_eq!(r.replayed(573 + n), Some(126 + n));
+        assert_eq!(r.replayed(574 + n), None);
+        assert_eq!(r.valid_replay_cut(), n == 50);
+    }
+    assert_eq!(r.grade.angle(623), 'F');
+    assert_eq!(r.grade.angle(624), 'C');
+}
+
+#[test]
 fn omitted_hq_requires_an_observed_gap_and_has_independent_proxy_evidence() {
     let mut r = super::tests::fixture();
     r.replay_start = Some(50);
@@ -333,7 +374,9 @@ fn cut_navigation_matches_the_actual_angle_on_every_insert_boundary() {
     let mut r = super::tests::fixture();
     r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
     for start in 38..63 {
-        for after in [1, 7, 24] {
+        r.replay_start = Some(start);
+        for (len, after) in [(2, 1), (25, 1), (25, 7), (25, 24), (36, 20), (50, 49)] {
+            r.grade.replay_len = Some(len);
             for (a, b) in [(2, 4), (4, 6), (7, 1)] {
                 r.grade.replay_cut = Some((start, a, start + after, b));
                 let changes =

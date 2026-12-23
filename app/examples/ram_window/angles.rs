@@ -63,7 +63,7 @@ pub(super) fn parse(value: &str, insert: Insert) -> Result<AngleCut<usize>> {
         "expected --replay-cut FROM:AFTER:TO"
     );
     AngleCut::new(insert, [first, second], after)
-        .context("replay cut requires different cameras and 1–24 pictures before the cut")
+        .context("replay cut requires different cameras and at least one picture on each side")
 }
 
 #[test]

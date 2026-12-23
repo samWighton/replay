@@ -60,7 +60,7 @@ impl Report {
             return false;
         };
         *first == p.first + start as u64
-            && rows.iter().copied().eq((start..start + 25)
+            && rows.iter().copied().eq((start..start + self.mark_len())
                 .filter(|&i| m.turn_us[i].2.is_some() && p.black_staged.binary_search(&i).is_err())
                 .map(|i| {
                     (

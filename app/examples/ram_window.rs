@@ -96,7 +96,7 @@ impl Camera {
         Self::with_history(id, 0)
     }
     fn with_history(id: usize, extra: usize) -> Self {
-        assert!(extra <= MAX_EXTRA);
+        assert!(extra <= 23 + mxl::MAX_CLIP);
         let slots = SLOTS + extra;
         Self {
             rotation: Rotation::All,
@@ -890,6 +890,20 @@ fn pause(
     mxl::Slip::parse(value, count).map(Some)
 }
 
+const USAGE: &str = "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|\
+    [--offset D|[--replay-at TURN[:SOURCE[:LENGTH]] [--replay-cut FROM:AFTER:TO \
+    [--recut FROM:AFTER:TO:NOTICE] [--omit-hq CAMERA:SOURCE]]] \
+    --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] \
+    (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] \
+    [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] \
+    [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] \
+    [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] \
+    [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS \
+    [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] \
+    [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme \
+    [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] \
+    [--proof SOURCE]]]]";
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let (args, grading) = grade_options(&args)?;
@@ -906,9 +920,7 @@ fn main() -> Result<()> {
         rest => (rest, None),
     };
     let [workers, count] = args else {
-        anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|[--offset D|[--replay-at TURN[:SOURCE] [--replay-cut FROM:AFTER:TO [--recut FROM:AFTER:TO:NOTICE] [--omit-hq CAMERA:SOURCE]]] --retain-extra TICKS [--check-reads] [--read-pair AB|CD|EF|GH] [--hold-first]] (--shared-clips DIR|--paired-clips DIR [--cut-slip-us US])] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-slip CAMERA:SOURCE:TICKS] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
-        )
+        anyhow::bail!("{USAGE}")
     };
     let workers = workers.parse()?;
     let count = count.parse()?;

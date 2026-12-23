@@ -15,6 +15,7 @@ enum Outcome {
 fn recut_receipt_binds_actual_holds_deadline_and_effective_edit() {
     let mut r = super::tests::fixture();
     r.held_camera_mask = Some(255);
+    r.replay_start = Some(50);
     r.grade.replay_cut = Some((50, 1, 57, 5));
     let mut c = Receipt {
         previous: (7, 64, 0),
@@ -68,7 +69,8 @@ impl Receipt {
         let Some((start, a, t, b)) = r.grade.replay_cut else {
             return false;
         };
-        let valid = |(x, i, y): Cut| x < 8 && y < 8 && x != y && i > start && i < start + 25;
+        let valid =
+            |(x, i, y): Cut| x < 8 && y < 8 && x != y && i > start && i < start + r.mark_len();
         if !valid(self.previous)
             || !valid(self.requested)
             || self.previous == self.requested

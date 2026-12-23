@@ -1869,6 +1869,33 @@ The recorder admits each camera's hold only after checking the
 complete interval. The first implementation copied Programme inputs
 before the start of the mark to protect the spare pool.
 
+`--replay-at TURN:SOURCE:LENGTH` can protect 2–50 pictures. For
+lengths other than 25, specify the camera change with `--replay-cut`.
+For example `627:127:50 --replay-cut B:17:F` presents B127–143
+then F144–176. At 50 Hz this is a one-second mark, ten seconds old.
+The original rotation continues outside it. `replay-window-8` uses
+`grade.replay_len` for the actual duration. The report keeps the
+same three-picture proof size.
+
+With 23 extra ticks the 50-picture trial allocates 89 slots per
+camera, 1,105,920,000 more bytes total than the half-second trial.
+The first 14 ordinary dispatches within the mark happen before its
+last capture. These use copies: a rotating loan might need its
+spare until eviction, then be pinned by the hold. Once the complete
+mark is confirmed, the last 36 ordinary and all 50 replay pictures
+can use immutable loans. This leaves compression and editorial
+decisions outside the residency engine.
+
+The 10 and 30 second trials of this one-second insert passed all
+715 and 1,715 presentations respectively, with 1,430 and 3,430
+full-picture reads. Peak RSS was 5,942 and 5,946 MiB. A timed
+replacement of H:49:A with B:17:F also passed; all three runs
+matched the three proof JPEGs and all 50 return JPEG lengths
+(805,109 bytes per insert). Lengths 2, 36 and 37 passed, including
+the transition from zero to one early copy. With B176 deliberately
+omitted, all 17 B positions went black while all 33 F pictures
+and all 715 confidence returns arrived. No grade was refused.
+
 With `--loan`, a protected replay picture and the same picture on
 its first ordinary read can share the retained bytes directly. The
 final E dispatches can also borrow since capture has stopped. Each
@@ -1892,7 +1919,7 @@ Before a later mark, or when a camera cannot hold the full interval,
 the rolling history can outlast the available grade buffers. The
 extended loan path reserves a replacement for each such delivery.
 On subsequent submissions for the same camera, the capture owner
-checks up to 64 reservations under the existing pool lock. If only
+checks up to 89 reservations under the existing pool lock. If only
 the ring and the matching pool entry own the original, the unused
 replacement returns to the pool. Any worker, draft or revision
 retaining the picture prevents that return. If capture wraps first,

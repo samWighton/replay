@@ -14,6 +14,7 @@ mod grade;
 #[path = "history.rs"]
 mod history;
 use history::Index;
+pub(super) use history::MAX_CLIP;
 #[path = "link.rs"]
 mod link;
 #[path = "phasing.rs"]
@@ -750,16 +751,21 @@ fn recorded(r: replay_pipeline::Insert) -> std::ops::Range<usize> {
 
 fn insert(value: &str, count: usize, delay: u64) -> Result<replay_pipeline::Insert> {
     let (at, first) = value.split_once(':').unwrap_or((value, "0"));
+    let (first, length) = match first.split_once(':') {
+        Some((first, len)) => (first, len.parse::<usize>()?),
+        None => (first, history::CLIP),
+    };
+    ensure!((2..=MAX_CLIP).contains(&length), "expected 2–50 pictures");
     let at = at.parse::<u64>()?;
     let first = first.parse::<u64>()?;
     ensure!(
         at < count as u64
             && (500..=1500).contains(&at.saturating_sub(first))
-            && at + (history::CLIP as u64) < count as u64,
-        "expected TURN[:SOURCE] with 500–1500 ticks of replay age and a return during capture"
+            && at + (length as u64) < count as u64,
+        "expected TURN[:SOURCE[:LENGTH]] with 500–1500 ticks of replay age and a return during capture"
     );
     replay_pipeline::Insert::new(
-        first..first + history::CLIP as u64,
+        first..first + length as u64,
         at.checked_sub(delay).context("invalid delay")?,
     )
     .context("invalid replay")
@@ -774,6 +780,12 @@ fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
     let later = insert("1627:127", 1800, 53).unwrap();
     assert_eq!(later.timestamp(1574), Some(127));
     assert_eq!(later.timestamp(1598), Some(151));
+    for len in [2, 25, 36, 37, 50] {
+        let value = format!("627:127:{len}");
+        let clip = insert(&value, 628 + len, 53).unwrap();
+        assert_eq!(clip.recorded(), 127..127 + len as u64);
+        assert!(insert(&value, 627 + len, 53).is_err());
+    }
     for invalid in [
         "499",
         "626:127",
@@ -781,6 +793,8 @@ fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
         "1775:275",
         "500:501",
         "500:0:1",
+        "500:0:51",
+        "500:0:10:20",
         "18446744073709551615:0",
         "500:18446744073709551615",
     ] {
@@ -790,7 +804,9 @@ fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
 
 impl Phase<'_> {
     fn schema(self) -> &'static str {
-        if self.rotation.edit().is_some() {
+        if self.replay.is_some() && self.mark_len() != history::CLIP {
+            "replay-window-8"
+        } else if self.rotation.edit().is_some() {
             "replay-window-7"
         } else if self.mark().start > 0 {
             "replay-window-6"
@@ -821,6 +837,10 @@ impl Phase<'_> {
         );
         let delay = lag + (self.extra + DELAY + grade.lead + 1) as u64;
         let replay = insert(value.timing, count, delay)?;
+        ensure!(
+            recorded(replay).len() == history::CLIP || value.cut.is_some(),
+            "custom replay length requires --replay-cut"
+        );
         if let Some(cut) = value.cut {
             ensure!(
                 self.rotation == Rotation::All
@@ -844,7 +864,7 @@ impl Phase<'_> {
     }
 
     fn slots(self) -> usize {
-        SLOTS + self.extra + usize::from(self.replay.is_some()) * history::CLIP
+        SLOTS + self.extra + self.replay.map_or(0, |r| recorded(r).len())
     }
     fn loan_mask(self, gaps: &[u8]) -> u8 {
         if let Some(r) = self.replay {

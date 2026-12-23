@@ -74,7 +74,7 @@ impl Evidence {
             replay: looks.base.replay.map(|r| {
                 (
                     first + r.presentation().start,
-                    Vec::with_capacity(super::super::history::CLIP),
+                    Vec::with_capacity(super::super::recorded(r).len()),
                 )
             }),
             costs: return_cost::Accounting::new(frames),

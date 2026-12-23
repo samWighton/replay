@@ -7,6 +7,26 @@ returns monitor replay buses; **they are not a low-latency contribution path**.
 The [planner](../pipeline/src/lib.rs) is offline, separate from the running
 two-camera scheduler.
 
+## Choose a pipeline check
+
+Start with the question, then open the relevant evidence with
+`replay-desk --pipeline` and the arguments below. None of these views
+sends edits to a running recorder.
+
+| Question | Arguments | What to inspect |
+|---|---|---|
+| Would a longer delay help this edit? | [No arguments](#pipeline-rehearsal) | **L** compares timing settings in the simulator. Check missing HQ before applying a change. |
+| Did the early picture and both originals arrive? | [`--inputs inputs.json`](running.md#external-mxl-inputs) | **M** finds an incomplete set. **R** opens a separate simulated cut when the sample is long enough and the probe kept time. |
+| Did the processor publish that picture in time? | [`--inputs inputs.json --graded receiver.json`](processing.md#compare-the-processor-with-the-paired-input) | Compare the relay and grade at the same absolute Grain. Add `--later far.json` to switch between two measured receiver lags with **L**. |
+| Did a timed revision meet its deadline? | [`--paced trial.json`](#inspect-measured-handoffs-and-proxies-together) | Inspect private handoff, proxy and clocked output separately. |
+| Did a mixed eight-input trial keep up? | [`--window trial.json`](../research/eight-camera.md#inspect-an-eight-input-trial) | Click a fault count or the longest programme gap. A read-back black picture is still a failure. |
+
+The two `trial.json` files come from different experiments. A successful
+probe establishes local availability, not disk residency. A passing
+simulation establishes feasibility under its assumptions, not a measured
+timing guarantee. Keep the source index when comparing stages; report
+positions can differ when probes started at different times.
+
 ## What the decision means
 
 An operator cuts to Source B on the displayed source timestamp, not on SSH

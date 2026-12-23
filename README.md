@@ -94,6 +94,8 @@ accepts those requirements independently of playback speed or output decisions.
 See [the local subscription boundary](docs/running.md#local-subscription-boundary).
 The [delayed-production experiment](docs/delayed-production.md) models
 processing lead, recuts and recovery from worker stalls.
+Use the [pipeline checks](docs/delayed-production.md#choose-a-pipeline-check)
+to distinguish an unavailable input, a late grade and an output substitution.
 
 The **GPUI controller** works with proxies while
 playout uses production-quality media. An **optional cloud archive** would
@@ -117,6 +119,7 @@ deterministic simulator. Internal assertions stay enabled in release builds.
 - [Reliability research: contracts, property tests and fault simulation](research/reliability.md)
 - [Colour processing: BT.709 broadcast CLF and MXL comparison Flows](docs/processing.md)
 - [Hitless replay design: protection boundaries, remote control and server loss](research/redundancy.md)
-- [JPEG XL benchmark for future compressed storage](research/compression.md)
+- [Proxy transport: JPEG, short GOPs and competing outbound traffic](research/proxy-rate.md)
+- [JPEG XL benchmark for an upstream compression stage](research/compression.md)
 
 Licensed under [Apache 2.0](LICENSE).

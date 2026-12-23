@@ -474,6 +474,25 @@ because of current proxy misses. The +20 ms proxy baseline passed
 throughout. The processor published 1,460 pairs without skipping,
 peak finish 72.063 ms. Neither receiver nor the paired probe overran.
 
+In a fresh five-worker trial the two receivers shared 1,447 input
+positions. Zero complete sets at lag 55 became 1,277 at lag 58.
+All paired inputs passed but the later receiver still missed 170 grades
+and six relays. Four processor skips; peak finish 106.499 ms. The
+earlier five-worker trial overlapped a build and is excluded here.
+
+An eight-worker repeat published 1,460 pairs without skips but peaked
+at 85.701 ms. The later receiver missed one grade and saw it one tick
+later. The paired probe took 20.860 ms on turn 337. The desk rejected
+the comparison because that probe overran, even though all its reads
+succeeded. Keep these as separate observations. A clean proxy check,
+a completed transform and a timely receiver read are different tests.
+
+For the next trial, keep eight workers and compare lag 58 with 59
+on the same production samples. Lag 59 is the last admissible setting
+for offset 50 and ten-Grain histories. Check for history eviction
+as well as late grades. Another tick of receiver slack buys 20 ms
+at the cost of the same amount of downstream processing time.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

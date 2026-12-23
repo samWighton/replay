@@ -330,6 +330,7 @@ pub(super) struct GradeConfig<'a> {
     pub path: &'a Path,
     pub programme: bool,
     pub quiet_us: u64,
+    pub reserve_us: u64,
 }
 
 pub(super) fn trial(

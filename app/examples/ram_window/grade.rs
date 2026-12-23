@@ -162,11 +162,15 @@ impl Reference {
     }
 }
 
-type Completions = Vec<(usize, u64)>;
+struct Completions {
+    graded: Vec<(usize, u64)>,
+    declined: Vec<usize>,
+}
 pub(super) struct Pool {
     pub submit: SendGrade,
     workers: Vec<JoinHandle<Result<(Completions, quiet::Quiet)>>>,
     quiet_us: u64,
+    reserve_us: u64,
     reference: Arc<Reference>,
     results: Option<Arc<Results>>,
     programme: Option<serde_json::Value>,
@@ -179,6 +183,7 @@ impl Pool {
             path,
             programme,
             quiet_us,
+            reserve_us,
         } = config;
         let results = programme.then(|| Arc::new(Results::new()));
         let reference = Arc::new(Reference::new(mode, path)?);
@@ -196,11 +201,23 @@ impl Pool {
             let results = results.clone();
             workers.push(thread::spawn(move || -> Result<_> {
                 let mut output = vec![0xff; BYTES];
-                let mut completed = Vec::with_capacity(count);
+                let mut completed = Completions {
+                    graded: Vec::with_capacity(count),
+                    declined: Vec::with_capacity(count),
+                };
                 let mut quiet = quiet::Quiet::default();
                 loop {
                     let job = rx.lock().unwrap().recv();
                     let Ok(job) = job else { break };
+                    // Shed only an unstarted private job. Its output still
+                    // has the original deadline and counts as missing.
+                    if reserve_us != 0
+                        && publication_offset_us(job.released)? >= BUDGET_US - reserve_us
+                    {
+                        completed.declined.push(job.source);
+                        recycle.send(job.pixels)?;
+                        continue;
+                    }
                     quiet.render(
                         &reference.transform,
                         &job.pixels,
@@ -213,7 +230,7 @@ impl Pool {
                         Some(slots) => slots.offer(&job, &mut output)?,
                         None => publication_offset_us(job.released)?,
                     };
-                    completed.push((job.source, us));
+                    completed.graded.push((job.source, us));
                     recycle.send(job.pixels)?;
                 }
                 Ok((completed, quiet))
@@ -226,6 +243,7 @@ impl Pool {
             },
             workers,
             quiet_us,
+            reserve_us,
             reference,
             results,
             programme: None,
@@ -247,16 +265,19 @@ impl Pool {
         let lanes = self.workers.len();
         let mut sleeps = 0;
         let mut paused_us = 0;
+        let mut declined = Vec::new();
         for worker in self.workers {
             let (completed, quiet) = worker
                 .join()
                 .map_err(|_| anyhow::anyhow!("grade panicked"))??;
             sleeps += quiet.sleeps;
             paused_us += quiet.elapsed.as_micros();
-            for (source, us) in completed {
+            declined.extend(completed.declined);
+            for (source, us) in completed.graded {
                 ensure!(results[source].replace(us).is_none(), "duplicate grade");
             }
         }
+        declined.sort_unstable();
         let missing: Vec<_> = results
             .iter()
             .enumerate()
@@ -277,6 +298,7 @@ impl Pool {
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":INPUTS,
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
+                "reserve_us":self.reserve_us,"declined":declined,
                 "verified":n,"budget_us":BUDGET_US,"missing":missing,"late":late,"programme":self.programme,
                 "finish_us":{"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last(),"samples":results}
             }),

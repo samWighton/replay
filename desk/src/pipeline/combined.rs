@@ -53,6 +53,10 @@ struct Grade {
     verified: usize,
     workers: usize,
     quiet_us: u64,
+    #[serde(default)]
+    reserve_us: u64,
+    #[serde(default)]
+    declined: Vec<usize>,
     budget_us: u64,
     missing: Vec<usize>,
     late: Vec<usize>,
@@ -68,6 +72,38 @@ struct Programme {
     skipped: usize,
     late: usize,
     clean: bool,
+}
+
+#[derive(Default)]
+struct Continuity {
+    timely: usize,
+    missed_cuts: usize,
+    longest: usize,
+    start: usize,
+}
+
+impl Programme {
+    // A late black Grain is a single failed picture. Skipped Grains never
+    // reached readback even if black had already been prepared.
+    fn continuity(&self) -> Continuity {
+        let mut result = Continuity::default();
+        let mut consecutive = 0;
+        for (i, offset) in self.offset_us.iter().enumerate() {
+            if offset.is_some_and(|us| us < PERIOD) && self.black_staged.binary_search(&i).is_err()
+            {
+                result.timely += 1;
+                consecutive = 0;
+            } else {
+                result.missed_cuts += usize::from(i > 0 && pair(i) != pair(i - 1));
+                consecutive += 1;
+                if consecutive > result.longest {
+                    result.start = i + 1 - consecutive;
+                    result.longest = consecutive;
+                }
+            }
+        }
+        result
+    }
 }
 
 fn ordered(indices: &[usize], n: usize) -> bool {
@@ -91,6 +127,7 @@ const NAMES: [&str; 6] = [
     "Programme MXL",
 ];
 struct Point {
+    declined: bool,
     us: Option<u64>,
     budget: u64,
     missing: u8,
@@ -105,6 +142,8 @@ impl Point {
             || {
                 if self.budget == PERIOD {
                     "Skipped"
+                } else if self.declined {
+                    "Declined · Too little time left"
                 } else {
                     "Not submitted"
                 }
@@ -168,6 +207,7 @@ impl Report {
             _ => 0,
         };
         Some(Point {
+            declined: lane == 4 && g.declined.binary_search(&i).is_ok(),
             us,
             missing,
             budget: if lane == 4 { g.budget_us } else { PERIOD },
@@ -246,6 +286,13 @@ impl Report {
             g.budget_us == 240000
                 && (1..=12).contains(&g.workers)
                 && g.quiet_us <= 6000
+                && g.reserve_us < g.budget_us
+                && (g.reserve_us != 0 || g.declined.is_empty())
+                && ordered(&g.declined, n)
+                && g.declined
+                    .iter()
+                    .all(|&i| g.missing.binary_search(&i).is_ok()
+                        && mask(&self.missing_masks, i) & (1 << pair(i)) == 0)
                 && samples.len() == n
                 && p.offset_us.len() == n
                 && ordered(&p.black_staged, n)
@@ -291,6 +338,7 @@ impl Report {
 }
 
 struct View {
+    output: Continuity,
     report: Report,
     focus: gpui::FocusHandle,
     slot: usize,
@@ -300,6 +348,33 @@ struct View {
 }
 
 impl View {
+    fn continuity(&self, cx: &Context<Self>) -> impl IntoElement {
+        let c = &self.output;
+        let n = self.report.grade.programme.offset_us.len();
+        let label = format!("Programme: {} / {n} on-time grades", c.timely);
+        row()
+            .flex_wrap()
+            .child(text(label, if c.longest == 0 { MINT } else { AMBER }))
+            .when(c.longest > 0, |el| {
+                el.child(
+                    text(
+                        format!(
+                            "Longest gap {} ms   ·   {} missed cuts   ›",
+                            20 * c.longest,
+                            c.missed_cuts
+                        ),
+                        AMBER,
+                    )
+                    .id("longest-gap")
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(PANEL)))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.slot = v.output.start;
+                        cx.notify();
+                    })),
+                )
+            })
+    }
     fn strip(&self, lane: usize, height: f32, cx: &Context<Self>) -> gpui::Div {
         let r = &self.report;
         let start = self.slot / PAGE * PAGE;
@@ -402,11 +477,21 @@ impl Render for View {
         } else {
             "No scheduled output".into()
         };
+        let reserve = if r.grade.reserve_us == 0 {
+            String::new()
+        } else {
+            format!(
+                "   ·   Reserve {:.3} ms   ·   {} declined",
+                r.grade.reserve_us as f64 / 1000.,
+                r.grade.declined.len()
+            )
+        };
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
-            .child(text(format!("SYNTHETIC   /   {} frames   ·   {} shards   ·   HQ phase {:.2} ms   ·   {} grade workers   ·   Quiet {:.2} ms",r.frames,r.shards,r.hq_phase_us as f64/1000.,r.grade.workers,r.grade.quiet_us as f64/1000.),MUTED))
+            .child(text(format!("SYNTHETIC   /   {} frames   ·   {} shards   ·   HQ +{:.2} ms   ·   {} workers   ·   Quiet {:.2} ms{reserve}",r.frames,r.shards,r.hq_phase_us as f64/1000.,r.grade.workers,r.grade.quiet_us as f64/1000.),MUTED))
             .child(row().flex_wrap().child(format!("Desk: {} / {n} complete",r.desk.complete_sets))
-                .child(format!("Programme: {} read back   ·   {} black staged   ·   {} skipped",p.read_back,p.black_staged.len(),p.skipped)))
+                .child(format!("MXL: {} read back   ·   {} black staged   ·   {} skipped   ·   {} late",p.read_back,p.black_staged.len(),p.skipped,p.late)))
+            .child(self.continuity(cx))
             .child(row().flex_wrap().child(text(format!("Frame {i}   ·   Grain {source}"),BLUE)).child(text(cut,BLUE)));
         for lane in 0..6 {
             body = body.child(self.strip(lane, if compact { 19. } else { 28. }, cx));
@@ -434,6 +519,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
     ensure!(bytes.len() <= 524288, "Window report exceeds 512 KiB");
     let report: Report = serde_json::from_slice(&bytes)?;
     report.validate()?;
+    let output = report.grade.programme.continuity();
     let closest = report.closest();
     let peaks = std::array::from_fn(|l| report.peak(l));
     let slot = report.next(0).unwrap_or(closest);
@@ -454,6 +540,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    output,
                     report,
                     focus,
                     slot,
@@ -501,6 +588,8 @@ mod tests {
                 verified: 188,
                 workers: 6,
                 quiet_us: 0,
+                reserve_us: 0,
+                declined: vec![],
                 budget_us: 240000,
                 missing: vec![],
                 late: vec![],
@@ -519,6 +608,39 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn overlapping_faults_count_once_and_first_longest_run_wins() {
+        let mut r = fixture();
+        let p = &mut r.grade.programme;
+        p.black_staged = vec![12, 13, 38, 39, 40];
+        p.offset_us[13] = None;
+        p.offset_us[14] = Some(PERIOD);
+        let c = p.continuity();
+        assert_eq!(
+            (c.timely, c.missed_cuts, c.start, c.longest),
+            (182, 2, 12, 3)
+        );
+    }
+
+    #[test]
+    fn rejected_work_cannot_be_counted_as_verified_or_hide_an_input_gap() {
+        let mut r = fixture();
+        r.grade.reserve_us = 80000;
+        r.grade.declined.push(0);
+        assert!(r.validate().is_err());
+        r.grade.missing.push(0);
+        r.grade.finish_us.samples[0] = None;
+        r.grade.verified -= 1;
+        r.grade.programme.black_staged.push(0);
+        r.grade.programme.clean = false;
+        r.clean = false;
+        r.validate().unwrap();
+        assert!(r.point(4, 0).unwrap().declined);
+        r.missing_masks.push((0, 1));
+        r.delayed_reads -= 1;
+        assert!(r.validate().is_err());
     }
 
     #[test]

@@ -148,6 +148,17 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         [rest @ .., flag] if flag == "--programme" => (rest, true),
         rest => (rest, false),
     };
+    let (args, reserve_us) = match args {
+        [rest @ .., flag, n] if flag == "--reserve-us" => {
+            let us = n.parse::<u64>()?;
+            ensure!(
+                (1..240000).contains(&us),
+                "expected 1–239999 us for grade service"
+            );
+            (rest, us)
+        }
+        rest => (rest, 0),
+    };
     let (args, quiet_us) = match args {
         [rest @ .., flag, n] if flag == "--quiet-us" => {
             let us = n.parse::<u64>()?;
@@ -170,14 +181,15 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
                     path: std::path::Path::new(path),
                     programme,
                     quiet_us,
+                    reserve_us,
                 }),
             )
         }
         rest => (rest, None),
     };
     ensure!(
-        (!programme && quiet_us == 0) || grading.is_some(),
-        "--quiet-us and --programme require --grade WORKERS FILE.clf"
+        (!programme && quiet_us == 0 && reserve_us == 0) || grading.is_some(),
+        "--quiet-us, --reserve-us and --programme require --grade WORKERS FILE.clf"
     );
     Ok((args, grading))
 }
@@ -210,7 +222,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--reserve-us N] [--programme]]]"
         )
     };
     let workers = workers.parse()?;

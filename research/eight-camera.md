@@ -568,6 +568,41 @@ sets were incomplete and 15 capture turns late. Without quiet time,
 four JPEG sets were incomplete and five capture turns late. One clean
 30-second run is not evidence of sustained continuity.
 
+The next 5 ms repeat delivered the same counts and all 1,488 graded
+programme pictures, but **failed**: one HQ publish took 20.525 ms.
+Capture peaked at 19.964 ms. Keep the separate publisher deadline.
+
+### Decline unstarted grades under overload
+
+For a deliberate overload trial, use two grade workers and add
+`--reserve-us 80000` immediately before `--programme`. This requires
+**more than 80 ms still available** at worker dequeue. If insufficient
+time remains, recycle that input immediately and try the next job.
+Omitting the option disables this policy. A 1 µs reserve practically
+only removes already expired jobs. No running transform is preempted.
+The `declined` source indices are a subset of `grade.missing`, so count
+them once. The inspector distinguishes these from inputs which never
+reached a worker. All still count against acceptance; the desk cannot
+turn spare processing time into missing content.
+
+Two-worker overload, four shards, 4 ms HQ phase, no quiet time, 250
+turns each. All 238 scheduled programme Grains were read back per run,
+including black. No publication skips or late output. The fixture
+rotates the selected pair every 25 turns, giving nine camera changes.
+
+| Service reserve | Never submitted | Declined | Late grades | Timely graded outputs | Longest black run | Missed cuts |
+|---|---:|---:|---:|---:|---:|---:|
+| Disabled | 106 | 0 | 124 | 8 | 4,600 ms | 9 |
+| 1 µs | 44 | 63 | 121 | 10 | 2,920 ms | 9 |
+| 80 ms | 0 | 106 | 8 | 124 | 140 ms | 6 |
+| 120 ms | 0 | 112 | 0 | 126 | 60 ms | 5 |
+
+Rejecting already expired work barely helped. Accounting for service
+time before starting the transform preserved many more pictures but
+still missed five cuts at 120 ms. All four runs failed. Do not treat
+this experiment as a production fallback or use the same reserve for
+other transforms without measuring them.
+
 ### Inspect an eight-input trial
 
 Save `ram_window` stdout, including on a failed run. Open a complete
@@ -587,6 +622,10 @@ peak value to locate that picture. Page Up/Down move 150 pictures. Check the inp
 letter and original Grain before diagnosing the grade. Black staged
 and skipped are distinct: a skipped output never reached the receiver.
 The report checks local deadlines, not a physical desk link.
+Click **Longest gap** to inspect the first picture in the longest run
+without an on-time graded programme picture. Black, late and skipped
+outcomes count once per source. A missed cut is a failed first picture
+after a scheduled camera change, not a claim about switcher tally.
 
 ### How much time remains to send those JPEGs?
 

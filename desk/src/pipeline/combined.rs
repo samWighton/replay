@@ -2067,7 +2067,11 @@ impl Render for View {
         let verdict = if r.clean {
             text("All local checks passed", MINT)
         } else if self.output.longest == 0 && p.monitor.as_ref().is_some_and(|m| !m.clean) {
-            text("Programme intact · Return faults", AMBER)
+            if self.axis.incidents[..5].iter().any(|lane| lane.total > 0) {
+                text("Programme intact · Input and return faults", AMBER)
+            } else {
+                text("Programme intact · Return faults", AMBER)
+            }
         } else if self.output.longest == 0 {
             text("Programme intact · Input faults", AMBER)
         } else {

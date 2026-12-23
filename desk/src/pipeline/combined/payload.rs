@@ -21,7 +21,7 @@ impl Link {
             && self.outbound_24mbps.as_ref().is_none_or(|shared| {
                 let models = [&self.solo, &shared.burst, &shared.paced];
                 models[1..].iter().all(|model| {
-                    model.valid(frames, complete, ready) && model.includes_load(&self.solo)
+                    model.valid(frames, complete, ready) && model.includes_load(&self.solo, true)
                 }) && Self::same_batches(models)
             })
     }
@@ -42,6 +42,17 @@ impl Link {
 
     pub(super) fn has_comparison(&self) -> bool {
         self.outbound_24mbps.is_some()
+    }
+
+    pub(super) fn extends_cameras(&self, cameras: &Self) -> bool {
+        // Return-only turns change the percentile denominator, but
+        // cannot erase a camera deadline miss or reduce the maximum.
+        self.has_comparison() == cameras.has_comparison()
+            && (0..3).all(|i| {
+                self.selected(i)
+                    .0
+                    .includes_load(cameras.selected(i).0, false)
+            })
     }
 
     pub(super) fn selected(&self, case: usize) -> (&Model, &'static str) {
@@ -111,13 +122,13 @@ impl Rate {
 impl Model {
     // Adding traffic to the same FIFO cannot make any JPEG finish
     // earlier. Neither of the two sharing patterns dominates the other.
-    fn includes_load(&self, solo: &Self) -> bool {
+    fn includes_load(&self, solo: &Self, same_length: bool) -> bool {
         self.minimum_20ms_mbps.unwrap_or(1001) >= solo.minimum_20ms_mbps.unwrap_or(1001)
             && self.minimum_40ms_mbps.unwrap_or(1001) >= solo.minimum_40ms_mbps.unwrap_or(1001)
             && self.rates.iter().zip(&solo.rates).all(|(a, b)| {
                 a.late_20ms >= b.late_20ms
                     && a.late_40ms >= b.late_40ms
-                    && a.p95_us >= b.p95_us
+                    && (!same_length || a.p95_us >= b.p95_us)
                     && a.max_us >= b.max_us
             })
     }
@@ -184,14 +195,14 @@ impl Model {
                 format!("{:.3} ms", ms(p.queued_bits))
             };
             return format!(
-                "L  Model {} Mbit/s › · {:.3} ms ready + {queue} queue + {:.3} ms batch",
+                "L  Model {} Mb/s › · ready {:.3} + queue {queue} + send {:.3} ms",
                 r.mbps,
                 ready as f64 / 1000.,
                 ms(p.batch_bits)
             );
         }
         format!(
-            "L  Model {} Mbit/s › · p95 {} · Late: {} at 20 ms, {} at 40 ms",
+            "L  Model {} Mb/s › · p95 {} · Late 20/40 ms: {} / {}",
             r.mbps,
             Self::duration(r.p95_us),
             r.late_20ms,
@@ -224,6 +235,11 @@ mod tests {
         let samples = [6000; 150];
         assert!(old.valid(150, 150, &samples));
         assert!(!old.has_comparison());
+        let mut longer: Link = serde_json::from_value(base.clone()).unwrap();
+        longer.solo.rates[4].p95_us -= 100;
+        assert!(longer.extends_cameras(&old));
+        longer.solo.rates[4].max_us -= 1;
+        assert!(!longer.extends_cameras(&old));
         let mut input = base.clone();
         input["outbound_24mbps"] = serde_json::json!({"burst":base,"paced":base});
         input["outbound_24mbps"]["burst"]["rates"][0]["max_us"] = 19000.into();

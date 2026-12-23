@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Deserialize)]
 pub(super) struct Monitor {
+    slowest: Option<Vec<Cost>>,
     wait_until_us: Option<u64>,
     slice_rechecks: Option<Vec<usize>>,
     miss_checks: Option<Vec<(usize, Option<ProxyStatus>)>>,
@@ -15,7 +16,61 @@ pub(super) struct Monitor {
     pub clean: bool,
 }
 
+#[derive(Deserialize)]
+struct Cost {
+    source: usize,
+    read_wait_us: Option<u32>,
+    encode_cpu_us: u64,
+    encode_wait_us: Option<u32>,
+}
+
+impl Cost {
+    fn label(&self) -> String {
+        let mut line = format!("CPU {:.3}", self.encode_cpu_us as f64 / 1000.);
+        let ms = |v: Option<u32>| {
+            v.map_or_else(
+                || "—".to_owned(),
+                |n| format!("{:.3}", f64::from(n) / 1000.),
+            )
+        };
+        if self.read_wait_us.is_some() || self.encode_wait_us.is_some() {
+            line.push_str(&format!(
+                " · Queued read/encode {}/{}",
+                ms(self.read_wait_us),
+                ms(self.encode_wait_us)
+            ));
+        }
+        line.push_str(" ms");
+        line
+    }
+}
+
 impl Monitor {
+    fn valid_costs(&self) -> bool {
+        let Some(costs) = &self.slowest else {
+            return true;
+        };
+        let mut ranked = self
+            .turn_us
+            .iter()
+            .enumerate()
+            .filter_map(|(i, turn)| Some((std::cmp::Reverse(turn.2?), i)))
+            .collect::<Vec<_>>();
+        ranked.sort_unstable();
+        costs.len() == ranked.len().min(32)
+            && costs
+                .iter()
+                .zip(ranked)
+                .all(|(c, (std::cmp::Reverse(end), i))| {
+                    let (start, read, ..) = self.turn_us[i];
+                    c.source == i
+                        && u64::from(c.read_wait_us.unwrap_or_default())
+                            <= clock_allowance(read - start)
+                        && c.encode_cpu_us
+                            .saturating_add(u64::from(c.encode_wait_us.unwrap_or_default()))
+                            <= clock_allowance(end - read)
+                })
+    }
     pub(super) fn label(&self) -> String {
         let ms = |us: u64| us as f64 / 1000.;
         match self.wait_until_us {
@@ -82,6 +137,7 @@ impl Programme {
             && late == m.late
             && m.clean == (late == 0 && received == n)
             && m.valid_checks()
+            && m.valid_costs()
     }
 
     pub(super) fn monitor_detail(&self, i: usize) -> gpui::Div {
@@ -115,9 +171,15 @@ impl Programme {
         };
         let black = monitor.black.binary_search(&i).is_ok();
         let label = if black { "Black JPEG" } else { "JPEG" };
+        let tail = monitor
+            .slowest
+            .iter()
+            .flatten()
+            .find(|c| c.source == i)
+            .map_or_else(|| format!("{bytes} B"), Cost::label);
         text(
             format!(
-                "{prefix} · Read {:.3} ms · {label} {:.3} ms · {bytes} B",
+                "{prefix} · Read {:.3} ms · {label} {:.3} ms · {tail}",
                 ms(read - start),
                 ms(end - read)
             ),
@@ -135,6 +197,7 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
     rows[13] = (4000, 4100, None, 0);
     rows[14].2 = Some(PERIOD);
     p.monitor = Some(Monitor {
+        slowest: None,
         wait_until_us: Some(6000),
         slice_rechecks: Some(vec![12]),
         miss_checks: Some(vec![(13, Some(ProxyStatus::Pending))]),
@@ -166,6 +229,24 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
         (r.programme_delay() + 12, 6)
     );
     r.release = false;
+    let m = r.grade.programme.monitor.as_mut().unwrap();
+    let costs = m.slowest.insert(
+        std::iter::once(14)
+            .chain((0..).filter(|&i| i != 13 && i != 14))
+            .take(32)
+            .map(|source| Cost {
+                source,
+                read_wait_us: None,
+                encode_cpu_us: 2000,
+                encode_wait_us: Some(500),
+            })
+            .collect(),
+    );
+    costs[0].encode_wait_us = Some(12_000);
+    assert!(m.valid_costs());
+    m.slowest.as_mut().unwrap()[0].encode_wait_us = Some(14_000);
+    assert!(!m.valid_costs());
+    m.slowest = None;
     r.grade.programme.monitor.as_mut().unwrap().turn_us[13].3 = 1;
     assert!(r.validate().is_err());
 }

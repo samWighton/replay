@@ -1,6 +1,8 @@
 //! Sample programme on its own clock, independently of the publisher's
 //! immediate readback. Time through JPEG availability, then check pixels.
 use super::loopback::Loopback;
+#[path = "return_cost.rs"]
+mod return_cost;
 use super::{BYTES, CAMERAS, Camera, DELAY, Looks, Mode, ROW_BYTES};
 use anyhow::{Result, ensure};
 use replay_mxl::{ProxySample, Reader, publication_offset_us};
@@ -54,6 +56,7 @@ fn encode_into(_: &[u8], _: &mut Vec<u8>, _: &mut Vec<u8>) -> Result<()> {
 type Turn = (u64, u64, Option<u64>, usize);
 
 pub(super) struct Evidence {
+    costs: return_cost::Accounting,
     wait_until: u64,
     rechecks: Vec<usize>,
     misses: Vec<(usize, Option<ProxySample>)>,
@@ -81,7 +84,8 @@ impl Evidence {
             }
         }
         let clean = received == self.rows.len() && late == 0;
-        output["monitor"] = json!({"phase_us":self.phase,"turn_us":self.rows,"received":received,"late":late,"black":self.black,"clean":clean,
+        let slowest = self.costs.slowest(&self.rows);
+        output["monitor"] = json!({"phase_us":self.phase,"turn_us":self.rows,"received":received,"late":late,"black":self.black,"clean":clean,"slowest":slowest,
             "wait_until_us":self.wait_until,"slice_rechecks":self.rechecks,"miss_checks":self.misses});
         Ok(())
     }
@@ -117,6 +121,7 @@ impl Monitor {
         let mut jpeg = Vec::new();
         encode_into(&black, &mut rgb, &mut jpeg)?;
         let mut evidence = Evidence {
+            costs: return_cost::Accounting::new(frames),
             wait_until: self.wait_until,
             rechecks: Vec::with_capacity(frames),
             misses: Vec::with_capacity(32),
@@ -131,13 +136,17 @@ impl Monitor {
             }
             super::super::wake(index, self.phase)?;
             let start = publication_offset_us(index)?;
+            let before = evidence.costs.sample();
             let observation = if start >= 20_000 {
                 None
             } else {
-                let budget =
-                    std::time::Duration::from_micros(self.wait_until.saturating_sub(start));
+                let budget = std::time::Duration::from_micros(
+                    self.wait_until
+                        .saturating_sub(publication_offset_us(index)?),
+                );
                 Some(reader.observe_monitor_for(index, &mut frame, budget)?)
             };
+            let wait = evidence.costs.elapsed(before);
             let read = publication_offset_us(index)?;
             if observation.is_some_and(|o| o.rechecked_slices) {
                 evidence.rechecks.push(i);
@@ -150,7 +159,9 @@ impl Monitor {
                 evidence.rows.push((start, read, None, 0));
                 continue;
             }
-            encode_into(&frame, &mut rgb, &mut jpeg)?;
+            evidence
+                .costs
+                .encode(i, wait, || encode_into(&frame, &mut rgb, &mut jpeg))?;
             evidence
                 .rows
                 .push((start, read, Some(publication_offset_us(index)?), jpeg.len()));

@@ -341,6 +341,17 @@ destination when desks share a site, or
 send only selected tiles. Keep full-rate programme/preview monitoring
 independent of background multiview cadence.
 
+If a separate Programme JPEG is also needed, the five-minute
+[confidence trial](#independent-programme-confidence-return) produced
+49.888 Mbit/s for cameras and 6.258 Mbit/s for Programme during their
+respective active periods. With the same 24 Mbit/s contribution this is
+80.146 Mbit/s steady payload. At $0.114/GB decimal, that is $4.11/h
+egress, **$9.05/h** including one `i4i.12xlarge` or **$18.10/h** for
+two independently transmitting paths. The additional Programme JPEG
+alone costs $0.32/h per copy. Don't count it twice if already in the
+24 Mbit/s. These are sizing examples, not a production minimum: the
+local trial missed one return deadline and cannot demonstrate a WAN SLA.
+
 ### Is copying eight inputs into RAM plausible?
 
 `cargo run --release -p replay-app --example ram_window -- 4 500`
@@ -1303,6 +1314,23 @@ post-copy header never retries. `wait_until_us` records the cutoff,
 the first 32 `[source, status]` failures (null status means no attempt
 because the tick had expired). Neither the recorder's normal reads
 nor the output clock wait for this monitor.
+
+`monitor.slowest` ranks up to 32 received JPEGs by completion offset
+(earliest source wins ties). `encode_cpu_us` covers downsampling and
+JPEG compression together. With `REPLAY_WINDOW_RUNQUEUE=1`,
+`read_wait_us` and `encode_wait_us` report time runnable but off core
+inside their respective intervals. Waiting for a future Grain may also
+block the reader. An absent counter is unknown. Do not add these times
+to wall latency or attribute the remainder to a particular task.
+
+Two 350-turn trials starting at +2 ms without waiting missed 39 and
+35 of 338 returns despite intact Programme. Starting at +2 ms with a
++12 ms cutoff received all 338 in both trials, p95 ready +8.607 and
++7.750 ms. Starting at +8 ms with the same cutoff also passed, p95
++12.970 and +12.867 ms. With +10 ms injected at each cut, the +8–12 ms
+reader got all 13 changed pictures. At +20 ms, all 13 were skipped by
+Programme and correctly reported pending at the reader. One separate
++8 ms immediate trial had a +23.023 ms HQ capture despite intact returns.
 
 Initial 350-turn screen (338 outputs, 2 s delay, four HQ and eight
 proxy shards, 15 ticks of grade lead, four workers, native JPEG):

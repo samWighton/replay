@@ -29,7 +29,11 @@ impl Report {
         let Some(link) = &self.desk.with_return else {
             return true;
         };
-        if self.desk.payload_model.is_none()
+        if !self
+            .desk
+            .payload_model
+            .as_ref()
+            .is_some_and(|base| link.extends_cameras(base))
             || self.desk.complete_sets != self.frames
             || !self
                 .grade
@@ -63,9 +67,9 @@ impl View {
     pub(super) fn joint_button(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let joint = self.joint;
         let label = match (joint, self.anchor) {
-            (true, _) => "B  Cams + return",
+            (true, _) => "B  8 + PGM",
             (false, 6) => "B  Model shared link",
-            _ => "B  Cameras only",
+            _ => "B  8 cams",
         };
         text(label,BLUE).id("joint-model").cursor_pointer().bg(rgb(PANEL)).px_2()
             .hover(|el|el.bg(rgb(0x25435b)))

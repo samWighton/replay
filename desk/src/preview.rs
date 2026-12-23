@@ -362,8 +362,11 @@ impl Action {
                     let order = if camera == "A" { "A → B" } else { "B → A" };
                     let rate = if *quarter { "¼×" } else { "½×" };
                     format!(
-                        "Booked {order} · {rate} · [{}, {}) at {} → {} → {}",
-                        a.start, a.end, a.at, b.at, b.finish
+                        "Booked {order} · {rate} · {} at {} → {} → {}",
+                        crate::operator::pictures(a.start, a.end),
+                        a.at,
+                        b.at,
+                        b.finish
                     )
                 })
             }
@@ -401,8 +404,10 @@ impl Action {
                         Playback::Freeze(_) => "Still",
                     };
                     format!(
-                        "Booked {camera} · {rate} · [{}, {}) at {} → {}",
-                        b.start, b.end, b.at, b.finish
+                        "Booked {camera} · {rate} · {} at {} → {}",
+                        crate::operator::pictures(b.start, b.end),
+                        b.at,
+                        b.finish
                     )
                 })
             }
@@ -2115,7 +2120,7 @@ mod tests {
         assert!(!prior.revalidate(Guard::for_action(&s, &cue).unwrap()));
         assert_eq!(
             cue.receipt(reply.to_string().as_bytes(), guard).as_deref(),
-            Some("Booked B → A · ½× · [14, 24) at 33 → 53 → 73")
+            Some("Booked B → A · ½× · 14–23 at 33 → 53 → 73")
         );
         s.inputs.swap(0, 1);
         for (field, value) in [

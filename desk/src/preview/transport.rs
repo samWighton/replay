@@ -369,10 +369,7 @@ mod tests {
             Err(anyhow::anyhow!("intentional partial reply")),
         );
         assert!(!c.linked() && !c.enabled());
-        assert!(
-            c.message
-                .contains("Outcome unknown: Roll cue 2 · B [12, 18)")
-        );
+        assert!(c.message.contains("Outcome unknown: Roll cue 2 · B 12–17"));
         eprintln!("{command}: {}", c.message);
         // Inspect the schedule only as the fixture's picture oracle. The
         // desk must stay latched even when every publication later matches.
@@ -1128,7 +1125,7 @@ mod tests {
         let reply = json!({"source":source,"start":10,"end":20,"at":38,"finish":58,"speed":"half"});
         assert_eq!(
             play.receipt(reply.to_string().as_bytes(), guard).as_deref(),
-            Some("Cue 5 · Booked A · ½× · [10, 20) at 38 → 58")
+            Some("Cue 5 · Booked A · ½× · 10–19 at 38 → 58")
         );
         c.bind_keys(Some(&s));
         // The recorder still reports publication, but this remote sample
@@ -1180,11 +1177,10 @@ impl Parked {
 
     pub(crate) fn identity(&self, s: &Snapshot) -> String {
         format!(
-            "cue {} · {} [{}, {})",
+            "cue {} · {} {}",
             self.id,
             s.camera(&self.source),
-            self.start,
-            self.end
+            crate::operator::pictures(self.start, self.end)
         )
     }
 
@@ -1535,8 +1531,11 @@ impl Transport {
                     && r.finish > r.at)
                     .then(|| {
                         format!(
-                            "Cue {} · {} [{a}, {b}) scheduled at {}",
-                            r.id, guard.camera, r.at
+                            "Cue {} · {} {} scheduled at {}",
+                            r.id,
+                            guard.camera,
+                            crate::operator::pictures(a, b),
+                            r.at
                         )
                     })
             }

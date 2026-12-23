@@ -35,6 +35,19 @@ pub fn seconds(ticks: u64) -> String {
     format!("{}.{:02} s", ticks / 50, (ticks % 50) * 2)
 }
 
+/// Editorial labels name the first and last visible pictures. Commands
+/// and receipts retain their exclusive end.
+pub(crate) fn pictures(start: u64, end: u64) -> String {
+    if start >= end {
+        return "—".into();
+    }
+    if end - start == 1 {
+        start.to_string()
+    } else {
+        format!("{start}–{}", end - 1)
+    }
+}
+
 fn speed(name: &str) -> &str {
     match name {
         "normal" => "1×",
@@ -565,8 +578,8 @@ impl Snapshot {
             if let Some([start, end, until]) = pinned.or(self.latest_mark) {
                 let label = if pinned.is_some() { "Pinned" } else { "Latest" };
                 coverage = coverage.child(format!(
-                    "{label} mark {start}–{}   ·   {}   ·   expires in {}",
-                    end - 1,
+                    "{label} mark {}   ·   {}   ·   expires in {}",
+                    self::pictures(start, end),
                     seconds(end - start),
                     seconds(until - i.tick)
                 ));

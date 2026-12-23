@@ -117,9 +117,10 @@ impl Controls {
             "Mark"
         };
         row = row.child(div().text_sm().child(format!(
-            "{label} {}/{}  ·  [{start}, {end})  ·  {}  ·  expires {}",
+            "{label} {}/{}  ·  {}  ·  {}  ·  expires in {}",
             page.position,
             page.count,
+            crate::operator::pictures(start, end),
             seconds(end - start),
             seconds(until - s.inspection.tick)
         )));

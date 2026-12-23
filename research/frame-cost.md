@@ -213,6 +213,15 @@ An offset of 450 ticks and ten-slot histories admitted recorder lags
 451–459. Omitting the offset, sampling at the offset or using the
 entire ten-tick history as slack were all refused.
 
+At **29 seconds** (1,450 ticks), the independent verifier sampled
+150 simultaneous proxy pairs, then retrieved the matching HQ Grains.
+All 300 comparisons passed, with no early HQ or deadline overruns.
+Peak wake offset was 0.153 ms and peak verification finish 8.737 ms.
+This measured two three-second windows separated by the configured
+offset, not 29 seconds of continuous verification or disk capture.
+The two ten-slot histories admitted recorder lags 1,451–1,459. At
+1,451 ticks a 30-second programme leaves 980 ms after capture sampling.
+
 ## Eight paced proxies competing with one eager HQ programme
 
 ```sh

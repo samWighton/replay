@@ -1093,8 +1093,9 @@ impl Snapshot {
             })
             .when_some(self.latest_mark, |row, [start, end, until]| {
                 row.child(format!(
-                    "Latest shared mark [{start}, {end})   ·   expires {until}   ·   {} ticks left",
-                    until - s.tick
+                    "Latest shared mark {}   ·   expires in {} at tick {until}",
+                    operator::pictures(start, end),
+                    operator::seconds(until - s.tick)
                 ))
             })
             .child(buses.when(narrow, |el| el.flex_col()))

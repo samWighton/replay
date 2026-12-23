@@ -115,10 +115,15 @@ impl Action {
                 let rate = speed(*playback == Playback::Quarter);
                 match range {
                     Range::Feed(n) => format!("Roll {camera} · {n} frames · {rate}"),
-                    Range::Mark([a, b, _]) => format!("Recall {camera} [{a}, {b}) · {rate}"),
+                    Range::Mark([a, b, _]) => format!(
+                        "Recall {camera} {} · {rate}",
+                        crate::operator::pictures(*a, *b)
+                    ),
                 }
             }
-            Self::Transport(Transport::Mark([a, b, _])) => format!("Mark both angles [{a}, {b})"),
+            Self::Transport(Transport::Mark([a, b, _])) => {
+                format!("Mark both angles {}", crate::operator::pictures(*a, *b))
+            }
             Self::Transport(Transport::Park {
                 source,
                 mark,
@@ -126,7 +131,11 @@ impl Action {
                 ..
             }) => {
                 let [a, b] = selection.unwrap_or([mark[0], mark[1]]);
-                format!("Cue {} [{a}, {b})", s.camera(source))
+                format!(
+                    "Cue {} {}",
+                    s.camera(source),
+                    crate::operator::pictures(a, b)
+                )
             }
             Self::Transport(Transport::Play { quarter, cue }) => {
                 format!("Roll {} · {}", cue.identity(s), speed(*quarter))
@@ -269,11 +278,11 @@ mod tests {
         .unwrap();
         s.preview_cue = Some(cue.clone());
         let cancel = Action::Transport(Transport::Cancel(cue.clone()));
-        assert_eq!(cancel.description(&s), "Cancel cue 7 · B [1, 3)");
+        assert_eq!(cancel.description(&s), "Cancel cue 7 · B 1–2");
         lose(&mut c, &s, cue.roll(true));
         s.preview_cue = None;
         c.observe(Some(&s));
-        assert!(c.message.contains("Roll cue 7 · B [1, 3) · ¼×"));
+        assert!(c.message.contains("Roll cue 7 · B 1–2 · ¼×"));
         assert!(!c.enabled());
     }
 
@@ -317,7 +326,7 @@ mod tests {
                 ticks: 1500,
             }),
         );
-        assert!(c.message.contains("Cue B [1, 3)"));
+        assert!(c.message.contains("Cue B 1–2"));
         assert!(c.message.contains("lost reply"));
     }
 }

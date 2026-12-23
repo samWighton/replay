@@ -549,6 +549,11 @@ Camera pictures never confirm bus publication, recording or switcher tally.
 
 ### Carry a camera moment into Replay
 
+Replay shows source ranges as the first and **last visible** picture
+in the mark browser, booking confirmation and unknown-outcome message.
+For example, `510–519` always contains ten pictures. The recorder
+protocol uses the equivalent half-open range `[510,520)`.
+
 1. With both camera pictures fresh, press **C** in Camera inputs when
    the action happens. The clipboard records the displayed source tick,
    recorder epoch and both Source/Flow pairs. It contains no pixels.

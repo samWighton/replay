@@ -5,6 +5,7 @@ type Replay = (u64, Vec<(u64, usize, usize)>);
 
 #[derive(Deserialize)]
 pub(super) struct Monitor {
+    pub images: Option<returns::Images>,
     replay: Option<Replay>,
     slowest: Option<Vec<Cost>>,
     wait_until_us: Option<u64>,
@@ -54,12 +55,15 @@ impl Report {
             return self.replay_start.is_none();
         };
         let Some(start) = self.replay_start else {
-            return m.replay.is_none();
+            return m.replay.is_none() && m.images.is_none();
         };
         let Some((first, rows)) = &m.replay else {
             return false;
         };
         *first == p.first + start as u64
+            && m.images
+                .as_ref()
+                .is_none_or(|images| p.proof.is_some() && images.matches(m, start, self.mark_len()))
             && rows.iter().copied().eq((start..start + self.mark_len())
                 .filter(|&i| m.turn_us[i].2.is_some() && p.black_staged.binary_search(&i).is_err())
                 .map(|i| {
@@ -216,6 +220,46 @@ impl Programme {
 }
 
 #[test]
+fn returned_images_require_the_right_position_length_and_presence() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+    let mut bytes = Vec::new();
+    JpegEncoder::new(&mut bytes)
+        .encode(&vec![0; 320 * 180 * 3], 320, 180, ExtendedColorType::Rgb8)
+        .unwrap();
+    let images: returns::Images = serde_json::from_value(serde_json::json!({
+        "jpeg_base64":[null,STANDARD.encode(&bytes)]
+    }))
+    .unwrap();
+    let mut monitor = Monitor {
+        images: None,
+        replay: None,
+        slowest: None,
+        wait_until_us: None,
+        slice_rechecks: None,
+        miss_checks: None,
+        phase_us: 2000,
+        received: 1,
+        late: 0,
+        black: vec![2],
+        clean: false,
+        turn_us: vec![
+            (2000, 3000, None, 0),
+            (2000, 3000, None, 0),
+            (2000, 3000, Some(4100), bytes.len()),
+        ],
+    };
+    assert!(images.matches(&monitor, 1, 2));
+    assert!(!images.matches(&monitor, 0, 2));
+    assert!(!images.matches(&monitor, 1, 1));
+    monitor.turn_us[2].3 += 1;
+    assert!(!images.matches(&monitor, 1, 2));
+    monitor.turn_us[2].3 -= 1;
+    monitor.turn_us[2].2 = None;
+    assert!(!images.matches(&monitor, 1, 2));
+}
+
+#[test]
 fn replay_verification_binds_original_picture_to_actual_output_grain() {
     let mut r = super::tests::fixture();
     r.replay_start = Some(50);
@@ -228,6 +272,7 @@ fn replay_verification_binds_original_picture_to_actual_output_grain() {
         .map(|i| (first + (i - 50) as u64, r.grade.camera(i), i - 50))
         .collect();
     r.grade.programme.monitor = Some(Monitor {
+        images: None,
         replay: Some((first, verified)),
         slowest: None,
         wait_until_us: None,
@@ -271,6 +316,7 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
     rows[13] = (4000, 4100, None, 0);
     rows[14].2 = Some(PERIOD);
     p.monitor = Some(Monitor {
+        images: None,
         replay: None,
         slowest: None,
         wait_until_us: Some(6000),

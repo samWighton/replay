@@ -20,6 +20,7 @@ mod phasing;
 mod presentation;
 mod proof;
 mod recut;
+mod returns;
 mod same_turn;
 pub(super) use cut::WindowCut;
 
@@ -1801,6 +1802,7 @@ impl Report {
 }
 
 struct View {
+    showing_return: bool,
     trace: Option<held::Trace>,
     joint: bool,
     showing_proof: bool,
@@ -2659,6 +2661,9 @@ impl Render for View {
         if self.showing_proof {
             return self.proof_panel(cx).into_any_element();
         }
+        if self.showing_return {
+            return self.return_panel(cx).into_any_element();
+        }
         let compact = window.viewport_size().height < px(670.);
         let narrow = window.viewport_size().width < px(980.);
         let small = window.viewport_size().width < px(880.);
@@ -2912,6 +2917,7 @@ impl Render for View {
                 if e.keystroke.key=="h" && !e.is_held && e.keystroke.modifiers==Default::default() {v.trace_hq(cx);return;}
                 if e.keystroke.key=="i" && !e.is_held && e.keystroke.modifiers==Default::default() {v.jump_insert(cx);return;}
                 if e.keystroke.key=="v" && !e.is_held && e.keystroke.modifiers==Default::default() {v.next_look(cx);return;}
+                if e.keystroke.key=="space" && !e.is_held && e.keystroke.modifiers==Default::default() {v.open_return(cx);return;}
                 if e.keystroke.key=="p" && !e.is_held && e.keystroke.modifiers==Default::default() {v.open_proof(cx);return;}
                 if matches!(e.keystroke.key.as_str(),"o"|"j") && e.is_held {return;}
                 if e.keystroke.key=="o" && v.input_origin().is_some(){return;}
@@ -2980,6 +2986,7 @@ pub(super) fn open(path: &Path, bank: Option<super::sample::Bank>) -> Result<()>
                 cx.new(|_| View {
                     joint: false,
                     showing_proof: false,
+                    showing_return: false,
                     trace: None,
                     bank,
                     failed_open: false,

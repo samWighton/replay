@@ -771,7 +771,7 @@ pub(super) struct Pool {
 impl super::GradeConfig<'_> {
     fn monitor(&self, mode: Mode<'_>, frames: usize) -> Result<Option<return_feed::Monitor>> {
         self.return_us
-            .map(|us| return_feed::Monitor::new(mode, us, frames))
+            .map(|us| return_feed::Monitor::new(mode, us, frames, self.proof.is_some()))
             .transpose()
     }
     fn inherited_priority(&self) -> Result<i32> {

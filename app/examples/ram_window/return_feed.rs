@@ -3,6 +3,8 @@
 use super::loopback::Loopback;
 #[path = "return_cost.rs"]
 mod return_cost;
+#[path = "return_images.rs"]
+mod return_images;
 use super::{BYTES, CAMERAS, Camera, DELAY, Looks, Mode, ROW_BYTES};
 use anyhow::{Result, ensure};
 use replay_mxl::{ProxySample, Reader, publication_offset_us};
@@ -57,6 +59,7 @@ type Turn = (u64, u64, Option<u64>, usize);
 type Replay = (u64, Vec<(u64, usize, usize)>);
 
 pub(super) struct Evidence {
+    images: Option<return_images::Images>,
     // Exact output Grains and the camera/fixture index verified on receipt.
     replay: Option<Replay>,
     costs: return_cost::Accounting,
@@ -71,6 +74,11 @@ pub(super) struct Evidence {
 impl Evidence {
     fn new(looks: &Looks, first: u64, frames: usize, monitor: &Monitor) -> Self {
         Self {
+            images: looks
+                .base
+                .replay
+                .filter(|_| monitor.keep_images)
+                .map(return_images::Images::new),
             replay: looks.base.replay.map(|r| {
                 (
                     first + r.presentation().start,
@@ -108,11 +116,15 @@ impl Evidence {
         output["monitor"] = json!({"phase_us":self.phase,"turn_us":self.rows,"received":received,"late":late,"black":self.black,"clean":clean,"slowest":slowest,
             "wait_until_us":self.wait_until,"slice_rechecks":self.rechecks,"miss_checks":self.misses,
             "replay":self.replay});
+        if let Some(images) = self.images {
+            output["monitor"]["images"] = images.report();
+        }
         Ok(())
     }
 }
 
 pub(super) struct Monitor {
+    keep_images: bool,
     wait_until: u64,
     phase: u64,
     substitutions: Vec<AtomicBool>,
@@ -189,10 +201,18 @@ impl Monitor {
                     rows.push((index, camera, media));
                 }
             }
+            if let Some(images) = &mut evidence.images {
+                images.keep(i, &mut jpeg);
+            }
         }
         Ok(evidence)
     }
-    pub fn new(mode: Mode<'_>, (phase, wait_until): (u64, u64), frames: usize) -> Result<Self> {
+    pub fn new(
+        mode: Mode<'_>,
+        (phase, wait_until): (u64, u64),
+        frames: usize,
+        keep_images: bool,
+    ) -> Result<Self> {
         ensure!(cfg!(feature = "bridge"), "programme return requires bridge");
         let mut edges = Vec::with_capacity(CAMERAS);
         for id in 0..CAMERAS {
@@ -207,6 +227,7 @@ impl Monitor {
             edges.push(rows);
         }
         Ok(Self {
+            keep_images,
             phase,
             wait_until,
             edges,

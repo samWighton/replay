@@ -50,7 +50,11 @@ impl Report {
     }
 }
 
-fn picture(image: &Option<Arc<gpui::RenderImage>>, height: f32, absent: &'static str) -> gpui::Div {
+pub(super) fn picture(
+    image: &Option<Arc<gpui::RenderImage>>,
+    height: f32,
+    absent: &'static str,
+) -> gpui::Div {
     let frame = div()
         .w_full()
         .h(px(height))

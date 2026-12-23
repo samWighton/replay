@@ -1979,6 +1979,18 @@ original timestamps and proxy gap masks. The images are unauthenticated.
 A null input means no JPEG was sampled for that camera. It makes no
 claim about the HQ read or the Programme receiver.
 
+With a retained insert and `--proof`, the independent monitor keeps
+the actual JPEG at every replay position. After verifying the
+received HQ bytes it swaps the JPEG destination for a preallocated
+spare (up to 50 × 256 KiB). Missing returns leave nulls, including
+when Programme readback succeeded. Received black retains its own
+JPEG. After the monitor and publisher stop, the report encodes the
+sequence as `grade.programme.monitor.images.jpeg_base64`. If it
+would take the report over 4 MiB, `images` becomes
+`{"omitted":"report_limit"}`. The desk checks sequence length,
+presence, individual byte counts and 320 × 180 JPEG decoding. As
+with the three-picture readback, this does not authenticate pixels.
+
 For B143 → F144, the three sampled JPEGs matched byte for byte
 across a scripted cut, accepted recut and late refusal that kept
 the same cut. Withholding F144 HQ left those JPEGs unchanged.

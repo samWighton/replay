@@ -23,6 +23,8 @@ mod phasing;
 mod proxies;
 #[path = "recut.rs"]
 mod recut;
+#[path = "report_size.rs"]
+mod report_size;
 #[path = "runqueue.rs"]
 mod runqueue;
 #[path = "samples.rs"]
@@ -1530,7 +1532,7 @@ fn report(
     let delivery = desk.map(|(phase, d)| d.report(phase, grade.as_ref(), first_grain));
     println!(
         "{}",
-        serde_json::json!({
+        report_size::encode(serde_json::json!({
             "schema":phase.schema(),"verified_tail_slots":checked,"synthetic":true,
             "held_camera_mask":(phase.mark_len()>0).then_some(held),
             "replay_start":phase.replay.map(|r|r.presentation().start),
@@ -1556,7 +1558,7 @@ fn report(
             "ingest_finish_us":ingest,
             "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
             "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
-        })
+        }))
     );
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

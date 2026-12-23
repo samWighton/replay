@@ -758,9 +758,19 @@ when a camera's HQ mark is incomplete. **HQ captured** refers to
 that picture alone. Use **HQ gap** for the first missing picture
 anywhere in the mark.
 
-The report carries only these three positions. No source files or
+The **P** comparison covers three positions. No source files or
 bank are needed to view them. Older reports can show Programme
 alone. Leave off `--proof` for timing-only reports.
+
+**Inspect the full replay return.** With `--replay-at`, `--return-us`
+and `--proof`, press **I** to select the insert, then **Space** to
+inspect each JPEG sampled by the independent Programme monitor.
+Use **← / →**, **Home / End**, **J** for the angle change, or click
+the strip. **Esc** or **Space** returns to timing on the same lane
+at the selected picture. A received black JPEG remains visible;
+an absent return has an empty position even if **P** shows a good
+readback. If the sequence would exceed the 4 MiB report limit, the
+desk shows **Images over limit** and keeps the timing evidence.
 
 **Check monitor latency separately.** Start with `--return-us 2000:12000`
 before `--proof`. An independent reader starts at +2 ms and can wait

@@ -162,21 +162,25 @@ impl View {
             let age = start + r.programme_delay() - r.mark().start;
             caption = format!("I  After replay ›   ·   {:.2} s old", age as f64 / 50.);
         }
-        bar = bar.child(text(caption, color).id("retention").when(
-            r.replay_start.is_some(),
-            |el| {
-                el.cursor_pointer()
-                    .bg(rgb(PANEL))
-                    .px_2()
-                    .hover(|el| el.bg(rgb(0x25435b)))
-                    .when(active, |el| {
-                        el.tooltip(move |_, cx| {
-                            cx.new(|_| super::super::TimelineTip(label.clone())).into()
+        if self.showing_return {
+            bar = bar.child(text("Programme / Return", MUTED));
+        } else {
+            bar = bar.child(text(caption, color).id("retention").when(
+                r.replay_start.is_some(),
+                |el| {
+                    el.cursor_pointer()
+                        .bg(rgb(PANEL))
+                        .px_2()
+                        .hover(|el| el.bg(rgb(0x25435b)))
+                        .when(active, |el| {
+                            el.tooltip(move |_, cx| {
+                                cx.new(|_| super::super::TimelineTip(label.clone())).into()
+                            })
                         })
-                    })
-                    .on_click(cx.listener(|v, _, _, cx| v.jump_insert(cx)))
-            },
-        ));
+                        .on_click(cx.listener(|v, _, _, cx| v.jump_insert(cx)))
+                },
+            ));
+        }
         if active && let Some(start) = r.replay_start {
             let mut strip = div().flex().flex_1().h(px(18.));
             let len = r.mark_len();
@@ -230,6 +234,12 @@ impl View {
                 .child(text(format!("{angle}"), MUTED))
                 .child(strip)
                 .child(text(format!("{end}   {}/{len}", selected - start + 1), BLUE).w(px(65.)));
+        }
+        if self.showing_return {
+            return bar;
+        }
+        if active {
+            bar = bar.children(self.return_button(cx));
         }
         bar.children(self.trace_button(cx))
     }

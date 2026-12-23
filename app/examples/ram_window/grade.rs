@@ -19,6 +19,8 @@ mod loopback;
 mod proof;
 #[path = "quiet.rs"]
 mod quiet;
+#[path = "reference_plan.rs"]
+mod reference_plan;
 #[path = "return_feed.rs"]
 mod return_feed;
 #[path = "revision.rs"]
@@ -368,7 +370,7 @@ struct Reference {
     replay: Option<replay_pipeline::Insert>,
     rotation: super::Rotation,
     transform: clf::Transform,
-    outputs: Vec<Vec<Vec<u8>>>,
+    outputs: reference_plan::Pictures,
 }
 
 // Looks follow output ordinals. A replay can grade the same original
@@ -395,10 +397,11 @@ impl Looks {
             mode,
             config.path,
             phase,
+            0..frames,
             phase.proposal.map(super::recut::Gate::new).map(Arc::new),
         )?;
         let insert = if let Some((range, path)) = &config.look {
-            let other = Reference::new(mode, path, phase, base.gate.clone())?;
+            let other = Reference::new(mode, path, phase, range.clone(), base.gate.clone())?;
             ensure!(
                 base.transform.id != other.transform.id,
                 "expected distinct look ProcessList IDs"
@@ -558,19 +561,11 @@ impl Reference {
         mode: Mode<'_>,
         path: &Path,
         phase: super::Phase<'_>,
+        range: std::ops::Range<usize>,
         gate: Option<Arc<super::recut::Gate>>,
     ) -> Result<Self> {
         let transform = clf::load(path)?;
-        let mut outputs = Vec::new();
-        for id in 0..CAMERAS {
-            let mut angle = Vec::new();
-            for bank in mode.sources(id, 1)? {
-                let mut graded = vec![0; BYTES];
-                transform.frame(&bank[0], &mut graded)?;
-                angle.push(graded);
-            }
-            outputs.push(angle);
-        }
+        let outputs = reference_plan::Pictures::new(mode, phase, range, &transform)?;
         Ok(Self {
             transform,
             outputs,
@@ -597,14 +592,13 @@ impl Reference {
             super::Rotation::Gh => 6 + visit % 2,
         };
         ensure!(j.angle == expected_camera, "wrong camera at cut");
-        let angle = &self.outputs[expected_camera];
         let media = self
             .replay
             .and_then(|r| r.timestamp(j.source as u64))
             .map(usize::try_from)
             .transpose()?
             .unwrap_or(j.source);
-        let expected = &angle[media % angle.len()];
+        let (_, expected) = self.outputs.get(expected_camera, media)?;
         let middle = ROW_BYTES..BYTES - ROW_BYTES;
         ensure!(
             expected[middle.clone()] == output[middle],
@@ -952,6 +946,7 @@ impl Pool {
             serde_json::json!({
                 "process_list":self.reference.base.transform.id,"workers":lanes,"input_slots":self.lead,
                 "look":self.reference.report(alternate),
+                "reference_pictures":[self.reference.base.outputs.count,self.reference.insert.as_ref().map_or(0,|(_,look)|look.outputs.count)],
                 "revision":revision,
                 "worker_cpus":self.cpus,
                 "refused":refused,

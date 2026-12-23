@@ -238,17 +238,16 @@ impl Monitor {
     fn verify(&self, looks: &Looks, source: usize, frame: &[u8]) -> Result<(usize, usize)> {
         let (reference, _) = looks.select(source);
         let camera = reference.rotation().camera(source + DELAY);
-        let pictures = &reference.outputs[camera];
         let media = reference
             .replay
             .and_then(|r| r.timestamp(source as u64))
             .map(usize::try_from)
             .transpose()?
             .unwrap_or(source);
-        let picture = media % pictures.len();
+        let (picture, expected) = reference.outputs.get(camera, media)?;
         let middle = ROW_BYTES..BYTES - ROW_BYTES;
         ensure!(
-            frame[middle.clone()] == pictures[picture][middle],
+            frame[middle.clone()] == expected[middle],
             "wrong return body at {source}"
         );
         let stamp = Camera::tag(media, camera);

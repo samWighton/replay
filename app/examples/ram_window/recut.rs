@@ -255,7 +255,10 @@ impl Gate {
         let p = self.proposal;
         let tick = read_base + p.first_change - p.notice;
         super::wake(tick, 0)?;
-        let controller = self.controller.as_ref().map(|peer| peer.ask(p, tick));
+        let controller = self
+            .controller
+            .as_ref()
+            .map(|peer| peer.ask(p, tick, self.held.load(Ordering::Acquire)));
         let start_us = super::publication_offset_us(tick)?;
         let (held, outcome) = self.resolve(controller, start_us)?;
         let finish_us = super::publication_offset_us(tick)?;

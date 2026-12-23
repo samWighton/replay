@@ -38,7 +38,7 @@ impl Controller {
         })
     }
 
-    pub fn ask(&self, proposal: Proposal, tick: u64) -> Reply {
+    pub fn ask(&self, proposal: Proposal, tick: u64, held: u8) -> Reply {
         let dispatch = tick + proposal.notice;
         let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         let mono = t.tv_sec.cast_unsigned() * 1_000_000 + t.tv_nsec.cast_unsigned() / 1000;
@@ -46,6 +46,7 @@ impl Controller {
             return Reply::Unavailable;
         };
         let request = serde_json::json!({
+            "held":held,
             "deadline_mono_us":u128::from(mono)+remaining.as_micros(),
             "entry":proposal.entry,
             "outputs":proposal.outputs,

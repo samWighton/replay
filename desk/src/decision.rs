@@ -21,6 +21,7 @@ fn now() -> u64 {
 #[test]
 fn local_offer_checks_every_shot_before_display() {
     let mut o = Offer {
+        held: 255,
         dispatch_grain: 501,
         deadline_mono_us: 5_000_001,
         entry: 547,
@@ -35,6 +36,15 @@ fn local_offer_checks_every_shot_before_display() {
     assert!(!o.valid(0) && !o.valid(5_000_001));
     assert_eq!(o.shots(true), "B  →  F at 0.10 s  →  H at 1.30 s");
     assert_eq!((o.angle(false, 612), o.angle(true, 612)), ('F', 'H'));
+    assert!(o.missing(true).is_empty());
+    o.held = 127;
+    assert_eq!(o.missing(true), "H");
+    assert!(o.missing(false).is_empty());
+    o.held = 254;
+    assert_eq!(o.missing(false), "A");
+    assert!(o.missing(true).is_empty());
+    o.held = 0;
+    assert_eq!(o.missing(true), "BFH");
     o.first_change = 616;
     assert!(!o.valid(1));
     o.requested_second = Some((616, 7));
@@ -57,6 +67,7 @@ type Cut = (u8, u64, u8);
 
 #[derive(Deserialize)]
 struct Offer {
+    held: u8,
     dispatch_grain: u64,
     deadline_mono_us: u64,
     first_change: u64,
@@ -69,6 +80,19 @@ struct Offer {
 }
 
 impl Offer {
+    fn missing(&self, new: bool) -> String {
+        let ((a, _, b), last) = if new {
+            (self.requested, self.requested_second)
+        } else {
+            (self.previous, self.previous_second)
+        };
+        [a, b]
+            .into_iter()
+            .chain(last.map(|(_, c)| c).filter(|&c| c != a))
+            .filter(|&id| self.held & (1 << id) == 0)
+            .map(|id| char::from(b'A' + id))
+            .collect()
+    }
     fn valid(&self, clock: u64) -> bool {
         let Some(end) = self.entry.checked_add(self.outputs) else {
             return false;
@@ -240,6 +264,9 @@ impl View {
         if self.state != State::Open || self.remaining() == 0 {
             return;
         }
+        if take && !self.offer.as_ref().unwrap().missing(true).is_empty() {
+            return;
+        }
         let action = if take { "take" } else { "keep" };
         let grain = self.offer.as_ref().unwrap().dispatch_grain;
         self.state = if self
@@ -335,6 +362,11 @@ impl Render for View {
             ),
             State::Confirmed(_, label, color) | State::Done(label, color) => (label.into(), color),
         };
+        let risk = matches!(self.state, State::Confirmed(false, ..))
+            && self
+                .offer
+                .as_ref()
+                .is_some_and(|o| !o.missing(false).is_empty());
         let mut page = div()
             .size_full()
             .bg(rgb(0x0e1722))
@@ -359,7 +391,12 @@ impl Render for View {
                     .text_color(rgb(MUTED))
                     .child("LOCAL REHEARSAL    /    REPLAY EDIT"),
             )
-            .child(div().text_2xl().text_color(rgb(color)).child(status));
+            .child(
+                div()
+                    .text_2xl()
+                    .text_color(rgb(if risk { AMBER } else { color }))
+                    .child(status),
+            );
         if let Some(o) = &self.offer {
             let i = o.first_change;
             let at = (i - o.entry) as f64 / 50.;
@@ -377,8 +414,12 @@ impl Render for View {
             };
             page = page.child(div().text_lg().child(detail));
             for take in [false, true] {
+                let missing = o.missing(take);
+                let actionable = enabled && (!take || missing.is_empty());
                 let selected = matches!(self.state,State::Confirmed(choice,..) if take==choice);
-                let accent = if selected {
+                let accent = if !missing.is_empty() {
+                    AMBER
+                } else if selected {
                     MINT
                 } else if take && enabled {
                     0x87caff
@@ -388,6 +429,7 @@ impl Render for View {
                 let id = if take { "take" } else { "keep" };
                 let label = match (take, enabled) {
                     (_, _) if selected => "Selected",
+                    (true, true) if !actionable => "Unavailable",
                     (true, true) => "T   Take recut",
                     (false, true) => "K   Keep edit",
                     (true, false) => "Proposed",
@@ -399,19 +441,39 @@ impl Render for View {
                         .flex()
                         .items_center()
                         .gap_4()
-                        .bg(rgb(if selected { 0x163837 } else { 0x172331 }))
+                        .bg(rgb(if selected && risk {
+                            0x462f20
+                        } else if selected {
+                            0x163837
+                        } else {
+                            0x172331
+                        }))
                         .rounded_md()
                         .p_4()
-                        .when(enabled, |el| {
+                        .when(actionable, |el| {
                             el.cursor_pointer()
                                 .hover(|el| el.bg(rgb(0x25435b)))
                                 .on_click(cx.listener(move |v, _, _, cx| v.choose(take, cx)))
                         })
                         .child(div().w(px(142.)).text_color(rgb(accent)).child(label))
-                        .child(div().text_lg().child(o.shots(take))),
+                        .child(div().text_lg().child(o.shots(take)))
+                        .when(!missing.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(AMBER))
+                                    .child(format!("HQ missing: {missing}")),
+                            )
+                        }),
                 );
             }
-            page = page.child(div().text_sm().text_color(rgb(MUTED)).child(if enabled {
+            page = page.child(div().text_sm().text_color(rgb(MUTED)).child(if risk {
+                "Selected edit has missing HQ. Check Programme for black pictures."
+            } else if enabled && !o.missing(false).is_empty() {
+                "Original edit has missing HQ. Keeping it can put black on Programme."
+            } else if enabled && !o.missing(true).is_empty() {
+                "Take disabled. The proposed edit needs complete HQ on every angle."
+            } else if enabled {
                 "No reply keeps the original edit. A take requires complete HQ."
             } else {
                 "Check Programme and the independent return in the rehearsal report."

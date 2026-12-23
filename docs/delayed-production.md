@@ -834,6 +834,11 @@ original. Clicking the corresponding row does the same thing.
 Repeated key events are ignored. This window handles one proposal.
 The selected row requires an acknowledgement from the rehearsal.
 Confirm the actual pictures in the independent Programme return.
+The `held` mask in the proposal counts only complete marks. The
+desk names missing cameras and disables Take for an incomplete
+proposal. If the original is incomplete, the desk warns that
+keeping it may put black on Programme. Admission checks protection
+again when the recorder receives a take.
 
 From the same socket, reply to the sender with exactly `take G`
 or `keep G`, replacing G with that decimal dispatch index. Send no

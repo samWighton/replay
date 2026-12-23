@@ -2425,6 +2425,25 @@ as expected. For the 25-picture mark at the last opportunity, the
 first 128 Programme dispatches copied the input before protection
 was known. A long wait for an operator mark would make this costly.
 
+`REPLAY_WINDOW_ROLLING_LOANS=1` avoided all 128 prefix copies
+(707,788,800 bytes) in the 25-picture case and 153 (846,028,800
+bytes) with a 50-picture mark. All five ordinary repeats passed.
+The two omission repeats preserved both rejection decisions and
+all independent returns. A protected original can outlive its loan:
+112 and 140 unused spares respectively were reclaimed during
+the two last-opportunity trials. The other reservations ended at
+overwrite or remained until teardown.
+
+Moving the mark to 1,100–1,124 gave 1,128 Programme inputs before
+the hold. All four copy/loan/loan/copy trials passed 1,800 turns,
+3,576 full comparisons and 1,788 outputs and returns. The replay
+images matched on both sides. Each loan trial avoided 6,237,388,800
+bytes of copying. For the 1,128 affected capture turns the medians
+were 13.924 / 13.042 / 12.918 / 13.802 ms and p95 was 14.854 /
+14.142 / 14.271 / 14.664 ms. The p99 results (15.541 / 14.816 /
+15.952 / 15.077 ms) do not establish a tail improvement. Whole
+process CPU ranged from 254.34 to 257.64 s. Keep this optional.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

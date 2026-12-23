@@ -520,6 +520,17 @@ pairs reaching or exceeding its threshold (20, 40, 60 or 80 ms).
 Do not sum the counters. Compare them with `skipped`, `missing_input`
 and `relay_only`: a fast finish on the surviving pairs can hide holes.
 
+`slowest_pairs` keeps at most 32 successful pairs by scheduled finish
+offset, earliest Grain first on ties. `start_us` and `finish_us` are
+relative to the input sampling boundary in TAI. The remaining offsets
+use a monotonic clock starting immediately before the input read:
+`read_us` ends after copying and checking the input, `relay_us` after
+committing the original, `ready_us` when both the relay and grade
+are ready, and `work_us` after committing the corrected picture.
+With bands, rendering overlaps the relay; `ready_us - relay_us` is
+only the remaining wait. Compare counters within one Grain. Receiver
+availability still requires an independent probe of that Grain.
+
 This is a sparse reference producer, not a continuous programme. It samples
 at most one candidate per turn, skips ticks beyond its catch-up allowance,
 and publishes neither picture for an unavailable input. It publishes the

@@ -76,31 +76,87 @@ impl Grade {
     }
 
     fn step(&mut self, index: u64) -> Result<Publication> {
+        self.process(index, |_| {})
+    }
+
+    fn process(&mut self, index: u64, mark: impl Fn(Stage)) -> Result<Publication> {
         if !self.input.try_read(
             index,
             Arc::get_mut(&mut self.raw).context("grade input still busy")?,
         )? {
             return Ok(Publication::Missing);
         }
+        mark(Stage::Read);
         match &mut self.output {
             Output::Parallel(pool) => {
-                let (relay, graded) =
-                    pool.render_while(&self.raw, || self.original.publish(index, &self.raw));
+                let (relay, graded) = pool.render_while(&self.raw, || {
+                    self.original.publish(index, &self.raw)?;
+                    mark(Stage::Relay);
+                    Ok::<_, anyhow::Error>(())
+                });
                 relay?;
                 match graded {
-                    Ok(rows) => self.corrected.publish_bands(index, rows)?,
+                    Ok(rows) => {
+                        mark(Stage::Ready);
+                        self.corrected.publish_bands(index, rows)?;
+                    }
                     Err(error) => return Ok(Publication::RelayOnly(error)),
                 }
             }
             Output::Serial(frame) => {
                 self.original.publish(index, &self.raw)?;
+                mark(Stage::Relay);
                 if let Err(error) = self.transform.frame(&self.raw, frame) {
                     return Ok(Publication::RelayOnly(error));
                 }
+                mark(Stage::Ready);
                 self.corrected.publish(index, frame)?;
             }
         }
         Ok(Publication::Pair)
+    }
+}
+
+enum Stage {
+    Read,
+    Relay,
+    Ready,
+}
+
+#[derive(serde::Serialize)]
+struct PairTiming {
+    grain: u64,
+    start_us: u64,
+    read_us: u64,
+    relay_us: u64,
+    ready_us: u64,
+    work_us: u64,
+    finish_us: u64,
+}
+
+const RETAIN: usize = 32;
+
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+struct SlowPairs(Vec<PairTiming>);
+
+impl Default for SlowPairs {
+    fn default() -> Self {
+        Self(Vec::with_capacity(RETAIN))
+    }
+}
+
+impl SlowPairs {
+    fn record(&mut self, row: PairTiming) {
+        // The live loop visits strictly increasing Grains. Keep earlier
+        // observations on ties and evict before inserting, never grow.
+        let slot = self.0.partition_point(|old| old.finish_us >= row.finish_us);
+        if slot < RETAIN {
+            if self.0.len() == RETAIN {
+                self.0.pop();
+            }
+            self.0.insert(slot, row);
+        }
     }
 }
 
@@ -330,6 +386,7 @@ fn live(
 
 #[derive(Default, serde::Serialize)]
 struct Continuity {
+    slowest_pairs: SlowPairs,
     #[serde(with = "GapRuns")]
     original_gaps: Runs,
     #[serde(with = "GapRuns")]
@@ -365,6 +422,33 @@ impl Periods {
 }
 
 impl Continuity {
+    fn timed(
+        &mut self,
+        grain: u64,
+        start_us: u64,
+        finish_us: u64,
+        [read, relay, ready]: [std::time::Duration; 3],
+        work: std::time::Duration,
+    ) -> Result<()> {
+        let work_us = work.as_micros().try_into()?;
+        self.slowest_pairs.record(PairTiming {
+            grain,
+            start_us,
+            finish_us,
+            work_us,
+            read_us: read.as_micros().try_into()?,
+            relay_us: relay.as_micros().try_into()?,
+            ready_us: ready.as_micros().try_into()?,
+        });
+        self.pair_finish.observe(finish_us);
+        self.pair_work.observe(work_us);
+        if self.peak_pair_grain.is_none() || finish_us > self.peak_pair_finish_us {
+            self.peak_pair_grain = Some(grain);
+            self.peak_pair_finish_us = finish_us;
+        }
+        Ok(())
+    }
+
     fn observe(&mut self, index: u64, jump: u64, publication: &Publication) {
         self.skipped += jump;
         self.original_gaps.gap(index - jump..index);
@@ -402,19 +486,24 @@ fn run(mut grade: Grade, flow: FlowId, lag: u64, catch_up: u64) -> Result<()> {
         let behind = clock - lag - index;
         stats.behind_at_start += u64::from(behind > 0);
         stats.peak_behind_ticks = stats.peak_behind_ticks.max(behind);
+        let start_us = replay_mxl::publication_offset_us(index + lag)?;
         let start_work = std::time::Instant::now();
-        let publication = grade.step(index)?;
+        let marks = [const { std::cell::Cell::new(std::time::Duration::ZERO) }; 3];
+        let publication = grade.process(index, |stage| {
+            marks[stage as usize].set(start_work.elapsed())
+        })?;
         let work = start_work.elapsed();
+        let finish = replay_mxl::publication_offset_us(index + lag)?;
         stats.observe(index, jump, &publication);
         match publication {
             Publication::Pair => {
-                let finish = replay_mxl::publication_offset_us(index + lag)?;
-                stats.pair_finish.observe(finish);
-                stats.pair_work.observe(work.as_micros().try_into()?);
-                if stats.peak_pair_grain.is_none() || finish > stats.peak_pair_finish_us {
-                    stats.peak_pair_grain = Some(index);
-                    stats.peak_pair_finish_us = finish;
-                }
+                stats.timed(
+                    index,
+                    start_us,
+                    finish,
+                    marks.map(std::cell::Cell::into_inner),
+                    work,
+                )?;
                 if let Some(first) = first_fault.take() {
                     println!(
                         "{}",
@@ -456,6 +545,28 @@ fn run(mut grade: Grade, flow: FlowId, lag: u64, catch_up: u64) -> Result<()> {
 mod tests {
     use super::*;
     use replay_processing::{Cube, clf::Clipping};
+
+    #[test]
+    fn slow_pair_window_retains_same_grain_evidence_and_earliest_ties() {
+        let mut rows = SlowPairs::default();
+        let ptr = rows.0.as_ptr();
+        for grain in 0..100 {
+            rows.record(PairTiming {
+                grain,
+                start_us: grain,
+                read_us: 1,
+                relay_us: 2,
+                ready_us: 3,
+                work_us: 4,
+                finish_us: if grain == 98 { 500 } else { 200 },
+            });
+        }
+        assert_eq!(ptr, rows.0.as_ptr());
+        assert_eq!(rows.0.len(), RETAIN);
+        assert_eq!(rows.0[0].grain, 98);
+        assert_eq!(rows.0[1].grain, 0);
+        assert_eq!(rows.0[31].grain, 30);
+    }
 
     #[test]
     fn adjacent_faults_and_clock_jumps_have_distinct_flow_coverage() -> Result<()> {

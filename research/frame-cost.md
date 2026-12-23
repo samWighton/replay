@@ -505,6 +505,31 @@ All paired inputs passed but the later receiver still missed 170 grades
 and six relays. Four processor skips; peak finish 106.499 ms. The
 earlier five-worker trial overlapped a build and is excluded here.
 
+After [batching the CLF conversion](#batch-colour-conversion-within-a-scanline),
+repeat the same 55/58 comparison, 128 row groups, B burst four, 54-tick
+input sampling, catch-up three. The [1 MiB copy experiment](eight-camera.md#large-copy-policy-on-linux)
+applied to **all** processes in those runs. Each row is one run.
+
+| Workers | libc threshold | Complete at 55 → 58 (of 1,447 common) | Finishes ≥20 ms (of 1,460) | Peak finish |
+|---:|---|---:|---:|---:|
+| 8 | Default | 1,442 → 1,447 | 12 | 41.297 ms |
+| 8 | 1 MiB | 1,446 → 1,447 | 4 | 24.331 ms |
+| 5 | 1 MiB | 1,447 → 1,447 | 7 | 36.394 ms |
+| 5 | Default | 1,382 → 1,447 | 137 | 38.507 ms |
+
+No processor skips or probe overruns. In the eight-worker 1 MiB
+run the first paired source failed both current, baseline and HQ
+checks, outside the common window. It did not pass full preflight.
+Finish offsets are against the scheduled clock; receiver checks occur
+after waking, and the counts also cover different windows. Do not
+interpret every ≥20 ms offset as a failed first check.
+
+For example, the five-worker default peak began 17.971 ms after its
+scheduled sample. The read took 6.224 ms, the interval to relay commit
+2.952 ms, remaining wait 9.936 ms and corrected publication 1.423 ms.
+These intervals belong to one Grain. The relay overlaps worker activity.
+The data do not isolate the effect of changing libc on any single process.
+
 An eight-worker repeat published 1,460 pairs without skips but peaked
 at 85.701 ms. The later receiver missed one grade and saw it one tick
 later. The paired probe took 20.860 ms on turn 337. The desk rejected

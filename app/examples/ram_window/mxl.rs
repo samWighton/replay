@@ -702,9 +702,11 @@ impl Shard {
         self.grade = pool
             .map(|p| p.finish(self.gaps.len(), eligible, History::reclaimed(&histories)))
             .transpose()?;
-        let mut check = desk.samples.cross_check();
+        let mut check = desk
+            .samples
+            .cross_check(self.gaps.len() - (phase.slots() - phase.mark_len()));
         self.verify_tail(histories, phase, &mut check)?;
-        check.finish(self.held)?;
+        check.finish(self.held, &self.gaps, &desk.rows)?;
         if let Some((_, grade)) = &mut self.grade {
             std::mem::take(&mut desk.samples).attach(phase.rotation, epoch, &desk.rows, grade)?;
         }
@@ -1381,7 +1383,7 @@ impl History {
                     count + phase.extra,
                     reference,
                     |hq| {
-                        if protected {
+                        if protected || source >= tail {
                             proxies.verify(source, id, hq)
                         } else {
                             Ok(())

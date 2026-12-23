@@ -3438,6 +3438,31 @@ original edit reference within 0.013 mean absolute RGB codes, and
 all four runs returned all 788 Programme pictures. Only the clean
 Take passed the combined check. Timing excludes desk decode and paint.
 
+### Match rolling camera previews against the retained originals
+
+After the live trial, the verifier now walks the 39 most recent
+turns per camera in reverse order as well as the 25 held originals
+in forward order. It uses each physical HQ slot to reproduce the
+corresponding sampled JPEG. The two sets have independent counts;
+the inspector derives the expected rolling count from both gap lists.
+
+| 800-turn case | Held matches | Rolling matches | Resident HQ |
+|---|---:|---:|---:|
+| All inputs present | 200 | 312 | 512 |
+| F797–798 proxy stall | 200 | 310 | 512 |
+| H799 HQ absent | 200 | 311 | 511 |
+| F797–798 proxy stall and F798 HQ absent | 200 | 310 | 512 |
+| A100 HQ absent, recut accepted | 175 | 312 | 512 |
+| F797–798 proxy stall and H799 HQ absent | 200 | 309 | 511 |
+
+All six returned 788 independent Programme pictures. Their replay
+return sequences matched the clean reference byte for byte. Only
+the first passed the combined check. F799 reused the F798 vacancy,
+whereas H799 had no subsequent capture. The A100 gap excluded that
+angle from the entire mark while leaving its rolling pictures intact.
+The native 860×660 proof view showed both counts and highlighted
+incomplete checks even when the edited Programme was intact.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

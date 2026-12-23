@@ -1053,6 +1053,16 @@ even if the camera has all its previews. These checks establish
 consistency between retained media and sampled proxies; they do
 not validate the encoder independently.
 
+`proxy_mark.tail_matches` covers the final rolling interval separately.
+For example, 64 HQ slots and 25 protected originals leave 39 rolling
+positions per angle. **P** shows how many of the 312 possible pairs
+matched. A missing HQ picture or JPEG removes that pair once, even
+if both are missing. A camera rejected for an earlier HQ gap still
+contributes its rolling pictures. Extra pictures that survive in
+vacant slots fall outside this common interval. The checker uses
+the remaining JPEG buffers after playout; it adds no camera reads
+to the live schedule.
+
 When a recut accompanies this mode, open **Space** and press **D**
 to step through differences. At a changed output, the middle picture
 shows the same original time from the other edit. The selected

@@ -25,6 +25,7 @@ struct ProxyMark {
     depth: usize,
     pictures: [usize; 8],
     hq_matches: Option<[usize; 8]>,
+    tail_matches: Option<[usize; 8]>,
 }
 
 impl ProxyMark {
@@ -44,6 +45,25 @@ impl ProxyMark {
             && self.depth == slots + lag
             && self.tick == originals.end - 1 + mark.after + lag
             && self.tick < report.frames
+            && self.tail_matches.is_none_or(|matched| {
+                let Some(first) = slots
+                    .checked_sub(originals.len())
+                    .and_then(|len| report.frames.checked_sub(len))
+                else {
+                    return false;
+                };
+                self.hq_matches.is_some()
+                    && matched.iter().enumerate().all(|(id, &n)| {
+                        n == (first..report.frames)
+                            .filter(|&s| {
+                                (mask(&report.missing_masks, s)
+                                    | mask(&report.desk.missing_masks, s))
+                                    & (1 << id)
+                                    == 0
+                            })
+                            .count()
+                    })
+            })
             && self.hq_matches.is_none_or(|matched| {
                 report.held_camera_mask.is_some_and(|mask| {
                     matched.iter().enumerate().all(|(id, &n)| {
@@ -62,7 +82,8 @@ impl ProxyMark {
                     .count()
             })
     }
-    fn summary(&self, total: usize) -> (String, u32) {
+    fn summary(&self, report: &Report) -> (String, u32) {
+        let total = report.mark_len();
         let count = self.pictures.iter().sum::<usize>();
         let missing = self
             .pictures
@@ -72,7 +93,7 @@ impl ProxyMark {
             .map(|(id, n)| format!("{} {}", char::from(b'A' + id as u8), total - n))
             .collect::<Vec<_>>();
         let mut line = format!(
-            "Camera history · {count}/{} JPEGs · Turn {} · {} slots per angle",
+            "Mark · {count}/{} JPEGs · Turn {} · {} slots per angle",
             total * 8,
             self.tick,
             self.depth
@@ -84,14 +105,14 @@ impl ProxyMark {
         if !missing.is_empty() {
             line.push_str(&format!(" · Missing: {}", missing.join(", ")));
         }
-        (
-            line,
-            if !missing.is_empty() || matched.is_some_and(|n| n < count) {
-                AMBER
-            } else {
-                BLUE
-            },
-        )
+        let mut incomplete = !missing.is_empty() || matched.is_some_and(|n| n < count);
+        if let (Some(tail), Some(slots)) = (self.tail_matches, report.slots_per_input) {
+            let checked = tail.iter().sum::<usize>();
+            let expected = (slots - total) * 8;
+            incomplete |= checked < expected;
+            line.push_str(&format!(" · Rolling: {checked}/{expected} matched"));
+        }
+        (line, if incomplete { AMBER } else { BLUE })
     }
 }
 
@@ -344,16 +365,41 @@ fn proxy_inventory_follows_sampler_gaps_and_clock_independently_of_hq() {
         depth: 66,
         pictures: [25, 25, 25, 25, 25, 25, 25, 23],
         hq_matches: None,
+        tail_matches: None,
     };
     assert!(m.valid(&r, 548));
     assert!(!m.valid(&r, 547));
     assert!(!m.valid(&r, 571));
-    let (label, colour) = m.summary(25);
+    let (label, colour) = m.summary(&r);
     assert!(label.contains("198/200") && label.contains("H 2"));
     assert_eq!(colour, AMBER);
     m.hq_matches = Some([0, 25, 25, 25, 25, 25, 25, 23]);
     assert!(m.valid(&r, 548));
-    assert!(m.summary(25).0.contains("173 matched to HQ"));
+    assert!(m.summary(&r).0.contains("173 matched to HQ"));
+    m.tail_matches = Some([39; 8]);
+    assert!(m.valid(&r, 548));
+    r.missing_masks.extend([(797, 1), (798, 1)]);
+    r.desk.missing_masks.extend([(798, 1), (799, 128)]);
+    assert!(!m.valid(&r, 548));
+    m.tail_matches = Some([37, 39, 39, 39, 39, 39, 39, 38]);
+    assert!(m.valid(&r, 548));
+    assert!(m.summary(&r).0.contains("Rolling: 309/312 matched"));
+    let clean = ProxyMark {
+        pictures: [25; 8],
+        hq_matches: Some([25; 8]),
+        ..m
+    };
+    assert_eq!(clean.summary(&r).1, AMBER);
+    assert_eq!(
+        ProxyMark {
+            tail_matches: Some([39; 8]),
+            ..clean
+        }
+        .summary(&r)
+        .1,
+        BLUE
+    );
+    m.tail_matches = None;
     m.hq_matches = Some(m.pictures);
     assert!(!m.valid(&r, 548));
     m.hq_matches = Some([0, 25, 25, 25, 25, 25, 24, 24]);
@@ -654,7 +700,7 @@ impl View {
                     .child(text("Esc · Back to timing",BLUE).id("back").cursor_pointer().on_click(cx.listener(|v,_,_,cx|{v.showing_proof=false;cx.notify();}))))
                 .child(format!("Output Flow {}",proof.flow))
                 .when_some(proof.proxy_mark.as_ref(),|el,m| {
-                    let (line,color)=m.summary(self.report.mark_len());
+                    let (line,color)=m.summary(&self.report);
                     el.child(text(line,color))
                 }).child(pictures)
                 .child(text("Programme from verified receiver bytes · Camera labels follow the edit plan · Times relative to presentation",MUTED)))

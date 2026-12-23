@@ -191,6 +191,8 @@ pub(super) struct Samples {
     rolling: Option<Rolling>,
     snapshot: Option<(usize, usize)>,
     matched: Option<[usize; 8]>,
+    tail: Vec<Sample>,
+    tail_matches: Option<[usize; 8]>,
     edits: Option<(Rotation, Rotation)>,
     #[cfg(any(feature = "bridge", test))]
     preview: Option<Preview>,
@@ -605,24 +607,60 @@ fn regenerated_proxy_checks_unused_angles_and_skips_absent_samples() {
         ],
         ..Default::default()
     };
-    let mut check = samples.cross_check();
+    let mut check = samples.cross_check(800);
     check.verify(113, 7, &hq).unwrap();
     check.verify(700, 7, &hq).unwrap();
-    assert!(check.finish(128).is_err());
-    let mut check = samples.cross_check();
+    assert!(check.finish(128, &[], &[]).is_err());
+    let mut check = samples.cross_check(800);
     check.verify(112, 7, &hq).unwrap();
     assert!(check.verify(112, 7, &hq).is_err());
-    check.finish(128).unwrap();
+    check.finish(128, &[], &[]).unwrap();
     assert_eq!(samples.matched, Some([0, 0, 0, 0, 0, 0, 0, 1]));
     samples.slots[1].jpeg[jpeg.len() / 2] ^= 1;
-    assert!(samples.cross_check().verify(112, 7, &hq).is_err());
+    assert!(samples.cross_check(800).verify(112, 7, &hq).is_err());
     samples.slots[1].jpeg = jpeg;
     assert!(
         samples
-            .cross_check()
+            .cross_check(800)
             .verify(112, 7, &vec![0xff; super::BYTES])
             .is_err()
     );
+}
+
+#[cfg(all(feature = "bridge", test))]
+#[test]
+fn rolling_checks_only_join_present_camera_and_hq_samples_in_reverse_order() {
+    let hq = vec![0; super::BYTES];
+    let mut small = vec![0; replay_mxl::PROXY_BYTES];
+    replay_processing::v210::small_frame(&hq, &mut small).unwrap();
+    let jpeg = replay_app::proxy::encode(&small, &mut Vec::new()).unwrap();
+    let mut samples = Samples {
+        snapshot: Some((165, 66)),
+        tail: [2, 3, 4, 6]
+            .into_iter()
+            .map(|source| Sample {
+                camera: 0,
+                source,
+                jpeg: jpeg.clone(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let gaps = [255, 255, 255, 254, 254, 254, 255];
+    let mut rows = vec![super::proxies::Desk::default(); 7];
+    rows[5].gaps = 1;
+    let mut check = samples.cross_check(3);
+    check.verify(5, 0, &hq).unwrap();
+    check.verify(4, 0, &hq).unwrap();
+    assert!(check.verify(4, 0, &hq).is_err());
+    check.verify(3, 0, &hq).unwrap();
+    check.verify(2, 0, &hq).unwrap();
+    check.finish(0, &gaps, &rows).unwrap();
+    assert_eq!(samples.tail_matches, Some([2, 0, 0, 0, 0, 0, 0, 0]));
+    let mut check = samples.cross_check(3);
+    check.verify(3, 0, &hq).unwrap();
+    assert!(check.verify(4, 0, &hq).is_err());
+    assert!(check.finish(0, &gaps, &rows).is_err());
 }
 
 // After timing, regenerate the proxy from the very same resident bytes
@@ -630,10 +668,14 @@ fn regenerated_proxy_checks_unused_angles_and_skips_absent_samples() {
 pub(super) struct CrossCheck<'a> {
     samples: &'a mut Samples,
     counts: [usize; 8],
+    tail_counts: [usize; 8],
+    tail_start: usize,
     #[cfg(feature = "bridge")]
     scratch: [Vec<u8>; 3],
     #[cfg(feature = "bridge")]
     last: [Option<usize>; 8],
+    #[cfg(feature = "bridge")]
+    newest_checked: [Option<usize>; 8],
 }
 
 impl CrossCheck<'_> {
@@ -641,24 +683,31 @@ impl CrossCheck<'_> {
         if self.samples.snapshot.is_none() {
             return Ok(());
         }
-        let Ok(i) = self
-            .samples
-            .slots
-            .binary_search_by_key(&(source, camera), |s| (s.source, s.camera))
-        else {
+        let tail = source >= self.tail_start;
+        let slots = if tail {
+            &self.samples.tail
+        } else {
+            &self.samples.slots
+        };
+        let Ok(i) = slots.binary_search_by_key(&(source, camera), |s| (s.source, s.camera)) else {
             return Ok(());
         };
-        let saved = &self.samples.slots[i].jpeg;
+        let saved = &slots[i].jpeg;
         if saved.is_empty() {
             return Ok(());
         }
         #[cfg(feature = "bridge")]
         {
             let [small, rgb, jpeg] = &mut self.scratch;
-            // The protected range is visited in source order. Rechecking
-            // one Grain twice must not hide an omitted neighbour.
+            // Protected pictures are visited forwards, rolling pictures
+            // backwards. Duplicate checks cannot hide an omitted neighbour.
+            let last = if tail {
+                &mut self.newest_checked[camera]
+            } else {
+                &mut self.last[camera]
+            };
             ensure!(
-                self.last[camera].is_none_or(|prev| prev < source),
+                last.is_none_or(|prev| if tail { prev > source } else { prev < source }),
                 "duplicate or unordered proxy check"
             );
             small.resize(replay_mxl::PROXY_BYTES, 0);
@@ -668,8 +717,12 @@ impl CrossCheck<'_> {
                 jpeg == saved,
                 "camera proxy differs from retained HQ at {camera}/{source}"
             );
-            self.last[camera] = Some(source);
-            self.counts[camera] += 1;
+            *last = Some(source);
+            if tail {
+                self.tail_counts[camera] += 1;
+            } else {
+                self.counts[camera] += 1;
+            }
             Ok(())
         }
         #[cfg(not(feature = "bridge"))]
@@ -679,7 +732,7 @@ impl CrossCheck<'_> {
         }
     }
 
-    pub fn finish(self, held: u8) -> Result<()> {
+    pub fn finish(self, held: u8, gaps: &[u8], rows: &[super::proxies::Desk]) -> Result<()> {
         if self.samples.snapshot.is_some() {
             let mut expected = [0; 8];
             for sample in &self.samples.slots {
@@ -692,6 +745,17 @@ impl CrossCheck<'_> {
                 "incomplete held proxy verification"
             );
             self.samples.matched = Some(self.counts);
+            let mut common = [0; 8];
+            for t in self.tail_start..gaps.len() {
+                for (id, n) in common.iter_mut().enumerate() {
+                    *n += usize::from((gaps[t] | rows[t].gaps) & (1 << id) == 0);
+                }
+            }
+            ensure!(
+                self.tail_counts == common,
+                "incomplete rolling proxy verification"
+            );
+            self.samples.tail_matches = Some(common);
         }
         Ok(())
     }
@@ -716,11 +780,16 @@ impl Samples {
     pub fn selected_at(&self) -> Option<usize> {
         self.snapshot.map(|(tick, _)| tick)
     }
-    pub fn cross_check(&mut self) -> CrossCheck<'_> {
+    pub fn cross_check(&mut self, tail_start: usize) -> CrossCheck<'_> {
         self.slots.sort_unstable_by_key(|r| (r.source, r.camera));
+        self.tail.sort_unstable_by_key(|r| (r.source, r.camera));
         CrossCheck {
             samples: self,
             counts: [0; 8],
+            tail_start,
+            tail_counts: [0; 8],
+            #[cfg(feature = "bridge")]
+            newest_checked: Default::default(),
             #[cfg(feature = "bridge")]
             scratch: Default::default(),
             #[cfg(feature = "bridge")]
@@ -907,6 +976,15 @@ impl Samples {
         self.snapshot = other.snapshot;
         self.edits = other.edits;
         self.replay = other.replay;
+        #[cfg(any(feature = "bridge", test))]
+        if let Some(rolling) = other.rolling {
+            self.tail.extend(
+                rolling
+                    .cells
+                    .into_iter()
+                    .take(rolling.width * rolling.depth),
+            );
+        }
         self.slots.extend(other.slots);
     }
 
@@ -939,6 +1017,9 @@ impl Samples {
             proof["proxy_mark"] = serde_json::json!({"tick":tick,"depth":depth,"pictures":counts});
             if let Some(counts) = self.matched {
                 proof["proxy_mark"]["hq_matches"] = serde_json::json!(counts);
+            }
+            if let Some(counts) = self.tail_matches {
+                proof["proxy_mark"]["tail_matches"] = serde_json::json!(counts);
             }
         }
         Ok(())

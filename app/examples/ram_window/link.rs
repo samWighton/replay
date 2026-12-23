@@ -6,10 +6,72 @@ use serde_json::{Value, json};
 mod traffic;
 use traffic::Traffic;
 
+#[derive(Clone)]
 pub(super) struct Reply {
     tick: usize,
     release_us: u64,
     bits: u64,
+}
+
+/// One deadline per wall-clock turn, including the camera-only lead-in
+/// and the return-only tail. Preserve individual camera release times:
+/// coalescing eight replies into one batch would change the FIFO.
+pub(super) fn with_return(
+    replies: &[Reply],
+    rows: &[Desk],
+    programme: &Value,
+    epoch: u64,
+) -> Option<Value> {
+    let samples = programme["monitor"]["turn_us"].as_array()?;
+    let delay = usize::try_from(programme["first"].as_u64()?.checked_sub(epoch)?).ok()?;
+    if delay >= rows.len()
+        || samples.len() + super::DELAY != rows.len()
+        || rows.iter().any(|r| r.gaps != 0)
+    {
+        return None;
+    }
+    let mut joint = rows.to_vec();
+    joint.resize(delay + samples.len(), Desk::default());
+    let mut sends = Vec::with_capacity(replies.len() + samples.len());
+    sends.extend_from_slice(replies);
+    for (source, sample) in samples.iter().enumerate() {
+        let finish = sample[2].as_u64()?;
+        let bits = sample[3].as_u64()?.checked_mul(8)?;
+        let tick = source + delay;
+        sends.push(Reply {
+            tick,
+            release_us: tick as u64 * 20_000 + finish,
+            bits,
+        });
+        joint[tick].finish = joint[tick].finish.max(finish);
+    }
+    Some(estimate(sends, &joint))
+}
+
+#[test]
+fn return_shares_the_presentation_turn_not_its_original_source() {
+    let rows = [Desk {
+        finish: 2_000,
+        bytes: 1000,
+        ..Desk::default()
+    }; 15];
+    let replies: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Reply::new(i, r))
+        .collect();
+    // Two turns overlap. The final return is alone. At 50 Mbit/s the
+    // first return joins the last camera batch on turn 13 exactly.
+    let mut programme = json!({"first":1013,"monitor":{"turn_us":[
+        [0,1,2000,2000],[0,1,2100,1000],[0,1,1000,1000]]}});
+    let joint = with_return(&replies, &rows, &programme, 1000).unwrap();
+    assert_eq!(
+        joint["rates"][0]["peak"],
+        json!({"source":13,"batch_bits":24000,"queued_bits":0})
+    );
+    assert_eq!(joint["rates"][0]["max_us"], 2480);
+    programme["monitor"]["turn_us"][2][2] = Value::Null;
+    assert!(with_return(&replies, &rows, &programme, 1000).is_none());
 }
 
 impl Reply {

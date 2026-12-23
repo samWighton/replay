@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::{io::Read, path::Path};
 
 mod cut;
+mod joint;
 mod look;
 mod monitor;
 mod payload;
@@ -250,6 +251,7 @@ impl Timing {
 }
 #[derive(Deserialize)]
 struct Desk {
+    with_return: Option<payload::Link>,
     slowest_batches: Option<Vec<(usize, Batch)>>,
     slice_rechecks: Option<usize>,
     slice_recovered: Option<usize>,
@@ -1161,6 +1163,10 @@ impl Report {
         ensure!(self.valid_distribution(), "Invalid per-shard HQ timing");
         self.validate_output(n - READ)?;
         ensure!(
+            self.valid_joint_link(),
+            "Invalid shared camera and return model"
+        );
+        ensure!(
             self.clean == self.next(0).is_none(),
             "Contradictory combined verdict"
         );
@@ -1253,6 +1259,7 @@ impl Report {
 }
 
 struct View {
+    joint: bool,
     showing_proof: bool,
     bank: Option<super::sample::Bank>,
     failed_open: bool,
@@ -1477,32 +1484,27 @@ impl Report {
 
 impl View {
     fn link_peak(&self) -> Option<(usize, String, bool)> {
-        if self.anchor != 1 {
-            return None;
-        }
-        self.report
-            .desk
-            .payload_model
-            .as_ref()?
-            .selected(self.traffic)
-            .0
-            .peak(self.rate)
+        self.link()?.selected(self.traffic).0.peak(self.rate)
     }
 
     fn jump_link(&mut self, cx: &mut Context<Self>) {
         if let Some((source, ..)) = self.link_peak() {
-            self.slot = source;
+            (self.slot, self.anchor) = if self.joint {
+                self.report.link_target(source)
+            } else {
+                (source, 1)
+            };
             cx.notify();
         }
     }
 
     fn cycle_link(&mut self, cx: &mut Context<Self>) {
-        if self.anchor != 1 {
+        if self.anchor != 1 && !(self.anchor == 6 && self.joint) {
             return;
         }
         let desk = &self.report.desk;
         let misses = desk.misses(self.slot);
-        if misses.len() > 1 {
+        if self.anchor == 1 && misses.len() > 1 {
             self.miss_index = (self.miss_index + 1) % misses.len();
             cx.notify();
         } else if desk.payload_model.is_some() {
@@ -1512,21 +1514,21 @@ impl View {
     }
 
     fn cycle_traffic(&mut self, cx: &mut Context<Self>) {
-        if self.anchor == 1
-            && self
-                .report
-                .desk
-                .payload_model
-                .as_ref()
-                .is_some_and(payload::Link::has_comparison)
-        {
+        if self.link().is_some_and(payload::Link::has_comparison) {
             self.traffic = (self.traffic + 1) % 3;
             cx.notify();
         }
     }
 
     fn diagnosis(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        if self.anchor != 1 {
+        if self.anchor == 6 && !self.joint && self.report.desk.with_return.is_some() {
+            return row()
+                .flex_wrap()
+                .child(self.report.detail(6, self.slot))
+                .child(self.joint_button(cx))
+                .into_any_element();
+        }
+        if self.anchor != 1 && !(self.anchor == 6 && self.joint) {
             return self
                 .report
                 .detail(self.anchor, self.slot)
@@ -1575,24 +1577,34 @@ impl View {
                 .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)))
                 .into_any_element();
         }
-        if let Some(link) = &desk.payload_model {
+        if let Some(link) = self.link() {
+            let joint = self.joint;
+            let (tick, ready) = if joint {
+                let tick = self.slot - self.report.delay(self.anchor)
+                    + if self.anchor == 6 {
+                        self.report.programme_delay()
+                    } else {
+                        0
+                    };
+                (tick, self.report.link_ready(tick).0)
+            } else {
+                (self.slot, desk.finish_us.samples[self.slot])
+            };
             let traffic = self.traffic;
             let (model, label) = link.selected(traffic);
             let tip = model.tip();
             let rate = self.rate;
-            let summary = text(
-                model.summary(rate, self.slot, desk.finish_us.samples[self.slot]),
-                BLUE,
-            )
-            .id("jpeg-link")
-            .cursor_pointer()
-            .bg(rgb(PANEL))
-            .px_2()
-            .hover(|el| el.bg(rgb(0x25435b)))
-            .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
-            .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)));
+            let summary = text(model.summary(rate, tick, ready), BLUE)
+                .id("jpeg-link")
+                .cursor_pointer()
+                .bg(rgb(PANEL))
+                .px_2()
+                .hover(|el| el.bg(rgb(0x25435b)))
+                .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
+                .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)));
             return row()
                 .flex_wrap()
+                .when(desk.with_return.is_some(),|el|el.child(self.joint_button(cx)))
                 .when(link.has_comparison(),|el|el.child(text(format!("Y  {label} ›"),BLUE)
                     .id("jpeg-sharing").cursor_pointer().bg(rgb(PANEL)).px_2()
                     .hover(|el|el.bg(rgb(0x25435b)))
@@ -1608,7 +1620,7 @@ impl View {
                             .px_2()
                             .hover(|el| el.bg(rgb(0x25435b)))
                             .on_click(cx.listener(move |v, _, _, cx| {
-                                if v.rate == rate && v.traffic==traffic {
+                                if v.rate == rate && v.traffic==traffic && v.joint==joint {
                                     v.jump_link(cx)
                                 }
                             })),
@@ -2211,6 +2223,7 @@ impl Render for View {
                 if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
                 if e.keystroke.key=="l" && !e.is_held {v.cycle_link(cx);return;}
                 if e.keystroke.key=="y" && !e.is_held {v.cycle_traffic(cx);return;}
+                if e.keystroke.key=="b" && !e.is_held && e.keystroke.modifiers==Default::default() {v.toggle_joint(cx);return;}
                 if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
                 if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
                 if e.keystroke.key=="r" && !e.is_held && e.keystroke.modifiers==Default::default() {v.rehearse(cx);return;}
@@ -2277,6 +2290,7 @@ pub(super) fn open(path: &Path, bank: Option<super::sample::Bank>) -> Result<()>
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    joint: false,
                     showing_proof: false,
                     bank,
                     failed_open: false,
@@ -2374,6 +2388,7 @@ mod tests {
             publisher_finish_us: timing(),
             capture_finish_us: timing(),
             desk: Desk {
+                with_return: None,
                 slice_rechecks: None,
                 slice_recovered: None,
                 miss_checks: None,

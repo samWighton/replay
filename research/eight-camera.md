@@ -1310,6 +1310,18 @@ visibility from the end of that call. Complete base JPEGs added
 20 ms output slips produced 13 missing returns while 40 ms HQ slips
 produced 13 received black pictures. These are short synthetic runs.
 
+When every camera and programme JPEG is available, `desk.with_return`
+extends the same FIFO model as `desk.payload_model`. Charge each
+camera shard at its actual ready time, and each monitor JPEG on its
+**presentation** turn, not when the original camera was sampled. Its
+`peak.source` is therefore a release turn starting at the input epoch.
+Check one deadline per turn, including camera-only lead-in and
+return-only tail. P95 uses this longer series. The 24 Mbit/s synthetic
+competitor continues through the tail. Null images suppress this model;
+actual black JPEGs count at their measured sizes. **B** on a JPEG lane
+selects this model. **K** jumps to the last release on the peak turn,
+preferring the return at an exact tie; the queue charges the whole tie.
+
 Four 500-turn runs at 2 s presentation delay (HQ +70, capture +72,
 15 grade ticks, 4 HQ and 8 proxy shards) each delivered all 500 JPEG
 sets and 488 timely grades. None staged black or hit a busy slot.

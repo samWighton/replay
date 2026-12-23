@@ -756,6 +756,14 @@ An early check can miss a good output; a late JPEG can also miss the
 20 ms target. Neither changes the number of cuts actually delivered.
 The monitor clock stops at local JPEG creation, before transmission.
 
+If every camera and return JPEG is available, **B** on either JPEG lane
+models sending them together. It uses actual image sizes and ready times
+on a shared FIFO. **Y** adds the modelled 24 Mbit/s outgoing traffic,
+**L** changes the link rate and **K** inspects the final batch at the
+worst turn. With the shared model enabled the peak can be on either
+lane. **T** shows which live cameras competed with that delayed return.
+The model does not change the local verdict.
+
 #### Inspect a cut with local pictures
 
 Use the eight original rehearsal loops (`A.v210` through `H.v210`,

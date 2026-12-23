@@ -99,6 +99,15 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
     assert_eq!((turn, lane), (13 + r.delay(5), 6));
     assert_eq!(r.counterpart(turn, 6), Some((turn, 5)));
     assert_eq!(r.change_axis(turn, lane), (13, 6));
+    assert_eq!(r.link_target(12), (12, 1));
+    assert_eq!(r.link_target(r.programme_delay() + 12), (12, 6));
+    assert_eq!(r.link_target(r.programme_delay() + n - 1), (n - 1, 6));
+    r.release = true;
+    assert_eq!(
+        r.link_target(r.programme_delay() + 12),
+        (r.programme_delay() + 12, 6)
+    );
+    r.release = false;
     r.grade.programme.monitor.as_mut().unwrap().turn_us[13].3 = 1;
     assert!(r.validate().is_err());
 }

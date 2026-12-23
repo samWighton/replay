@@ -671,7 +671,12 @@ struct Delivery {
     replies: Vec<link::Reply>,
 }
 impl Delivery {
-    fn report(self, (us, end): (u64, u64)) -> serde_json::Value {
+    fn report(
+        self,
+        (us, end): (u64, u64),
+        grade: Option<&(bool, serde_json::Value)>,
+        epoch: u64,
+    ) -> serde_json::Value {
         let Self {
             rows,
             replies,
@@ -693,6 +698,7 @@ impl Delivery {
             "slowest_batches":proxies::slowest(&rows),
             "slice_rechecks":rows.iter().map(|r|r.slice_rechecks.count_ones()).sum::<u32>(),
             "slice_recovered":rows.iter().map(|r|(r.slice_rechecks & !r.gaps).count_ones()).sum::<u32>(),
+            "with_return":grade.and_then(|(_,g)|link::with_return(&replies,&rows,&g["programme"],epoch)),
             "payload_model":link::estimate(replies,&rows),
             "wait_until_us":end,
             "native_jpeg":cfg!(feature="native-jpeg"),
@@ -916,7 +922,7 @@ fn report(
             .iter()
             .chain(&captured)
             .all(|t| t.finish() < 20_000);
-    let delivery = desk.map(|(phase, d)| d.report(phase));
+    let delivery = desk.map(|(phase, d)| d.report(phase, grade.as_ref(), first_grain));
     println!(
         "{}",
         serde_json::json!({

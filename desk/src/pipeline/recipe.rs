@@ -165,6 +165,28 @@ impl Lab {
 
     pub(super) fn header(&self, cx: &Context<Self>) -> gpui::Div {
         let shown = self.draft;
+        let history = |redo: bool| {
+            let label = if redo { "Redo" } else { "Undo" };
+            let enabled = if redo {
+                !self.redo.is_empty()
+            } else {
+                !self.undo.is_empty()
+            };
+            text(label, if enabled { BLUE } else { 0x657383 })
+                .id(label)
+                .p_1()
+                .rounded_md()
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|el| el.bg(rgb(0x25435b)))
+                        .on_click(cx.listener(move |lab, _, _, cx| {
+                            if lab.draft == shown {
+                                lab.history(redo);
+                                cx.notify();
+                            }
+                        }))
+                })
+        };
         let action = |paste| {
             let label = if paste { "Paste" } else { "Copy recipe" };
             text(label, BLUE)
@@ -185,6 +207,9 @@ impl Lab {
             .child(text("OFFLINE   /   50 fps", MUTED))
             .child(
                 row()
+                    .flex_wrap()
+                    .child(history(false))
+                    .child(history(true))
                     .when_some(self.notice, |el, (notice, color)| {
                         el.child(text(notice, color))
                     })
@@ -209,10 +234,7 @@ pub(super) fn chart(s: Scenario, cx: &Context<Lab>) -> gpui::Div {
                 }
                 let fraction = (event.position.x - b.origin.x) / b.size.width;
                 let at = ((fraction.clamp(0., 1.) * FRAMES as f32) as usize).min(FRAMES - 1);
-                lab.inspect = (event.modifiers.shift || at >= s.end).then_some(at);
-                if lab.inspect.is_none() {
-                    lab.replace(Scenario { at, ..s });
-                }
+                lab.inspect = Some(at);
                 cx.notify();
             }),
         )

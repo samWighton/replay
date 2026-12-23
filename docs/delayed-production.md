@@ -180,18 +180,27 @@ charge extra copy bandwidth or allocate real picture payloads. The
 recorder releases read buffers as before. The optional HQ export grades
 the selected fixture from source, not from a cancelled job's pixels.
 
-**Click the chart** to move the cut or grade change. The white line marks
-the first revised frame. Use **[** / **]** to nudge by one frame (Shift
+**Click the chart** to inspect a frame. Press **I** or click **Set edit**
+to move the cut or grade change there. The white line marks the first
+revised frame. Use **[** / **]** to nudge by one frame (Shift
 for ten). The presentation clock stays fixed while the model recalculates
 which work survives the change.
 
-**Shift-click** to inspect a frame without moving the edit. The pink line
-tracks inspection. **M** cycles through misses, **,** and **.** step by
+The pink line
+tracks inspection. **M** cycles through misses (or frames with the
+least spare time when all succeed), **,** and **.** step by
 one frame, and **Esc** returns to strategy comparisons. The inspector
 shows session ticks for HQ availability, render start and completion
 alongside the latest safe start, handoff and presentation. A dash marks an
 unreached stage. With `--sample`, the result monitor follows inspection;
 the copied recipe and CLI export still use the edit point.
+
+**Undo** and **Redo** (Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z) remember up to
+64 recipe changes, including pasted recipes, applied lead comparisons
+and resets. Inspecting frames does not consume a history entry. When
+every frame succeeds, check the least spare time and edit margin: a
+successful render at the deadline has no protection against another
+tick of delay.
 
 **Schedule a return to A.** Inspect a frame after the edit and press
 **O** or click **Return to A**. The blue line marks the first original

@@ -31,7 +31,7 @@ const HELP: [&str; 10] = [
     "Maximum prepared lead. Each extra frame costs 5.53 MB per output.",
     "Render starts per second under load. Output stays at 50 fps.",
     "Two worker stalls start 25 frames apart. Prepared pictures cover the gap.",
-    "Cut to B, grade A, or cut to graded B. Click the chart to place the edit.",
+    "Cut to B, grade A, or cut to graded B. Inspect a frame and press I to set the edit.",
     "Allow read and render time plus one frame for handoff.",
     "Each read occupies one of eight slots per camera until consumed.",
     "Time for one picture. Capacity sets how often new pictures can start.",
@@ -39,6 +39,8 @@ const HELP: [&str; 10] = [
 ];
 
 struct Lab {
+    undo: std::collections::VecDeque<Scenario>,
+    redo: Vec<Scenario>,
     sweep: sweep::Search,
     trace: Option<Box<ArrivalTrace>>,
     sample: Option<sample::Monitor>,
@@ -56,6 +58,19 @@ struct Model {
 }
 
 impl Model {
+    fn next_risk(&self, after: Option<usize>) -> usize {
+        let start = after.map_or(0, |i| i + 1);
+        // None sorts before every completed picture. Among equal margins
+        // choose the next frame after the playhead, wrapping at the end.
+        (start..FRAMES)
+            .chain(0..start)
+            .min_by_key(|&i| {
+                let f = &self.report.frames[i];
+                f.finished.map(|tick| f.plan.render_by - tick)
+            })
+            .unwrap()
+    }
+
     fn new(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Self> {
         let report = s.run_with(trace).ok()?;
         let count = |variant: Scenario| {
@@ -163,6 +178,13 @@ fn row() -> gpui::Div {
 }
 
 impl Lab {
+    fn set_edit(&mut self, at: usize) {
+        if at < self.draft.end {
+            self.replace(Scenario { at, ..self.draft });
+            self.inspect = Some(at);
+        }
+    }
+
     fn set_return(&mut self, at: usize) {
         if at > self.draft.at && at <= FRAMES {
             let inspect = self.inspect;
@@ -185,17 +207,43 @@ impl Lab {
     fn replace(&mut self, draft: Scenario) {
         self.notice = None;
         if self.draft != draft {
-            self.sweep.invalidate();
-            self.inspect = None;
-            self.model = Model::new(draft, self.trace.as_deref());
-            self.draft = draft;
+            if self.undo.len() == 64 {
+                self.undo.pop_front();
+            }
+            self.undo.push_back(self.draft);
+            self.redo.clear();
+            self.restore(draft);
         }
+    }
+
+    fn history(&mut self, redo: bool) {
+        if redo {
+            if let Some(next) = self.redo.pop() {
+                self.undo.push_back(self.draft);
+                self.restore(next);
+            }
+        } else if let Some(prev) = self.undo.pop_back() {
+            self.redo.push(self.draft);
+            self.restore(prev);
+        }
+    }
+
+    fn restore(&mut self, draft: Scenario) {
+        self.notice = None;
+        self.sweep.invalidate();
+        self.inspect = None;
+        self.model = Model::new(draft, self.trace.as_deref());
+        self.draft = draft;
     }
 
     fn key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.modifiers.control || key.modifiers.platform {
             match key.key.as_str() {
+                "z" if !event.is_held => {
+                    self.history(key.modifiers.shift);
+                    cx.notify();
+                }
                 "c" => self.share(false, cx),
                 "v" => self.share(true, cx),
                 _ => (),
@@ -231,10 +279,7 @@ impl Lab {
             }
             "m" => {
                 if let Some(model) = &self.model {
-                    let start = self.inspect.map_or(0, |i| i + 1);
-                    self.inspect = (start..FRAMES)
-                        .chain(0..start)
-                        .find(|&i| model.report.frames[i].finished.is_none());
+                    self.inspect = Some(model.next_risk(self.inspect));
                 }
             }
             "up" => self.field = self.field.saturating_sub(1),
@@ -243,6 +288,13 @@ impl Lab {
             "r" => draft = Scenario::default(),
             "[" | "{" => draft.at = draft.at.saturating_sub(step),
             "]" | "}" => draft.at = (draft.at + step).min(draft.end - 1),
+            "i" => {
+                if let Some(i) = self.inspect {
+                    self.set_edit(i);
+                }
+                cx.notify();
+                return;
+            }
             "o" => {
                 if let Some(i) = self.inspect {
                     self.set_return(i);
@@ -363,12 +415,24 @@ fn lead_chart(
 
 fn summary(s: Scenario, report: &Report) -> (u32, String, String) {
     if report.misses == 0 {
+        let margin =
+            |i: usize| (report.frames[i].plan.render_by - report.frames[i].finished.unwrap()) * 20;
+        let closest = (0..FRAMES).min_by_key(|&i| margin(i)).unwrap();
+        let at_deadline = (0..FRAMES).filter(|&i| margin(i) == 0).count();
+        let tight = if at_deadline == 0 {
+            format!(
+                "Least spare time: {} ms at frame {closest}",
+                margin(closest)
+            )
+        } else {
+            format!("At deadline: {at_deadline}   ·   First at frame {closest}")
+        };
         (
             MINT,
             format!("{FRAMES} / {FRAMES} on time"),
             format!(
-                "{} ms prepared at peak. {:.1} MB of ready pictures.",
-                report.peak_ready * 20,
+                "{tight}\nEdit margin: {} ms   ·   Peak ready: {:.1} MB",
+                margin(s.at),
                 report.peak_ready as f64 * 5.5296
             ),
         )
@@ -448,6 +512,20 @@ fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>
             row()
                 .flex_wrap()
                 .child(boundary("Edit", s.at, MINT))
+                .when_some(inspect.filter(|&i| i < s.end && i != s.at), |el, i| {
+                    el.child(
+                        text(format!("I · Set edit at {i}"), BLUE)
+                            .id("set-edit")
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x25435b)))
+                            .on_click(cx.listener(move |lab, _, _, cx| {
+                                if lab.draft == s && lab.inspect == Some(i) {
+                                    lab.set_edit(i);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                })
                 .when(s.end < FRAMES, |el| {
                     el.child(
                         row().child(boundary("Return A", s.end, BLUE)).child(
@@ -477,7 +555,7 @@ fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>
                                 }
                             })),
                     ),
-                    _ if s.end == FRAMES => el.child(text("Shift-click to choose a return", BLUE)),
+                    _ if inspect.is_none() => el.child(text("Click a frame to inspect", BLUE)),
                     _ => el,
                 }),
         )
@@ -490,13 +568,20 @@ fn results(s: Scenario, model: &Model, inspect: Option<usize>, cx: &Context<Lab>
         ))
         .when(s.reuse > 0, |el| {
             let hits = report.frames.iter().filter(|f| f.reused).count();
-            el.child(text(format!(
-                "Processor inputs: {:.1} MB reserved   ·   {hits} reused",
-                f64::from(s.reuse) * 5.5296
-            ), if hits == 0 { MUTED } else { BLUE }))
+            el.child(text(
+                format!(
+                    "Processor inputs: {:.1} MB reserved   ·   {hits} reused",
+                    f64::from(s.reuse) * 5.5296
+                ),
+                if hits == 0 { MUTED } else { BLUE },
+            ))
         })
         .child(text(
-            "Click to edit   ·   [ ] nudge   ·   Shift-click to inspect\nM next miss   ·   , . step",
+            if report.misses == 0 {
+                "[ ] nudge edit   ·   , . step   ·   M least margin"
+            } else {
+                "[ ] nudge edit   ·   , . step   ·   M next miss"
+            },
             BLUE,
         ));
     if let Some(i) = inspect {
@@ -590,6 +675,11 @@ impl Render for Lab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.draft;
         let width = window.viewport_size().width;
+        let span = if s.end == FRAMES {
+            format!("from {}", s.at)
+        } else {
+            crate::operator::pictures(s.at as u64, s.end as u64)
+        };
         let compact = width < px(780.);
         let report = match &self.model {
             Some(model) => results(s, model, self.inspect, cx),
@@ -639,7 +729,7 @@ impl Render for Lab {
                     sample.panel(s, self.model.as_ref(), self.inspect, width, cx)
                 } else { div().rounded_md().bg(rgb(PANEL)).p_3().flex().flex_col().gap_1()
                     .child(text("Cameras A + B    →    Proxy    →    Desk decisions", BLUE))
-                    .child(format!("HQ    →    Store    →    {} at frame {}    →    Render    →    Programme +{} s", value(s, 5), s.at, s.delay_seconds)) })
+                    .child(format!("HQ    →    Store    →    {} {span}    →    Render    →    Programme +{} s", value(s, 5), s.delay_seconds)) })
                 .child(if compact {
                     div().flex().flex_col().gap_3().child(report.flex_none()).child(self.inspector(true, cx))
                 } else {
@@ -675,6 +765,8 @@ fn open(
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| Lab {
+                    undo: Default::default(),
+                    redo: Vec::new(),
                     sweep: Default::default(),
                     sample,
                     inspect: None,

@@ -27,11 +27,17 @@ struct Setup {
     lookback: u64,
     #[serde(default)]
     current: bool,
+    #[serde(default)]
+    wait_until_us: u64,
 }
 
 impl Setup {
     fn missing(&self) -> &'static str {
-        if self.proxy_flows.is_none()
+        if self.current && self.wait_until_us == 0 {
+            "No proxy · Try --current-wait"
+        } else if self.current {
+            "No proxy · Try one tick back"
+        } else if self.proxy_flows.is_none()
             && self.publication_offset > self.lookback
             && self.flows.len() == 2
         {
@@ -78,6 +84,7 @@ impl Sample {
                 && c.epoch > 0
                 && report.grain >= c.epoch
                 && (!c.current || c.proxy_flows.is_some())
+                && (c.wait_until_us == 0 || c.current && c.wait_until_us == 12_000)
                 && c.lookback == u64::from(c.capture_lag > 0 && !c.current)
                 && report
                     .next
@@ -183,6 +190,8 @@ fn camera_sample_must_match_session_and_lookback_not_the_feed_or_recording_tick(
     ]);
     assert!(Sample::decode(packet(&report), None).is_ok());
     let mut current = report.clone();
+    current["wait_until_us"] = 12000.into();
+    assert!(Sample::decode(packet(&current), None).is_err());
     current["current"] = true.into();
     assert!(Sample::decode(packet(&current), None).is_err());
     current["grain"] = 133.into();
@@ -206,6 +215,7 @@ fn camera_sample_must_match_session_and_lookback_not_the_feed_or_recording_tick(
 
 struct Link {
     current: bool,
+    wait: bool,
     cadence: Cadence,
     proxies: Option<[String; 2]>,
     remote: Remote,
@@ -259,7 +269,7 @@ impl Link {
         println!(
             "{}",
             serde_json::json!({
-                "setup_us":setup_us,"clock_confirmed":!clock.stale(),"lookback":setup.lookback,
+                "setup_us":setup_us,"clock_confirmed":!clock.stale(),"lookback":setup.lookback,"wait_until_us":setup.wait_until_us,
                 "flows":setup.flows,"proxy_flows":setup.proxy_flows,"publication_offset":setup.publication_offset,
                 "interval_ms":self.cadence.interval().as_millis(),"align50":matches!(self.cadence,Cadence::Aligned),
                 "phase_adjustments":adjustments,"camera_requests":window.camera_summary(self.cadence.interval())
@@ -276,7 +286,8 @@ impl Link {
         )?;
         ensure!(
             sample.report.setup.proxy_flows == self.proxies
-                && sample.report.setup.current == self.current,
+                && sample.report.setup.current == self.current
+                && (sample.report.setup.wait_until_us != 0) == self.wait,
             "Unexpected camera proxy Flows"
         );
         Ok(sample)
@@ -303,7 +314,7 @@ impl Link {
                     "{}",
                     serde_json::json!({"epoch":r.setup.epoch,"grain":r.grain,"source_tick":r.grain-r.setup.epoch,
                     "flows":r.setup.flows,"sources":r.setup.sources,"input_sources":r.setup.input_sources,"decoded":decoded,"capture_lag":r.setup.capture_lag,
-                    "lookback":r.setup.lookback,"next":r.next,"proxy_flows":r.setup.proxy_flows,"publication_offset":r.setup.publication_offset,
+                    "lookback":r.setup.lookback,"wait_until_us":r.setup.wait_until_us,"next":r.next,"proxy_flows":r.setup.proxy_flows,"publication_offset":r.setup.publication_offset,
                     "bus_delay":r.setup.delay,"age_upper_us":r.timing.age_bound(start.elapsed().as_micros().try_into()?)})
                 );
                 ensure!(decoded.iter().all(|ok| *ok), "{}", r.setup.missing());
@@ -330,6 +341,7 @@ fn observe(clock: &mut Progress, r: &Report, start: Instant) -> Result<()> {
 struct View {
     focus: gpui::FocusHandle,
     copied: Option<(u64, Instant)>,
+    missing: [Option<(u64, Instant)>; 2],
     sample: Option<Sample>,
     identity: Option<Setup>,
     clock: Progress,
@@ -358,7 +370,16 @@ impl View {
             Ok(s) => {
                 if self.identity.as_ref() != Some(&s.report.setup) {
                     self.copied = None;
+                    self.missing = [None; 2];
                     self.identity = Some(s.report.setup.clone());
+                }
+                if !self.clock.stale() {
+                    for (i, image) in s.images.iter().take(s.report.setup.flows.len()).enumerate() {
+                        if image.is_none() {
+                            self.missing[i] =
+                                Some((s.report.grain - s.report.setup.epoch, Instant::now()));
+                        }
+                    }
                 }
                 self.sample = Some(s);
                 self.error = None;
@@ -413,6 +434,7 @@ impl View {
         Self {
             focus: cx.focus_handle(),
             copied: None,
+            missing: [None; 2],
             sample: None,
             identity: None,
             clock: Progress::new(true, Cadence::Fast),
@@ -514,12 +536,25 @@ impl Render for View {
             } else {
                 picture.child(div().text_color(amber).child(r.setup.missing()))
             };
+            let incident = self.missing[i]
+                .filter(|(_, at)| available && at.elapsed() < Duration::from_secs(3));
             panel = panel
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
                         .when(!compact, |el| el.text_lg())
                         .text_color(if available { rgb(0x7de1c4) } else { amber })
-                        .child(format!("Camera {}", ["A", "B"][i])),
+                        .child(format!("Camera {}", ["A", "B"][i]))
+                        .when_some(incident, |el, (tick, _)| {
+                            let label = if compact {
+                                format!("Proxy miss · {tick}")
+                            } else {
+                                format!("Proxy missed at {tick}")
+                            };
+                            el.child(div().text_sm().text_color(amber).child(label))
+                        }),
                 )
                 .child(picture);
             strip = strip.child(panel);
@@ -555,13 +590,19 @@ impl Render for View {
                 })
                 .when(!compact, |el| {
                     el.child(div().text_color(muted).child(format!(
-                        "{}   ·   Lookback {} ms   ·   Feed delay {:.2} s",
+                        "{}   ·   {}   ·   Feed delay {:.2} s",
                         if r.setup.proxy_flows.is_some() {
                             "MXL proxies"
                         } else {
                             "HQ thumbnails"
                         },
-                        r.setup.lookback * 20,
+                        if r.setup.wait_until_us > 0 {
+                            "Current · Wait to 12 ms"
+                        } else if r.setup.lookback == 0 {
+                            "Current"
+                        } else {
+                            "20 ms back"
+                        },
                         r.setup.delay as f64 / 50.
                     )))
                 }),
@@ -591,9 +632,10 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
         }
         _ => (extra, Cadence::Fast),
     };
-    let (extra, current) = match extra {
-        [rest @ .., flag] if flag == "--current" => (rest, true),
-        _ => (extra, false),
+    let (extra, current, wait) = match extra {
+        [rest @ .., flag] if flag == "--current" => (rest, true, false),
+        [rest @ .., flag] if flag == "--current-wait" => (rest, true, true),
+        _ => (extra, false, false),
     };
     let (extra, proxies) = match extra {
         [dir, flag, a, b] if flag == "--proxies" => {
@@ -615,7 +657,9 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
         [dir] if dir.to_str().is_some_and(|s| s.starts_with("/dev/shm/")) => {
             let path = dir.to_str().unwrap();
             if let Some([a, b]) = &proxies {
-                let mode = if current {
+                let mode = if wait {
+                    "cameras-current-wait"
+                } else if current {
                     "cameras-current"
                 } else {
                     "cameras-proxy"
@@ -629,6 +673,7 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
     };
     let link = Arc::new(Link {
         current,
+        wait,
         cadence,
         proxies,
         remote: Remote::new(

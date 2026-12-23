@@ -22,6 +22,18 @@ their boundary. With a physical source only available on the boundary,
 4 ms may be too early. Compare the [eight-input test](eight-camera.md)
 before choosing [current sampling](../docs/remote-desk.md#use-paired-mxl-camera-flows).
 
+To isolate producer timing, a second test used synthetic recorder status,
+real MXL proxy writers, the local native bridge and desk decoder. A
+published at the boundary; B published 8 or 16 ms later. With a 4 ms
+aligned request and B at +8 ms, immediate current sampling decoded
+only **1/80** B pictures. Waiting for the exact pair until +12 ms
+decoded **80/80** with p95 estimated decode / held age 14.03 / 34.05 ms,
+versus 30.24 / 50.48 ms one tick back. With B at +16 ms the bounded
+wait decoded only **1/80**; one tick back still decoded 80/80. Request
+phase is a target, so an occasional late request can succeed even when
+the producer consistently exceeds the wait budget. Never choose the
+lowest age without checking how many pictures contributed.
+
 ### Compute reference
 
 23 December 2026 · Ryzen 7 3700X, Linux x86-64, release defaults, processing

@@ -549,6 +549,21 @@ Compare decoded counts and held age against the one-tick default before
 using the same flags with `--cameras`. The bridge and desk must both
 support the option. Recorder sampling and delayed buses are independent.
 
+For producers that start scaling **at** the boundary, replace `--current`
+with **`--current-wait`**. A bridge arriving early can wait for the exact
+proxy until 12 ms from the source boundary. A and B share this cutoff;
+if A uses all the time, B is sampled immediately. A later request still
+checks both once without waiting. `wait_until_us` reports the configured
+cutoff, not measured wait. This is a budget for MXL availability only;
+JPEG and delivery add time. Compare against the one-tick default when
+the path cannot sustain 50 sets/s. Neither option changes the time
+associated with a copied camera moment.
+
+When a picture returns, its camera label retains the last missed proxy
+tick for three seconds. This reports a specific desk sample that was
+unavailable or undecodable. It is not evidence of lost HQ. An unsampled
+tick between requests does not trigger this alert.
+
 By default the rehearsal producer prepares both sizes from the same decoded
 frame before its boundary and publishes proxies first. This tests
 the pairing and separate readers, not independent network arrival.

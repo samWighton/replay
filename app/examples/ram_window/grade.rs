@@ -166,7 +166,25 @@ struct Completions {
     graded: Vec<(usize, u64)>,
     declined: Vec<usize>,
 }
+impl Completions {
+    fn start(count: usize, inherited: i32, nice: i32) -> Result<Self> {
+        // Linux nice is per thread. Only reduce priority here, never
+        // in the thread that creates capture and publication workers.
+        if nice != 0 {
+            rustix::process::nice(nice)?;
+            ensure!(
+                rustix::process::getpriority_process(None)? == inherited + nice,
+                "unexpected grade priority"
+            );
+        }
+        Ok(Self {
+            graded: Vec::with_capacity(count),
+            declined: Vec::with_capacity(count),
+        })
+    }
+}
 pub(super) struct Pool {
+    nice: i32,
     pub submit: SendGrade,
     workers: Vec<JoinHandle<Result<(Completions, quiet::Quiet)>>>,
     quiet_us: u64,
@@ -179,14 +197,18 @@ pub(super) struct Pool {
 impl Pool {
     pub fn new(mode: Mode<'_>, count: usize, config: super::GradeConfig<'_>) -> Result<Self> {
         let super::GradeConfig {
-            lanes,
-            path,
-            programme,
             quiet_us,
             reserve_us,
+            nice,
+            ..
         } = config;
-        let results = programme.then(|| Arc::new(Results::new()));
-        let reference = Arc::new(Reference::new(mode, path)?);
+        let inherited = rustix::process::getpriority_process(None)?;
+        ensure!(
+            inherited + nice <= 19,
+            "grade nice increment exceeds Linux limit"
+        );
+        let results = config.programme.then(|| Arc::new(Results::new()));
+        let reference = Arc::new(Reference::new(mode, config.path)?);
         let (jobs, rx) = sync_channel::<Job>(INPUTS);
         let rx = Arc::new(Mutex::new(rx));
         let (recycle, free) = sync_channel(INPUTS);
@@ -194,17 +216,14 @@ impl Pool {
             recycle.send(vec![0; BYTES])?;
         }
         let mut workers = Vec::new();
-        for _ in 0..lanes {
+        for _ in 0..config.lanes {
             let rx = rx.clone();
             let recycle = recycle.clone();
             let reference = reference.clone();
             let results = results.clone();
             workers.push(thread::spawn(move || -> Result<_> {
+                let mut completed = Completions::start(count, inherited, nice)?;
                 let mut output = vec![0xff; BYTES];
-                let mut completed = Completions {
-                    graded: Vec::with_capacity(count),
-                    declined: Vec::with_capacity(count),
-                };
                 let mut quiet = quiet::Quiet::default();
                 loop {
                     let job = rx.lock().unwrap().recv();
@@ -237,6 +256,7 @@ impl Pool {
             }));
         }
         Ok(Self {
+            nice,
             submit: SendGrade {
                 jobs,
                 free: Arc::new(Mutex::new(free)),
@@ -298,7 +318,7 @@ impl Pool {
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":INPUTS,
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
-                "reserve_us":self.reserve_us,"declined":declined,
+                "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
                 "verified":n,"budget_us":BUDGET_US,"missing":missing,"late":late,"programme":self.programme,
                 "finish_us":{"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last(),"samples":results}
             }),

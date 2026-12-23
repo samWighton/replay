@@ -43,6 +43,8 @@ struct Timing {
 }
 #[derive(Deserialize)]
 struct Desk {
+    phase_us: u64,
+    wait_until_us: u64,
     finish_us: Timing,
     missing_masks: Vec<(usize, u8)>,
     complete_sets: usize,
@@ -53,6 +55,8 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    #[serde(default)]
+    nice_increment: u8,
     verified: usize,
     workers: usize,
     quiet_us: u64,
@@ -298,6 +302,8 @@ impl Report {
             .sum::<usize>();
         ensure!(
             self.delayed_reads == reads
+                && self.desk.phase_us <= self.desk.wait_until_us
+                && self.desk.wait_until_us < PERIOD
                 && self.desk.complete_sets == n - self.desk.missing_masks.len(),
             "Inconsistent delivery counts"
         );
@@ -332,6 +338,7 @@ impl Report {
             g.budget_us == 240000
                 && (1..=12).contains(&g.workers)
                 && g.quiet_us <= 6000
+                && g.nice_increment <= 19
                 && g.reserve_us < g.budget_us
                 && (g.reserve_us != 0 || g.declined.is_empty())
                 && ordered(&g.declined, n)
@@ -518,7 +525,16 @@ impl View {
                 row()
                     .flex_wrap()
                     .child(text(
-                        NAMES[lane],
+                        match lane {
+                            1 => format!(
+                                "Desk JPEG  {}–{} µs",
+                                r.desk.phase_us, r.desk.wait_until_us
+                            ),
+                            4 if r.grade.nice_increment != 0 => {
+                                format!("Private grade  nice +{}", r.grade.nice_increment)
+                            }
+                            _ => NAMES[lane].to_owned(),
+                        },
                         if self.anchor == lane { BLUE } else { 0xf2f6fa },
                     ))
                     .child(text(label, color))
@@ -675,6 +691,8 @@ mod tests {
             publisher_finish_us: timing(),
             capture_finish_us: timing(),
             desk: Desk {
+                phase_us: 2000,
+                wait_until_us: 12000,
                 finish_us: timing(),
                 missing_masks: vec![],
                 complete_sets: 200,
@@ -682,6 +700,7 @@ mod tests {
             grade: Grade {
                 verified: 188,
                 workers: 6,
+                nice_increment: 0,
                 quiet_us: 0,
                 reserve_us: 0,
                 declined: vec![],
@@ -703,6 +722,21 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn report_rejects_impossible_worker_priority_or_wait_window() {
+        let mut r = fixture();
+        r.grade.nice_increment = 19;
+        r.desk.wait_until_us = r.desk.phase_us;
+        r.validate().unwrap();
+        r.grade.nice_increment = 20;
+        assert!(r.validate().is_err());
+        r.grade.nice_increment = 0;
+        r.desk.wait_until_us -= 1;
+        assert!(r.validate().is_err());
+        r.desk.wait_until_us = PERIOD;
+        assert!(r.validate().is_err());
     }
 
     #[test]

@@ -332,6 +332,7 @@ fn fixture() -> Result<tempfile::TempDir> {
 }
 
 pub(super) struct GradeConfig<'a> {
+    pub nice: i32,
     pub lanes: usize,
     pub path: &'a Path,
     pub programme: bool,

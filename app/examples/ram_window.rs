@@ -159,6 +159,17 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
         }
         rest => (rest, 0),
     };
+    let (args, nice) = match args {
+        [rest @ .., flag, n] if flag == "--grade-nice" => {
+            let inc = n.parse::<i32>()?;
+            ensure!(
+                (1..=19).contains(&inc),
+                "expected positive grade nice increment 1–19"
+            );
+            (rest, inc)
+        }
+        rest => (rest, 0),
+    };
     let (args, quiet_us) = match args {
         [rest @ .., flag, n] if flag == "--quiet-us" => {
             let us = n.parse::<u64>()?;
@@ -182,14 +193,15 @@ fn grade_options(args: &[String]) -> Result<(&[String], Option<mxl::GradeConfig<
                     programme,
                     quiet_us,
                     reserve_us,
+                    nice,
                 }),
             )
         }
         rest => (rest, None),
     };
     ensure!(
-        (!programme && quiet_us == 0 && reserve_us == 0) || grading.is_some(),
-        "--quiet-us, --reserve-us and --programme require --grade WORKERS FILE.clf"
+        (!programme && quiet_us == 0 && reserve_us == 0 && nice == 0) || grading.is_some(),
+        "grade timing and --programme require --grade WORKERS FILE.clf"
     );
     Ok((args, grading))
 }
@@ -231,7 +243,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--reserve-us N] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--programme]]]"
         )
     };
     let workers = workers.parse()?;

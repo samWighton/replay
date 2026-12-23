@@ -602,6 +602,36 @@ a 5 ms quiet interval. Starting bulk copies earlier coincided with
 longer proxy verification times (p95 11.144, 12.484, 9.380 versus
 4.033 ms). Do not assume staggering automatically reduces contention.
 
+At the aligned 4 ms setting three more 60-second runs each verified
+24,000 HQ captures, 5,976 selected reads and 2,988 graded programme
+pictures. None passed all deadlines. With seven grade workers and
+5 ms quiet, four desk sets were incomplete and eight captures ran late.
+At 5.5 ms quiet, seven workers missed one set and three capture turns.
+The six-worker 5 ms repeat missed only F at turn 2603, where proxy
+verification finished at 14.157 ms against a 12 ms sampling cutoff.
+This is a reason to test a longer **local** wait, not to extend the
+camera bridge cutoff without measuring actual delivery.
+
+### Lower the priority of private transforms
+
+The Linux rehearsal accepts `--grade-nice INC` after `--quiet-us`
+and before `--reserve-us` or `--programme`. A positive increment
+of 1–19 lowers the scheduling priority of the grade threads only.
+Each worker checks its effective nice value before consuming work.
+The setting is relative to the launching thread and may not exceed
+nice 19. Omit it to inherit normal scheduling. This does not reserve
+CPU or memory bandwidth. A lower priority can delay a grade enough
+to cause black even if the proxies are all on time.
+
+At `--desk-us 2000:15000`, four shards, 4 ms HQ and six workers, the
+500-turn trials with 5 ms quiet passed with inherited priority and
+with nice +3. Nice +8 missed one HQ publish and one capture deadline.
+At +8 without quiet time two JPEG sets were incomplete and eight
+captures were late; the end of this trial may overlap a desk build,
+so exclude it from capacity estimates. All four runs delivered 488 graded programme
+pictures. Compare longer samples before choosing a setting. Only
+the rehearsal waits up to 15 ms here; the bridge remains at 12 ms.
+
 ### Decline unstarted grades under overload
 
 For a deliberate overload trial, use two grade workers and add

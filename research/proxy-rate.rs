@@ -9,6 +9,14 @@ use std::{
 
 const Y: usize = 320 * 180;
 const FRAME: usize = Y * 3 / 2;
+#[path = "proxy-rate/pace.rs"]
+mod pace;
+
+fn codec(gop: usize) -> String {
+    format!(
+        "keyint={gop}:min-keyint=1:scenecut=0:bframes=0:open-gop=0:repeat-headers=1:rc-lookahead=0:ref=1"
+    )
+}
 
 fn pipe(tool: &str, args: &[&str], data: &[u8]) -> Vec<u8> {
     let mut child = Command::new(tool)
@@ -41,11 +49,16 @@ impl Totals {
             worst: 0,
         }
     }
-    fn add(&mut self, reference: &[u8], crf: usize, gop: usize, phase: usize) {
+    fn add(
+        &mut self,
+        reference: &[u8],
+        crf: usize,
+        gop: usize,
+        phase: usize,
+        rejoin: bool,
+    ) -> usize {
         let count = self.bytes.len();
-        let config = format!(
-            "keyint={gop}:min-keyint=1:scenecut=0:bframes=0:open-gop=0:repeat-headers=1:rc-lookahead=0:ref=1"
-        );
+        let config = codec(gop);
         let stream = pipe(
             "ffmpeg",
             &[
@@ -95,6 +108,7 @@ impl Totals {
         let packets = std::str::from_utf8(&packets).unwrap();
         assert_eq!(packets.lines().count(), count);
         let mut total = 0;
+        let mut keys = Vec::new();
         for (i, line) in packets.lines().enumerate() {
             let (size, flags) = line.split_once(',').unwrap();
             let bytes = size.parse::<usize>().unwrap();
@@ -104,18 +118,37 @@ impl Totals {
                 "unexpected keyframe {i}"
             );
             self.bytes[i] += bytes;
+            if flags.contains('K') {
+                keys.push((i, total));
+            }
             total += bytes;
         }
         assert_eq!(total, stream.len());
-        let decoded = pipe(
-            "ffmpeg",
-            &[
-                "-threads", "1", "-f", "h264", "-i", "pipe:0", "-pix_fmt", "yuvj420p", "-f",
-                "rawvideo", "pipe:1",
-            ],
-            &stream,
-        );
+        let decode = |data: &[u8]| {
+            pipe(
+                "ffmpeg",
+                &[
+                    "-xerror", "-threads", "1", "-f", "h264", "-i", "pipe:0", "-pix_fmt",
+                    "yuvj420p", "-f", "rawvideo", "pipe:1",
+                ],
+                data,
+            )
+        };
+        let decoded = decode(&stream);
         assert_eq!(decoded.len(), reference.len());
+        if rejoin {
+            keys.push((count, total));
+            for span in keys.windows(2) {
+                let (i, from) = span[0];
+                let (j, to) = span[1];
+                let fresh = decode(&stream[from..to]);
+                assert!(
+                    fresh == decoded[i * FRAME..j * FRAME],
+                    "fresh decoder disagrees at frames {i}..{j}"
+                );
+            }
+            return keys.len() - 1;
+        }
         for (src, dst) in reference
             .chunks_exact(FRAME)
             .zip(decoded.chunks_exact(FRAME))
@@ -128,6 +161,7 @@ impl Totals {
             self.squared += error;
             self.worst = self.worst.max(error);
         }
+        0
     }
     // A FIFO shared by eight simultaneous releases. Retain backlog
     // (including startup), with no packet overhead or other traffic.
@@ -164,6 +198,14 @@ impl Totals {
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    let rejoin = args.first().is_some_and(|s| s == "--rejoin");
+    let args = &args[usize::from(rejoin)..];
+    let (args, pace) = match args {
+        [flag, turns, rest @ ..] if flag == "--pace" => {
+            (rest, Some(turns.parse::<usize>().unwrap()))
+        }
+        args => (args, None),
+    };
     assert_eq!(
         args.len(),
         10,
@@ -194,6 +236,26 @@ fn main() {
         assert_eq!(raw.len(), n * FRAME);
         references.push(raw);
     }
+    if let Some(turns) = pace {
+        assert!(!rejoin);
+        assert!((100..=3000).contains(&turns));
+        return pace::trial(&references, turns);
+    }
+    if rejoin {
+        for gop in [10, 25] {
+            let mut totals = Totals::new(n);
+            let groups = references
+                .iter()
+                .enumerate()
+                .map(|(i, raw)| totals.add(raw, 23, gop, i * gop / 8, true))
+                .sum::<usize>();
+            println!(
+                "gop={gop} fresh_decoders={groups} matching_pictures={}",
+                8 * n
+            );
+        }
+        return;
+    }
     println!(
         "profile,Mbit_s,first_bytes,p95_rest_bytes,max_rest_bytes,pooled_Y_dB,worst_Y_dB,late25,peak25_us,late50,peak50_us"
     );
@@ -209,7 +271,7 @@ fn main() {
         ] {
             let mut totals = Totals::new(n);
             for (i, raw) in references.iter().enumerate() {
-                totals.add(raw, crf, gop, if offset { i * gop / 8 } else { 0 });
+                totals.add(raw, crf, gop, if offset { i * gop / 8 } else { 0 }, false);
             }
             totals.print(&format!(
                 "crf{crf}-g{gop}-{}",

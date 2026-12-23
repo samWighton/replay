@@ -81,3 +81,36 @@ release at 25 or 50 decimal Mbit/s. It charges the simultaneous startup
 burst. There is no packet overhead, retransmission, encryption, encoder
 time, propagation, other traffic or decoder. It is an optimistic payload
 screen; `zerolatency` is an encoder setting, not a latency measurement.
+
+### Local paced loopback
+
+```sh
+/tmp/opencode/proxy-rate --pace 1500 450 141 "$dir"/{wide,isolation,backboard,baseline,corner,overhead,right,tight}-%d.jpg
+```
+
+Eight persistent FFmpeg processes, each with one x264 thread and a
+local loopback decoder (`-dec 0:0`), take predecoded YUV pictures on
+the same 20 ms clock. The Rust client checks sequential PTS and DTS,
+duration, byte count and frame count on the decoded `framecrc` output.
+Timing ends at the last of eight complete reports, including local pipe
+and checksum overhead. Exclude the first 50 and final five turns to
+avoid process startup and end-of-stream flush. The 141-frame clip loops.
+No resizing, MXL, network, SSH, GPUI or HQ workload runs in this test.
+
+At CRF 23, GOP 10, all 1,500 sets finished inside 20 ms in each
+configuration on the Ryzen 7 3700X. Simultaneous refresh took
+2.939 / 5.304 / 6.400 ms median / p95 / peak, spread refresh took
+3.997 / 5.097 / 5.735 ms. Spreading refresh puts an expensive picture
+on more ticks. Its main benefit here is smaller link bursts, not faster
+typical CPU processing. Do not add these percentiles to the FIFO results
+as if they were a measured end-to-end distribution.
+
+### Joining without earlier pictures
+
+Replace `--pace 1500` with `--rejoin` to split the CRF 23 spread
+bitstreams at the reported key packets. Each group starts a **fresh**
+decoder without any earlier bytes. Compare its full raw Y, Cb and Cr
+output with the same range of the uninterrupted decode. The test checks
+random access, not packet-loss detection or recovery time on a network.
+All 1,128 pictures matched for each profile: 120 fresh decoders at
+GOP 10 and 53 at GOP 25, including the short groups at the ends.

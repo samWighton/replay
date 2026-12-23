@@ -335,11 +335,19 @@ struct Grade {
     reserve_us: u64,
     #[serde(default)]
     declined: Vec<usize>,
+    refused: Option<Vec<(usize, Refusal)>>,
     budget_us: u64,
     missing: Vec<usize>,
     late: Vec<usize>,
     finish_us: Grades,
     programme: Programme,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Refusal {
+    InputsHeld,
+    PoolBusy,
+    QueueFull,
 }
 #[derive(Deserialize)]
 struct GradeJob {
@@ -385,6 +393,21 @@ impl GradeJob {
     }
 }
 impl Grade {
+    fn refusal(&self, source: usize) -> &'static str {
+        let Some(rows) = &self.refused else {
+            return "Grade not submitted";
+        };
+        match rows
+            .binary_search_by_key(&source, |&(i, _)| i)
+            .ok()
+            .map(|idx| rows[idx].1)
+        {
+            Some(Refusal::InputsHeld) => "No free grade input",
+            Some(Refusal::PoolBusy) => "Grade input pool busy",
+            Some(Refusal::QueueFull) => "Grade queue full",
+            None => "Grade not submitted",
+        }
+    }
     // Older rehearsals always graded the first member of each pair.
     // Both schedules switch pairs on the same delayed read boundaries.
     fn camera(&self, source: usize) -> usize {
@@ -657,7 +680,7 @@ impl Report {
                     "HQ missing".into()
                 }
                 None if g.declined.binary_search(&i).is_ok() => "Grade declined".into(),
-                None => "Grade not submitted".into(),
+                None => g.refusal(i).into(),
                 Some(us) if us >= g.budget_us => format!(
                     "Grade {:.3} ms over budget",
                     (us - g.budget_us) as f64 / 1000.
@@ -962,6 +985,14 @@ impl Report {
                 .copied()
                 .eq((0..n).filter(|&i| samples[i].is_none()))
                 && g.verified == n - g.missing.len()
+                && g.refused
+                    .as_ref()
+                    .is_none_or(|rows| rows.iter().map(|&(i, _)| i).eq(g
+                        .missing
+                        .iter()
+                        .copied()
+                        .filter(|&i| g.declined.binary_search(&i).is_err()
+                            && mask(&self.missing_masks, i) & (1 << g.camera(i)) == 0)))
                 && g.loaned
                     == if g.loan {
                         g.verified + g.declined.len()
@@ -1906,6 +1937,7 @@ mod tests {
                 quiet_us: 0,
                 reserve_us: 0,
                 declined: vec![],
+                refused: None,
                 budget_us: 240000,
                 missing: vec![],
                 late: vec![],
@@ -2339,8 +2371,23 @@ mod tests {
         assert!(r.validate().is_err());
         r.grade.loaned += 1;
         r.validate().unwrap();
+        r.grade.refused = Some(vec![(0, Refusal::InputsHeld)]);
+        assert!(r.validate().is_err());
+        r.grade.declined.clear();
+        r.grade.loaned -= 1;
+        r.validate().unwrap();
+        assert!(
+            r.output_fault(r.delay(5))
+                .unwrap()
+                .contains("No free grade input")
+        );
         r.missing_masks.push((0, 1));
         r.delayed_reads -= 1;
+        assert!(r.validate().is_err());
+        r.grade.refused = Some(vec![]);
+        r.validate().unwrap();
+        r.grade.declined.push(0);
+        r.grade.loaned += 1;
         assert!(r.validate().is_err());
     }
 

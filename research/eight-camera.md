@@ -747,6 +747,25 @@ them once. The inspector distinguishes these from inputs which never
 reached a worker. All still count against acceptance; the desk cannot
 turn spare processing time into missing content.
 
+`grade.refused` records `[source, reason]` at dispatch when the selected
+HQ picture was present but no job could be submitted. `inputs_held`
+means no reusable input, including loans still in history. `pool_busy`
+means dispatch could not take the pool lock and `queue_full` means
+the channel could not accept the job. Dispatch never waits for either.
+The inspector checks that each missing grade has exactly one explanation:
+absent selected HQ, refused at dispatch or declined at dequeue. Older
+reports lack dispatch reasons.
+
+In two 600-turn paired-fixture overload trials (2 s presentation,
+40 ms sampling slack, 300 ms grade budget, two workers, 5 ms quiet,
+loans), all 4,800 HQ captures passed in each. With no reserve, **243**
+dispatches lacked free inputs and 332 grades completed late: only
+13/588 timely outputs. With 120 ms reserved there were no dispatch
+refusals or late grades, but 247 jobs were declined. The resulting
+341/588 timely outputs still failed programme acceptance. H also
+missed one JPEG check at source 259 in the latter run: sampling ended
+at 12.096 ms, before publication began at 13.021 ms.
+
 Two-worker overload, four shards, 4 ms HQ phase, no quiet time, 250
 turns each. All 238 scheduled programme Grains were read back per run,
 including black. No publication skips or late output. The fixture

@@ -7,8 +7,8 @@ use replay_processing::{clf, v210::ROW_BYTES};
 use std::{
     path::Path,
     sync::{
-        Arc, Mutex,
-        mpsc::{SyncSender, sync_channel},
+        Arc, Mutex, OnceLock,
+        mpsc::{SyncSender, TrySendError, sync_channel},
     },
     thread::{self, JoinHandle},
 };
@@ -89,7 +89,16 @@ struct Job {
 pub(super) struct SendGrade {
     jobs: SyncSender<Job>,
     free: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    refusals: Arc<[OnceLock<Refusal>]>,
     pub loan: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Refusal {
+    PoolBusy,
+    InputsHeld,
+    QueueFull,
 }
 
 impl SendGrade {
@@ -97,13 +106,21 @@ impl SendGrade {
         if camera.id != super::programme_camera(tick) {
             return Ok(());
         }
+        let source = tick - DELAY;
+        let refused = |cause| {
+            ensure!(
+                self.refusals[source].set(cause).is_ok(),
+                "duplicate grade refusal"
+            );
+            Ok(())
+        };
         // A missed submission is a missing result, never a licence to
         // hold up capture. One camera is selected on each turn.
         let Ok(mut pool) = self.free.try_lock() else {
-            return Ok(());
+            return refused(Refusal::PoolBusy);
         };
         let Some(spare) = pool.iter_mut().find(|s| Arc::strong_count(s) == 1) else {
-            return Ok(());
+            return refused(Refusal::InputsHeld);
         };
         if self.loan {
             camera.lend(tick - DELAY, spare);
@@ -114,13 +131,15 @@ impl SendGrade {
         drop(pool);
         // A failed worker reports its original error at join. Do not
         // panic in the capture shard and hide that evidence.
-        let _ = self.jobs.try_send(Job {
-            source: tick - DELAY,
+        if let Err(TrySendError::Full(_)) = self.jobs.try_send(Job {
+            source,
             released,
             submitted_us: publication_offset_us(released)?,
             angle: camera.id,
             pixels,
-        });
+        }) {
+            return refused(Refusal::QueueFull);
+        }
         Ok(())
     }
 }
@@ -138,6 +157,7 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
     let (jobs, rx) = sync_channel(1);
     let tx = SendGrade {
         jobs,
+        refusals: Arc::new(std::array::from_fn::<_, 3, _>(|_| OnceLock::new())),
         free: Arc::new(Mutex::new(vec![Arc::new(vec![0xff; BYTES])])),
         loan: true,
     };
@@ -151,12 +171,14 @@ fn leased_grain_survives_wrap_and_cannot_be_reused_until_both_owners_release() {
     assert_eq!(job.pixels[..4], Camera::tag(0, 0));
     tx.submit(&mut c, DELAY + 1, 101).unwrap();
     assert!(rx.try_recv().is_err());
+    assert_eq!(tx.refusals[1].get(), Some(&Refusal::InputsHeld));
     drop(job);
     tx.submit(&mut c, DELAY + 1, 101).unwrap();
     drop(rx.try_recv().unwrap());
     // Completed before eviction: the second picture is still in history.
     tx.submit(&mut c, DELAY + 2, 102).unwrap();
     assert!(rx.try_recv().is_err());
+    assert_eq!(tx.refusals[2].get(), Some(&Refusal::InputsHeld));
     assert_eq!(c.destination(1).as_ptr(), original);
     tx.submit(&mut c, DELAY + 2, 102).unwrap();
     assert_eq!(rx.try_recv().unwrap().source, 2);
@@ -359,6 +381,7 @@ impl Pool {
             submit: SendGrade {
                 loan: config.loan,
                 jobs,
+                refusals: (DELAY..count).map(|_| OnceLock::new()).collect(),
                 free: Arc::new(Mutex::new(free)),
             },
             workers,
@@ -406,6 +429,13 @@ impl Pool {
             }
         }
         declined.sort_unstable();
+        let refused: Vec<_> = self
+            .submit
+            .refusals
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.get().map(|cause| (i, cause)))
+            .collect();
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
         let missing: Vec<_> = results
@@ -428,6 +458,7 @@ impl Pool {
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":self.lead,
                 "worker_cpus":self.cpus,
+                "refused":refused,
                 "camera_cycle":super::super::PROGRAMME_CYCLE,
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,

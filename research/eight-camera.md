@@ -1049,6 +1049,22 @@ Hover for the minimum whole rates. A missing set suppresses the model;
 **N** then visits JPEG incidents. The local verdict and the measured
 lane timings do not change when the model rate changes.
 
+`desk.miss_checks` retains the first 32 failed **camera** checks in
+source then camera order. For these, the inspector shows that camera's
+exact read and publication intervals in ms from the source boundary.
+Use **L** to cycle retained cameras at the same source. `render_start_us`
+in JSON marks the start of downsampling. These are times around API
+calls. If the read returned before publication began, that check could
+not have seen the new picture. Overlapping calls do not locate the
+instant of commitment. This instrumentation does not retry a miss.
+
+A deliberately short 2–3 ms sampling window over 250 turns produced
+373 missing cameras across 210 sets. Of the first 32 missing cameras,
+31 checks ended before publication began. At source 5, B's check ran
+from 2.155 to 3.092 ms and publication from 3.644 to 3.666 ms. All
+238 programme outputs passed but this run failed the combined check.
+The short cutoff is for testing the diagnostics only.
+
 `desk.payload_model` uses the measured release time and bytes of each
 shard's complete JPEG reply. It orders replies by release across turns
 and retains FIFO backlog. The last bit of the last reply for a source

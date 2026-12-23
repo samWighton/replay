@@ -172,12 +172,55 @@ impl Timing {
 }
 #[derive(Deserialize)]
 struct Desk {
+    miss_checks: Option<Vec<ProxyMiss>>,
     payload_model: Option<payload::Model>,
     phase_us: u64,
     wait_until_us: u64,
     finish_us: Timing,
     missing_masks: Vec<(usize, u8)>,
     complete_sets: usize,
+}
+
+#[derive(Deserialize)]
+struct ProxyMiss {
+    source: usize,
+    camera: usize,
+    render_start_us: u64,
+    publish_start_us: u64,
+    published_us: u64,
+    check_us: u64,
+    miss_us: u64,
+}
+
+impl Desk {
+    fn valid_misses(&self, proxy: &Timing) -> bool {
+        let Some(rows) = &self.miss_checks else {
+            return true;
+        };
+        let expected = self
+            .missing_masks
+            .iter()
+            .flat_map(|&(i, mask)| {
+                (0..8)
+                    .filter(move |cam| mask & (1 << cam) != 0)
+                    .map(move |cam| (i, cam))
+            })
+            .take(32);
+        rows.iter().map(|m| (m.source, m.camera)).eq(expected)
+            && rows.iter().all(|m| {
+                m.render_start_us <= m.publish_start_us
+                    && m.publish_start_us <= m.published_us
+                    && m.published_us <= proxy.samples[m.source]
+                    && m.check_us <= m.miss_us
+                    && m.miss_us <= self.finish_us.samples[m.source]
+            })
+    }
+
+    fn misses(&self, source: usize) -> &[ProxyMiss] {
+        let all = self.miss_checks.as_deref().unwrap_or_default();
+        &all[all.partition_point(|m| m.source < source)
+            ..all.partition_point(|m| m.source <= source)]
+    }
 }
 #[derive(Deserialize)]
 struct Grades {
@@ -655,6 +698,10 @@ impl Report {
         }
         self.publisher_finish_us
             .check_transfers(8 / self.shards, None)?;
+        ensure!(
+            self.desk.valid_misses(&self.proxy_finish_us),
+            "Invalid proxy miss evidence"
+        );
         self.capture_finish_us
             .check_transfers(8 / self.shards, Some(&self.missing_masks))?;
         self.validate_output(n - READ)?;
@@ -735,6 +782,7 @@ impl Report {
 }
 
 struct View {
+    miss_index: usize,
     rate: usize,
     axis: Axis,
     other_axis: Axis,
@@ -915,7 +963,15 @@ impl Report {
 
 impl View {
     fn cycle_link(&mut self, cx: &mut Context<Self>) {
-        if self.anchor == 1 && self.report.desk.payload_model.is_some() {
+        if self.anchor != 1 {
+            return;
+        }
+        let desk = &self.report.desk;
+        let misses = desk.misses(self.slot);
+        if misses.len() > 1 {
+            self.miss_index = (self.miss_index + 1) % misses.len();
+            cx.notify();
+        } else if desk.payload_model.is_some() {
             self.rate = (self.rate + 1) % 5;
             cx.notify();
         }
@@ -929,6 +985,30 @@ impl View {
                 .into_any_element();
         }
         let desk = &self.report.desk;
+        let misses = desk.misses(self.slot);
+        if !misses.is_empty() {
+            let m = &misses[self.miss_index % misses.len()];
+            let ms = |v: u64| v as f64 / 1000.;
+            let cam = char::from(b'A' + m.camera as u8);
+            let summary = format!(
+                "{cam} missing · Read {:.3}–{:.3} ms · Publish {:.3}–{:.3} ms",
+                ms(m.check_us),
+                ms(m.miss_us),
+                ms(m.publish_start_us),
+                ms(m.published_us)
+            );
+            if misses.len() == 1 {
+                return text(summary, AMBER).into_any_element();
+            }
+            return text(format!("{summary}   L  Next camera ›"), AMBER)
+                .id("next-miss")
+                .cursor_pointer()
+                .bg(rgb(PANEL))
+                .px_2()
+                .hover(|el| el.bg(rgb(0x25435b)))
+                .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)))
+                .into_any_element();
+        }
         if let Some(model) = &desk.payload_model {
             let tip = model.tip();
             return text(model.summary(self.rate), BLUE)
@@ -1339,6 +1419,7 @@ pub(super) fn open(path: &Path) -> Result<()> {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| View {
+                    miss_index: 0,
                     rate: 2,
                     axis,
                     other_axis,
@@ -1385,6 +1466,7 @@ mod tests {
             publisher_finish_us: timing(),
             capture_finish_us: timing(),
             desk: Desk {
+                miss_checks: None,
                 payload_model: None,
                 phase_us: 2000,
                 wait_until_us: 12000,
@@ -1500,6 +1582,33 @@ mod tests {
         r.grade.input_slots = 51;
         r.grade.budget_us = 1_020_000;
         assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn failed_proxy_checks_match_camera_order_and_their_own_lane_clocks() {
+        let mut r = fixture();
+        r.clean = false;
+        r.desk.missing_masks = vec![(25, 0b10000100)];
+        r.desk.complete_sets -= 1;
+        let miss = |camera| ProxyMiss {
+            source: 25,
+            camera,
+            render_start_us: 100,
+            publish_start_us: 1850,
+            published_us: 1900,
+            check_us: 1500,
+            miss_us: 1800,
+        };
+        r.desk.miss_checks = Some(vec![miss(2), miss(7)]);
+        r.validate().unwrap();
+        r.desk.miss_checks.as_mut().unwrap().swap(0, 1);
+        assert!(r.validate().is_err());
+        let rows = r.desk.miss_checks.as_mut().unwrap();
+        rows.swap(0, 1);
+        rows[1].published_us = 2001;
+        assert!(r.validate().is_err());
+        r.desk.miss_checks = None;
+        r.validate().unwrap();
     }
 
     #[test]

@@ -15,6 +15,27 @@ struct Angle {
 }
 
 impl Angle {
+    fn produce(
+        &mut self,
+        index: u64,
+        tick: usize,
+        shared: Option<&[u8]>,
+        observation: Option<&mut Production>,
+    ) -> Result<()> {
+        let frame = if let Some(frame) = shared {
+            let stamp = Camera::tag(tick, self.id);
+            ensure!(
+                frame.starts_with(&stamp) && frame.ends_with(&stamp),
+                "wrong proxy source at {index}"
+            );
+            frame
+        } else {
+            Camera::stamp(&mut self.full, tick, self.id);
+            &self.full
+        };
+        publish(index, frame, &mut self.small, &mut self.writer, observation)
+    }
+
     fn open(domain: &Path, id: usize, shared: bool) -> Result<Self> {
         let pair = pair(id)?;
         let writer = ProxyWriter::new(domain, pair)?;
@@ -39,6 +60,51 @@ pub(super) struct Desk {
     pub bytes: usize,
 }
 
+pub(super) const KEEP: usize = 32;
+#[derive(Default, Clone, Copy, serde::Serialize)]
+struct Production {
+    render_start_us: u64,
+    publish_start_us: u64,
+    published_us: u64,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct Miss {
+    pub source: usize,
+    pub camera: usize,
+    check_us: u64,
+    miss_us: u64,
+    #[serde(flatten)]
+    production: Production,
+}
+
+pub(super) struct Evidence {
+    pub offsets: Vec<u64>,
+    pub rows: Vec<Desk>,
+    pub misses: Vec<Miss>,
+}
+
+fn publish(
+    index: u64,
+    frame: &[u8],
+    small: &mut [u8],
+    writer: &mut ProxyWriter,
+    mut observation: Option<&mut Production>,
+) -> Result<()> {
+    if let Some(t) = observation.as_deref_mut() {
+        t.render_start_us = publication_offset_us(index)?;
+    }
+    small_frame(frame, small)?;
+    if let Some(t) = observation.as_deref_mut() {
+        t.publish_start_us = publication_offset_us(index)?;
+    }
+    writer.publish(index, small)?;
+    if let Some(t) = observation {
+        t.published_us = publication_offset_us(index)?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "bridge")]
 fn sample(
     domain: &Path,
@@ -47,6 +113,7 @@ fn sample(
     base: u64,
     (phase, end): (u64, u64),
     rows: &mut [Desk],
+    misses: &mut Vec<Miss>,
 ) -> Result<()> {
     let mut inputs = (first..first + width)
         .map(|id| Ok((ProxyReader::new(domain, pair(id)?)?, vec![0; PROXY_BYTES])))
@@ -58,13 +125,23 @@ fn sample(
         // Take every local sample before doing any JPEG work. A miss
         // must not get extra time from another camera's encoder.
         for (i, (reader, buf)) in inputs.iter_mut().enumerate() {
+            let check_us = publication_offset_us(index)?;
             let budget = if end == phase {
                 0
             } else {
-                end.saturating_sub(publication_offset_us(index)?)
+                end.saturating_sub(check_us)
             };
             if !reader.read_for(index, buf, std::time::Duration::from_micros(budget))? {
                 row.gaps |= 1 << (first + i);
+                if misses.len() < KEEP {
+                    misses.push(Miss {
+                        source: tick,
+                        camera: first + i,
+                        check_us,
+                        miss_us: publication_offset_us(index)?,
+                        production: Production::default(),
+                    });
+                }
             }
         }
         for (i, (_, buf)) in inputs.iter().enumerate() {
@@ -85,19 +162,23 @@ pub(super) fn run(
     go: Receiver<u64>,
     desk: Option<(u64, u64)>,
     source: Option<Receiver<(u64, super::Source)>>,
-) -> Result<(Vec<u64>, Vec<Desk>)> {
+) -> Result<Evidence> {
     let mut angles = (first..first + width)
         .map(|id| Angle::open(domain, id, source.is_some()))
         .collect::<Result<Vec<_>>>()?;
     let mut got = vec![0; PROXY_BYTES];
     let mut offsets = vec![0; count];
+    let mut production =
+        vec![Production::default(); if desk.is_some() { count * width } else { 0 }];
+    let mut misses = Vec::<Miss>::with_capacity(KEEP);
     let base = go.recv()?;
     let mut rows = vec![Desk::default(); if desk.is_some() { count } else { 0 }];
     thread::scope(|scope| -> Result<()> {
         #[cfg(feature = "bridge")]
         let consumer = desk.map(|phase| {
             let output = &mut rows;
-            scope.spawn(move || sample(domain, first, width, base, phase, output))
+            let evidence = &mut misses;
+            scope.spawn(move || sample(domain, first, width, base, phase, output, evidence))
         });
         #[cfg(not(feature = "bridge"))]
         let _ = (scope, &mut rows);
@@ -115,19 +196,13 @@ pub(super) fn run(
                 None
             };
             for (i, angle) in angles.iter_mut().enumerate() {
-                let frame = if let Some(bank) = &frames {
-                    let stamp = Camera::tag(tick, angle.id);
-                    ensure!(
-                        bank[i].starts_with(&stamp) && bank[i].ends_with(&stamp),
-                        "wrong proxy source at {index}"
-                    );
-                    &bank[i]
-                } else {
-                    Camera::stamp(&mut angle.full, tick, angle.id);
-                    &angle.full
-                };
-                small_frame(frame, &mut angle.small)?;
-                angle.writer.publish(index, &angle.small)?;
+                let observation = production.get_mut(tick * width + i);
+                angle.produce(
+                    index,
+                    tick,
+                    frames.as_ref().map(|bank| bank[i].as_slice()),
+                    observation,
+                )?;
             }
             drop(frames);
             for angle in &mut angles {
@@ -147,5 +222,12 @@ pub(super) fn run(
         }
         Ok(())
     })?;
-    Ok((offsets, rows))
+    for miss in &mut misses {
+        miss.production = production[miss.source * width + (miss.camera - first)];
+    }
+    Ok(Evidence {
+        offsets,
+        rows,
+        misses,
+    })
 }

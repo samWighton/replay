@@ -471,22 +471,54 @@ fn start_clock() -> Result<u64> {
 }
 
 struct Delivery {
+    misses: Vec<proxies::Miss>,
     rows: Vec<proxies::Desk>,
     replies: Vec<link::Reply>,
 }
 impl Delivery {
+    fn report(self, (us, end): (u64, u64)) -> serde_json::Value {
+        let Self {
+            rows,
+            replies,
+            mut misses,
+        } = self;
+        // Each shard retained its earliest KEEP misses. No later local
+        // entry can appear in the earliest KEEP across all shards.
+        misses.sort_unstable_by_key(|m| (m.source, m.camera));
+        misses.truncate(proxies::KEEP);
+        let gaps = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.gaps != 0)
+            .map(|(i, r)| (i, r.gaps))
+            .collect::<Vec<_>>();
+        serde_json::json!({
+            "phase_us":us,
+            "miss_checks":misses,
+            "payload_model":link::estimate(replies,&rows),
+            "wait_until_us":end,
+            "native_jpeg":cfg!(feature="native-jpeg"),
+            "missing_masks":gaps,
+            "complete_sets":rows.len()-gaps.len(),
+            "jpeg_bytes":rows.iter().map(|r|r.bytes).sum::<usize>(),
+            "finish_us":timing(rows.iter().map(|r|r.finish).collect())
+        })
+    }
+
     fn new(count: usize, workers: usize) -> Self {
         Self {
+            misses: Vec::with_capacity(workers * proxies::KEEP),
             rows: vec![proxies::Desk::default(); count],
             replies: Vec::with_capacity(count * workers),
         }
     }
 }
-fn combine(times: &mut [u64], desk: &mut Delivery, result: (Vec<u64>, Vec<proxies::Desk>)) {
-    for (t, offset) in times.iter_mut().zip(result.0) {
+fn combine(times: &mut [u64], desk: &mut Delivery, result: proxies::Evidence) {
+    desk.misses.extend(result.misses);
+    for (t, offset) in times.iter_mut().zip(result.offsets) {
         *t = (*t).max(offset);
     }
-    for (tick, row) in result.1.into_iter().enumerate() {
+    for (tick, row) in result.rows.into_iter().enumerate() {
         let t = &mut desk.rows[tick];
         desk.replies.push(link::Reply::new(tick, &row));
         t.finish = t.finish.max(row.finish);
@@ -637,24 +669,7 @@ fn report(
             .iter()
             .chain(&captured)
             .all(|t| t.finish() < 20_000);
-    let delivery = desk.map(|((us, end), Delivery { rows, replies })| {
-        let gaps = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.gaps != 0)
-            .map(|(i, r)| (i, r.gaps))
-            .collect::<Vec<_>>();
-        serde_json::json!({
-            "phase_us": us,
-            "payload_model":link::estimate(replies,&rows),
-            "wait_until_us":end,
-            "native_jpeg": cfg!(feature="native-jpeg"),
-            "missing_masks": gaps,
-            "complete_sets": count - gaps.len(),
-            "jpeg_bytes": rows.iter().map(|r| r.bytes).sum::<usize>(),
-            "finish_us": timing(rows.iter().map(|r| r.finish).collect())
-        })
-    });
+    let delivery = desk.map(|(phase, d)| d.report(phase));
     println!(
         "{}",
         serde_json::json!({"schema":"replay-window-1","verified_tail_slots":checked,"synthetic":true,"grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),"clip_frames":if matches!(mode,Mode::Clips(_)){8}else{0},"mxl_lag":lag,"hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,"shards":workers,"frames":count,"missing_masks":missing,

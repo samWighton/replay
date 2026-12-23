@@ -11,7 +11,29 @@ pub(super) struct Trace {
 }
 
 impl Report {
+    pub(super) fn speed_label(&self) -> &'static str {
+        match self.grade.replay_repeats {
+            Some(2) => "½× ",
+            Some(4) => "¼× ",
+            _ => "",
+        }
+    }
+    pub(super) fn replay_position(&self, i: usize) -> String {
+        let source = self.replayed(i).unwrap();
+        if let Some(repeats) = self.grade.replay_repeats {
+            let phase = (i - self.replay_start.unwrap()) % repeats + 1;
+            format!("{source} ({phase}/{repeats})")
+        } else {
+            source.to_string()
+        }
+    }
     pub(super) fn valid_length(&self) -> bool {
+        if self.schema == "replay-window-9" || self.grade.replay_repeats.is_some() {
+            return self.schema == "replay-window-9"
+                && matches!(self.grade.replay_repeats, Some(2 | 4))
+                && matches!(self.grade.replay_len, Some(2..=25))
+                && self.grade.replay_ticks() <= 50;
+        }
         match self.grade.replay_len {
             Some(n) if n != 25 => self.schema == "replay-window-8" && (2..=50).contains(&n),
             _ => {
@@ -48,10 +70,15 @@ impl Report {
 
     pub(super) fn valid_replay_cut(&self) -> bool {
         let Some((start, a, change, b)) = self.grade.replay_cut else {
-            return !matches!(self.schema.as_str(), "replay-window-7" | "replay-window-8");
+            return !matches!(
+                self.schema.as_str(),
+                "replay-window-7" | "replay-window-8" | "replay-window-9"
+            );
         };
-        matches!(self.schema.as_str(), "replay-window-7" | "replay-window-8")
-            && self.replay_start == Some(start)
+        matches!(
+            self.schema.as_str(),
+            "replay-window-7" | "replay-window-8" | "replay-window-9"
+        ) && self.replay_start == Some(start)
             && self.replay_source.is_some()
             && self.grade.camera_cycle == Some([0, 2, 4, 6, 1, 3, 5, 7])
             && self.cut_slip_us == 0
@@ -61,14 +88,14 @@ impl Report {
             && a != b
             && start < MAX_FRAMES
             && change > start
-            && change < start + self.mark_len()
+            && change < start + self.grade.replay_ticks()
     }
     fn replay_cell(&self, output: usize) -> Option<ReplayCell> {
         let source = self.replayed(output)?;
         let programme = &self.grade.programme;
         let returned = programme.monitor.as_ref()?.turn_us.get(output)?.2;
         Some(ReplayCell {
-            source,
+            position: self.replay_position(output),
             proxy_missing: mask(&self.desk.missing_masks, source)
                 & (1 << self.grade.camera(output))
                 != 0,
@@ -114,7 +141,7 @@ impl Report {
 }
 
 struct ReplayCell {
-    source: usize,
+    position: String,
     proxy_missing: bool,
     camera: char,
     cut: bool,
@@ -132,9 +159,9 @@ impl ReplayCell {
             ),
         };
         format!(
-            "{} source {}{} · Programme: {} · {delivery}",
+            "{} picture {}{} · Programme: {} · {delivery}",
             self.camera,
-            self.source,
+            self.position,
             if self.proxy_missing {
                 " · Proxy missing"
             } else {
@@ -167,9 +194,13 @@ impl View {
         let active = self.anchor >= 4 && r.replayed(selected).is_some();
         let mut bar = row().flex_wrap();
         let mut caption = label.clone();
-        if active && let Some(start) = r.replay_start {
-            let age = start + r.programme_delay() - r.mark().start;
-            caption = format!("I  After replay ›   ·   {:.2} s old", age as f64 / 50.);
+        if active {
+            let age = selected + r.programme_delay() - r.replayed(selected).unwrap();
+            caption = format!(
+                "I  After replay ›   ·   {}{:.2} s old",
+                r.speed_label(),
+                age as f64 / 50.
+            );
         }
         if self.showing_return {
             bar = bar.child(text("Proxy / Programme / Return", MUTED));
@@ -192,7 +223,7 @@ impl View {
         }
         if active && let Some(start) = r.replay_start {
             let mut strip = div().flex().flex_1().h(px(18.));
-            let len = r.mark_len();
+            let len = r.grade.replay_ticks();
             for output in start..start + len {
                 let Some(cell) = r.replay_cell(output) else {
                     continue;
@@ -279,7 +310,7 @@ impl View {
             return None;
         }
         let camera = self.report.grade.angle(trace.output);
-        let picture = self.report.replayed(trace.output)?;
+        let picture = self.report.replay_position(trace.output);
         let line = if trace.missing {
             let gap = self
                 .report
@@ -298,7 +329,7 @@ impl View {
             return None;
         };
         let camera = self.report.grade.angle(t.output);
-        let source = self.report.replayed(t.output)?;
+        let source = self.report.replay_position(t.output);
         let kind = if t.input_lane == 1 { "JPEG" } else { "HQ" };
         Some(format!("{kind} {camera} {} · Replay {source}", t.capture))
     }
@@ -314,7 +345,10 @@ impl View {
         let (trace, back) = self.capture_trace()?;
         let camera = self.report.grade.angle(trace.output);
         let label = if back {
-            format!("H  Replay {camera} {}", self.report.replayed(trace.output)?)
+            format!(
+                "H  Replay {camera} {}",
+                self.report.replay_position(trace.output)
+            )
         } else if trace.missing {
             format!("H  Gap {camera} at {}", trace.capture)
         } else {
@@ -338,6 +372,41 @@ impl View {
             .into_any_element(),
         )
     }
+}
+
+#[test]
+fn slow_motion_retains_original_mark_and_distinguishes_repeat_cuts() {
+    let mut r = super::tests::fixture();
+    r.schema = "replay-window-9".into();
+    r.replay_start = Some(574);
+    r.replay_source = Some(127);
+    r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+    r.grade.replay_cut = Some((574, 1, 591, 5));
+    for (repeat, n) in [(2, 25), (4, 12)] {
+        r.grade.replay_repeats = Some(repeat);
+        r.grade.replay_len = Some(n);
+        assert!(r.valid_length() && r.valid_replay_cut());
+        assert_eq!(r.mark(), 127..127 + n);
+        assert_eq!(r.replayed(590), r.replayed(591));
+        assert_eq!(r.grade.angle(590), 'B');
+        assert_eq!(r.grade.angle(591), 'F');
+        assert_eq!(
+            r.replay_position(591),
+            format!("{} (2/{repeat})", 127 + 16 / repeat)
+        );
+        assert_eq!(r.replayed(573 + n * repeat), Some(126 + n));
+        assert_eq!(r.replayed(574 + n * repeat), None);
+        r.grade.replay_len = Some(n + 1);
+        assert!(!r.valid_length());
+    }
+    r.grade.replay_len = Some(10);
+    for invalid in [None, Some(0), Some(1), Some(3), Some(usize::MAX)] {
+        r.grade.replay_repeats = invalid;
+        assert!(!r.valid_length());
+    }
+    r.schema = "replay-window-8".into();
+    r.grade.replay_repeats = Some(2);
+    assert!(!r.valid_length());
 }
 
 #[test]
@@ -458,7 +527,7 @@ fn replay_strip_keeps_output_and_confidence_independent() {
     );
     assert!(r.replay_cell(49).is_none());
     let black = r.replay_cell(51).unwrap();
-    assert_eq!(black.source, 9);
+    assert_eq!(black.position, "9");
     assert_eq!(black.fault, Some("Black"));
     assert_eq!(black.returned, Some(300));
     let missed = r.replay_cell(52).unwrap();

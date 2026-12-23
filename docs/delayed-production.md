@@ -762,6 +762,15 @@ The **P** comparison covers three positions. No source files or
 bank are needed to view them. Older reports can show Programme
 alone. Leave off `--proof` for timing-only reports.
 
+**Review slow motion.** In the eight-camera rehearsal, `½×` and `¼×`
+repeat each recorded picture twice or four times. `131 (2/4)` means
+the second presentation of original picture 131. In the Space viewer,
+Left and Right step through individual outputs. Up and Down move one
+original picture back or forward while keeping the same repeat number.
+J lands on the exact angle change, even between repeats of the same
+timestamp. A single missing camera sample can affect several outputs;
+each Programme return has its own deadline and receipt.
+
 **Inspect the full replay return.** With `--replay-at`, `--return-us`
 and `--proof`, press **I** to select the insert, then **Space** to
 inspect each JPEG sampled by the independent Programme monitor.

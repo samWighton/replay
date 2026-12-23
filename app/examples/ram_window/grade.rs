@@ -779,6 +779,28 @@ impl super::GradeConfig<'_> {
     }
 }
 
+impl Looks {
+    fn replay_report(&self, rows: &[Completion]) -> serde_json::Value {
+        let replay = self.base.replay;
+        let slow = replay.filter(|r| r.speed().repeats() > 1);
+        let work = slow.map(|r| {
+            let mut work = rows
+                .iter()
+                .filter(|row| r.presentation().contains(&(row.source as u64)))
+                .map(|row| (row.source, row.render_cpu_us))
+                .collect::<Vec<_>>();
+            work.sort_unstable();
+            work
+        });
+        serde_json::json!({
+            "replay_len":replay.map(|r|super::recorded(r).len()),
+            "replay_repeats":slow.map(|r|r.speed().repeats()),
+            "replay_work":work,
+            "replay_cut":replay.zip(self.base.rotation().edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
+        })
+    }
+}
+
 impl Pool {
     pub fn new(
         mode: Mode<'_>,
@@ -936,34 +958,35 @@ impl Pool {
             .transpose()?;
         let refused = refused_jobs(&self.submit.refusals);
         let count = |kind| submitted(&results, &declined, &drafts, |i| routes(i) == kind);
+        let mut replay = self.reference.replay_report(&slowest);
         slowest.sort_unstable_by_key(|r| (std::cmp::Reverse(r.finish_us), r.source));
         slowest.truncate(32);
         let (missing, late) = failed_jobs(&results, budget);
         let n = results.len() - missing.len();
         let timely = output_timely(self.recut.as_ref(), self.programme.as_ref());
-        Ok((
-            missing.is_empty() && late.is_empty() && timely,
-            serde_json::json!({
-                "process_list":self.reference.base.transform.id,"workers":lanes,"input_slots":self.lead,
-                "look":self.reference.report(alternate),
-                "reference_pictures":[self.reference.base.outputs.count,self.reference.insert.as_ref().map_or(0,|(_,look)|look.outputs.count)],
-                "revision":revision,
-                "worker_cpus":self.cpus,
-                "refused":refused,
-                "camera_cycle":rotation.cycle(),"recut":self.recut,
-                "replay_len":self.reference.base.replay.map(|r|super::recorded(r).len()),
-                "replay_cut":self.reference.base.replay.zip(rotation.edit()).map(|(r,(a,t,b))|(r.presentation().start,a,t,b)),
-                "verified_by_camera":verified_by_camera,
-                "slowest_jobs":slowest,
-                "loan":self.submit.loan,"loaned":count(Delivery::Replace),"immutable":count(Delivery::Immutable),
-                "early_loans":count(Delivery::Early),"reclaimed":reclaimed,
-                "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
-                "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
-                "declined_at_us":declined_at_us,
-                "verified":n,"budget_us":budget,"missing":missing,"late":late,"programme":self.programme,
-                "finish_us":finish_times(&results)
-            }),
-        ))
+        let mut report = serde_json::json!({
+            "process_list":self.reference.base.transform.id,"workers":lanes,"input_slots":self.lead,
+            "look":self.reference.report(alternate),
+            "reference_pictures":[self.reference.base.outputs.count,self.reference.insert.as_ref().map_or(0,|(_,look)|look.outputs.count)],
+            "revision":revision,
+            "worker_cpus":self.cpus,
+            "refused":refused,
+            "camera_cycle":rotation.cycle(),"recut":self.recut,
+            "verified_by_camera":verified_by_camera,
+            "slowest_jobs":slowest,
+            "loan":self.submit.loan,"loaned":count(Delivery::Replace),"immutable":count(Delivery::Immutable),
+            "early_loans":count(Delivery::Early),"reclaimed":reclaimed,
+            "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
+            "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
+            "declined_at_us":declined_at_us,
+            "verified":n,"budget_us":budget,"missing":missing,"late":late,"programme":self.programme,
+            "finish_us":finish_times(&results)
+        });
+        report
+            .as_object_mut()
+            .unwrap()
+            .append(replay.as_object_mut().unwrap());
+        Ok((missing.is_empty() && late.is_empty() && timely, report))
     }
 }
 

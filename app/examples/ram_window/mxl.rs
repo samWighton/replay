@@ -780,24 +780,39 @@ fn recorded(r: replay_pipeline::Insert) -> std::ops::Range<usize> {
     usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap()
 }
 
+#[cfg(test)]
 fn insert(value: &str, count: usize, delay: u64) -> Result<replay_pipeline::Insert> {
+    insert_at_speed(value, count, delay, replay_pipeline::ReplaySpeed::Normal)
+}
+fn insert_at_speed(
+    value: &str,
+    count: usize,
+    delay: u64,
+    speed: replay_pipeline::ReplaySpeed,
+) -> Result<replay_pipeline::Insert> {
     let (at, first) = value.split_once(':').unwrap_or((value, "0"));
     let (first, length) = match first.split_once(':') {
         Some((first, len)) => (first, len.parse::<usize>()?),
         None => (first, history::CLIP),
     };
     ensure!((2..=MAX_CLIP).contains(&length), "expected 2–50 pictures");
+    let duration = length as u64 * speed.repeats();
+    ensure!(
+        duration <= MAX_CLIP as u64,
+        "replay exceeds 50 output ticks at this speed"
+    );
     let at = at.parse::<u64>()?;
     let first = first.parse::<u64>()?;
     ensure!(
         at < count as u64
             && (500..=1500).contains(&at.saturating_sub(first))
-            && at + (length as u64) < count as u64,
+            && at + duration < count as u64,
         "expected TURN[:SOURCE[:LENGTH]] with 500–1500 ticks of replay age and a return during capture"
     );
-    replay_pipeline::Insert::new(
+    replay_pipeline::Insert::at_speed(
         first..first + length as u64,
         at.checked_sub(delay).context("invalid delay")?,
+        speed,
     )
     .context("invalid replay")
 }
@@ -831,6 +846,28 @@ fn capture_first_has_two_capture_steps_before_either_delivery() {
         serde_json::json!([5500, 7300, 8000, 20123])
     );
     assert_eq!(t.interval(1), [5500, 7300]);
+}
+
+#[test]
+fn slow_motion_bounds_output_duration_without_extending_the_hold() {
+    use replay_pipeline::ReplaySpeed::{Half, Quarter};
+    for (speed, n) in [(Half, 25), (Quarter, 12)] {
+        let timing = format!("627:127:{n}");
+        let end = 627 + n * speed.repeats() as usize;
+        assert!(insert_at_speed(&timing, end, 53, speed).is_err());
+        assert!(insert_at_speed(&format!("627:127:{}", n + 1), 727, 53, speed).is_err());
+        let r = insert_at_speed(&timing, end + 1, 53, speed).unwrap();
+        let phase = Phase {
+            extra: 23,
+            replay: Some(r),
+            ..Default::default()
+        };
+        assert_eq!(phase.schema(), "replay-window-9");
+        assert_eq!(phase.slots(), 39 + n);
+        assert_eq!(phase.mark(), 127..127 + n);
+        assert_eq!(r.timestamp((end - 54) as u64), Some(126 + n as u64));
+        assert_eq!(r.timestamp((end - 53) as u64), None);
+    }
 }
 
 #[test]
@@ -873,7 +910,9 @@ impl Phase<'_> {
     }
 
     fn schema(self) -> &'static str {
-        if self.replay.is_some() && self.mark_len() != history::CLIP {
+        if self.replay.is_some_and(|r| r.speed().repeats() > 1) {
+            "replay-window-9"
+        } else if self.replay.is_some() && self.mark_len() != history::CLIP {
             "replay-window-8"
         } else if self.rotation.edit().is_some() {
             "replay-window-7"
@@ -905,7 +944,7 @@ impl Phase<'_> {
             "replay needs --retain-extra 13–23 --check-reads and replaces --hold-first"
         );
         let delay = lag + (self.extra + DELAY + grade.lead + 1) as u64;
-        let replay = insert(value.timing, count, delay)?;
+        let replay = insert_at_speed(value.timing, count, delay, value.speed)?;
         ensure!(
             recorded(replay).len() == history::CLIP || value.cut.is_some(),
             "custom replay length requires --replay-cut"

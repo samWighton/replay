@@ -1896,6 +1896,35 @@ The original rotation continues outside it. `replay-window-8` uses
 `grade.replay_len` for the actual duration. The report keeps the
 same three-picture proof size.
 
+`--replay-at 627:127:12 --replay-speed quarter --replay-cut B:17:F`
+holds 12 pictures per camera. It schedules 48 separate Programme
+Grains. B131 appears on output 17, then F131 on outputs 18–20
+(counting from one). The original timestamp remains the same across
+that cut. `--replay-speed half` presents each timestamp twice.
+Both speeds require a cut and allow up to 50 output ticks. The
+10–30 s age constraint applies at entry; age grows during playback.
+`replay-window-9` reports `grade.replay_len` in recorded pictures
+and `grade.replay_repeats` as 2 or 4. Cut and recut offsets, look
+changes and proof positions count output ticks. Sampling reuses the
+original camera JPEG for each identical camera and timestamp. Each
+presentation still requests both held HQ reads, grades independently
+and verifies the return against its selected camera, timestamp and
+look. This rehearsal uses frame repetition without interpolation.
+
+With B:17:F at half speed, the cut landed on the second presentation
+of picture 135. The 727-turn trial delivered all 715 outputs and
+returns but failed capture turn 157: C/D finished at +30.269 ms
+with 2.819 and 9.204 ms of measured runnable delay. Moving the cut
+one tick later with one tick of notice passed. A zero-notice request
+kept the original cut and also passed. At quarter speed B:17:F
+passed with 51 slots per camera. A one-tick F131 proxy stall removed
+the three F131 input samples while the B131 sample and all 715
+Programme returns survived. Omitting F138 HQ instead produced 31
+black insert positions and one ordinary black picture. A 30-second
+quarter-speed trial changed the edit to B:47:A and passed all 3,430
+reads and 1,715 presentations. Matching angle, timestamp and look
+gave identical JPEGs across repeats in these runs.
+
 With 23 extra ticks the 50-picture trial allocates 89 slots per
 camera, 1,105,920,000 more bytes total than the half-second trial.
 The first 14 ordinary dispatches within the mark happen before its
@@ -2013,6 +2042,19 @@ publisher reached +31.592 ms. Both steps used over 11 ms of thread
 CPU with zero recorded run queue delay. Last capture attempts stayed
 within +18.422 ms but the longest full turn reached +24.706 ms.
 The early concentration alone does not establish a cause.
+
+The repeat with page counters and selective references passed
+all five minutes, including 15,000 complete camera sets. Last
+capture attempt peaked at +14.864 ms, complete turn +15.754 ms,
+Programme +6.952 ms and return +14.331 ms. The last cut had
+19.941 ms decision margin and 222.616 ms render margin. All 50
+return JPEGs totalled 707,483 bytes, and the original camera JPEGs
+added 694,331 bytes. The three slowest publisher turns (4, 3, 2)
+each recorded 1,350 minor faults on **each** camera of the winning
+pair, with zero major faults and zero measured runnable delay.
+That count matches the number of 4 KiB pages in one v210 picture.
+None of the 32 slowest complete capture turns recorded a page fault.
+These counters were absent from the earlier failed trial.
 
 Preflight now computes graded fixture bodies only for reachable
 camera and bank positions. Include both possible cuts until the

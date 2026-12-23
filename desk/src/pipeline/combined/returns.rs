@@ -16,6 +16,7 @@ pub(super) enum Reason {
     ReportLimit,
 }
 
+#[derive(Clone)]
 pub(super) struct Frame {
     bytes: usize,
     image: Option<Arc<gpui::RenderImage>>,
@@ -36,9 +37,11 @@ impl Cameras {
         let Self::Samples(frames) = self else {
             return true;
         };
-        frames.len() == r.mark_len()
+        frames.len() == r.grade.replay_ticks()
             && frames.iter().enumerate().all(|(j, (id, grain, frame))| {
-                let source = r.mark().start + j;
+                let Some(source) = r.replayed(start + j) else {
+                    return false;
+                };
                 *id == r.grade.camera(start + j)
                     && *id < 8
                     && base.checked_add(source as u64) == Some(*grain)
@@ -56,9 +59,23 @@ fn camera_frames<'de, D: serde::Deserializer<'de>>(
     if !(2..=50).contains(&rows.len()) {
         return Err(D::Error::custom("Invalid original proxy count"));
     }
-    rows.into_iter()
-        .map(|(id, grain, entry)| Ok((id, grain, frame(entry)?)))
-        .collect()
+    let mut frames: Vec<(usize, u64, Frame)> = Vec::with_capacity(rows.len());
+    for (i, (id, grain, entry)) in rows.iter().enumerate() {
+        // Two presentations of one camera Grain share a single sample.
+        // The same timestamp from another camera is a different Flow.
+        let sample = if let Some((last_id, last_grain, decoded)) = frames.last()
+            && (last_id, last_grain) == (id, grain)
+        {
+            if &rows[i - 1].2 != entry {
+                return Err(D::Error::custom("Conflicting camera samples for one Grain"));
+            }
+            decoded.clone()
+        } else {
+            frame(entry.as_deref())?
+        };
+        frames.push((*id, *grain, sample));
+    }
+    Ok(frames)
 }
 
 fn decode<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Frame>, D::Error> {
@@ -67,10 +84,10 @@ fn decode<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Fra
     if !(2..=50).contains(&data.len()) {
         return Err(D::Error::custom("Invalid replay JPEG count"));
     }
-    data.into_iter().map(frame).collect()
+    data.iter().map(|s| frame(s.as_deref())).collect()
 }
 
-fn frame<E: serde::de::Error>(entry: Option<String>) -> std::result::Result<Frame, E> {
+fn frame<E: serde::de::Error>(entry: Option<&str>) -> std::result::Result<Frame, E> {
     let Some(encoded) = entry else {
         return Ok(Frame {
             bytes: 0,
@@ -120,7 +137,7 @@ impl Report {
 
     fn next_replay_issue(&self, i: usize) -> Option<usize> {
         let first = self.replay_start?;
-        let end = first + self.mark_len();
+        let end = first + self.grade.replay_ticks();
         (i + 1..end).chain(first..i).find(|&at| {
             let (programme, proxy, monitor) = self.replay_faults(at);
             let (old, missed, returned) = if at == first {
@@ -136,12 +153,18 @@ impl Report {
 
     fn return_step(&self, i: usize, key: &str) -> Option<usize> {
         let first = self.replay_start?;
-        let last = first + self.mark_len() - 1;
+        let last = first + self.grade.replay_ticks() - 1;
         match key {
             "home" => Some(first),
             "end" => Some(last),
             "left" if i > first => Some(i - 1),
             "right" if i < last => Some(i + 1),
+            "up" => i
+                .checked_sub(self.grade.replay_repeats?)
+                .filter(|&j| j >= first),
+            "down" => i
+                .checked_add(self.grade.replay_repeats?)
+                .filter(|&j| j <= last),
             "n" => self.next_replay_issue(i),
             "j" => {
                 (first + 1..=last).find(|&at| self.grade.camera(at) != self.grade.camera(at - 1))
@@ -265,7 +288,7 @@ impl View {
         div().id("return-review").track_focus(&self.focus).size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa)).p_4()
             .on_key_down(cx.listener(|v,e:&gpui::KeyDownEvent,_,cx|{
                 let key=e.keystroke.key.as_str();
-                if e.keystroke.modifiers!=Default::default() || e.is_held && !matches!(key,"left"|"right"){return;}
+                if e.keystroke.modifiers!=Default::default() || e.is_held && !matches!(key,"left"|"right"|"up"|"down"){return;}
                 if matches!(key,"escape"|"space"){v.showing_return=false;}
                 else if key=="h"{v.trace_hq(cx);return;}
                 else {
@@ -279,7 +302,7 @@ impl View {
                 .child(row().justify_between().child("Synthetic MXL rehearsal · Independent Programme return")
                     .child(text("Esc · Back to timing",BLUE).id("back").cursor_pointer().on_click(cx.listener(|v,_,_,cx|{v.showing_return=false;cx.notify();}))))
                 .child(row().justify_between()
-                    .child(format!("Planned {} · Source {source} · {:.2} s old",r.grade.angle(i),(i+r.programme_delay()-source) as f64/50.))
+                    .child(format!("{}Planned {} · Picture {} · {:.2} s old",r.speed_label(),r.grade.angle(i),r.replay_position(i),(i+r.programme_delay()-source) as f64/50.))
                     .child(text(format!("Programme: {}",fault.unwrap_or("On time")),if fault.is_some(){AMBER}else{MINT}))
                     .child(text(status,if received.is_none_or(|us|us>=PERIOD){AMBER}else{BLUE})))
                 .child(pictures)
@@ -291,9 +314,11 @@ impl View {
                     }else{format!("Output {}   ·   Flow {}",p.first+i as u64,p.flow.as_deref().unwrap())},MUTED))
                     .children(self.trace_button(cx)))
                 .child(row().flex_wrap()
-                    .child(text("← →  Picture     Home / End  Bounds     J  Angle change     Space  Back to timing",BLUE))
+                    .child(text(if r.grade.replay_repeats.is_some(){
+                        "← →  Output     ↑ ↓  Original     Home / End  Bounds     J  Cut     Space  Back"
+                    }else{"← →  Picture     Home / End  Bounds     J  Angle change     Space  Back to timing"},BLUE))
                     .when_some(r.next_replay_issue(i),|el,next|el.child(
-                        text(format!("N  Issue at {} ›",r.replayed(next).unwrap()),AMBER)
+                        text(format!("N  Issue at {} ›",r.replay_position(next)),AMBER)
                         .id("return-issue").cursor_pointer().on_click(cx.listener(move|v,_,_,cx|{
                             v.slot=next+v.report.delay(v.anchor);
                             cx.notify();
@@ -338,6 +363,16 @@ fn original_proxy_sequence_follows_original_ticks_even_for_missing_hq() {
 }
 
 #[test]
+fn repeated_proxy_positions_must_agree_on_the_one_sample() {
+    let read = |samples| serde_json::from_value::<Cameras>(serde_json::json!({"samples":samples}));
+    assert!(read(serde_json::json!([[1, 131, null], [1, 131, null]])).is_ok());
+    let Err(error) = read(serde_json::json!([[1, 131, null], [1, 131, "YWJj"]])) else {
+        panic!()
+    };
+    assert!(error.to_string().contains("Conflicting camera samples"));
+}
+
+#[test]
 fn returns_keep_empty_positions_and_bound_decoding() {
     use serde_json::json;
     let read = |rows| serde_json::from_value::<Images>(json!({"jpeg_base64":rows}));
@@ -359,4 +394,14 @@ fn return_review_stops_at_both_ends_and_uses_the_effective_angle() {
     assert_eq!(r.return_step(99, "home"), Some(50));
     r.grade.replay_len = Some(2);
     assert_eq!(r.return_step(50, "end"), Some(51));
+    assert_eq!(r.return_step(50, "down"), None);
+    r.grade.replay_repeats = Some(4);
+    r.grade.replay_cut = Some((50, 1, 51, 5));
+    assert_eq!(r.return_step(50, "j"), Some(51));
+    assert_eq!(r.return_step(51, "up"), None);
+    assert_eq!(r.return_step(51, "down"), Some(55));
+    assert_eq!(r.return_step(55, "up"), Some(51));
+    assert_eq!(r.return_step(55, "down"), None);
+    assert_eq!(r.return_step(55, "right"), Some(56));
+    assert_eq!(r.return_step(55, "end"), Some(57));
 }

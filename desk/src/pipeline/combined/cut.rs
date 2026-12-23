@@ -182,7 +182,7 @@ impl Report {
     }
     fn overlaps_insert(&self, start: usize) -> bool {
         self.replay_start
-            .is_some_and(|s| s < start + FRAMES && s + self.mark_len() > start)
+            .is_some_and(|s| s < start + FRAMES && s + self.grade.replay_ticks() > start)
     }
 
     pub(in crate::pipeline) fn rehearsal(&self, i: usize) -> Result<Setup> {

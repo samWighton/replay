@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use replay_pipeline::{AngleCut, Insert};
 
 pub(super) struct Schedule<'a> {
+    pub speed: replay_pipeline::ReplaySpeed,
     pub timing: &'a str,
     pub cut: Option<&'a str>,
     pub omit: Option<&'a str>,
@@ -14,6 +15,17 @@ pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>
     let (args, omit) = super::option(args, "--omit-hq");
     let (args, recut) = super::option(args, "--recut");
     let (args, cut) = super::option(args, "--replay-cut");
+    let (args, speed) = super::option(args, "--replay-speed");
+    ensure!(
+        speed.is_none() || cut.is_some(),
+        "--replay-speed requires --replay-cut"
+    );
+    let speed = match speed {
+        None => replay_pipeline::ReplaySpeed::Normal,
+        Some("half") => replay_pipeline::ReplaySpeed::Half,
+        Some("quarter") => replay_pipeline::ReplaySpeed::Quarter,
+        _ => anyhow::bail!("expected --replay-speed half|quarter"),
+    };
     ensure!(
         (omit.is_none() && recut.is_none()) || cut.is_some(),
         "--omit-hq and --recut require --replay-cut"
@@ -26,6 +38,7 @@ pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>
     Ok((
         args,
         timing.map(|timing| Schedule {
+            speed,
             timing,
             cut,
             omit,
@@ -64,6 +77,23 @@ pub(super) fn parse(value: &str, insert: Insert) -> Result<AngleCut<usize>> {
     );
     AngleCut::new(insert, [first, second], after)
         .context("replay cut requires different cameras and at least one picture on each side")
+}
+
+#[test]
+fn slow_motion_requires_an_explicit_edit() {
+    let args = [
+        "--replay-at",
+        "627:127",
+        "--replay-speed",
+        "half",
+        "--replay-cut",
+        "B:49:F",
+    ]
+    .map(str::to_owned);
+    let (rest, schedule) = options(&args).unwrap();
+    assert!(rest.is_empty());
+    assert_eq!(schedule.unwrap().speed, replay_pipeline::ReplaySpeed::Half);
+    assert!(options(&args[..4]).is_err());
 }
 
 #[test]

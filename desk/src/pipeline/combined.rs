@@ -545,6 +545,7 @@ struct Grade {
     camera_cycle: Option<[usize; 8]>,
     replay_cut: Option<(usize, usize, usize, usize)>,
     replay_len: Option<usize>,
+    replay_repeats: Option<usize>,
     recut: Option<recut::Receipt>,
     verified_by_camera: Option<[usize; 8]>,
     slowest_jobs: Option<Vec<GradeJob>>,
@@ -701,11 +702,14 @@ impl Grade {
             None => "Grade not submitted",
         }
     }
+    fn replay_ticks(&self) -> usize {
+        self.replay_len.unwrap_or(25) * self.replay_repeats.unwrap_or(1)
+    }
     // Older rehearsals always graded the first member of each pair.
     // Both schedules switch pairs on the same delayed read boundaries.
     fn camera(&self, source: usize) -> usize {
         if let Some((start, a, change, b)) = self.replay_cut
-            && (start..start + self.replay_len.unwrap_or(25)).contains(&source)
+            && (start..start + self.replay_ticks()).contains(&source)
         {
             return if source < change { a } else { b };
         }
@@ -986,7 +990,8 @@ impl Report {
         Some(format!(
             "{} source {}   ·   Grade {:.3} ms early   ·   Programme {:.3} ms before deadline",
             self.grade.angle(source),
-            self.replayed(source).unwrap_or(source),
+            self.replayed(source)
+                .map_or_else(|| source.to_string(), |_| self.replay_position(source)),
             grade_left as f64 / 1000.,
             output_left as f64 / 1000.
         ))
@@ -1099,7 +1104,8 @@ impl Report {
         let outcome = self.grade.programme.fault_at(i)?;
         let mut label = format!(
             "{target}   ·   {outcome} at source {}",
-            self.replayed(i).unwrap_or(i)
+            self.replayed(i)
+                .map_or_else(|| i.to_string(), |_| self.replay_position(i))
         );
         if point.black {
             let g = &self.grade;
@@ -1169,16 +1175,17 @@ impl Report {
                     "{} → {} at {}",
                     self.grade.angle(start),
                     self.grade.angle(change),
-                    self.mark().start + change - start
+                    self.replay_position(change)
                 )
             });
-            let len = self.mark_len();
+            let len = self.grade.replay_ticks();
+            let speed = self.speed_label();
             let passed = (start..start + len)
                 .filter(|&i| self.grade.programme.fault_at(i).is_none())
                 .count();
             return Some((
                 format!(
-                    "I  Replay {:.2} s · {passed}/{len} on time · {reads} · {checks} · Drain {:.2} ms ›",
+                    "I  Replay {speed}{:.2} s · {passed}/{len} on time · {reads} · {checks} · Drain {:.2} ms ›",
                     (start + self.programme_delay()) as f64 / 50.,
                     peak as f64 / 1000.
                 ),
@@ -1212,10 +1219,9 @@ impl Report {
         // Keep the regular cadence outside the edit. At most 51
         // comparisons cover both boundaries and the inserted pictures.
         let end = self.frames - READ;
-        let (first, after) = self
-            .grade
-            .replay_cut
-            .map_or((end, end), |(s, _, _, _)| (s, s + self.mark_len() + 1));
+        let (first, after) = self.grade.replay_cut.map_or((end, end), |(s, _, _, _)| {
+            (s, s + self.grade.replay_ticks() + 1)
+        });
         (25 - READ..first)
             .step_by(25)
             .chain((first..after).filter(|&i| self.angle_change(i)))
@@ -1404,7 +1410,7 @@ impl Report {
             (match self.schema.as_str() {
                 "replay-window-1" => self.grade.camera_cycle.is_none(),
                 "replay-window-2" | "replay-window-3" | "replay-window-4" | "replay-window-5"
-                | "replay-window-6" | "replay-window-7" | "replay-window-8" =>
+                | "replay-window-6" | "replay-window-7" | "replay-window-8" | "replay-window-9" =>
                     self.grade.camera_cycle.is_some() && self.mxl_history == Some(5),
                 _ => false,
             }) && self.valid_retention()
@@ -1560,9 +1566,15 @@ impl Report {
 
     fn replayed(&self, i: usize) -> Option<usize> {
         let first = self.replay_source.unwrap_or_default() as u64;
-        let insert = replay_pipeline::Insert::new(
+        let insert = replay_pipeline::Insert::at_speed(
             first..first.checked_add(self.mark_len() as u64)?,
             self.replay_start? as u64,
+            match self.grade.replay_repeats {
+                Some(2) => replay_pipeline::ReplaySpeed::Half,
+                Some(4) => replay_pipeline::ReplaySpeed::Quarter,
+                None => replay_pipeline::ReplaySpeed::Normal,
+                _ => return None,
+            },
         )?;
         insert.timestamp(i as u64).map(|s| s as usize)
     }
@@ -1595,7 +1607,11 @@ impl Report {
         let first = self.replay_source.unwrap_or_default();
         if matches!(
             self.schema.as_str(),
-            "replay-window-5" | "replay-window-6" | "replay-window-7" | "replay-window-8"
+            "replay-window-5"
+                | "replay-window-6"
+                | "replay-window-7"
+                | "replay-window-8"
+                | "replay-window-9"
         ) != self.replay_start.is_some()
             || (self.grade.replay_cut.is_none()
                 && (self.schema == "replay-window-6") != (first > 0))
@@ -1615,7 +1631,7 @@ impl Report {
             }
             let turn = start + self.programme_delay();
             if !(500..=1500).contains(&turn.saturating_sub(first))
-                || turn + self.mark_len() >= self.frames
+                || turn + self.grade.replay_ticks() >= self.frames
             {
                 return false;
             }
@@ -1627,6 +1643,7 @@ impl Report {
                 | "replay-window-6"
                 | "replay-window-7"
                 | "replay-window-8"
+                | "replay-window-9"
         ) {
             if self.held_camera_mask.is_none()
                 || self.verified_read_bytes.is_none()
@@ -1653,6 +1670,7 @@ impl Report {
                 | "replay-window-6"
                 | "replay-window-7"
                 | "replay-window-8"
+                | "replay-window-9"
         ) {
             return extra == 0
                 && self.read_drain_us.is_empty()
@@ -2445,7 +2463,7 @@ impl View {
                     .replayed(self.slot - self.report.delay(self.anchor))
                     .is_some()
             {
-                first + self.report.mark_len()
+                first + self.report.grade.replay_ticks()
             } else {
                 first
             };
@@ -3147,6 +3165,7 @@ mod tests {
                 camera_cycle: None,
                 replay_cut: None,
                 replay_len: None,
+                replay_repeats: None,
                 recut: None,
                 verified_by_camera: None,
                 slowest_jobs: None,

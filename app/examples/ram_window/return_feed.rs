@@ -82,7 +82,7 @@ impl Evidence {
             replay: looks.base.replay.map(|r| {
                 (
                     first + r.presentation().start,
-                    Vec::with_capacity(super::super::recorded(r).len()),
+                    Vec::with_capacity(r.presentation().count()),
                 )
             }),
             costs: return_cost::Accounting::new(frames),

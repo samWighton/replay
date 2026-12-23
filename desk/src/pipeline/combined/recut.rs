@@ -23,14 +23,20 @@ fn moving_only_the_cut_names_both_positions_and_the_actual_deadline() {
         finish_us: 65,
         outcome: Outcome::Accepted,
     };
-    assert_eq!(c.caption(127, 574), "B→F · Cut moved 176→157");
+    assert_eq!(
+        c.caption(|i| (127 + i - 574).to_string()),
+        "B→F · Cut moved 176→157"
+    );
     assert_eq!(c.decision_us(574, 15), 260065);
     c.finish_us = 20000;
     assert!(c.missed_at(Some(574), 604));
     assert!(!c.missed_at(Some(574), 574));
     c.notice = 0;
     c.outcome = Outcome::Late;
-    assert_eq!(c.caption(127, 574), "B→F · Kept 176 · Too late");
+    assert_eq!(
+        c.caption(|i| (127 + i - 574).to_string()),
+        "B→F · Kept 176 · Too late"
+    );
     assert!(!c.missed_at(Some(574), 604));
     c.first_change = None;
     assert_eq!(c.decision_us(574, 15), -300000);
@@ -118,8 +124,9 @@ impl Receipt {
         let Some((start, a, t, b)) = r.grade.replay_cut else {
             return false;
         };
-        let valid =
-            |(x, i, y): Cut| x < 8 && y < 8 && x != y && i > start && i < start + r.mark_len();
+        let valid = |(x, i, y): Cut| {
+            x < 8 && y < 8 && x != y && i > start && i < start + r.grade.replay_ticks()
+        };
         if !valid(self.previous)
             || !valid(self.requested)
             || self.previous == self.requested
@@ -161,12 +168,12 @@ impl Receipt {
         )
     }
 
-    fn caption(&self, first: usize, start: usize) -> String {
+    fn caption(&self, position: impl Fn(usize) -> String) -> String {
         let take = Self::pair(self.requested);
         let original = Self::pair(self.previous);
         if take == original && !self.late() {
-            let old = first + self.previous.1 - start;
-            let new = first + self.requested.1 - start;
+            let old = position(self.previous.1);
+            let new = position(self.requested.1);
             return match self.outcome {
                 Outcome::Accepted => format!("{take} · Cut moved {old}→{new}"),
                 Outcome::Late => format!("{take} · Kept {old} · Too late"),
@@ -207,20 +214,14 @@ impl View {
         let (Some(c), Some((start, _, change, _))) = (&r.grade.recut, r.grade.replay_cut) else {
             return div().text_2xl().child(default).into_any_element();
         };
-        let describe = |cut: Cut| {
-            format!(
-                "{} at {}",
-                Receipt::pair(cut),
-                r.mark().start + cut.1 - start
-            )
-        };
+        let describe = |cut: Cut| format!("{} at {}", Receipt::pair(cut), r.replay_position(cut.1));
         let affected = c.first_change.unwrap_or(start);
         let decision_ms = c.decision_us(start, r.grade.input_slots) as f64 / 1000.;
         let mut tip = format!(
             "Original {} · Requested {}\nDispatch deadline: picture {} · {} ms notice\nDecision {:+.3} ms from scheduled entry",
             describe(c.previous),
             describe(c.requested),
-            r.mark().start + affected - start,
+            r.replay_position(affected),
             c.notice * 20,
             decision_ms
         );
@@ -231,7 +232,7 @@ impl View {
             .id("recut")
             .text_2xl()
             .cursor_pointer()
-            .child(format!("{} ›", c.caption(r.mark().start, start)))
+            .child(format!("{} ›", c.caption(|i| r.replay_position(i))))
             .hover(|el| el.bg(rgb(0x25435b)))
             .tooltip(move |_, cx| cx.new(|_| super::super::TimelineTip(tip.clone())).into())
             .on_click(cx.listener(move |v, _, _, cx| {

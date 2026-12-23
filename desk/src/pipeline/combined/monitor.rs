@@ -61,18 +61,24 @@ impl Report {
             return false;
         };
         *first == p.first + start as u64
-            && m.images
-                .as_ref()
-                .is_none_or(|images| p.proof.is_some() && images.matches(m, start, self.mark_len()))
-            && rows.iter().copied().eq((start..start + self.mark_len())
-                .filter(|&i| m.turn_us[i].2.is_some() && p.black_staged.binary_search(&i).is_err())
-                .map(|i| {
-                    (
-                        p.first + i as u64,
-                        self.grade.camera(i),
-                        self.mark().start + (i - start),
-                    )
-                }))
+            && m.images.as_ref().is_none_or(|images| {
+                p.proof.is_some() && images.matches(m, start, self.grade.replay_ticks())
+            })
+            && rows
+                .iter()
+                .copied()
+                .eq((start..start + self.grade.replay_ticks())
+                    .filter(|&i| {
+                        m.turn_us[i].2.is_some() && p.black_staged.binary_search(&i).is_err()
+                    })
+                    .map(|i| {
+                        (
+                            p.first + i as u64,
+                            self.grade.camera(i),
+                            self.mark().start
+                                + (i - start) / self.grade.replay_repeats.unwrap_or(1),
+                        )
+                    }))
     }
 }
 

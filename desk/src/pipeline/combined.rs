@@ -634,6 +634,24 @@ impl Point {
 }
 
 impl Report {
+    // On release, the visible grade and return can be hundreds of
+    // sources apart. Only compare deadlines belonging to this picture.
+    fn picture_margin(&self, source: usize) -> Option<String> {
+        let output = self.point(5, source + self.delay(5))?;
+        if output.fault() {
+            return None;
+        }
+        let grade = self.grade.finish_us.samples[source]?;
+        let grade_left = self.grade.budget_us.checked_sub(grade)?;
+        let output_left = PERIOD.checked_sub(output.us?)?;
+        Some(format!(
+            "{} source {source}   ·   Grade {:.3} ms early   ·   Programme {:.3} ms before deadline",
+            self.grade.angle(source),
+            grade_left as f64 / 1000.,
+            output_left as f64 / 1000.
+        ))
+    }
+
     fn detail(&self, lane: usize, slot: usize) -> gpui::Div {
         if matches!(lane, 2 | 3)
             && let Ok(index) = self
@@ -665,6 +683,11 @@ impl Report {
         if let Some(fault) = self.output_fault(slot - self.delay(lane) + self.delay(5)) {
             return text(fault, AMBER);
         }
+        if matches!(lane, 4 | 5)
+            && let Some(margin) = self.picture_margin(slot - self.delay(lane))
+        {
+            return text(margin, MINT);
+        }
         if (lane == 2 && self.publisher_finish_us.slowest_shards.is_some())
             || (lane == 3 && self.capture_finish_us.slowest_shards.is_some())
         {
@@ -675,16 +698,17 @@ impl Report {
         }
         text(
             format!(
-                "Programme delay {} ms   ·   Grade budget {} ms",
-                self.programme_delay() * 20,
+                "Programme delay {} s   ·   Grade budget {} ms",
+                self.programme_delay() as f64 / 50.,
                 self.grade.budget_us / 1000
             ),
             MUTED,
         )
     }
-    fn next_cut(&self, cuts: &[usize], slot: usize) -> Option<usize> {
+    fn next_cut(&self, cuts: &[usize], slot: usize, lane: usize) -> Option<usize> {
         let delay = self.delay(5);
-        let next = cuts.partition_point(|&i| i + delay <= slot);
+        let source = slot.checked_sub(self.delay(lane))?;
+        let next = cuts.partition_point(|&i| i <= source);
         cuts.get(next).or_else(|| cuts.first()).map(|&i| i + delay)
     }
 
@@ -1519,7 +1543,8 @@ impl View {
     }
     fn jump_output(&mut self, cut: bool, cx: &mut Context<Self>) {
         let slot = if cut {
-            self.report.next_cut(&self.output.missed_cuts, self.slot)
+            self.report
+                .next_cut(&self.output.missed_cuts, self.slot, self.anchor)
         } else {
             (self.output.longest > 0).then_some(self.output.start + self.report.delay(5))
         };
@@ -1557,21 +1582,34 @@ impl View {
             })
             .when(c.longest > 0, |el| {
                 el.child(
-                    text(format!("G   Longest gap {} ms   ›", 20 * c.longest), AMBER)
-                        .id("longest-gap")
-                        .bg(rgb(PANEL))
-                        .px_2()
-                        .cursor_pointer()
-                        .hover(|el| el.bg(rgb(PANEL)))
-                        .on_click(cx.listener(|v, _, _, cx| v.jump_output(false, cx))),
+                    text(
+                        format!(
+                            "G   Longest gap {}   ›",
+                            if c.longest < 50 {
+                                format!("{} ms", 20 * c.longest)
+                            } else {
+                                format!("{} s", c.longest as f64 / 50.)
+                            }
+                        ),
+                        AMBER,
+                    )
+                    .id("longest-gap")
+                    .bg(rgb(PANEL))
+                    .px_2()
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(|v, _, _, cx| v.jump_output(false, cx))),
                 )
             })
             .when(cuts > 0, |el| {
+                let r = &self.report;
+                let next = r.next_cut(&c.missed_cuts, self.slot, self.anchor).unwrap() - r.delay(5);
                 el.child(
                     text(
                         format!(
-                            "C   {cuts} missed cut{}   ›",
-                            if cuts == 1 { "" } else { "s" }
+                            "C   {cuts} missed cut{} · {} at {next} ›",
+                            if cuts == 1 { "" } else { "s" },
+                            r.grade.angle(next)
                         ),
                         AMBER,
                     )
@@ -1579,7 +1617,7 @@ impl View {
                     .bg(rgb(PANEL))
                     .px_2()
                     .cursor_pointer()
-                    .hover(|el| el.bg(rgb(PANEL)))
+                    .hover(|el| el.bg(rgb(0x25435b)))
                     .on_click(cx.listener(|v, _, _, cx| v.jump_output(true, cx))),
                 )
             })
@@ -1713,9 +1751,13 @@ impl View {
                     .child(text(
                         match lane {
                             0 if r.proxy_cpus.is_some() => "Proxy MXL · Split CPUs".to_owned(),
+                            1 if r.desk.phase_us == r.desk.wait_until_us => {
+                                format!("JPEG sample +{} ms", r.desk.phase_us as f64 / 1000.)
+                            }
                             1 => format!(
-                                "Desk JPEG  {}–{} µs",
-                                r.desk.phase_us, r.desk.wait_until_us
+                                "JPEG sample {}–{} ms",
+                                r.desk.phase_us as f64 / 1000.,
+                                r.desk.wait_until_us as f64 / 1000.
                             ),
                             2 if r.hq_offset > 0 => {
                                 format!("HQ publish  +{:.2} s", r.hq_offset as f64 / 50.)
@@ -1784,12 +1826,19 @@ impl Render for View {
             "HQ"
         };
         let mut phase = if capture == r.hq_phase_us {
-            format!("{hq} +{} µs", r.hq_phase_us)
+            format!("{hq} +{} ms", r.hq_phase_us as f64 / 1000.)
         } else {
-            format!("{hq} pub +{} / cap +{capture} µs", r.hq_phase_us)
+            format!(
+                "{hq} pub +{} / cap +{} ms",
+                r.hq_phase_us as f64 / 1000.,
+                capture as f64 / 1000.
+            )
         };
         if !r.shared_source {
-            phase = format!("Paired · {phase} · Delay {} ms", r.programme_delay() * 20);
+            phase = format!(
+                "Paired · {phase} · Delay {} s",
+                r.programme_delay() as f64 / 50.
+            );
         }
         let history_warning = r.mxl_lag - r.hq_offset > r.mxl_history.unwrap_or(4) - 2;
         // Validation proves that every late or absent grade staged black.
@@ -1828,7 +1877,7 @@ impl Render for View {
                         v.slot=next+v.report.delay(5);
                         cx.notify();
                     })))) ))
-            .child(text(format!("SYNTHETIC  /  {} frames  ·  {shards}  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.grade.workers,r.grade.quiet_us),MUTED))
+            .child(text(format!("Synthetic · {shards} · {phase} · {} {workers} · Quiet {} ms{reserve}",r.grade.workers,r.grade.quiet_us as f64/1000.),MUTED))
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
                 .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("Proxy rechecks: {}/{n} passed",r.desk.slice_recovered.unwrap()),BLUE)))
                 .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
@@ -2369,16 +2418,20 @@ mod tests {
             (c.timely, &c.missed_cuts[..], c.start, c.longest),
             (182, &[13, 38][..], 12, 3)
         );
-        assert_eq!(r.next_cut(&c.missed_cuts, 13), Some(38));
-        assert_eq!(r.next_cut(&c.missed_cuts, 38), Some(13));
+        assert_eq!(r.next_cut(&c.missed_cuts, 13, 5), Some(38));
+        assert_eq!(r.next_cut(&c.missed_cuts, 38, 5), Some(13));
         assert!(r.output_fault(13).unwrap().contains("Skipped"));
         r.grade.finish_us.samples[38] = Some(253820);
         let label = r.output_fault(38).unwrap();
         assert!(label.contains("Cut C → E") && label.contains("13.820 ms over budget"));
         assert!(!label.contains("Deadline passed"));
         r.release = true;
-        assert_eq!(r.next_cut(&c.missed_cuts, 0), Some(39));
-        assert_eq!(r.next_cut(&c.missed_cuts, 39), Some(64));
+        assert_eq!(r.next_cut(&c.missed_cuts, 0, 0), Some(39));
+        assert_eq!(r.next_cut(&c.missed_cuts, 39, 5), Some(64));
+        // Same source 13 on the grade and proxy lanes. The first
+        // missed return is still ahead on the wall clock, but not in source time.
+        assert_eq!(r.next_cut(&c.missed_cuts, 13 + r.delay(4), 4), Some(64));
+        assert_eq!(r.next_cut(&c.missed_cuts, 13, 0), Some(64));
         assert_eq!(r.output_fault(64), Some(label));
         r.grade.slowest_jobs = Some(vec![GradeJob {
             camera: None,
@@ -2496,6 +2549,22 @@ mod tests {
         assert!(r.validate().is_err());
         r.grade.worker_cpus.as_mut().unwrap().pop();
         assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn return_margin_uses_its_own_grade_even_when_another_job_is_running() {
+        let mut r = fixture();
+        r.release = true;
+        r.grade.finish_us.samples[0] = Some(239_999);
+        r.grade.programme.offset_us[0] = Some(19_987);
+        let turn = r.delay(5);
+        assert_eq!(r.point(4, turn).unwrap().us, Some(98_000));
+        let label = r.picture_margin(turn - r.delay(5)).unwrap();
+        assert!(label.contains("Grade 0.001 ms early"));
+        assert!(label.contains("Programme 0.013 ms before deadline"));
+        r.grade.programme.black_staged.push(0);
+        assert!(r.picture_margin(0).is_none());
+        assert!(r.picture_margin(188).is_none());
     }
 
     #[test]

@@ -1402,6 +1402,13 @@ resource contention, not evidence that jobs ran simultaneously.
 
 Press **O** from an input or grade to inspect the scheduled output for
 that source. From programme, **O** returns to the corresponding grade.
+On a timely graded output, the two margins compare that source's
+grade with its private deadline and its publication with the end of
+its scheduled 20 ms turn. They are separate budgets. In release view
+the grade visible directly above programme is for a different picture.
+**C** advances from the selected lane's source to the next missed cut
+and wraps. The shortcut names the incoming angle and source before
+the jump, including when programme is several seconds behind proxies.
 In release mode the cursor changes turns to preserve the picture.
 There is no output link for the final twelve unselected source frames.
 

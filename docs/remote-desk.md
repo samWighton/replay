@@ -274,7 +274,11 @@ Scheduled black and missing desk previews do not trigger this warning.
 ## Mark, cue and roll
 
 Use **Replay** with `--preview` on a delayed two-camera session. Choose
-the length and playback speed first. With a matching server:
+the length and playback speed first. **From feed at acceptance** beside
+A/B means the recorder uses the delayed feed when it accepts the command.
+Selecting a local camera moment does not retarget those buttons. For
+a specific range, check the mark or trim endpoints beside A/B.
+With a matching server:
 
 1. **M** marks the elapsed delayed feed on both cameras. The end is the
    exclusive feed boundary in the displayed monitor sample, even if the
@@ -677,7 +681,10 @@ protocol uses the equivalent half-open range `[510,520)`.
    **X** dismisses a local moment. It never releases a shared hold.
 
 Replay keeps up to four local moments. A valid paste selects that moment.
-**N** or **Next** cycles through the others, showing the next source tick.
+**N** cycles through the others, or click a waiting source tick directly.
+Each waiting moment shows its feed countdown, a known gap or the current
+range check for the selected length. **Range fits** describes the latest
+sample, not a hold. Selecting a moment never sends a command.
 A fifth distinct paste asks you to dismiss one first. A failed paste leaves
 the previous selection visible. Gap warnings follow each moment, even
 while another is selected. After dismissing or marking a moment, explicitly

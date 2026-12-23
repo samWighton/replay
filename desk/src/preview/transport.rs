@@ -607,6 +607,10 @@ mod tests {
         );
         for key in ["a", "b"] {
             let (action, guard) = c.shortcut(key, &s).unwrap();
+            assert_eq!(
+                Controls::transport_target(&action).as_deref(),
+                Some("Trim 12–17")
+            );
             assert!(action.command(100, guard).unwrap().ends_with("1500 12 18"));
         }
         for input in s.inputs.iter_mut().flatten() {
@@ -614,6 +618,34 @@ mod tests {
         }
         assert!(c.shortcut("m", &s).is_some());
         assert_eq!(c.trim(&s), Some([12, 18]));
+    }
+
+    #[test]
+    fn queued_selection_binds_tick_and_never_replays_an_old_click() {
+        let (mut c, mut s) = session();
+        let inputs = s.inputs.each_ref().map(|i| i.as_ref().unwrap());
+        let sources = inputs.map(|i| i.source.clone());
+        let flows = inputs.map(|i| i.flow.clone());
+        for tick in [20, 19, 24, 25] {
+            let spot = crate::spot::Spot::new(100, 100 + tick, &sources, &flows).unwrap();
+            c.load_spot(&spot.code(), &s);
+        }
+        let status = |i: usize, s: &Snapshot| c.queued_moment(&c.other_spots[i], s).0;
+        assert_eq!(status(0, &s), "Next on feed");
+        assert_eq!(status(1, &s), "Range fits");
+        assert_eq!(status(2, &s), "Feed in 0.08 s");
+        s.inputs[1].as_mut().unwrap().holds_full_until = Some(60);
+        assert_eq!(status(1, &s), "Holds full");
+        s.inputs[1].as_mut().unwrap().holds_full_until = None;
+        let ticket = c.interaction;
+        assert!(c.select_spot(19, ticket));
+        assert!(!c.select_spot(24, ticket));
+        assert_eq!(c.spot.as_ref().unwrap().tick, 19);
+        assert!(c.shortcut("p", &s).is_some());
+        assert!(!c.pending && s.latest_mark.is_none());
+        assert!(c.next_spot());
+        assert_eq!(c.spot.as_ref().unwrap().tick, 20);
+        assert!(c.shortcut("p", &s).is_none());
     }
 
     #[test]

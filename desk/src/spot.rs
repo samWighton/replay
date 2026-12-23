@@ -72,6 +72,20 @@ impl Spot {
         })
     }
 
+    pub fn feed_countdown(&self, s: &Snapshot) -> Option<String> {
+        // inspection.tick is the next scheduled picture. Marking waits
+        // for the exclusive feed boundary to pass.
+        let ahead = self
+            .tick
+            .saturating_add(s.delay)
+            .checked_sub(s.inspection.tick)?;
+        Some(if ahead == 0 {
+            "Next on feed".into()
+        } else {
+            format!("Feed in {}", crate::operator::seconds(ahead))
+        })
+    }
+
     pub fn countdown(&self, s: &Snapshot) -> String {
         use crate::operator::seconds;
         let ahead = |lag| {
@@ -79,13 +93,9 @@ impl Spot {
                 .saturating_add(lag)
                 .saturating_sub(s.inspection.tick)
         };
-        // inspection.tick is the next scheduled picture. Marking waits
-        // one additional tick for the exclusive feed boundary to pass.
-        let feed = if ahead(s.delay) == 0 {
-            "Next on feed".into()
-        } else {
-            format!("Feed in {}", seconds(ahead(s.delay)))
-        };
+        let feed = self
+            .feed_countdown(s)
+            .unwrap_or_else(|| "Feed elapsed".into());
         let Some(t) = &s.ingest else {
             return feed;
         };

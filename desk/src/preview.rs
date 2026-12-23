@@ -1059,6 +1059,37 @@ impl Controls {
         Some(action)
     }
 
+    // Describe the same target as the controls. A local reminder is
+    // never an A/B target; a pinned trim need not be the latest mark.
+    fn transport_target(action: &Action) -> Option<String> {
+        let (kind, [start, end]) = match *action {
+            Action::Cue {
+                range: Range::Feed(_),
+                ..
+            }
+            | Action::Double { .. } => {
+                return Some("From feed at acceptance".into());
+            }
+            Action::Cue {
+                range: Range::Mark([a, b, _]),
+                ..
+            } => ("Latest mark", [a, b]),
+            Action::Transport(Transport::Park {
+                mark: [a, b, _],
+                selection,
+                ..
+            }) => {
+                if let Some(range) = selection {
+                    ("Trim", range)
+                } else {
+                    ("Shared mark", [a, b])
+                }
+            }
+            _ => return None,
+        };
+        Some(format!("{kind} {}", crate::operator::pictures(start, end)))
+    }
+
     fn load_spot(&mut self, text: &str, s: &Snapshot) {
         let Some(spot) = crate::spot::Spot::parse(text, s) else {
             self.message = if self.spot.is_some() {
@@ -1098,9 +1129,20 @@ impl Controls {
     }
 
     fn next_spot(&mut self) -> bool {
-        let Some(next) = self.other_spots.pop_front() else {
+        let Some(next) = self.other_spots.front() else {
             return false;
         };
+        self.select_spot(next.tick, self.interaction)
+    }
+
+    fn select_spot(&mut self, tick: u64, ticket: u64) -> bool {
+        if ticket != self.interaction || !self.enabled() || self.menu.is_some() {
+            return false;
+        }
+        let Some(index) = self.other_spots.iter().position(|s| s.tick == tick) else {
+            return false;
+        };
+        let next = self.other_spots.remove(index).unwrap();
         if let Some(old) = self.spot.replace(next) {
             self.other_spots.push_back(old);
         }
@@ -1135,7 +1177,13 @@ impl Controls {
     }
 
     fn spot_mark(&self, s: &Snapshot, frames: u64) -> Option<Transport> {
-        let spot = self.spot.as_ref().filter(|spot| spot.matches(s))?;
+        Self::moment_mark(self.spot.as_ref()?, s, frames)
+    }
+
+    fn moment_mark(spot: &crate::spot::Spot, s: &Snapshot, frames: u64) -> Option<Transport> {
+        if !spot.matches(s) {
+            return None;
+        }
         let end = spot.tick.checked_add(1)?;
         if end > s.inspection.tick.checked_sub(s.delay)? || spot.gap(frames).is_some() {
             return None;
@@ -1145,6 +1193,75 @@ impl Controls {
             end,
             s.inspection.tick.checked_add(3000)?,
         ]))
+    }
+
+    fn queued_moment(&self, spot: &crate::spot::Spot, s: &Snapshot) -> (String, u32) {
+        let frames = self.recipe.frames();
+        if spot.gap(frames).is_some() {
+            return ("Gap".into(), super::AMBER);
+        }
+        if let Some(feed) = spot.feed_countdown(s) {
+            return (feed, MUTED);
+        }
+        if s.preview_occupied() {
+            return ("Preview busy".into(), MUTED);
+        }
+        if s.cue_limit.is_none() {
+            return ("Marks unavailable".into(), MUTED);
+        }
+        if s.hold_shortfall().is_some() {
+            return ("Holds full".into(), super::AMBER);
+        }
+        let fits = |n| Self::moment_mark(spot, s, n).is_some_and(|mark| mark.available(s));
+        if fits(frames) {
+            return ("Range fits".into(), MINT);
+        }
+        for &(n, label) in LENGTHS[..self.recipe.duration].iter().rev() {
+            if fits(n) {
+                return (format!("Try {label}"), super::AMBER);
+            }
+        }
+        ("No shared range".into(), super::AMBER)
+    }
+
+    fn spot_queue(&self, s: &Snapshot, cx: &Context<Desk>) -> gpui::Div {
+        let ticket = self.interaction;
+        let mut list = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .child(div().text_color(rgb(MUTED)).child("N · Next local moment"));
+        for spot in &self.other_spots {
+            let tick = spot.tick;
+            let (status, color) = self.queued_moment(spot, s);
+            list = list.child(
+                div()
+                    .id(gpui::SharedString::from(format!("queued-moment-{tick}")))
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .text_color(rgb(color))
+                    .hover(|el| el.bg(rgb(0x223243)))
+                    .child(format!("{tick} · {status}"))
+                    .on_click(cx.listener(move |desk, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() == 1
+                            && desk.role == super::Role::Replay
+                            && desk.reviewing.is_none()
+                            && !desk
+                                .remote
+                                .as_ref()
+                                .is_some_and(super::remote::Progress::stale)
+                            && let Some(c) = desk.controls.as_mut()
+                            && c.select_spot(tick, ticket)
+                        {
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        list
     }
 
     fn shortcut(&self, key: &str, s: &Snapshot) -> Option<(Action, Guard)> {
@@ -1441,36 +1558,13 @@ impl Controls {
                     ),
                 );
             }
-            if self.menu.is_none()
-                && let Some(next) = self.other_spots.front()
-            {
-                let count = self.other_spots.len();
-                let label = if self.spot.is_some() {
-                    format!("N · Next {} ({count} more)", next.tick)
-                } else {
-                    format!("N · Select local moment {} ({count} waiting)", next.tick)
-                };
-                let line = moment.take().unwrap_or_else(|| div().flex().text_sm());
+            if self.menu.is_none() && !self.other_spots.is_empty() {
                 moment = Some(
-                    line.child(
-                        div()
-                            .id("next-spot")
-                            .px_2()
-                            .py_1()
-                            .cursor_pointer()
-                            .text_color(rgb(MINT))
-                            .child(label)
-                            .on_click(cx.listener(move |desk, _, _, cx| {
-                                if desk.role == super::Role::Replay
-                                    && desk
-                                        .controls
-                                        .as_ref()
-                                        .is_some_and(|c| ticket == c.interaction)
-                                {
-                                    desk.preview_key("n", cx);
-                                }
-                            })),
-                    ),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(moment)
+                        .child(self.spot_queue(s, cx)),
                 );
             }
             if let Some(cue) = &s.preview_cue {
@@ -1724,12 +1818,8 @@ impl Controls {
                             && let Some(mark) = self.displayed_mark(s)
                         {
                             let hint = samples.comparison_hint(mark);
-                            if let Some([start, end]) = self.trim(s) {
-                                row = row.child(
-                                    div()
-                                        .text_sm()
-                                        .child(format!("Trim {start}–{} · R Full mark", end - 1)),
-                                );
+                            if self.trim(s).is_some() {
+                                row = row.child(div().text_sm().child("R · Full mark"));
                             }
                             row = if samples.sample_count(mark) > 0 {
                                 row.child(self.compare_link(s, mark, None, hint, cx))
@@ -1746,10 +1836,12 @@ impl Controls {
                         }
                         // Keep transport below the mode picker. A missed menu
                         // click must not leave Roll under the intended option.
-                        let mut angles = div().flex().items_center().gap_2().max_w_full();
+                        let mut angles =
+                            div().flex().flex_wrap().items_center().gap_2().max_w_full();
                         if let Some(hint) = self.park_hint() {
                             angles = angles.child(div().text_sm().child(hint));
                         }
+                        let mut target = None;
                         for (i, label) in labels.into_iter().enumerate() {
                             let Some(action) = self.camera_action(s, i) else {
                                 continue;
@@ -1769,6 +1861,9 @@ impl Controls {
                             if action.available(s)
                                 && let Some(guard) = Guard::for_action(s, &action)
                             {
+                                if target.is_none() {
+                                    target = Self::transport_target(&action);
+                                }
                                 angles = angles.child(button(label, action, guard));
                             } else {
                                 let reason = recipe.blocked(s, i);
@@ -1779,6 +1874,10 @@ impl Controls {
                                         .child(format!("{label} {reason}")),
                                 );
                             }
+                        }
+                        if let Some(target) = target {
+                            angles =
+                                angles.child(div().text_sm().text_color(rgb(MUTED)).child(target));
                         }
                         row = div().flex().flex_col().gap_1().child(row).child(angles);
                     }
@@ -1836,12 +1935,7 @@ impl Desk {
         let (Some(c), Ok(s)) = (&mut self.controls, &self.state) else {
             return false;
         };
-        if key == "n"
-            && self.reviewing.is_none()
-            && c.enabled()
-            && c.menu.is_none()
-            && c.next_spot()
-        {
+        if key == "n" && self.reviewing.is_none() && c.next_spot() {
             cx.notify();
             return true;
         }

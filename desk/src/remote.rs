@@ -155,7 +155,7 @@ impl Progress {
         }
         if self.age_warning() {
             if self.network {
-                "Remote · Monitor age estimate ≥100 ms".into()
+                "Remote · Est. age ≥100 ms".into()
             } else {
                 "Monitor age ≥100 ms".into()
             }

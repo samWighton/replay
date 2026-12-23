@@ -104,6 +104,7 @@ struct Record<'a> {
     origin: Option<Origin>,
     offset_us: Option<u64>,
     io_us: Option<u64>,
+    prior_poll_us: Option<u64>,
     camera: Option<usize>,
     source: Option<u64>,
     evicted_source: Option<u64>,
@@ -142,6 +143,7 @@ struct Slowest {
     source: u64,
     kind: &'static str,
     io_us: u64,
+    prior_poll_us: Option<u64>,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -156,8 +158,16 @@ impl CompletionTimes {
     fn observe(&mut self, row: &Record<'_>, kind: &'static str) -> Result<()> {
         // A retained completion is useful even if its submission rotated out.
         let Some(io_us) = row.io_us else {
+            ensure!(
+                row.prior_poll_us.is_none(),
+                "poll evidence without I/O time"
+            );
             return Ok(());
         };
+        ensure!(
+            row.prior_poll_us.is_none_or(|p| p <= io_us),
+            "poll age exceeds I/O time"
+        );
         self.timing.observe(io_us);
         self.at_least_20ms += u64::from(io_us >= 20_000);
         if self.slowest.as_ref().is_none_or(|s| io_us > s.io_us) {
@@ -166,6 +176,7 @@ impl CompletionTimes {
                 source: row.source.context("missing completion source")?,
                 kind,
                 io_us,
+                prior_poll_us: row.prior_poll_us,
             });
         }
         Ok(())
@@ -532,6 +543,7 @@ mod tests {
             (0, 9, "withheld", 0),
         ] {
             log.record(Event {
+                prior_poll_us: (kind == "discarded").then_some(31_004),
                 io_us: match kind {
                     "discarded" => Some(37_182),
                     "ready" if camera == 0 => Some(20_000),
@@ -552,6 +564,7 @@ mod tests {
         assert_eq!(times["at_least_20ms"], 2);
         assert_eq!(times["slowest"]["kind"], "discarded");
         assert_eq!(times["slowest"]["seq"], 2);
+        assert_eq!(times["slowest"]["prior_poll_us"], 31_004);
         assert_eq!(times["max_us"], 37_182);
         assert!(serde_json::to_value(&b.latency)?["max_us"].is_null());
         assert_eq!((a.queued, a.ready, a.discarded, a.errors), (2, 1, 1, 0));

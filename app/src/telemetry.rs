@@ -11,7 +11,7 @@ use serde::Serialize;
 const QUEUE_SIZE: usize = 1024;
 pub const SEGMENTS: [&str; 2] = ["events.jsonl", "events.jsonl.1"];
 pub const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
-pub const ROW_BYTES: usize = 704;
+pub const ROW_BYTES: usize = 768;
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]
 pub struct Event {
@@ -29,6 +29,8 @@ pub struct Event {
     pub capture_gap: Option<crate::metrics::Gap>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub io_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior_poll_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_due: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -256,6 +258,7 @@ mod tests {
                 previous_due: Some(u64::MAX),
                 detail: i64::MIN,
                 io_us: Some(u64::MAX),
+                prior_poll_us: Some(u64::MAX),
                 stored: usize::MAX,
                 inflight: usize::MAX,
             },
@@ -264,6 +267,7 @@ mod tests {
         assert!(bytes.ends_with(b"\n"));
         let full: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         assert_eq!(full["io_us"], u64::MAX);
+        assert_eq!(full["prior_poll_us"], u64::MAX);
         assert_eq!(full["cue"]["id"], u64::MAX);
         assert_eq!(full["cue"]["end"], u64::MAX);
         row.event.kind = concat!(

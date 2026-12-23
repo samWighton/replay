@@ -986,6 +986,7 @@ impl Driver {
     }
     fn poll(&mut self, draining: bool) -> Result<()> {
         let mut fatal = None;
+        let polled_at = Instant::now();
         self.ring.poll(&mut |global, result| {
             let stride = self.buffers.stride();
             let camera = global / stride;
@@ -995,7 +996,7 @@ impl Driver {
             let discarded = r.window.is_some()
                 && result.is_ok()
                 && schedule.storage.ready(r.source) != Some(slot);
-            let io_us = self.metrics.complete(global, result.is_ok(), discarded);
+            let (io_us, prior_poll_us) = self.metrics.complete(global, result.is_ok(), discarded);
             let detail = result
                 .as_ref()
                 .err()
@@ -1027,8 +1028,10 @@ impl Driver {
                 detail,
             );
             row.io_us = Some(io_us);
+            row.prior_poll_us = prior_poll_us;
             self.log.record(row);
         })?;
+        self.metrics.polled(polled_at);
         if let Some(e) = fatal {
             return Err(e).context("recording failed");
         }

@@ -1432,7 +1432,16 @@ an accepted edit. `full_turns` counts turns consuming all four datagram
 slots. `max_turn_us` measures the longest nonempty control batch completed
 before the query. Commands are limited to 512 bytes; replies to 8 KiB.
 Individual terminal I/O events also carry `io_us` in the JSONL log.
-The telemetry worker serializes into a fixed 704-byte buffer including the
+For transfers lasting at least 20 ms, `prior_poll_us` is the transfer's
+age at the **start of the preceding successful completion poll**, rounded
+down. Zero means no earlier poll within ownership or less than 1 µs.
+For example, 205,000 µs total with 201,000 µs at the prior poll shows
+the driver was still checking completions near the end. A value near
+zero warrants investigating the service loop too. Neither value isolates
+device latency: submission, retries, scheduling and polling all contribute.
+`events` includes this evidence on `slowest` when present; older rows
+and shorter transfers report null there.
+The telemetry worker serializes into a fixed 768-byte buffer including the
 newline. Oversized rows count as dropped and never enter either segment.
 
 `status` reports occupancy, eviction count, missed frames, late MXL commits,

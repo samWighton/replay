@@ -543,6 +543,7 @@ impl Timing {
 
 #[derive(Default)]
 pub struct Metrics {
+    previous_poll: Option<Instant>,
     pub outputs: [OutputHealth; 2],
     pub control: ControlStats,
     started: [[Option<(Instant, bool)>; MAX_WRITES + MAX_READS]; 2],
@@ -593,7 +594,11 @@ impl Metrics {
         self.inflight += 1;
         self.peak = self.peak.max(self.inflight);
     }
-    pub fn complete(&mut self, slot: usize, ok: bool, discarded: bool) -> u64 {
+    pub fn polled(&mut self, at: Instant) {
+        self.previous_poll = Some(at);
+    }
+
+    pub fn complete(&mut self, slot: usize, ok: bool, discarded: bool) -> (u64, Option<u64>) {
         let (start, write) = self.started.as_flattened_mut()[slot]
             .take()
             .expect("untracked completion");
@@ -605,7 +610,15 @@ impl Metrics {
         } else {
             &mut self.reads
         };
-        meter.elapsed(start)
+        let elapsed = meter.elapsed(start);
+        // Only enlarge rows for long operations. Zero means the last
+        // successful poll began before we took ownership of this slot.
+        let prior = (elapsed >= 20_000).then(|| {
+            self.previous_poll.map_or(0, |poll| {
+                u64::try_from(poll.saturating_duration_since(start).as_micros()).unwrap_or(u64::MAX)
+            })
+        });
+        (elapsed, prior)
     }
     pub fn check(&self, active: usize) {
         assert_eq!(
@@ -905,6 +918,21 @@ mod tests {
         assert_eq!(d.max_us, Some(200_000));
         assert_eq!(t.percentile(100), d.max_us);
     }
+    #[test]
+    fn slow_completions_share_the_previous_poll_but_not_their_start() {
+        use std::time::Duration;
+        let mut m = Metrics::default();
+        let now = Instant::now();
+        for (slot, ms) in [80, 30].into_iter().enumerate() {
+            m.start(slot, true);
+            m.started[0][slot].as_mut().unwrap().0 =
+                now.checked_sub(Duration::from_millis(ms)).unwrap();
+        }
+        m.polled(now.checked_sub(Duration::from_millis(35)).unwrap());
+        assert_eq!(m.complete(1, true, false).1, Some(0));
+        assert_eq!(m.complete(0, true, false).1, Some(45_000));
+    }
+
     #[test]
     fn out_of_order_slots_in_both_partitions() {
         use replay_engine::residency::{SLOTS, WRITES};

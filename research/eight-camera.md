@@ -158,6 +158,16 @@ It did not exercise the earlier 205 ms write tail. Use `events SESSION
 the longest read on **each** camera was a discarded read of source 559.
 Looking only at `ready` would have excluded both.
 
+To check the new `prior_poll_us` evidence, deliberately suspended only
+the test recorder eight times for about 46 ms each. With 80 total slots,
+12 write buffers, six feed ticks and 12 ticks of delay, 10 of 21 long
+transfers had more than 40 ms between the previous poll start and the
+completion callback. One write took 70.656 ms but was only 8.221 ms old
+at the previous poll. All 196 synthetic captures recorded, yet 29 outputs
+were late. This demonstrates a service interruption signature, not the
+cause of the earlier 205 ms write. Check both the completion age
+and the polling interval before attributing a stall to storage.
+
 ## Sydney cost screen (USD per running hour)
 
 Use a rolling store, inputs already inside the cluster, local NVMe, x86 Linux,

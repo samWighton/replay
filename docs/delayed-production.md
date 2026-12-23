@@ -458,6 +458,19 @@ single insert and two optional pauses. It does not repeat the startup
 credit, grow the result pool or record footage. Use the final seconds
 to check for eroding margins even when the initial insert succeeded.
 
+Alternatively use `--arrivals TRACE.json` in place of `--frames`.
+This selects 200 handoffs with the same A/B recording-delay trace as
+the deterministic rehearsal. Each selected HQ Grain must arrive in
+order on its own Flow, then complete a simulated one-tick read through
+the shared bounded residency model. The worker can only start once
+that exact Grain is ready. Pauses block worker starts, not reads.
+The CLFs still operate on the two supplied stills; no original recording
+is needed. `arrival_trace.recorded_at` is the effective recording tick
+of the final selected camera at each index, not the wall clock. Null
+means a declared gap. `pressure_ticks` counts ticks with recorded
+reads blocked after dispatch. If no jobs start, duration statistics
+are null and strict acceptance still fails.
+
 `--refill` after `--frames` enables completion-driven private starts.
 Workers signal a capacity-one wake channel after returning their lease.
 A wake lets the coordinator collect all results and immediately reuse
@@ -502,6 +515,8 @@ substitutions even when the reader got exactly the staged bytes.
 mismatch aborts the trial. The measured desk aligns MXL by wall time:
 the last output follows the last handoff and has no further proxy set.
 
+### Check proxy and HQ budgets together
+
 To compete with eight proxy inputs on the same CPU, build the example
 with the bridge encoder. `--proxy-lanes` accepts 2, 4 or 8 independent
 workers; the number of inputs stays at eight.
@@ -523,7 +538,7 @@ excluding transport and display. No timing dependency on the HQ worker
 pool is imposed beyond competition for the host.
 
 Append `--require-clean` to make the command fail after printing its
-JSON if either path missed its budget. `hq_clean` requires every picture
+JSON if any path missed its budget. `hq_clean` requires every picture
 verified before presentation. If proxy lanes are enabled, `proxies.clean`
 requires all eight images for every release within 20 ms, including
 preroll. `clean` combines the enabled checks. The default command still

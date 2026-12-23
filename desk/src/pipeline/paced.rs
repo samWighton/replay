@@ -33,6 +33,7 @@ struct Trial {
     verification_overran_presentation: Vec<usize>,
     proxies: Option<Proxies>,
     mxl: Option<Output>,
+    arrival_trace: Option<Arrivals>,
     clean: bool,
     hq_clean: bool,
 }
@@ -44,6 +45,13 @@ fn legacy_budget() -> usize {
 #[derive(Deserialize)]
 struct Stage {
     edge: usize,
+}
+
+#[derive(Deserialize)]
+struct Arrivals {
+    recorded_at: Vec<Option<u64>>,
+    pressure_ticks: usize,
+    latest_read_age: u64,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +149,21 @@ impl Trial {
                 "Inconsistent proxy evidence"
             );
         }
+        if let Some(trace) = &self.arrival_trace {
+            ensure!(
+                self.frames == 200
+                    && trace.recorded_at.len() == self.frames
+                    && trace.latest_read_age == 500 - 2 - self.render_ticks as u64
+                    && trace.recorded_at.iter().enumerate().all(|(i, at)| {
+                        let earliest = i as u64;
+                        let deadline = earliest + trace.latest_read_age;
+                        at.is_none_or(|t| t >= earliest)
+                            && (at.is_some_and(|t| t <= deadline)
+                                || self.finish_margin_us[i].is_none())
+                    }),
+                "Inconsistent recorded arrivals"
+            );
+        }
         if let Some(o) = &self.mxl {
             let read = o.offset_us.iter().flatten().count();
             let late = o
@@ -206,6 +229,22 @@ impl Trial {
             "Offline 50 Hz   ·   {} workers   ·   {} extra ticks   ·   {pauses}   ·   {mode}",
             self.workers, self.lead
         )
+    }
+
+    fn no_start(&self, i: usize) -> String {
+        if let Some(t) = &self.arrival_trace {
+            let Some(at) = t.recorded_at[i] else {
+                return "HQ input gap in arrival trace".into();
+            };
+            let deadline = i as u64 + t.latest_read_age;
+            if at > deadline {
+                return format!(
+                    "HQ recorded {} ticks after latest read start",
+                    at - deadline
+                );
+            }
+        }
+        "HQ job did not start".into()
     }
     fn hq_fault(&self, i: usize) -> bool {
         self.missed.binary_search(&i).is_ok()
@@ -448,7 +487,7 @@ impl View {
             .child(div().text_lg().child(t.stage(self.slot)));
         if let Some(i) = t.handoff(self.slot) {
             let label = match t.finish_margin_us[i] {
-                None => "HQ job did not start".into(),
+                None => t.no_start(i),
                 Some(us) if us < 0 => format!("HQ finished {} µs late", us.unsigned_abs()),
                 Some(_) if t.missed.contains(&i) => {
                     "HQ finished but was unavailable at handoff".into()
@@ -528,8 +567,9 @@ impl Render for View {
                 .child(row().flex_wrap().child(div().text_2xl().child("Measured CPU trial")).child(verdict))
                 .child(text(t.setup(),MUTED))
                 .when_some(t.stages.as_ref(), |el, stages| el.child(text(format!(
-                    "CLF {}   ·   {} ms render budget   ·   {} ms edit notice",
-                    stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "), t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20
+                    "CLF {}   ·   {} ms render budget   ·   {} ms edit notice{}",
+                    stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "), t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20,
+                    t.arrival_trace.as_ref().map(|a|format!("   ·   Trace: {} ticks of read pressure",a.pressure_ticks)).unwrap_or_default()
                 ),MUTED)))
                 .child(format!("HQ margin   ·   Higher is better   ·   {} missed   ·   {} verification overruns",t.missed.len(), t.verification_overran_presentation.len()))
                 .child(self.chart(Lane::Hq,cx))

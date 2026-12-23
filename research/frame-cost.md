@@ -402,3 +402,19 @@ late publications or verification overruns. Publication p95 +1.270 ms,
 peak +3.803 ms. One of 1,531 proxy sets took 21.595 ms, so the joint
 check failed. These offsets exclude readback, distribution and display.
 Input capture and storage were not exercised.
+
+### Rehearse a recorded loss through the output boundary
+
+Used `--arrivals` with the stopped-session trace containing the measured
+seven-picture A/B loss at indices 67–73. Six workers, one 33³ cast,
+20 ticks of lead, refill, no pauses, eight JPEG lanes and MXL loopback.
+The shared residency model gated starts, but reads were simulated
+and input pixels were repeated stills. 193/200 HQ pictures verified;
+all 200 MXL Grains read back, black exactly at the seven gaps.
+
+In a separate synthetic trace, A100 and B103 gaps were outside the
+selected camera and caused no substitutions. Missing B101 and A113
+recorded one tick too late produced exactly two black Grains. A124
+recorded at its latest read start still verified. With every input
+missing, no grade began, 200 black Grains read back and acceptance
+failed. Proxy sets met 20 ms throughout all three trials.

@@ -1,7 +1,7 @@
 //! Exercise production residency, substituting tick-stepped completions
 //! for the Linux I/O ring. No file descriptors and no picture allocations.
 use super::{A, ArrivalTrace, B, FRAMES, Outcome, Refusal};
-use crate::Grain;
+use crate::{Grain, Plan};
 use replay_residency::{READS, Requirement, Residency, WRITES};
 
 struct Camera {
@@ -98,12 +98,21 @@ impl Inputs {
     }
 
     pub fn revise(&mut self, frames: &[Outcome], tick: u64) -> Result<(), Refusal> {
+        self.replace(
+            frames
+                .iter()
+                .filter(|f| !f.reused && f.started.is_none())
+                .map(|f| f.plan),
+            tick,
+        )
+    }
+
+    fn replace(&mut self, plans: impl Iterator<Item = Plan>, tick: u64) -> Result<(), Refusal> {
         for c in &mut self.cameras {
             c.plan.clear();
         }
-        for frame in frames {
-            let p = frame.plan;
-            if !frame.reused && frame.started.is_none() && p.delivery >= tick {
+        for p in plans {
+            if p.delivery >= tick {
                 // Fixed service time: a late start cannot catch up.
                 let mut demand = p.demand();
                 demand.window.expiry = p.delivery + 1;
@@ -129,5 +138,76 @@ impl Inputs {
             assert!(c.pending.iter().all(Option::is_none));
             c.store.assert_consistent();
         }
+    }
+}
+
+/// Drive the same bounded two-camera rehearsal store with externally paced
+/// worker starts. Input bytes remain owned by the calling fixture.
+pub struct TraceInputs {
+    inputs: Inputs,
+    tick: Option<u64>,
+}
+
+impl TraceInputs {
+    pub fn new(trace: &ArrivalTrace) -> Self {
+        Self {
+            inputs: Inputs::new(0, Some(trace)),
+            tick: None,
+        }
+    }
+
+    /// Complete last tick's reads, then capture arrivals on both Flows.
+    pub fn advance(&mut self, tick: u64) -> Result<(), Refusal> {
+        if tick >= u64::MAX - 1 || self.tick.is_some_and(|prev| prev + 1 != tick) {
+            return Err(Refusal::Budget);
+        }
+        self.inputs.advance(tick);
+        self.tick = Some(tick);
+        Ok(())
+    }
+
+    pub fn ready(&self, grain: Grain) -> bool {
+        (grain.flow == A.production || grain.flow == B.production)
+            && grain.timestamp < FRAMES as u64
+            && self.inputs.ready(grain)
+    }
+
+    pub fn recorded(&self, grain: Grain) -> Option<u64> {
+        if ![A.production, B.production].contains(&grain.flow) || grain.timestamp >= FRAMES as u64 {
+            return None;
+        }
+        self.inputs.recorded(grain)
+    }
+
+    /// At the end of each turn, drop consumed demands and submit one-tick
+    /// reads for the current ordered plan, including any revised camera.
+    pub fn submit(&mut self, plans: &[Plan], started: &[bool]) -> Result<(), Refusal> {
+        let tick = self.tick.ok_or(Refusal::Budget)?;
+        if plans.len() != FRAMES || started.len() != FRAMES {
+            return Err(Refusal::Budget);
+        }
+        for (i, p) in plans.iter().enumerate() {
+            if p.delivery == u64::MAX {
+                return Err(Refusal::Budget);
+            }
+            if p.production.timestamp != i as u64
+                || ![A.production, B.production].contains(&p.production.flow)
+            {
+                return Err(Refusal::Identity);
+            }
+        }
+        self.inputs.replace(
+            plans
+                .iter()
+                .zip(started)
+                .filter_map(|(&p, &sent)| (!sent).then_some(p)),
+            tick,
+        )?;
+        self.inputs.dispatch(tick, 1);
+        Ok(())
+    }
+
+    pub fn pressure_ticks(&self) -> usize {
+        self.inputs.pressure_ticks
     }
 }

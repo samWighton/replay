@@ -4,18 +4,20 @@ use crate::{Budget, Decision, Pair, Plan, Refusal};
 mod inputs;
 mod recipe;
 use inputs::Inputs;
+pub use inputs::TraceInputs;
 
 pub const FRAMES: usize = 200;
 pub const CUT: usize = 100;
 /// Additional HQ transport ticks per source timestamp, in A/B order.
 /// None is a declared loss, not an instruction to wait indefinitely.
 pub type ArrivalTrace = [[Option<u16>; 2]; FRAMES];
-const A: Pair = Pair {
+/// Local fixture identities shared by deterministic and paced rehearsals.
+pub const A: Pair = Pair {
     source: 1,
     proxy: 2,
     production: 3,
 };
-const B: Pair = Pair {
+pub const B: Pair = Pair {
     source: 4,
     proxy: 5,
     production: 6,

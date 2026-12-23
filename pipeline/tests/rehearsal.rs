@@ -1,7 +1,34 @@
 use replay_pipeline::{
     Refusal,
-    rehearsal::{CUT, Change, FRAMES, Scenario},
+    rehearsal::{CUT, Change, FRAMES, Scenario, TraceInputs},
 };
+
+#[test]
+fn externally_paced_reads_respect_flow_order_and_release_consumed_slots() {
+    let scenario = Scenario::default();
+    let report = scenario.run().unwrap();
+    let plans: Vec<_> = report.frames.iter().map(|f| f.plan).collect();
+    let first = plans[0].earliest;
+    let mut trace = [[Some(0); 2]; FRAMES];
+    trace[0][0] = Some(u16::try_from(first + 1).unwrap());
+    trace[2][0] = None;
+    let mut inputs = TraceInputs::new(&trace);
+    assert_eq!(inputs.recorded(plans[1].production), Some(first + 1));
+    assert_eq!(inputs.recorded(plans[CUT].production), Some(CUT as u64));
+    let mut started = [false; FRAMES];
+    for tick in first..=first + 2 {
+        inputs.advance(tick).unwrap();
+        assert_eq!(inputs.ready(plans[0].production), tick == first + 2);
+        assert!(!inputs.ready(plans[0].proxy));
+        started[0] = tick == first + 2;
+        inputs.submit(&plans, &started).unwrap();
+    }
+    assert!(!inputs.ready(plans[0].production));
+    assert!(inputs.ready(plans[1].production));
+    assert_eq!(inputs.advance(first + 4), Err(Refusal::Budget));
+    inputs.advance(first + 3).unwrap();
+    assert!(!inputs.ready(plans[2].production));
+}
 
 #[test]
 fn short_insert_preserves_the_eager_return_even_when_b_is_missing_there() {

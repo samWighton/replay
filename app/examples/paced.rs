@@ -6,7 +6,8 @@ mod loopback;
 mod proxies;
 use anyhow::{Context, Result, ensure};
 use replay_pipeline::{
-    Budget, Decision, Pair, Plan,
+    Budget, Decision, Plan,
+    rehearsal::{A, ArrivalTrace, B, FRAMES, TraceInputs},
     renders::{Blocked, Lease, Pool},
 };
 use replay_processing::{clf, v210::FRAME_BYTES};
@@ -89,7 +90,7 @@ fn worker<'a>(
     let (reply, done) = sync_channel(1);
     scope.spawn(move || {
         while let Ok(mut job) = jobs.recv() {
-            let camera = usize::from(job.plan.production.flow == 6);
+            let camera = usize::from(job.plan.production.flow == B.production);
             let result = transform.frame(&inputs[camera], job.lease.pixels_mut());
             let finished = Instant::now();
             if reply
@@ -116,6 +117,7 @@ fn worker<'a>(
 }
 
 struct Trial {
+    trace: Option<TraceInputs>,
     output: Option<loopback::Loopback>,
     refills: usize,
     edit: u64,
@@ -138,15 +140,10 @@ struct Trial {
 
 fn plan(budget: Budget, index: usize, edit: Option<u64>) -> Result<Plan> {
     let revised = edit.is_some();
-    let source = if revised { 4 } else { 1 };
-    let pair = Pair {
-        source,
-        proxy: source + 1,
-        production: source + 2,
-    };
+    let pair = if revised { B } else { A };
     let timestamp = index as u64;
     let decision = Decision {
-        source,
+        source: pair.source,
         timestamp,
         presentation: FIRST + 1 + timestamp,
         transform: 1,
@@ -172,6 +169,7 @@ impl Trial {
         };
         let slots = usize::try_from(eager + process)?;
         Ok(Self {
+            trace: None,
             output: None,
             refills: 0,
             edit: FIRST + INSERT.start as u64 + 1 - notice,
@@ -228,7 +226,14 @@ impl Trial {
             .zip(&self.plans[start..end])
         {
             // Synthetic input: one read period, then a preloaded HQ still.
-            if *sent || tick <= plan.earliest || tick + u64::from(between) > plan.delivery {
+            if *sent
+                || tick <= plan.earliest
+                || tick + u64::from(between) > plan.delivery
+                || self
+                    .trace
+                    .as_ref()
+                    .is_some_and(|t| !t.ready(plan.production))
+            {
                 continue;
             }
             let Some(w) = idle.next() else { break };
@@ -310,6 +315,10 @@ impl Trial {
             thread::sleep(due.saturating_duration_since(Instant::now()));
             self.wake_us = self.wake_us.max(due.elapsed().as_micros());
             self.pool.advance_to(tick);
+            if let Some(t) = &mut self.trace {
+                t.advance(tick)
+                    .map_err(|e| anyhow::anyhow!("arrival clock: {e:?}"))?;
+            }
             if tick == self.edit {
                 self.revise()?;
             }
@@ -326,6 +335,10 @@ impl Trial {
             self.peak = self.peak.max(self.pool.ready());
             if due.elapsed() < PERIOD {
                 self.dispatch(tick, workers, false)?;
+            }
+            if let Some(t) = &mut self.trace {
+                t.submit(&self.plans, &self.sent)
+                    .map_err(|e| anyhow::anyhow!("arrival plan: {e:?}"))?;
             }
             if let Some(wake) = wake {
                 let next = due + PERIOD;
@@ -347,13 +360,20 @@ impl Trial {
             output.publish(self.plans.len() - 1)?;
         }
         self.collect(workers, &clock, true)?;
-        self.report(workers.len())
+        let mut report = self.report(workers.len())?;
+        if let Some(t) = &self.trace {
+            report["arrival_trace"] = json!({
+                "latest_read_age":self.plans[0].latest_dispatch,
+                "pressure_ticks":t.pressure_ticks(),
+                "recorded_at":self.plans.iter().map(|p|t.recorded(p.production)).collect::<Vec<_>>(),
+            });
+        }
+        Ok(report)
     }
 
     fn report(&mut self, workers: usize) -> Result<serde_json::Value> {
         self.costs.sort_unstable();
         let n = self.costs.len();
-        ensure!(n > 0, "no work completed");
         let mut not_started = Vec::new();
         let mut late = Vec::new();
         let mut unavailable = Vec::new();
@@ -378,7 +398,7 @@ impl Trial {
             "peak_ready": self.peak, "max_wake_us": self.wake_us,
             "max_verified_us_after_handoff": self.handoff_us,
             "verification_overran_presentation": self.overrun,
-            "job_p95_us": self.costs[(n*95).div_ceil(100)-1], "job_max_us": self.costs[n-1]
+            "job_p95_us": (n>0).then(||self.costs[(n*95).div_ceil(100)-1]), "job_max_us": self.costs.last()
         }))
     }
 
@@ -426,6 +446,32 @@ fn main() -> Result<()> {
     run(&args)
 }
 
+fn load_trace(file: &Path) -> Result<TraceInputs> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)?
+        .take(16385)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 16384, "arrival trace exceeds 16 KiB");
+    let rows: Vec<[Option<u16>; 2]> = serde_json::from_slice(&bytes)?;
+    let trace: &ArrivalTrace = rows
+        .as_slice()
+        .try_into()
+        .context("expected 200 A/B arrival pairs")?;
+    Ok(TraceInputs::new(trace))
+}
+
+fn proxy_lanes(extra: &[std::ffi::OsString]) -> Result<usize> {
+    match extra {
+        [] => Ok(0),
+        [mode, n] if mode == "--proxy-lanes" && cfg!(feature = "bridge") => {
+            let n = n.to_str().context("expected lane count")?.parse()?;
+            ensure!(matches!(n, 2 | 4 | 8), "choose 2, 4 or 8 proxy lanes");
+            Ok(n)
+        }
+        _ => anyhow::bail!("expected --proxy-lanes 2|4|8 with --features bridge"),
+    }
+}
+
 fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let (args, require_clean) = match args {
         [rest @ .., flag] if flag == "--require-clean" => (rest, true),
@@ -437,7 +483,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000] [--refill] [--proxy-lanes 2|4|8] [--mxl-loopback] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--refill] [--proxy-lanes 2|4|8] [--mxl-loopback] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -457,23 +503,18 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         [flag, n, rest @ ..] if flag == "--notice" => (rest, parse(n)?),
         _ => (extra, 10),
     };
-    let (extra, frames) = match extra {
-        [flag, n, rest @ ..] if flag == "--frames" => (rest, usize::try_from(parse(n)?)?),
-        _ => (extra, 150),
+    let (extra, frames, trace) = match extra {
+        [flag, n, rest @ ..] if flag == "--frames" => (rest, usize::try_from(parse(n)?)?, None),
+        [flag, path, rest @ ..] if flag == "--arrivals" => {
+            (rest, FRAMES, Some(load_trace(path.as_ref())?))
+        }
+        _ => (extra, 150, None),
     };
     let (extra, refill) = match extra {
         [flag, rest @ ..] if flag == "--refill" => (rest, true),
         _ => (extra, false),
     };
-    let lanes = match extra {
-        [] => 0,
-        [mode, n] if mode == "--proxy-lanes" && cfg!(feature = "bridge") => {
-            let n = usize::try_from(parse(n)?)?;
-            ensure!(matches!(n, 2 | 4 | 8), "choose 2, 4 or 8 proxy lanes");
-            n
-        }
-        _ => anyhow::bail!("expected --proxy-lanes 2|4|8 with --features bridge"),
-    };
+    let lanes = proxy_lanes(extra)?;
     ensure!(
         (1..=8).contains(&workers) && lead <= 24 && pause <= 20,
         "workers 1–8, lead 0–24, pause 0–20"
@@ -481,6 +522,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let transform = Grade::load(clf.as_ref(), then)?;
     let inputs = [picture(a.as_ref())?, picture(b.as_ref())?];
     let mut trial = Trial::new(lead, pause, render, notice, frames)?;
+    trial.trace = trace;
     let report = measure(&mut trial, &transform, &inputs, workers, lanes, refill, mxl)?;
     println!("{report}");
     ensure!(

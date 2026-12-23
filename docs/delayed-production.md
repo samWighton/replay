@@ -826,6 +826,22 @@ of a normal-speed picture. `replay-window-12` records the original
 offsets in `grade.slow_section`. A section spanning the whole mark
 uses the existing constant-speed format.
 
+**Mark after the action.** Insert `--mark-after 39` immediately
+after `--replay-at 600:100:25` to request protection on capture
+163, 39 ticks after the final picture at 124. With 23 extra ticks
+the 64-slot ring still contains original 100. One more successful
+capture could overwrite it. The maximum delay is 16 plus the extra
+ticks. A missing picture anywhere in 100–124 excludes that camera.
+This is a scheduled rehearsal of a retrospective decision. No slot
+is held before that decision. Until then, Programme copies its input
+so that a pending loan cannot tie up a subsequently protected slot.
+
+`replay-window-13` records the delay, capture ordinal and eight
+completion offsets in `retrospective_mark`. The offsets are measured
+from the scheduled capture boundary and include the check for an
+incomplete angle. The held mask says which checks succeeded. Use
+**H** on a replay picture to see when its original was protected.
+
 When a camera proxy is missing, the comparison shows how many
 original samples are missing and how many outputs they affect on
 that angle. Press **C** or click the link in the empty picture to

@@ -2354,8 +2354,9 @@ plan with five H outputs. The 10- and 30-second trials and an
 independently rendered baseline matched all 70 camera and return
 JPEGs. Sharing avoided 44 and 45 renders; final render plus copy
 CPU was 1.161 and 1.234 s versus 2.783 s independently. The first
-10-second shared trial failed combined acceptance: D176 arrived
-at +17.522 ms after a proxy miss at +16.905 ms. All 788 Programme
+10-second shared trial failed combined acceptance: the JPEG batch
+on turn 174 finished at +38.283 ms and D176 arrived at +17.522 ms
+after a proxy miss at +16.905 ms. All 788 Programme
 pictures and independent returns survived.
 
 Zero notice and missing H100 both preserved the previous edit.
@@ -2378,6 +2379,24 @@ the two JPEG blocks containing new timestamps. This used 64 slots
 per angle, synchronous partner checks and latest-pending proxy
 handoff. A preceding start was refused with 1,095,568 KiB swapped.
 The admitted process reported zero anonymous swap at startup.
+
+**Retrospective protection.** With a 64-slot ring and originals
+100–124, capture 163 was the last full-ring opportunity to hold
+the entire mark. Waiting 39 ticks (780 ms) after the last original
+preserved the same 70 camera and return samples as immediate
+protection at 10 and 30 seconds. The last hold check finished at
++11.575 and +10.936 ms on those two capture turns. The one-tick
+case also passed. A separate 89-slot trial protected originals
+100–149 on capture 188 and matched all 200 quarter-speed samples.
+The CLI refused 40 ticks before startup.
+
+Omitting H100 excluded H and preserved the existing edit. Omitting
+F124 made the whole F shot unavailable, even though the edit never
+used F124. The 64 affected outputs were black and all 788 returns
+were received. Both injected omissions failed combined acceptance
+as expected. For the 25-picture mark at the last opportunity, the
+first 128 Programme dispatches copied the input before protection
+was known. A long wait for an operator mark would make this costly.
 
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads

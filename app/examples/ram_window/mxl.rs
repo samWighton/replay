@@ -289,7 +289,7 @@ impl Input {
             camera,
             reference,
             reader,
-            index: Index::new(phase.slots(), phase.mark()),
+            index: Index::new(phase.slots(), phase.mark(), phase.mark_after),
         })
     }
 
@@ -485,6 +485,7 @@ impl Transfer {
 }
 
 struct Shard {
+    mark_us: [Option<u64>; CAMERAS],
     partner_views: usize,
     // Latest completion of a capture attempt, before its own delayed
     // read. A different shard can finish the overall turn last.
@@ -521,8 +522,13 @@ impl Shard {
                 if !input.receive(tick, index)? {
                     *gap |= 1 << input.camera.id;
                 }
+                let decision =
+                    phase.replay.is_some() && tick + 1 == phase.mark().end + phase.mark_after;
+                if decision && phase.mark_after > 0 {
+                    self.mark_us[input.camera.id] = Some(publication_offset_us(release)?);
+                }
                 if let Some(gate) = grade.and_then(|tx| tx.gate.as_ref()) {
-                    if tick as u64 + 1 == gate.recorded_end() && input.index.marked() {
+                    if decision && input.index.marked() {
                         gate.confirm(input.camera.id);
                     }
                     if tick as u64 == gate.first_change() + (phase.extra + DELAY) as u64 {
@@ -575,6 +581,7 @@ impl Shard {
     }
     fn empty(count: usize) -> Self {
         Self {
+            mark_us: [None; CAMERAS],
             partner_views: 0,
             ingest: vec![0; count],
             losses: vec![Loss::default(); count],
@@ -591,6 +598,11 @@ impl Shard {
         }
     }
     fn merge(&mut self, s: Self, width: usize, phase: Phase<'_>) {
+        for (dest, stamp) in self.mark_us.iter_mut().zip(s.mark_us) {
+            if let Some(stamp) = stamp {
+                assert!(dest.replace(stamp).is_none());
+            }
+        }
         for (latest, attempt) in self.ingest.iter_mut().zip(s.ingest) {
             *latest = (*latest).max(attempt);
         }
@@ -807,6 +819,7 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub mark_after: usize,
     pub share_grades: bool,
     pub prefault_hq: bool,
     pub latest_proxy: bool,
@@ -994,10 +1007,28 @@ fn replay_age_uses_the_original_picture_not_the_start_of_the_trial() {
 }
 
 impl Phase<'_> {
-    fn report_experiments(self, report: &mut serde_json::Value, partner_views: usize) {
+    fn report_experiments(
+        self,
+        report: &mut serde_json::Value,
+        partner_views: usize,
+        mark_us: [Option<u64>; CAMERAS],
+        memory: memory::Setup,
+    ) -> Result<()> {
         report["prefault_hq"] = self.prefault_hq.into();
         report["partner_views"] = self.view_partner.then_some(partner_views).into();
         report["latest_proxy"] = self.latest_proxy.into();
+        report["setup_memory"] = serde_json::to_value(memory)?;
+        if self.mark_after > 0 {
+            ensure!(
+                mark_us.iter().all(Option::is_some),
+                "incomplete retrospective mark evidence"
+            );
+            report["retrospective_mark"] = serde_json::json!({
+                "after":self.mark_after,"capture":self.mark().end-1+self.mark_after,
+                "finish_us":mark_us
+            });
+        }
+        Ok(())
     }
     fn capture_times(self, rows: Vec<Transfer>, width: usize) -> serde_json::Value {
         let steps = if self.capture_first { 2 * width } else { width };
@@ -1007,6 +1038,9 @@ impl Phase<'_> {
     }
 
     fn schema(self) -> &'static str {
+        if self.mark_after > 0 {
+            return "replay-window-13";
+        }
         if self.replay.is_some_and(|r| r.section().is_some()) {
             return "replay-window-12";
         }
@@ -1053,6 +1087,11 @@ impl Phase<'_> {
         );
         let delay = lag + (self.extra + DELAY + grade.lead + 1) as u64;
         let replay = insert_at_speed(value.timing, count, delay, value.speed, value.section)?;
+        ensure!(
+            value.mark_after <= SLOTS + self.extra,
+            "mark would be outside rolling history"
+        );
+        self.mark_after = value.mark_after;
         ensure!(
             recorded(replay).len() == history::CLIP || value.cut.is_some(),
             "custom replay length requires --replay-cut"
@@ -1725,6 +1764,7 @@ fn report(
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
     let Shard {
+        mark_us,
         partner_views,
         ingest,
         losses,
@@ -1788,8 +1828,7 @@ fn report(
         "capture_finish_us":phase.capture_times(captured,CAMERAS/workers),
         "proxy_finish_us":proxy_finish.map(timing),"desk":delivery,"clean":clean
     });
-    phase.report_experiments(&mut report, partner_views);
-    report["setup_memory"] = serde_json::to_value(memory)?;
+    phase.report_experiments(&mut report, partner_views, mark_us, memory)?;
     println!("{}", report_size::encode(report));
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

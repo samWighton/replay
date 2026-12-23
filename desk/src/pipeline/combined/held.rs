@@ -10,7 +10,37 @@ pub(super) struct Trace {
     missing: bool,
 }
 
+#[derive(Deserialize)]
+pub(super) struct Retrospective {
+    pub after: usize,
+    capture: usize,
+    finish_us: [u64; 8],
+}
+
 impl Report {
+    pub(super) fn valid_mark_time(&self) -> bool {
+        let Some(mark) = &self.retrospective_mark else {
+            return self.schema != "replay-window-13";
+        };
+        let Some(&ingest) = self
+            .ingest_finish_us
+            .as_ref()
+            .and_then(|rows| rows.get(mark.capture))
+        else {
+            return false;
+        };
+        self.schema == "replay-window-13"
+            && (1..=16 + self.retained_extra_ticks).contains(&mark.after)
+            && mark.capture == self.mark().end - 1 + mark.after
+            && mark
+                .finish_us
+                .iter()
+                .all(|&us| us >= self.capture_phase_us.unwrap_or_default() && us <= ingest)
+            && mark
+                .finish_us
+                .chunks(8 / self.shards)
+                .all(|group| group.is_sorted())
+    }
     // Keep each pointer target at least as wide as the original
     // one-second strip. The last page may contain a partial second.
     pub(super) fn replay_page(&self, selected: usize) -> std::ops::Range<usize> {
@@ -47,9 +77,14 @@ impl Report {
         }
     }
     pub(super) fn valid_length(&self) -> bool {
+        if (self.schema == "replay-window-13") != self.retrospective_mark.is_some() {
+            return false;
+        }
         if let Some((a, b)) = self.grade.slow_section {
-            return self.schema == "replay-window-12"
-                && matches!(self.grade.replay_repeats, Some(2 | 4))
+            return matches!(
+                self.schema.as_str(),
+                "replay-window-12" | "replay-window-13"
+            ) && matches!(self.grade.replay_repeats, Some(2 | 4))
                 && self
                     .grade
                     .replay_len
@@ -58,7 +93,10 @@ impl Report {
         if self.schema == "replay-window-12" {
             return false;
         }
-        if self.schema == "replay-window-11" {
+        if matches!(
+            self.schema.as_str(),
+            "replay-window-11" | "replay-window-13"
+        ) {
             return matches!(self.grade.replay_len, Some(2..=50))
                 && matches!(self.grade.replay_repeats, None | Some(2 | 4));
         }
@@ -83,6 +121,9 @@ impl Report {
         }
     }
     pub(super) fn awaiting_hold(&self, i: usize) -> bool {
+        if let Some(mark) = &self.retrospective_mark {
+            return i + READ + self.retained_extra_ticks < mark.capture;
+        }
         self.mark().contains(&i) && i + READ + self.retained_extra_ticks + 1 < self.mark().end
     }
     pub(super) fn valid_omission(&self) -> bool {
@@ -112,7 +153,7 @@ impl Report {
         let Some(version) = self.window_version() else {
             return false;
         };
-        if version != 12 && (version == 11) != self.grade.second_cut.is_some() {
+        if version < 12 && (version == 11) != self.grade.second_cut.is_some() {
             return false;
         }
         let Some((start, a, change, b)) = self.grade.replay_cut else {
@@ -371,6 +412,14 @@ impl View {
                 .report
                 .gap_detail(self.report.grade.camera(trace.output), trace.capture);
             format!("{camera} replay {picture} unavailable · {gap} · Entire {camera} mark rejected")
+        } else if let Some(mark) = &self.report.retrospective_mark {
+            let us = mark.finish_us[self.report.grade.camera(trace.output)];
+            format!(
+                "{camera} replay {picture} · Held at capture {} +{:.3} ms · {} ms after mark end",
+                mark.capture,
+                us as f64 / 1000.,
+                mark.after * 20
+            )
         } else {
             format!(
                 "{camera} replay {picture} · Original HQ captured and held · Programme tick {}",
@@ -521,13 +570,47 @@ fn omitted_hq_requires_an_observed_gap_and_has_independent_proxy_evidence() {
 }
 
 #[test]
+fn retrospective_receipt_checks_capture_order_and_the_last_possible_hold() {
+    let mut r = super::tests::fixture();
+    r.schema = "replay-window-13".into();
+    r.replay_start = Some(547);
+    r.replay_source = Some(100);
+    r.grade.replay_len = Some(25);
+    r.retained_extra_ticks = 23;
+    r.shards = 4;
+    r.ingest_finish_us = Some(vec![9000; 800]);
+    r.capture_phase_us = Some(4000);
+    assert!(!r.valid_length());
+    r.retrospective_mark = Some(Retrospective {
+        after: 39,
+        capture: 163,
+        finish_us: [5000, 6000, 4500, 7200, 4200, 4800, 7000, 9000],
+    });
+    assert!(r.valid_length() && r.valid_mark_time());
+    assert!(r.awaiting_hold(127));
+    assert!(!r.awaiting_hold(128));
+    for bad in [3999, 9001, 6999] {
+        r.retrospective_mark.as_mut().unwrap().finish_us[7] = bad;
+        assert!(!r.valid_mark_time());
+    }
+    let mark = r.retrospective_mark.as_mut().unwrap();
+    mark.finish_us[7] = 8000;
+    mark.capture = 164;
+    assert!(!r.valid_mark_time());
+    r.retrospective_mark.as_mut().unwrap().after = 40;
+    assert!(!r.valid_mark_time());
+    r.schema = "replay-window-11".into();
+    assert!(!r.valid_length());
+}
+
+#[test]
 fn versions_require_canonical_known_numbers() {
     let mut r = super::tests::fixture();
-    for version in 1..=12 {
+    for version in 1..=13 {
         r.schema = format!("replay-window-{version}");
         assert_eq!(r.window_version(), Some(version));
     }
-    for suffix in ["", "0", "01", "+1", "12 ", "-1", "13", "256", "1.0"] {
+    for suffix in ["", "0", "01", "+1", "12 ", "-1", "14", "256", "1.0"] {
         r.schema = format!("replay-window-{suffix}");
         assert_eq!(r.window_version(), None);
         assert!(!r.valid_retention());

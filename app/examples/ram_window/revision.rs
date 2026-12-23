@@ -152,6 +152,7 @@ fn only_the_affected_prefix_is_pinned_and_a_full_queue_does_not_retain_input() {
         gate: None,
         loans: 0..usize::MAX,
         hold_known: 0,
+        retrospective: false,
         replay: None,
         revision: None,
         loan: true,

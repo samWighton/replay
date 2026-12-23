@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use replay_pipeline::{AngleCut, Insert};
 
 pub(super) struct Schedule<'a> {
+    pub mark_after: usize,
     pub share_grades: bool,
     pub speed: replay_pipeline::ReplaySpeed,
     pub section: Option<(u64, u64)>,
@@ -35,6 +36,18 @@ pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>
         (omit.is_none() && recut.is_none()) || cut.is_some(),
         "--omit-hq and --recut require --replay-cut"
     );
+    let (args, after) = super::option(args, "--mark-after");
+    let mark_after = match after {
+        Some(s) => {
+            let ticks = s.parse::<usize>()?;
+            ensure!(
+                ticks > 0 && cut.is_some(),
+                "--mark-after requires positive ticks and --replay-cut"
+            );
+            ticks
+        }
+        None => 0,
+    };
     let (args, timing) = super::option(args, "--replay-at");
     ensure!(
         timing.is_some() || cut.is_none(),
@@ -43,6 +56,7 @@ pub(super) fn options(args: &[String]) -> Result<(&[String], Option<Schedule<'_>
     Ok((
         args,
         timing.map(|timing| Schedule {
+            mark_after,
             share_grades,
             speed,
             section,
@@ -141,6 +155,28 @@ fn two_cuts_can_return_to_the_original_angle_between_repeats() {
         "B:97:F:98:B:99:A",
     ] {
         assert!(sequence(bad, insert).is_err());
+    }
+}
+
+#[test]
+fn retrospective_decision_needs_a_mark_and_an_edit() {
+    let mut args = [
+        "--replay-at",
+        "600:100",
+        "--mark-after",
+        "39",
+        "--replay-cut",
+        "B:5:F",
+    ]
+    .map(str::to_owned);
+    let (rest, schedule) = options(&args).unwrap();
+    assert!(rest.is_empty());
+    assert_eq!(schedule.unwrap().mark_after, 39);
+    assert!(options(&args[..4]).is_err());
+    assert!(options(&args[2..]).is_err());
+    for bad in ["0", "-1", "1:2"] {
+        args[3] = bad.into();
+        assert!(options(&args).is_err());
     }
 }
 

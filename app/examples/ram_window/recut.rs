@@ -19,7 +19,6 @@ fn example() -> Proposal {
         replacement: Rotation::Edited(AngleCut::new(insert, [1, 5], 7).unwrap()),
         notice: 1,
         first_change: 574,
-        recorded_end: 152,
     }
 }
 
@@ -124,7 +123,6 @@ pub(crate) struct Proposal {
     pub replacement: Rotation,
     pub notice: u64,
     pub first_change: u64,
-    pub recorded_end: u64,
 }
 
 impl Proposal {
@@ -160,7 +158,6 @@ impl Proposal {
             replacement,
             notice,
             first_change: first_change.map_err(|_| anyhow::anyhow!("invalid recut"))?,
-            recorded_end: insert.recorded().end,
         })
     }
 }
@@ -192,9 +189,6 @@ pub(super) struct Gate {
 }
 
 impl Gate {
-    pub fn recorded_end(&self) -> u64 {
-        self.proposal.recorded_end
-    }
     pub fn first_change(&self) -> u64 {
         self.proposal.first_change
     }

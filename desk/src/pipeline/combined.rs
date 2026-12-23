@@ -65,6 +65,7 @@ pub(super) struct Report {
     read_cycle: Option<[usize; 8]>,
     verified_read_bytes: Option<u64>,
     held_camera_mask: Option<u8>,
+    retrospective_mark: Option<held::Retrospective>,
     replay_start: Option<usize>,
     replay_source: Option<usize>,
     omit_hq: Option<(usize, usize)>,
@@ -1213,15 +1214,20 @@ impl Report {
                 )
             },
         );
-        let checks = match self.held_camera_mask {
-            Some(mask) => format!(
+        let checks = match (self.held_camera_mask, &self.retrospective_mark) {
+            (Some(mask), Some(mark)) => format!(
+                "Held {}/8 · Mark +{} ms",
+                mask.count_ones(),
+                mark.after * 20
+            ),
+            (Some(mask), None) => format!(
                 "Full checks · Held {}–{}: {}/8",
                 self.mark().start,
                 self.mark().end - 1,
                 mask.count_ones()
             ),
-            None if self.verified_read_bytes.is_some() => "Full read checks".into(),
-            None => "Stamp checks".into(),
+            (None, _) if self.verified_read_bytes.is_some() => "Full read checks".into(),
+            (None, _) => "Stamp checks".into(),
         };
         if let Some(start) = self.replay_start {
             let reads = self.grade.replay_cut.map_or(reads, |(_, _, change, _)| {
@@ -1499,7 +1505,7 @@ impl Report {
         if !matches!(suffix.as_bytes().first(), Some(b'1'..=b'9')) {
             return None;
         }
-        suffix.parse::<u8>().ok().filter(|v| *v <= 12)
+        suffix.parse::<u8>().ok().filter(|v| *v <= 13)
     }
 
     fn validate(&self) -> Result<()> {
@@ -1622,10 +1628,11 @@ impl Report {
             "Inconsistent injected cut evidence"
         );
         ensure!(
-            self.ingest_finish_us.as_ref().is_none_or(|v| v.len() == n
-                && v.iter()
-                    .zip(&self.capture_finish_us.samples)
-                    .all(|(&a, &b)| a <= b)),
+            self.valid_mark_time()
+                && self.ingest_finish_us.as_ref().is_none_or(|v| v.len() == n
+                    && v.iter()
+                        .zip(&self.capture_finish_us.samples)
+                        .all(|(&a, &b)| a <= b)),
             "Invalid capture completion timing"
         );
         self.publisher_finish_us
@@ -1880,6 +1887,7 @@ impl Report {
                     == if g.loan {
                         g.loan_count(n - self.retained_extra_ticks, |i| {
                             i >= self.mark().end
+                                && !self.awaiting_hold(i)
                                 && self.replayed(i).is_none()
                                 && (self.replay_start.is_none()
                                     || self.held_camera_mask.unwrap_or_default()
@@ -3231,6 +3239,7 @@ mod tests {
             read_cycle: None,
             verified_read_bytes: None,
             held_camera_mask: None,
+            retrospective_mark: None,
             omit_hq: None,
             replay_start: None,
             replay_source: None,

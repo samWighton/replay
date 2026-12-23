@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod insert;
+mod sequence;
+pub use sequence::AngleSequence;
 pub mod rehearsal;
 pub mod renders;
 pub use insert::{AngleCut, Insert, RecutRefusal, ReplaySpeed};

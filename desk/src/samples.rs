@@ -246,6 +246,7 @@ impl Samples {
             undo: Vec::new(),
             redo: Vec::new(),
             displayed: None,
+            returns: false,
             warning: None,
             index: pairs.len().checked_sub(1)?,
             pairs,
@@ -261,6 +262,7 @@ pub(crate) struct Review {
     undo: Vec<[u64; 2]>,
     redo: Vec<[u64; 2]>,
     displayed: Option<u64>,
+    returns: bool,
     warning: Option<&'static str>,
     pairs: Vec<Arc<Pair>>,
     index: usize,
@@ -452,14 +454,104 @@ impl Review {
     }
 
     pub(crate) fn can_cue(&self) -> bool {
-        self.parked.is_none()
+        !self.returns
+            && self.parked.is_none()
             && self.warning.is_none()
             && self.displayed == Some(self.tick())
             && (self.range[0]..self.range[1]).contains(&self.tick())
     }
 
     pub(crate) fn present(&mut self) {
-        self.displayed = Some(self.tick());
+        self.displayed = (!self.returns).then(|| self.tick());
+    }
+
+    fn toggle_returns(&mut self) {
+        self.returns = !self.returns;
+        // The held samples must actually be drawn again before A/B,
+        // even if the operator never moved the cursor.
+        self.displayed = None;
+    }
+
+    fn switch_view(&self, ticket: Option<u64>, cx: &Context<Desk>) -> gpui::Stateful<gpui::Div> {
+        let returns = self.returns;
+        let mark = self.mark;
+        div()
+            .id(if returns {
+                "resume-mark"
+            } else {
+                "check-returns"
+            })
+            .text_sm()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(rgb(0x1b2937))
+            .hover(|el| el.bg(rgb(0x26444b)))
+            .child(if returns {
+                "L · Resume review"
+            } else {
+                "L · View returns"
+            })
+            .on_click(cx.listener(move |desk, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() == 1
+                    && desk.role == crate::Role::Replay
+                    && ticket.is_some()
+                    && ticket == desk.controls.as_ref().map(|c| c.interaction)
+                    && desk
+                        .reviewing
+                        .as_ref()
+                        .is_some_and(|r| r.mark == mark && r.returns == returns)
+                {
+                    desk.sample_key("l", cx);
+                }
+            }))
+    }
+
+    fn returns_view(
+        &self,
+        s: &Snapshot,
+        ticket: Option<u64>,
+        layout: crate::operator::Layout,
+        cx: &Context<Desk>,
+    ) -> gpui::Div {
+        let [start, end] = self.range;
+        div()
+            .flex()
+            .flex_col()
+            .h_full()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_x_2()
+                    .child(div().text_color(rgb(AMBER)).child("RETURNS · Read only"))
+                    .child(format!(
+                        "Review paused at {} · Range {}",
+                        self.tick(),
+                        crate::operator::pictures(start, end)
+                    ))
+                    .child(self.switch_view(ticket, cx)),
+            )
+            .child(
+                div()
+                    .min_h(px(0.))
+                    .flex_1()
+                    .child(s.operator(false, Some(self.mark), layout)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child(if self.range != self.initial {
+                        "Esc · Discard trim and exit review"
+                    } else {
+                        "Esc · Exit review"
+                    }),
+            )
     }
 
     // History belongs to this open comparison only. Never roll back
@@ -510,9 +602,12 @@ impl Review {
         &self,
         s: &Snapshot,
         controls: Option<&crate::preview::Controls>,
-        height: f32,
+        layout: crate::operator::Layout,
         cx: &Context<Desk>,
     ) -> gpui::Div {
+        if self.returns {
+            return self.returns_view(s, controls.map(|c| c.interaction), layout, cx);
+        }
         let [start, end] = self.range;
         let until = crate::operator::seconds(self.mark[2].saturating_sub(s.inspection.tick));
         let (selection, evidence) = match (self.parked, &s.preview_cue) {
@@ -580,7 +675,7 @@ impl Review {
                     .child(
                         gpui::img(image.clone())
                             .w_full()
-                            .h(px(height))
+                            .h(px(layout.review))
                             .object_fit(gpui::ObjectFit::Contain),
                     ),
             );
@@ -611,6 +706,7 @@ impl Review {
                         self.index() + 1,
                         self.len()
                     )))
+                    .child(self.switch_view(ticket, cx))
                     .child(
                         div()
                             .text_sm()
@@ -864,6 +960,7 @@ impl Desk {
             && ticket == self.controls.as_ref().map(|c| c.interaction)
             && self.remote.as_ref().is_some_and(|p| !p.stale())
             && let Some(review) = &mut self.reviewing
+            && !review.returns
             && review.mark == mark
             && review.range == range
         {
@@ -887,6 +984,16 @@ impl Desk {
         if let Some(review) = &mut self.reviewing {
             match key {
                 "escape" | "j" => self.close_review(cx),
+                "l" if self.remote.as_ref().is_some_and(|p| !p.stale()) => {
+                    if let (Some(c), Ok(s)) = (&mut self.controls, &self.state)
+                        && review.current(c, s)
+                    {
+                        c.close_menu();
+                        review.toggle_returns();
+                        cx.notify();
+                    }
+                }
+                _ if review.returns => {}
                 "i" | "o" | "r" | "z" | "y"
                     if review.parked.is_none()
                         && self.state.as_ref().is_ok_and(|s| s.cue_range) =>
@@ -1146,6 +1253,29 @@ mod tests {
         assert_eq!(review.coverage().edges, full.edges);
         review.edit("i");
         assert_eq!(review.coverage().edges, Some([0, 6]));
+    }
+
+    #[test]
+    fn checking_returns_preserves_trim_and_history_but_never_cues_an_unseen_sample() {
+        let mut s = Samples::default();
+        for i in [3, 7] {
+            s.observe(Some(&snapshot(i)));
+        }
+        let mut r = s.review([1, 10, 40]).unwrap();
+        r.present();
+        r.edit("i");
+        assert!(r.can_cue());
+        r.toggle_returns();
+        r.present();
+        assert!(!r.can_cue());
+        r.toggle_returns();
+        assert!(!r.can_cue());
+        r.present();
+        assert!(r.can_cue());
+        assert_eq!(r.selection(), [7, 10]);
+        r.edit("z");
+        assert_eq!(r.selection(), [1, 10]);
+        assert_eq!(r.tick(), 7);
     }
 
     #[test]

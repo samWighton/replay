@@ -1206,7 +1206,7 @@ impl Render for Desk {
                     .child(match self.role {
                         Role::Replay => match &self.reviewing {
                             Some(review) if !stale => {
-                                review.view(s, self.controls.as_ref(), layout.review, cx)
+                                review.view(s, self.controls.as_ref(), layout, cx)
                             }
                             _ => s.operator(
                                 stale,

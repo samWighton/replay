@@ -397,6 +397,14 @@ between, even those not sampled by the desk. The original shared mark is
 unchanged. **J**, **Esc** or switching roles discards unconfirmed changes.
 No extra media request is sent when jogging.
 
+**Check returns without losing a trim.** In mark review press **L** or
+choose **View returns**. Programme and Preview continue updating. The
+paused sample tick and range remain above them. Transport, trimming and
+jogging are disabled here. **L** resumes on the same sample with the
+same undo history. Wait for the held pictures to reappear before Cue.
+**Esc** or **J** exits review and discards unconfirmed changes. Checking
+returns never extends a hold, freezes a cue or pauses the link checks.
+
 **Recover an earlier mark.** With Preview free and at least two confirmed
 shared marks, press **K** or choose **Marks** in the mode menu. Use **←**
 and **→** to browse by source end, then start and expiry. **Enter** pins

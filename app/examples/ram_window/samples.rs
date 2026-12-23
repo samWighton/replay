@@ -14,9 +14,17 @@ pub(super) const PREVIEW_CAP: usize = 44 * 1024;
 
 pub(super) struct Comparison {
     pub observed: OnceLock<Observation>,
+    pub insert: OnceLock<InsertReturns>,
     source: usize,
     cameras: [usize; 2],
     pictures: [OnceLock<Vec<u8>>; 2],
+}
+
+// Ordered by presentation. A time without a verified camera means
+// checked black; an absent time means there was no usable return.
+pub(super) struct InsertReturns {
+    pub first: u64,
+    pub rows: Vec<(Option<u64>, Option<usize>)>,
 }
 
 pub(super) struct Observation {
@@ -32,6 +40,7 @@ impl Comparison {
         let read = usize::try_from(p.first_change).unwrap() + DELAY;
         Self {
             observed: OnceLock::new(),
+            insert: OnceLock::new(),
             source,
             cameras: [p.previous.camera(read), p.replacement.camera(read)],
             pictures: Default::default(),
@@ -43,7 +52,7 @@ impl Comparison {
             .pictures
             .each_ref()
             .map(|cell| cell.get().map(|bytes| STANDARD.encode(bytes)));
-        serde_json::json!({"output_grain":output_grain,"source":self.source,"cameras":self.cameras,"jpeg_base64":images})
+        serde_json::json!({"output_grain":output_grain,"source":self.source,"cameras":self.cameras,"jpeg_base64":images,"insert_returns":true})
     }
 
     pub fn feedback(&self, dispatch: u64, output: u64) -> Option<serde_json::Value> {

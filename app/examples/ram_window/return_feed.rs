@@ -1,6 +1,6 @@
 //! Sample programme on its own clock, independently of the publisher's
 //! immediate readback. Time through JPEG availability, then check pixels.
-use super::super::samples::{Comparison, Observation, PREVIEW_CAP};
+use super::super::samples::{Comparison, InsertReturns, Observation, PREVIEW_CAP};
 use super::loopback::Loopback;
 #[path = "return_cost.rs"]
 mod return_cost;
@@ -168,15 +168,23 @@ struct Feedback<'a> {
     pair: &'a Comparison,
     ordinal: u64,
     buffer: Vec<u8>,
+    timeline: std::ops::Range<u64>,
+    returns: InsertReturns,
 }
 
 impl<'a> Feedback<'a> {
-    fn new(looks: &'a Looks) -> Option<Self> {
+    fn new(looks: &'a Looks, first: u64) -> Option<Self> {
         let gate = looks.base.gate.as_ref()?;
+        let timeline = looks.base.replay?.presentation();
         Some(Self {
             pair: gate.comparison.as_deref()?,
             ordinal: gate.first_change(),
             buffer: vec![0xff; PREVIEW_CAP],
+            returns: InsertReturns {
+                first: first + timeline.start,
+                rows: Vec::with_capacity(timeline.clone().count()),
+            },
+            timeline,
         })
     }
     fn record(
@@ -185,6 +193,19 @@ impl<'a> Feedback<'a> {
         verified: Option<(usize, usize)>,
         sample: Option<(u64, &[u8])>,
     ) {
+        self.returns
+            .rows
+            .push((sample.map(|s| s.0), verified.map(|v| v.0)));
+        let ordinal = grain - self.returns.first + self.timeline.start;
+        if ordinal + 1 == self.timeline.end {
+            let _ = self.pair.insert.set(InsertReturns {
+                first: self.returns.first,
+                rows: std::mem::take(&mut self.returns.rows),
+            });
+        }
+        if ordinal != self.ordinal {
+            return;
+        }
         let mut jpeg = std::mem::take(&mut self.buffer);
         jpeg.clear();
         if let Some((_, bytes)) = sample
@@ -245,7 +266,7 @@ impl Monitor {
         encode_into(&black, &mut rgb, &mut jpeg)?;
         let mut evidence = Evidence::new(looks, first, frames, self);
         evidence.images = images;
-        let mut feedback = Feedback::new(looks);
+        let mut feedback = Feedback::new(looks, first);
         for i in 0..frames {
             let index = first + i as u64;
             if stop.load(Ordering::Relaxed) {
@@ -261,7 +282,9 @@ impl Monitor {
                 evidence.rechecks.push(i);
             }
             let status = observation.map(|o| o.status);
-            let reply = feedback.as_mut().filter(|f| f.ordinal == i as u64);
+            let reply = feedback
+                .as_mut()
+                .filter(|f| f.timeline.contains(&(i as u64)));
             if status != Some(ProxySample::Complete) {
                 if evidence.misses.len() < 32 {
                     evidence.misses.push((i, status));

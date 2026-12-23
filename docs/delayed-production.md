@@ -868,7 +868,19 @@ black substitution (`black`) and an unsuccessful observation
 limit. An absent or inconsistent datagram leaves the return
 unconfirmed. It cannot change the earlier edit receipt. The desk
 waits up to 500 ms beyond the estimated presentation for this
-evidence. Review the full report for timing and continuity.
+evidence.
+
+When the proposal includes `comparison.insert_returns: true`, a
+final datagram follows two ticks after the last presentation. It
+contains `dispatch_grain`, `first_grain` (Programme at replay entry)
+and `returns` in presentation order. Each row is `[finish_us, camera]`,
+with a null camera for verified black and two nulls for a missed
+observation. The desk checks the length, angles, held mask, Grains
+and consistency with the first return. It shows the first incident
+and counts of black, missed and late pictures. Black can also be
+late. A missing observation says nothing about what was on air.
+This covers the insert only. Review the report for capture timing,
+camera proxies and continuity before and after the replay.
 
 From the same socket, reply to the sender with exactly `take G`
 or `keep G`, replacing G with that decimal dispatch index. Send no

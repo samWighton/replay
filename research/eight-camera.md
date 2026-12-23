@@ -2541,6 +2541,15 @@ camera and return stills, mean absolute RGB errors against separate
 JPEG decodes were below 0.012 code values per channel. Simulated
 stale and absent feedback both left the return unconfirmed.
 
+Repeating the seven cases with whole-insert feedback, the desk
+flagged the final A picture at 1.38 s even though the first affected
+F picture verified at +6.511 ms. The F omission showed 64 black
+starting at 0.10 s. Zero wait showed 70 missed returns from entry.
+Take, Keep, the camera proxy stall and timeout each showed 70
+timely verified returns. Only Take and Keep passed the whole trial.
+The first startup attempt was refused before the epoch with
+979,852 KiB of anonymous memory swapped.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

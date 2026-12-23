@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 #[derive(Deserialize)]
 pub(super) struct Pair {
-    output_grain: Option<u64>,
+    pub output_grain: Option<u64>,
+    #[serde(default)]
+    pub insert_returns: bool,
     source: u64,
     cameras: [u8; 2],
     #[serde(deserialize_with = "pictures")]
@@ -26,6 +28,7 @@ struct Receipt {
 }
 
 pub(super) struct Return {
+    pub sample: Option<(Option<u64>, Option<u8>)>,
     choice: usize,
     image: Option<Arc<RenderImage>>,
     label: String,
@@ -47,6 +50,7 @@ impl Return {
 
     pub fn unknown(take: bool) -> Self {
         Self {
+            sample: None,
             choice: usize::from(take),
             image: None,
             label: "Return unconfirmed".into(),
@@ -122,6 +126,7 @@ impl Pair {
             None => None,
         };
         Some(Return {
+            sample: Some((r.finish_us, r.verified.map(|v| v.0))),
             choice,
             image,
             label,
@@ -179,6 +184,7 @@ impl Pair {
 fn feedback_binds_dispatch_output_and_verified_original() {
     use serde_json::json;
     let pair = Pair {
+        insert_returns: true,
         output_grain: Some(1016),
         source: 120,
         cameras: [5, 7],

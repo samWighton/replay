@@ -327,11 +327,21 @@ impl Gate {
             peer.confirm(tick + p.notice, outcome);
             // This is the controller thread. Never hold up the MXL reader
             // for serialisation, a socket write or a missing observation.
-            if let Some(pair) = &self.comparison
-                && super::wake(output + 2, 0).is_ok()
-                && let Some(packet) = pair.feedback(tick + p.notice, output)
-            {
-                peer.feedback(&packet);
+            if let Some(pair) = &self.comparison {
+                let dispatch = tick + p.notice;
+                if super::wake(output + 2, 0).is_ok()
+                    && let Some(packet) = pair.feedback(dispatch, output)
+                {
+                    peer.feedback(&packet);
+                }
+                let first = output_base + p.entry;
+                if super::wake(first + p.outputs + 1, 0).is_ok()
+                    && let Some(insert) = pair.insert.get()
+                    && insert.first == first
+                    && insert.rows.len() as u64 == p.outputs
+                {
+                    peer.feedback(&serde_json::json!({"dispatch_grain":dispatch,"first_grain":first,"returns":insert.rows}));
+                }
             }
         }
         Ok(Receipt {

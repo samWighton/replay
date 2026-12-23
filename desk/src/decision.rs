@@ -7,6 +7,7 @@ use gpui::{
 };
 use serde::Deserialize;
 mod comparison;
+mod coverage;
 use std::{
     io::ErrorKind,
     os::unix::{fs::MetadataExt, net::UnixDatagram},
@@ -313,6 +314,7 @@ fn sent_is_never_treated_as_accepted_without_matching_receipt() {
 }
 
 struct View {
+    coverage: Option<coverage::Coverage>,
     returned: Option<comparison::Return>,
     packet: Vec<u8>,
     endpoint: Endpoint,
@@ -356,19 +358,40 @@ impl View {
         if let State::Confirmed(take, ..) = self.state {
             let offer = self.offer.as_ref().unwrap();
             let pair = offer.comparison.as_ref().unwrap();
-            let result = match socket.recv(packet) {
-                Ok(n) if n < packet.len() => {
-                    pair.received(offer.dispatch_grain, offer.held, take, &packet[..n])
-                }
+            let waiting_sample = self.returned.is_none();
+            let remaining = if waiting_sample {
+                0
+            } else {
+                offer.entry + offer.outputs - 1 - offer.first_change
+            };
+            let bytes = match socket.recv(packet) {
+                Ok(n) if n < packet.len() => Some(&packet[..n]),
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock
-                        && pair.until(offer).is_some_and(|t| now() < t) =>
+                        && pair
+                            .until(offer)
+                            .is_some_and(|t| now() < t + remaining * 20_000) =>
                 {
                     return self.state;
                 }
                 _ => None,
             };
-            self.returned = Some(result.unwrap_or_else(|| comparison::Return::unknown(take)));
+            if waiting_sample {
+                let result =
+                    bytes.and_then(|b| pair.received(offer.dispatch_grain, offer.held, take, b));
+                self.returned = Some(result.unwrap_or_else(|| comparison::Return::unknown(take)));
+            }
+            if pair.insert_returns
+                && (!waiting_sample || self.returned.as_ref().unwrap().sample.is_none())
+            {
+                let sample = self.returned.as_ref().and_then(|r| r.sample);
+                let result = bytes.and_then(|b| {
+                    coverage::Coverage::read(offer, take, pair.output_grain?, b, sample)
+                });
+                if !waiting_sample || result.is_some() {
+                    self.coverage = Some(result.unwrap_or_else(coverage::Coverage::unknown));
+                }
+            }
             return self.state;
         }
         match socket.recv_from(packet) {
@@ -411,10 +434,12 @@ impl View {
                 gpui::Timer::after(Duration::from_millis(20)).await;
                 let running = this.update(cx, |v, cx| {
                     let before = v.state;
+                    let sampled = v.returned.is_some();
                     v.state = v.receive();
                     let tenth = v.remaining().div_ceil(100_000);
                     if before != v.state
-                        || v.returned.is_some()
+                        || sampled != v.returned.is_some()
+                        || v.coverage.is_some()
                         || v.state == State::Open && tenth != last_tenth
                     {
                         cx.notify();
@@ -436,11 +461,12 @@ impl View {
 
     fn pending_return(&self) -> bool {
         matches!(self.state, State::Confirmed(..))
-            && self.returned.is_none()
-            && self
-                .offer
-                .as_ref()
-                .is_some_and(|o| o.comparison.as_ref().and_then(|p| p.until(o)).is_some())
+            && self.offer.as_ref().is_some_and(|o| {
+                o.comparison.as_ref().is_some_and(|p| {
+                    p.until(o).is_some()
+                        && (self.returned.is_none() || p.insert_returns && self.coverage.is_none())
+                })
+            })
     }
 }
 
@@ -467,6 +493,8 @@ impl Render for View {
         let (status, color) =
             if let Some(issue) = self.returned.as_ref().and_then(comparison::Return::issue) {
                 (format!("{issue} · {status}"), AMBER)
+            } else if self.coverage.as_ref().is_some_and(|c| c.warning) {
+                (format!("Check replay · {status}"), AMBER)
             } else {
                 (status, color)
             };
@@ -581,12 +609,18 @@ impl Render for View {
             page = page.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(if risk || enabled && o.exposure(false).is_some() {
+                    .text_color(rgb(if let Some(c) = &self.coverage {
+                        if c.warning { AMBER } else { MINT }
+                    } else if risk || enabled && o.exposure(false).is_some() {
                         AMBER
                     } else {
                         MUTED
                     }))
-                    .child(if self.pending_return() && !risk {
+                    .child(if let Some(c) = &self.coverage {
+                        c.text.clone()
+                    } else if self.pending_return() && self.returned.is_some() && !risk {
+                        "Checking the rest of the replay…".into()
+                    } else if self.pending_return() && !risk {
                         "Waiting for the first affected Programme return.".into()
                     } else if self.returned.is_some() && !risk {
                         "Return covers one output. Review the full insert in the rehearsal report."
@@ -627,6 +661,7 @@ pub fn run(path: &Path) -> Result<()> {
                 cx.new(|cx| {
                     View::listen(cx);
                     View {
+                        coverage: None,
                         returned: None,
                         packet: vec![0; 128 * 1024],
                         endpoint,

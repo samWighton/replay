@@ -781,8 +781,7 @@ fn measure(
 }
 
 fn describe_grade(transform: &Grade, report: &mut serde_json::Value) {
-    let stage =
-        |t: &clf::Transform| json!({"id":t.id,"edge":t.edge(),"clipping":t.clipping.token()});
+    let stage = |t: &clf::Transform| json!({"id":t.id,"description":t.description(),"edge":t.edge(),"clipping":t.clipping.token()});
     report["grade_insert"] = json!(transform.alternate.as_ref().map(stage));
     report["process_list"] = json!(
         (transform.second.is_none() && transform.alternate.is_none())

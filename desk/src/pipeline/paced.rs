@@ -55,6 +55,31 @@ fn still() -> usize {
 struct Stage {
     edge: usize,
     id: Option<String>,
+    description: Option<String>,
+}
+
+impl Stage {
+    fn label(&self) -> String {
+        let id = self.id.as_deref().unwrap_or("");
+        let id = id.strip_prefix("urn:uuid:").unwrap_or(id);
+        let short: String = id.chars().filter(|c| !c.is_control()).take(8).collect();
+        let description = self.description.as_deref().unwrap_or("").trim();
+        let label: String = description
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(42)
+            .collect();
+        let ellipsis = if description.chars().count() > 42 {
+            "…"
+        } else {
+            ""
+        };
+        if label.is_empty() {
+            format!("CLF {short}")
+        } else {
+            format!("{label}{ellipsis} ({short})")
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -630,6 +655,20 @@ impl Trial {
             format!("Handoff {i}   ·   {event}")
         }
     }
+
+    fn selected_grade(&self, i: usize) -> Option<String> {
+        let alt = self.grade_insert.as_ref()?;
+        let original = self.stages.as_ref()?.first()?;
+        let changed = (self.insert[0]..self.insert[1]).contains(&i);
+        let stage = if changed { alt } else { original };
+        let reuse = self
+            .disk
+            .as_ref()
+            .and_then(|d| d.private.as_ref())
+            .is_some_and(|p| p.reused.contains(&i));
+        let input = if reuse { "   ·   Reused HQ input" } else { "" };
+        Some(format!("{}{}", stage.label(), input))
+    }
 }
 
 struct View {
@@ -823,6 +862,9 @@ impl View {
             ));
         }
         if let Some(i) = t.handoff(self.slot) {
+            if let Some(grade) = t.selected_grade(i) {
+                card = card.child(text(format!("Requested grade   ·   {grade}"), MUTED));
+            }
             let label = match t.finish_margin_us[i] {
                 None => t.no_start(i),
                 Some(us) if us < 0 => format!("HQ finished {} µs late", us.unsigned_abs()),
@@ -915,7 +957,7 @@ impl Render for View {
                 .when_some(t.stages.as_ref(), |el, stages| el.child(text(format!(
                     "CLF {}{}   ·   {} ms render budget   ·   {} ms edit notice{}",
                     stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "),
-                    t.grade_insert.as_ref().map(|s|format!("   ·   A grade swap to {}³",s.edge)).unwrap_or_default(),
+                    t.grade_insert.as_ref().map(|_|"   ·   Camera A grade change at 100–102").unwrap_or_default(),
                     t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20,
                     t.arrival_trace.as_ref().map(|a|format!("   ·   Trace: {} ticks of read pressure",a.pressure_ticks)).unwrap_or_default()
                 ),MUTED)))

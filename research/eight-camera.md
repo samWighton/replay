@@ -2335,6 +2335,17 @@ turns. The +35.114 ms G/H capture at 799 included 21.212 ms of
 runnable wait and no recorded page faults. The later burst is
 separate in time from the injected three-tick stall.
 
+**Immutable motion references.** With `--shared-rows` the
+publisher only stamps its expanded scratch frames. The full-read
+checker now shares the original row bank through immutable leases,
+saving 400 × 921,600 bytes. Publishers that stamp their source in
+place still need separate snapshots. In before/after/after/before
+trials at 900 turns, admission RSS was 5,468 / 5,116 / 5,116 /
+5,468 MiB. All four passed 9,820,569,600 bytes of read comparisons
+and 888 Programme outputs and returns. All 200 replay camera and
+return samples matched the scheduled three-shot trial even though
+the final shot was chosen during playback.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

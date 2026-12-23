@@ -247,7 +247,7 @@ fn pair(i: usize) -> Result<ProxyPair> {
 struct Input {
     view_partner: bool,
     replay: Option<replay_pipeline::Insert>,
-    reference: Vec<Vec<u8>>,
+    reference: Vec<Arc<Vec<u8>>>,
     camera: Camera,
     reader: Reader,
     index: Index,
@@ -258,7 +258,7 @@ impl Input {
         domain: &Path,
         first: usize,
         phase: Phase<'_>,
-        references: Vec<Vec<Vec<u8>>>,
+        references: Vec<Vec<Arc<Vec<u8>>>>,
     ) -> Result<Vec<Self>> {
         references
             .into_iter()
@@ -267,7 +267,12 @@ impl Input {
             .collect()
     }
 
-    fn open(domain: &Path, i: usize, phase: Phase<'_>, reference: Vec<Vec<u8>>) -> Result<Self> {
+    fn open(
+        domain: &Path,
+        i: usize,
+        phase: Phase<'_>,
+        reference: Vec<Arc<Vec<u8>>>,
+    ) -> Result<Self> {
         let reader = Reader::new(domain, &id(i))?;
         ensure!(reader.history() == 5, "expected five-Grain history");
         ensure!(
@@ -1197,16 +1202,60 @@ impl History {
 
 // Snapshot before any producer starts stamping. No file access, fixture
 // reconstruction or reference cloning is allowed on the dispatch path.
-fn reference_banks(sources: &[Source], width: usize, check: bool) -> Vec<Vec<Vec<u8>>> {
+fn reference_banks(
+    sources: &[Source],
+    width: usize,
+    check: bool,
+    scratch: bool,
+) -> Vec<Vec<Arc<Vec<u8>>>> {
     (0..width)
         .map(|i| {
             if check {
-                sources.iter().map(|bank| (*bank[i]).clone()).collect()
+                // Row fixtures are immutable: only the expanded scratch
+                // picture receives stamps. Other publishers stamp the
+                // bank itself and need exclusive ownership after setup.
+                sources
+                    .iter()
+                    .map(|bank| {
+                        if scratch {
+                            Arc::clone(&bank[i])
+                        } else {
+                            Arc::new((*bank[i]).clone())
+                        }
+                    })
+                    .collect()
             } else {
                 Vec::new()
             }
         })
         .collect()
+}
+
+#[test]
+fn only_unstamped_banks_share_read_references() {
+    let mut banks = vec![
+        vec![Arc::new(vec![1]), Arc::new(vec![2])],
+        vec![Arc::new(vec![3]), Arc::new(vec![4])],
+    ];
+    let frozen = reference_banks(&banks, 2, true, true);
+    assert!(Arc::ptr_eq(&banks[1][0], &frozen[0][1]));
+    assert!(Arc::get_mut(&mut banks[1][0]).is_none());
+    drop(frozen);
+    let copy = reference_banks(&banks, 2, true, false);
+    Arc::get_mut(&mut banks[1][0]).unwrap()[0] = 5;
+    assert_eq!(copy[0][1][0], 3);
+    assert_eq!(copy[1][0][0], 2);
+    assert!(
+        reference_banks(&banks, 2, false, true)
+            .iter()
+            .all(Vec::is_empty)
+    );
+}
+
+impl Publisher {
+    fn references(&self, width: usize, check: bool) -> Vec<Vec<Arc<Vec<u8>>>> {
+        reference_banks(&self.sources, width, check, self.scratch.is_some())
+    }
 }
 
 fn shard(
@@ -1231,7 +1280,7 @@ fn shard(
         let (ready, wait) = sync_channel(1);
         let (start, epoch) = sync_channel(1);
         let grade = publisher.grade.take();
-        let references = reference_banks(&publisher.sources, width, phase.check_reads);
+        let references = publisher.references(width, phase.check_reads);
         let pair_start = 2 * (first / width);
         let mut result = Shard::empty(count);
         let mut published = std::mem::take(&mut result.published);

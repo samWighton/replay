@@ -842,7 +842,10 @@ Confirm the actual pictures in the independent Programme return.
 The `held` mask in the proposal counts only complete marks. The
 desk names missing cameras and disables Take for an incomplete
 proposal. If the original is incomplete, the desk warns that
-keeping it may put black on Programme. Admission checks protection
+keeping it may put black on Programme. The countdown turns amber and
+identifies which action carries that risk or is unavailable. It rounds
+down to tenths and shows `<0.1 s` for the final fraction. The displayed
+time is an estimate; admission checks protection and the deadline
 again when the recorder receives a take.
 
 For a visual comparison, run the rehearsal with `--desk-us`

@@ -36,6 +36,9 @@ fn local_offer_checks_every_shot_before_display() {
         requested_second: Some((612, 7)),
     };
     assert!(o.valid(1));
+    assert_eq!(o.prompt(2_500_001), ("Decide in 2.5 s".into(), MINT));
+    assert_eq!(o.prompt(99_999), ("Decide in <0.1 s".into(), AMBER));
+    assert_eq!(o.prompt(950_000).1, AMBER);
     assert!(!o.valid(0) && !o.valid(5_000_001));
     assert_eq!(o.shots(true), "B  →  F at 0.10 s  →  H at 1.30 s");
     assert_eq!((o.angle(false, 612), o.angle(true, 612)), ('F', 'H'));
@@ -64,6 +67,10 @@ fn local_offer_checks_every_shot_before_display() {
     assert!(!o.valid(1));
     o.held = 127;
     assert!(o.valid(1));
+    assert_eq!(
+        o.prompt(2_500_000),
+        ("Take unavailable · K to keep · 2.5 s".into(), AMBER)
+    );
     assert_eq!(o.hq_warning("H"), "HQ gap: H #100");
     with_gap["first_missing"][7] = 125.into();
     o.comparison = Some(serde_json::from_value(with_gap).unwrap());
@@ -85,9 +92,17 @@ fn local_offer_checks_every_shot_before_display() {
     assert_eq!(o.missing(false), "A");
     assert!(o.missing(true).is_empty());
     assert_eq!(o.exposure(false), Some((69, 1)));
+    assert_eq!(
+        o.prompt(2_500_000),
+        ("Keep risks black · 2.5 s to decide".into(), AMBER)
+    );
     assert_eq!(o.exposure(true), None);
     o.held = 255 ^ (1 << 5);
     assert_eq!(o.exposure(false), Some((5, 64)));
+    assert_eq!(
+        o.prompt(2_500_000),
+        ("Black risk · Take unavailable · 2.5 s".into(), AMBER)
+    );
     assert_eq!(o.exposure(true), Some((5, 60)));
     o.requested_second = Some((612, 1));
     o.held = 255 ^ (1 << 1);
@@ -180,6 +195,27 @@ impl Offer {
             self.held & (1 << id) == 0
         });
         Some((gaps.next()?, 1 + gaps.count() as u64))
+    }
+
+    fn prompt(&self, left: u64) -> (String, u32) {
+        // Rounding up gives the operator time they may not have.
+        let time = if left < 100_000 {
+            "<0.1 s".to_string()
+        } else {
+            format!("{}.{} s", left / 1_000_000, (left / 100_000) % 10)
+        };
+        match (
+            !self.missing(false).is_empty(),
+            !self.missing(true).is_empty(),
+        ) {
+            (true, true) => (format!("Black risk · Take unavailable · {time}"), AMBER),
+            (true, false) => (format!("Keep risks black · {time} to decide"), AMBER),
+            (false, true) => (format!("Take unavailable · K to keep · {time}"), AMBER),
+            (false, false) => (
+                format!("Decide in {time}"),
+                if left < 1_000_000 { AMBER } else { MINT },
+            ),
+        }
     }
 
     fn guidance(&self, enabled: bool, risk: bool) -> String {
@@ -503,7 +539,9 @@ impl View {
                     let before = v.state;
                     let sampled = v.returned.is_some();
                     v.state = v.receive();
-                    let tenth = v.remaining().div_ceil(100_000);
+                    // Distinguish the final fraction from an expired offer.
+                    let left = v.remaining();
+                    let tenth = left / 100_000 + u64::from(left > 0);
                     if before != v.state
                         || sampled != v.returned.is_some()
                         || v.coverage.is_some()
@@ -543,10 +581,7 @@ impl Render for View {
         let enabled = self.state == State::Open && left > 0;
         let (status, color) = match self.state {
             State::Waiting => ("Waiting for a proposed edit".to_string(), MUTED),
-            State::Open if enabled => (
-                format!("Decide in {:.1} s", left.div_ceil(100_000) as f64 / 10.),
-                if left < 1_000_000 { AMBER } else { MINT },
-            ),
+            State::Open if enabled => self.offer.as_ref().unwrap().prompt(left),
             State::Open => ("Decision window closed".into(), AMBER),
             State::Sent(take) => (
                 format!(

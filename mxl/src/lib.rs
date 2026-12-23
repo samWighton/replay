@@ -808,6 +808,24 @@ mod tests {
         writer.publish(index, &input)?;
         assert!(reader.try_read(index, &mut output)?);
         assert_eq!(input, output);
+        let wait = Duration::from_millis(2);
+        output.fill(0);
+        assert_eq!(
+            reader.observe_monitor_for(index, &mut output, wait)?.status,
+            ProxySample::Complete
+        );
+        assert_eq!(input, output);
+        assert_eq!(
+            reader
+                .observe_monitor_for(index + 1, &mut output, wait)?
+                .status,
+            ProxySample::Pending
+        );
+        assert!(
+            reader
+                .observe_monitor_for(index, &mut output[..PROXY_BYTES], wait)
+                .is_err()
+        );
         assert!(!reader.try_read(index + 1, &mut output)?);
         assert!(writer.publish(index, &input).is_err());
         reader.read(index, &mut output, 0)?;
@@ -839,6 +857,9 @@ mod tests {
         let file = std::fs::OpenOptions::new().write(true).open(slot)?;
         // mxlGrainInfo.index follows the two u32 version and size fields.
         file.write_all_at(&index.to_ne_bytes(), 8)?;
+        let stale = reader.observe_monitor_for(index + 10, &mut output, wait)?;
+        assert_eq!(stale.status, ProxySample::WrongIndex);
+        assert!(!stale.rechecked_slices);
         assert!(!reader.try_read(index + 10, &mut output)?);
         assert!(reader.read(index + 10, &mut output, 0).is_err());
         Ok(())

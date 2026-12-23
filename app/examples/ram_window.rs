@@ -414,7 +414,28 @@ fn grade_priority(args: &[String]) -> Result<(&[String], i32, u64)> {
 struct Output {
     programme: Option<mxl::OutputTiming>,
     proof: Option<usize>,
-    return_us: Option<u64>,
+    return_us: Option<(u64, u64)>,
+}
+
+fn sample_window(n: &str) -> Result<(u64, u64)> {
+    let (start, end) = n.split_once(':').unwrap_or((n, n));
+    Ok((start.parse()?, end.parse()?))
+}
+
+#[test]
+fn return_wait_ends_on_the_presentation_clock() {
+    let mut args = ["--programme", "--return-us", "8000:12000", "--proof", "213"].map(String::from);
+    let (rest, output) = output_options(&args).unwrap();
+    assert!(rest.is_empty());
+    assert_eq!(output.return_us, Some((8000, 12000)));
+    assert_eq!(output.proof, Some(213));
+    assert!(output_options(&args[1..3]).is_err());
+    args[2] = "0".into();
+    assert_eq!(output_options(&args).unwrap().1.return_us, Some((0, 0)));
+    for invalid in ["1:0", "19999:20000", "20000", "1:2:3"] {
+        args[2] = invalid.into();
+        assert!(output_options(&args).is_err());
+    }
 }
 
 fn output_options(args: &[String]) -> Result<(&[String], Output)> {
@@ -425,10 +446,10 @@ fn output_options(args: &[String]) -> Result<(&[String], Output)> {
         proof.is_none() || programme.is_some(),
         "--proof requires --programme"
     );
-    let return_us = monitor.map(str::parse).transpose()?;
+    let return_us = monitor.map(sample_window).transpose()?;
     ensure!(
-        return_us.is_none_or(|t| programme.is_some() && t < 20_000),
-        "--return-us requires --programme and a phase inside one tick"
+        return_us.is_none_or(|(t, end)| programme.is_some() && t <= end && end < 20_000),
+        "--return-us requires --programme and 0 <= START <= UNTIL < 20000 us"
     );
     Ok((
         args,
@@ -624,12 +645,7 @@ fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let (args, grading) = grade_options(&args)?;
     let (args, desk) = option(args, "--desk-us");
-    let desk = desk
-        .map(|n| -> Result<_> {
-            let (start, end) = n.split_once(':').unwrap_or((n, n));
-            Ok((start.parse::<u64>()?, end.parse::<u64>()?))
-        })
-        .transpose()?;
+    let desk = desk.map(sample_window).transpose()?;
     let (args, hq_cpus) = option(args, "--hq-cpus");
     let (args, proxy_cpus) = option(args, "--proxy-cpus");
     let (args, proxy_shards) = option(args, "--proxy-shards");
@@ -640,7 +656,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us PHASE] [--proof SOURCE]]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-spread-us SPAN] [--proxy-shards COUNT] [--proxy-cpus ID:ID:...] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--look START:END FILE.clf [--revise-after TICKS [--cancel-drafts]]] [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme [--programme-slip-us US|--programme-phase-us US] [--return-us START[:UNTIL]] [--proof SOURCE]]]]"
         )
     };
     let workers = workers.parse()?;

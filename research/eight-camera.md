@@ -1291,6 +1291,19 @@ inspector adds a seventh lane, aligned with programme on both clocks;
 **O** compares a return with the same source's publication. This is
 local encoding only, excluding network, decoding and display.
 
+`--return-us START:UNTIL` optionally waits for the current Grain, with
+an absolute cutoff in the same presentation tick. The time already
+spent waking is deducted. After the cutoff but before the deadline
+the reader still makes one immediate attempt. A single number never
+waits. The full-resolution monitor shares the early proxy observer's
+exact-index validation and one nonblocking recheck of incomplete
+slices **only** after a blocking call, within budget. A changed
+post-copy header never retries. `wait_until_us` records the cutoff,
+`slice_rechecks` the rechecked source positions and `miss_checks`
+the first 32 `[source, status]` failures (null status means no attempt
+because the tick had expired). Neither the recorder's normal reads
+nor the output clock wait for this monitor.
+
 Initial 350-turn screen (338 outputs, 2 s delay, four HQ and eight
 proxy shards, 15 ticks of grade lead, four workers, native JPEG):
 
@@ -1310,6 +1323,18 @@ visibility from the end of that call. Complete base JPEGs added
 20 ms output slips produced 13 missing returns while 40 ms HQ slips
 produced 13 received black pictures. These are short synthetic runs.
 
+A five-minute, 10 s delay trial with +8 ms immediate return and
+T=8 look revision **failed on one release turn**. 120,000 HQ captures,
+29,976 reads, all 15,000 camera JPEG sets, all 14,988 graded programme
+Grains and 599 cuts were intact. But on turn 7915 the HQ publisher for
+source 7445 finished at +27.601 ms and the programme monitor for source
+7415 at +21.364 ms. Camera G's publish took 15.691 ms including 12.321 ms
+runnable wait. The monitor had already read the Grain at +10.244 ms,
+then took 11.120 ms to encode. No monitor scheduler counter was taken
+in that run. A longer wait for publication would not address this miss.
+All 14,988 return pictures were available, p95 +12.987 ms, 6.258 Mbit/s.
+The first replacement grade had 83.322 ms left before handoff.
+
 When every camera and programme JPEG is available, `desk.with_return`
 extends the same FIFO model as `desk.payload_model`. Charge each
 camera shard at its actual ready time, and each monitor JPEG on its
@@ -1321,6 +1346,16 @@ competitor continues through the tail. Null images suppress this model;
 actual black JPEGs count at their measured sizes. **B** on a JPEG lane
 selects this model. **K** jumps to the last release on the peak turn,
 preferring the return at an exact tie; the queue charges the whole tie.
+
+In a 350-turn run at +8 ms the minimum modelled rates for all JPEGs
+inside 20 ms were 62/75/74 Mbit/s for cameras only and 70/82/83 Mbit/s
+including return (alone / burst / paced). At 100 Mbit/s with paced
+competition, release turn 106 peaked at 17.134 ms: return source 6 ready
+at +13.123, 2.591 ms queued and 1.419 ms to send. At 75 Mbit/s both
+sharing patterns missed 278 of 438 turns with return. At +12 ms one
+JPEG finished locally at +19.089 ms. Even without queueing it reached
++20.200 ms on the 100 Mbit/s model. This run required 122 Mbit/s in
+all three cases. A local pass does not guarantee transmission margin.
 
 Four 500-turn runs at 2 s presentation delay (HQ +70, capture +72,
 15 grade ticks, 4 HQ and 8 proxy shards) each delivered all 500 JPEG

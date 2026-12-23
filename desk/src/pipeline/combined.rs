@@ -17,6 +17,7 @@ mod payload;
 mod phasing;
 mod presentation;
 mod proof;
+mod same_turn;
 pub(super) use cut::WindowCut;
 
 const READ: usize = 12;
@@ -274,7 +275,7 @@ struct Batch {
     encode_cpu_us: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum ProxyStatus {
     Empty,
@@ -285,6 +286,21 @@ enum ProxyStatus {
     BadLayout,
     Incomplete,
     PostCopy,
+}
+
+impl ProxyStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Empty => "empty ring",
+            Self::Pending => "pending",
+            Self::Rejected => "rejected",
+            Self::Expired => "outside history",
+            Self::WrongIndex => "wrong Grain",
+            Self::BadLayout => "bad layout",
+            Self::Incomplete => "partial slices",
+            Self::PostCopy => "post-copy failure",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -932,7 +948,7 @@ impl Report {
             n - missed
         )
     }
-    // All six lanes have a scheduled observation from the first
+    // All enabled lanes have a scheduled observation from the first
     // programme picture until the last live proxy, inclusive.
     fn overlap(&self) -> std::ops::Range<usize> {
         self.programme_delay()..self.frames
@@ -948,6 +964,9 @@ impl Report {
         if !self.release {
             return 0;
         }
+        self.release_delay(lane)
+    }
+    fn release_delay(&self, lane: usize) -> usize {
         let lag = self.mxl_lag as usize;
         match lane {
             2 => self.hq_offset as usize,
@@ -1540,17 +1559,7 @@ impl View {
             let m = &misses[self.miss_index % misses.len()];
             let ms = |v: u64| v as f64 / 1000.;
             let cam = char::from(b'A' + m.camera as u8);
-            let status = match m.status {
-                Some(ProxyStatus::Empty) => "empty ring",
-                Some(ProxyStatus::Pending) => "pending",
-                Some(ProxyStatus::Rejected) => "rejected",
-                Some(ProxyStatus::Expired) => "outside history",
-                Some(ProxyStatus::WrongIndex) => "wrong Grain",
-                Some(ProxyStatus::BadLayout) => "bad layout",
-                Some(ProxyStatus::Incomplete) => "partial slices",
-                Some(ProxyStatus::PostCopy) => "post-copy failure",
-                None => "missing",
-            };
+            let status = m.status.map_or("missing", ProxyStatus::label);
             let mut summary = format!(
                 "{cam} {status} · Read {:.3}–{:.3} ms · Publish {:.3}–{:.3} ms",
                 ms(m.check_us),
@@ -2031,10 +2040,7 @@ impl View {
                                 }
                                 s
                             }
-                            6 => format!(
-                                "Return JPEG +{} ms",
-                                r.grade.programme.monitor.as_ref().unwrap().phase_us as f64 / 1000.
-                            ),
+                            6 => r.grade.programme.monitor.as_ref().unwrap().label(),
                             _ => NAMES[lane].to_owned(),
                         },
                         if self.anchor == lane { BLUE } else { 0xf2f6fa },
@@ -2220,6 +2226,7 @@ impl Render for View {
         div().id("combined").size_full().overflow_y_scroll().bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
+                if e.keystroke.key=="tab" && !e.is_held && e.keystroke.modifiers==Default::default(){v.same_turn(cx);return;}
                 if e.keystroke.key=="t" && !e.is_held {v.toggle(cx);return;}
                 if e.keystroke.key=="l" && !e.is_held {v.cycle_link(cx);return;}
                 if e.keystroke.key=="y" && !e.is_held {v.cycle_traffic(cx);return;}
@@ -2237,7 +2244,7 @@ impl Render for View {
                     v.slot=slot;v.anchor=lane;cx.notify();
                 }
             }))
-            .child(body.child(row().flex_wrap().child(text(r.grade.look_legend(),MUTED)).children(self.look_control(cx)).children(self.cut_action(follow,cx)))
+            .child(body.child(row().flex_wrap().child(text(r.grade.look_legend(),MUTED)).children(self.same_turn_button(cx)).children(self.look_control(cx)).children(self.cut_action(follow,cx)))
                 .child(row().flex_wrap().child(text(if r.clean {"← → inspect   ·   ↑ ↓ lane   ·   W lane peak   ·   M least spare time   ·   PgUp / PgDn"} else {"← → inspect   ·   ↑ ↓ lane   ·   W peak   ·   N next lane fault run   ·   M next fault"},BLUE))
                     .child(format!("{}–{}",start,(start+PAGE).min(n)-1)))).into_any_element()
     }

@@ -3,7 +3,7 @@
 use super::loopback::Loopback;
 use super::{BYTES, CAMERAS, Camera, DELAY, Looks, Mode, ROW_BYTES};
 use anyhow::{Result, ensure};
-use replay_mxl::{Reader, publication_offset_us};
+use replay_mxl::{ProxySample, Reader, publication_offset_us};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +54,9 @@ fn encode_into(_: &[u8], _: &mut Vec<u8>, _: &mut Vec<u8>) -> Result<()> {
 type Turn = (u64, u64, Option<u64>, usize);
 
 pub(super) struct Evidence {
+    wait_until: u64,
+    rechecks: Vec<usize>,
+    misses: Vec<(usize, Option<ProxySample>)>,
     rows: Vec<Turn>,
     black: Vec<usize>,
     phase: u64,
@@ -78,12 +81,14 @@ impl Evidence {
             }
         }
         let clean = received == self.rows.len() && late == 0;
-        output["monitor"] = json!({"phase_us":self.phase,"turn_us":self.rows,"received":received,"late":late,"black":self.black,"clean":clean});
+        output["monitor"] = json!({"phase_us":self.phase,"turn_us":self.rows,"received":received,"late":late,"black":self.black,"clean":clean,
+            "wait_until_us":self.wait_until,"slice_rechecks":self.rechecks,"miss_checks":self.misses});
         Ok(())
     }
 }
 
 pub(super) struct Monitor {
+    wait_until: u64,
     phase: u64,
     substitutions: Vec<AtomicBool>,
     edges: Vec<Vec<[Vec<u8>; 2]>>,
@@ -112,6 +117,9 @@ impl Monitor {
         let mut jpeg = Vec::new();
         encode_into(&black, &mut rgb, &mut jpeg)?;
         let mut evidence = Evidence {
+            wait_until: self.wait_until,
+            rechecks: Vec::with_capacity(frames),
+            misses: Vec::with_capacity(32),
             phase: self.phase,
             rows: Vec::with_capacity(frames),
             black: Vec::with_capacity(frames),
@@ -123,9 +131,22 @@ impl Monitor {
             }
             super::super::wake(index, self.phase)?;
             let start = publication_offset_us(index)?;
-            let present = start < 20_000 && reader.try_read(index, &mut frame)?;
+            let observation = if start >= 20_000 {
+                None
+            } else {
+                let budget =
+                    std::time::Duration::from_micros(self.wait_until.saturating_sub(start));
+                Some(reader.observe_monitor_for(index, &mut frame, budget)?)
+            };
             let read = publication_offset_us(index)?;
-            if !present {
+            if observation.is_some_and(|o| o.rechecked_slices) {
+                evidence.rechecks.push(i);
+            }
+            let status = observation.map(|o| o.status);
+            if status != Some(ProxySample::Complete) {
+                if evidence.misses.len() < 32 {
+                    evidence.misses.push((i, status));
+                }
                 evidence.rows.push((start, read, None, 0));
                 continue;
             }
@@ -142,7 +163,7 @@ impl Monitor {
         }
         Ok(evidence)
     }
-    pub fn new(mode: Mode<'_>, phase: u64, frames: usize) -> Result<Self> {
+    pub fn new(mode: Mode<'_>, (phase, wait_until): (u64, u64), frames: usize) -> Result<Self> {
         ensure!(cfg!(feature = "bridge"), "programme return requires bridge");
         let mut edges = Vec::with_capacity(CAMERAS);
         for id in 0..CAMERAS {
@@ -158,6 +179,7 @@ impl Monitor {
         }
         Ok(Self {
             phase,
+            wait_until,
             edges,
             substitutions: (0..frames).map(|_| AtomicBool::new(false)).collect(),
         })

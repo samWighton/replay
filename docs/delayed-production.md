@@ -764,6 +764,11 @@ worst turn. With the shared model enabled the peak can be on either
 lane. **T** shows which live cameras competed with that delayed return.
 The model does not change the local verdict.
 
+When a selected fault coincides with another fault, press **Tab** or
+choose the highlighted turn to visit the next one on that same clock
+tick. On the source axis this can jump to a different picture. Use
+**O** instead to follow a single picture through processing and output.
+
 #### Inspect a cut with local pictures
 
 Use the eight original rehearsal loops (`A.v210` through `H.v210`,

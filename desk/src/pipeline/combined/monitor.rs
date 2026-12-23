@@ -4,12 +4,49 @@ use super::*;
 
 #[derive(Deserialize)]
 pub(super) struct Monitor {
+    wait_until_us: Option<u64>,
+    slice_rechecks: Option<Vec<usize>>,
+    miss_checks: Option<Vec<(usize, Option<ProxyStatus>)>>,
     pub phase_us: u64,
     pub turn_us: Vec<(u64, u64, Option<u64>, usize)>,
     received: usize,
     late: usize,
     black: Vec<usize>,
     pub clean: bool,
+}
+
+impl Monitor {
+    pub(super) fn label(&self) -> String {
+        let ms = |us: u64| us as f64 / 1000.;
+        match self.wait_until_us {
+            Some(end) if end > self.phase_us => {
+                format!("Return JPEG {}–{} ms", ms(self.phase_us), ms(end))
+            }
+            _ => format!("Return JPEG +{} ms", ms(self.phase_us)),
+        }
+    }
+
+    fn valid_checks(&self) -> bool {
+        match (&self.miss_checks, &self.slice_rechecks, self.wait_until_us) {
+            (None, None, None) => true,
+            (Some(misses), Some(checks), Some(end)) => {
+                (self.phase_us..PERIOD).contains(&end)
+                    && ordered(checks, self.turn_us.len())
+                    && checks.iter().all(|&i| self.turn_us[i].0 < end)
+                    && misses.iter().map(|r| r.0).eq(self
+                        .turn_us
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.2.is_none())
+                        .map(|(i, _)| i)
+                        .take(32))
+                    && misses
+                        .iter()
+                        .all(|&(i, status)| status.is_none() == (self.turn_us[i].0 >= PERIOD))
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Programme {
@@ -41,15 +78,33 @@ impl Programme {
                 return false;
             }
         }
-        received == m.received && late == m.late && m.clean == (late == 0 && received == n)
+        received == m.received
+            && late == m.late
+            && m.clean == (late == 0 && received == n)
+            && m.valid_checks()
     }
 
     pub(super) fn monitor_detail(&self, i: usize) -> gpui::Div {
         let monitor = self.monitor.as_ref().unwrap();
         let (start, read, end, bytes) = monitor.turn_us[i];
         let ms = |us: u64| us as f64 / 1000.;
-        let prefix = format!("Return · Check +{:.3} ms", ms(start));
+        let mut prefix = format!("Return · Check +{:.3} ms", ms(start));
+        if monitor
+            .slice_rechecks
+            .as_ref()
+            .is_some_and(|v| v.binary_search(&i).is_ok())
+        {
+            prefix.push_str(" · Rechecked slices");
+        }
         let Some(end) = end else {
+            if let Some((_, Some(status))) = monitor
+                .miss_checks
+                .iter()
+                .flatten()
+                .find(|(at, _)| *at == i)
+            {
+                prefix.push_str(&format!("–{:.3} ms · {}", ms(read), status.label()));
+            }
             let why = match self.offset_us[i] {
                 None => "Output skipped",
                 Some(_) if start >= PERIOD => "Check missed its tick",
@@ -80,6 +135,9 @@ fn monitor_misses_follow_output_on_both_clocks_without_changing_cut_continuity()
     rows[13] = (4000, 4100, None, 0);
     rows[14].2 = Some(PERIOD);
     p.monitor = Some(Monitor {
+        wait_until_us: Some(6000),
+        slice_rechecks: Some(vec![12]),
+        miss_checks: Some(vec![(13, Some(ProxyStatus::Pending))]),
         phase_us: 4000,
         turn_us: rows,
         received: n - 1,

@@ -174,20 +174,49 @@ impl ProxyReader {
                 && budget <= Duration::from_millis(20),
             "invalid proxy read"
         );
-        observe(budget, |remaining| {
-            // SAFETY: the bridge checks payload size and never retains the slice.
-            let rc = unsafe {
-                replay_read(
-                    &mut self.0,
-                    index,
-                    frame.as_mut_ptr(),
-                    frame.len(),
-                    remaining.as_nanos().try_into()?,
-                )
-            };
-            Ok(rc)
-        })
+        monitor_copy(&mut self.0, index, frame, budget)
     }
+}
+
+impl super::Reader {
+    /// Bounded confidence monitor on a full-resolution Flow. The budget
+    /// covers waiting for the exact Grain; validation and copy time are
+    /// additional. Only Complete makes the destination usable.
+    pub fn observe_monitor_for(
+        &mut self,
+        index: u64,
+        frame: &mut [u8],
+        budget: Duration,
+    ) -> Result<ProxyObservation> {
+        ensure!(
+            index <= super::MAX_CLOCK_INDEX
+                && frame.len() == super::BYTES
+                && budget <= Duration::from_millis(20),
+            "invalid confidence monitor read"
+        );
+        monitor_copy(&mut self.0, index, frame, budget)
+    }
+}
+
+fn monitor_copy(
+    ep: &mut Endpoint,
+    index: u64,
+    frame: &mut [u8],
+    budget: Duration,
+) -> Result<ProxyObservation> {
+    observe(budget, |remaining| {
+        // SAFETY: the bridge checks payload size and never retains the slice.
+        let rc = unsafe {
+            replay_read(
+                ep,
+                index,
+                frame.as_mut_ptr(),
+                frame.len(),
+                remaining.as_nanos().try_into()?,
+            )
+        };
+        Ok(rc)
+    })
 }
 
 fn observe(

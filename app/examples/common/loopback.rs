@@ -21,7 +21,6 @@ pub(super) struct Loopback {
     pub start: Instant,
     staged: bool,
     pending: Vec<u8>,
-    received: Vec<u8>,
     black: Vec<usize>,
     offsets: Vec<Option<u64>>,
 }
@@ -35,7 +34,6 @@ pub(super) struct Ready {
     flow: FlowId,
     frames: usize,
     pending: Vec<u8>,
-    received: Vec<u8>,
 }
 
 impl Ready {
@@ -60,7 +58,6 @@ impl Ready {
             flow,
             frames,
             pending: vec![0xff; FRAME_BYTES],
-            received: vec![0xff; FRAME_BYTES],
         })
     }
 
@@ -72,7 +69,6 @@ impl Ready {
             flow,
             frames,
             pending,
-            received,
         } = self;
         let current = now();
         ensure!(
@@ -110,7 +106,6 @@ impl Ready {
             start: Instant::now() + wait,
             staged: false,
             pending,
-            received,
             black: Vec::with_capacity(frames),
             offsets: Vec::with_capacity(frames),
         })
@@ -144,7 +139,7 @@ impl Loopback {
     pub fn publish_retaining(
         &mut self,
         i: usize,
-        spare: Option<&mut Vec<u8>>,
+        spare: Option<&mut [u8]>,
     ) -> Result<(u64, Option<u64>)> {
         ensure!(
             spare.as_ref().is_none_or(|s| s.len() == FRAME_BYTES),
@@ -173,12 +168,13 @@ impl Loopback {
         }
         self.writer.publish(index, &self.pending)?;
         self.offsets.push(Some(publication_offset_us(index)?));
-        ensure!(
-            self.reader.try_read(index, &mut self.received)? && self.received == self.pending,
-            "MXL readback mismatch at {index}"
-        );
         if let Some(spare) = spare {
-            std::mem::swap(spare, &mut self.received);
+            ensure!(
+                self.reader.try_read(index, spare)? && spare == self.pending,
+                "MXL readback mismatch at {index}"
+            );
+        } else {
+            self.reader.verify(index, &self.pending)?;
         }
         Ok((attempt, Some(publication_offset_us(index)?)))
     }

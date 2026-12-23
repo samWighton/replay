@@ -129,7 +129,8 @@ static int validate(const mxlGrainInfo *g, uint64_t index, size_t len, const uin
     return 0;
 }
 
-int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64_t timeout_ns) {
+static int inspect(Endpoint *ep, uint64_t index, uint8_t *bytes, const uint8_t *expected,
+                   size_t len, uint64_t timeout_ns) {
     // An empty ring has head UINT64_MAX, so the SDK treats every request as old.
     mxlFlowRuntimeInfo runtime;
     int rc = mxlFlowReaderGetRuntimeInfo(ep->reader, &runtime);
@@ -145,10 +146,22 @@ int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64
     if (rc) return rc;
     rc = validate(&g, index, len, payload);
     if (rc) return rc;
-    memcpy(bytes, payload, len);
-    // A producer can recycle the slot while the copy is in progress.
+    int mismatch = 0;
+    if (expected) mismatch = memcmp(payload, expected, len);
+    else memcpy(bytes, payload, len);
+    // A producer can recycle the slot during either operation. Reject
+    // the observation even if all of the bytes happened to match.
     rc = mxlFlowReaderGetGrainNonBlocking(ep->reader, index, &g, &payload);
     if (rc == MXL_ERR_OUT_OF_RANGE_TOO_LATE || rc == MXL_ERR_OUT_OF_RANGE_TOO_EARLY) return -10;
     if (rc) return rc;
-    return validate(&g, index, len, payload) == 0 ? 0 : -10;
+    if (validate(&g, index, len, payload)) return -10;
+    return mismatch ? -12 : 0;
+}
+
+int replay_read(Endpoint *ep, uint64_t index, uint8_t *bytes, size_t len, uint64_t timeout_ns) {
+    return inspect(ep, index, bytes, NULL, len, timeout_ns);
+}
+
+int replay_compare(Endpoint *ep, uint64_t index, const uint8_t *expected, size_t len) {
+    return inspect(ep, index, NULL, expected, len, 0);
 }

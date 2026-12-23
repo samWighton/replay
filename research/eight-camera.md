@@ -1358,6 +1358,21 @@ nonblocking handoffs that staged black on result-lock contention.
 Verification can consume time needed by the next handoff but does not
 extend the publication deadline or measure any downstream receiver.
 
+Ordinary immediate readbacks now compare directly against the MXL
+payload in the native bridge. Check the exact index, layout, flags
+and complete slices before and after comparing, just as for copies.
+No payload pointer escapes. The independent monitor still takes a
+full private copy for JPEG encoding and pixel verification.
+
+In four 800-turn eight-camera trials (copy, direct, direct, copy),
+median immediate verification took 1.950/2.467 ms with a copy and
+1.149/1.145 ms direct; p95 fell from 5.960/6.254 to 1.586/1.490 ms.
+All four passed, with 1,576 full retained reads, 788 publications
+and 788 independent returns each. The three proof JPEGs and 70
+replay returns were byte-identical across runs. Direct comparison
+avoided 785 copies (4,340,736,000 bytes) per run and one full-sized
+scratch frame. These timings include scheduling delay.
+
 Select Programme in the inspector. **J** goes to the next cut when
 there is no HQ injection; **C** goes to a missed cut. Stage is shown
 as a signed offset from presentation, followed by start offset, write
@@ -1366,8 +1381,8 @@ the release clock and **O** inspects the grade for that source.
 
 For a visual record, append `--proof SOURCE` last (requires `bridge`
 and `--programme`). Choose a source with a scheduled predecessor and
-successor. Three preallocated v210 spares (16,588,800 bytes) swap with
-the receiver buffer only after a successful byte comparison. At shutdown
+successor. Three preallocated v210 destinations (16,588,800 bytes)
+receive the exact MXL Grains for byte comparison. At shutdown
 encode these received pictures as 320×180 JPEGs in
 `grade.programme.proof.jpeg`. A skip has a null slot, never a repeat
 or a photograph of staging. The centre `grain` equals `programme.first`

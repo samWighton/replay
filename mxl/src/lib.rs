@@ -167,6 +167,7 @@ unsafe extern "C" {
     fn replay_publish(ep: &mut Endpoint, index: u64, bytes: *const u8, len: usize) -> i32;
     fn replay_publish_bands(ep: &mut Endpoint, index: u64, parts: *const Part, count: usize)
     -> i32;
+    fn replay_compare(ep: *mut Endpoint, index: u64, expected: *const u8, len: usize) -> i32;
     fn replay_read(
         ep: &mut Endpoint,
         index: u64,
@@ -242,8 +243,9 @@ fn check(rc: i32) -> Result<()> {
         -7 => anyhow::bail!("grain index mismatch"),
         -8 => anyhow::bail!("invalid grain layout or payload"),
         -9 => anyhow::bail!("incomplete grain slices"),
-        -10 => anyhow::bail!("grain failed post-copy validation"),
+        -10 => anyhow::bail!("grain failed post-read validation"),
         -11 => anyhow::bail!("expected an unused MXL history"),
+        -12 => anyhow::bail!("grain payload mismatch"),
         _ => anyhow::bail!("MXL status {rc}"),
     }
 }
@@ -603,6 +605,20 @@ impl Reader {
         Endpoint::open(domain, id.text(), Some(self.1.clone())).map(Writer)
     }
 
+    /// Compare one exact Grain in place without waiting. Missing, recycled,
+    /// incomplete or unequal Grains all fail verification. No SDK payload
+    /// reference escapes the check.
+    pub fn verify(&mut self, index: u64, expected: &[u8]) -> Result<()> {
+        ensure!(
+            index != u64::MAX && expected.len() == BYTES,
+            "invalid MXL comparison"
+        );
+        // SAFETY: the bridge checks layout before memcmp, reads exactly
+        // expected.len() bytes at most and retains neither pointer.
+        let rc = unsafe { replay_compare(&mut self.0, index, expected.as_ptr(), expected.len()) };
+        check(rc).with_context(|| format!("verify MXL grain {index}"))
+    }
+
     /// Try one exact nonblocking copy. A false result leaves the bytes
     /// unspecified; an empty, incomplete or overwritten Grain is a gap.
     pub fn try_read(&mut self, index: u64, frame: &mut [u8]) -> Result<bool> {
@@ -835,6 +851,37 @@ mod tests {
             assert_eq!(input, bytes);
         }
         Ok(())
+    }
+
+    #[test]
+    fn in_place_verification_requires_complete_exact_grain() -> Result<()> {
+        let domain = tempfile::tempdir()?;
+        let mut writer = Writer::new(domain.path(), FLOW)?;
+        let mut reader = Reader::new(domain.path(), FLOW)?;
+        let t = now();
+        let mut bytes = vec![23; BYTES];
+        assert!(reader.verify(t, &bytes).is_err());
+        writer.publish(t, &bytes)?;
+        reader.verify(t, &bytes)?;
+        assert!(reader.verify(u64::MAX, &bytes).is_err());
+        assert!(reader.verify(t, &bytes[1..]).is_err());
+        assert!(reader.verify(t + 1, &bytes).is_err());
+        for pos in [0, BYTES / 2, BYTES - 1] {
+            bytes[pos] ^= 1;
+            assert_eq!(
+                reader
+                    .verify(t, &bytes)
+                    .unwrap_err()
+                    .root_cause()
+                    .to_string(),
+                "grain payload mismatch"
+            );
+            bytes[pos] ^= 1;
+        }
+        let next = t + reader.history();
+        writer.publish(next, &bytes)?;
+        assert!(reader.verify(t, &bytes).is_err());
+        reader.verify(next, &bytes)
     }
 
     #[test]

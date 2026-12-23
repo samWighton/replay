@@ -963,6 +963,23 @@ were timely (grade peak 115.532 ms, programme peak 3.296 ms).
 
 The last three minutes passed in isolation. They are not a five-minute pass.
 
+The next uninterrupted repeat, with per-camera miss timing enabled,
+**passed all local checks for five minutes**. All 120,000 HQ captures,
+29,976 delayed reads, 128 surviving cells, 15,000 eight-camera JPEG
+sets and 14,988 graded programme pictures passed. Peak offsets in ms:
+
+| Proxy verified | JPEG ready | HQ published | HQ captured | Grade (320 ms budget) | Programme |
+|---:|---:|---:|---:|---:|---:|
+| 18.997 | 19.794 | 16.320 | 16.550 | 130.988 | 3.044 |
+
+That leaves just **206 µs** at the tightest JPEG deadline. The
+49.888 Mbit/s JPEG payload would miss two 20 ms deadlines even at
+250 Mbit/s in the FIFO model. No whole rate up to 1,000 Mbit/s
+passed every 20 ms check; 50 Mbit/s passed every 40 ms check.
+This is one pass in two at this copy setting, with a 15 ms sampler
+cutoff, short volatile history and local loopback. It does not
+establish repeatability, a 12 ms bridge cutoff or network delivery.
+
 ### Following a picture in the inspector
 
 Use **T** or click the time-axis label to align by **scheduled release

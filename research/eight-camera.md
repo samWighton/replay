@@ -495,6 +495,42 @@ Shorter 500-turn checks with four and six workers passed all local
 checks, with grade p95 / peak 136.763 / 156.443 and 102.272 / 120.033
 ms respectively. More workers need not improve the desk or ingest.
 
+At 3.5 ms phase with six workers, 1,488/1,488 grades passed but one
+JPEG set was incomplete, one HQ publication turn and two capture turns
+reached 20 ms. In a deliberate two-worker overload, the desk passed
+150/150 while only **8 of 138** grades met the 240 ms budget. The full
+pool dropped 52 and 78 more finished late. Keeping proxies responsive
+cannot be used to infer HQ readiness.
+
+Append `--programme` to take the next step: move verified results into
+13 private slots in source order by index, even when workers finish out
+of order. A clocked consumer checks the exact slot at the handoff, then
+publishes the picture on a separate temporary MXL Flow one tick later.
+With lag 1 that is source +26 ticks (520 ms), a deliberately short
+stress case. The consumer never waits for a grade. Missing and late
+results become black; expired presentation ticks are skipped, not
+burst-published. The receiver compares every published Grain to the
+staged bytes, including substitutions. `grade.programme` reports these
+separately and any black, skip or publication at least 20 ms late fails
+combined acceptance. This uses the same isolated four-Grain loopback
+as the paced two-input rehearsal. It adds no public recorder output.
+
+An initial 250-turn, five-worker loopback passed all 238 programme
+Grains, including 3.169 ms worst publication offset. With just two
+workers, 138 output Grains read back correctly but **129 were black**:
+exactly the 60 unsubmitted and 69 late grades. One proxy set was
+incomplete. Counting readbacks alone would have hidden near-total
+programme failure. The next change swaps the staged picture instead
+of copying it into another private buffer.
+
+With swapped staging, four shards and six grade workers over 1,500
+turns at 4 ms phase, all 1,488 verified grades made the clocked output.
+Publication p95 / peak was 2.146 / 3.113 ms. But **four incomplete desk
+sets and two slow capture turns** still failed the combined test. In a
+500-turn check at 3.5 ms and five grade workers, doubling from four
+to eight shards increased black substitutions from 0 to 37 and incomplete
+desk sets from 2 to 5. Keep four shards as the comparison point.
+
 ### How much time remains to send those JPEGs?
 
 `desk.payload_model` uses the measured release time and bytes of each

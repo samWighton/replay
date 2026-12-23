@@ -679,8 +679,12 @@ is removed on normal exit. Inputs, read eligibility and edits are still
 fixtures. `--disk` and `--rolling` use physical reads. No running recorder or
 external receiver is involved.
 
-At handoff the coordinator copies the verified result to one staging
-frame. If no valid result was ready it stages narrow-range black. At
+At handoff the coordinator swaps the verified picture for the staging
+buffer. The next render can reuse the spare without touching the
+picture awaiting publication. This avoids a 5,529,600-byte copy per
+successful handoff (276.48 MB/s at 50 fps). The MXL publication and
+independent readback still copy bytes. If no valid result was ready
+the coordinator stages narrow-range black. At
 the **next** tick it publishes only for the current TAI index. Expired
 indices are skipped rather than backfilled. `mxl.first + i` identifies
 the intended Grain for frame `i`. Each `mxl.offset_us[i]` measures TAI

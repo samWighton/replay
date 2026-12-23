@@ -1,7 +1,7 @@
 //! Offline, paced private rendering. Optional isolated MXL programme loopback.
 #[path = "paced/disk.rs"]
 mod disk;
-#[path = "paced/loopback.rs"]
+#[path = "common/loopback.rs"]
 mod loopback;
 #[path = "paced/private.rs"]
 mod private;
@@ -482,7 +482,7 @@ impl Trial {
 
     fn verify(&mut self, i: usize, due: Instant, reference: &[Clip; 2]) -> Result<()> {
         let plan = self.plans[i];
-        let Some(pixels) = self.pool.handoff(plan) else {
+        let Some(pixels) = self.pool.handoff_mut(plan) else {
             self.missed.push(i);
             if let Some(output) = &mut self.output {
                 output.stage(i, None)?;
@@ -725,7 +725,7 @@ fn measure(
         .transpose()?;
     let lanes = load.lanes;
     if mxl {
-        trial.output = Some(loopback::Loopback::new(preroll, trial.plans.len())?);
+        trial.output = Some(loopback::Loopback::new(preroll, trial.plans.len(), None)?);
     }
     let start = trial.output.as_ref().map(|o| o.start);
     let mut report = thread::scope(|scope| {

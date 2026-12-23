@@ -184,6 +184,13 @@ impl<T> Pool<T> {
     /// buffer until the caller has copied it to the downstream publication.
     /// A miss closes that output too; no late replacement or repeat.
     pub fn handoff(&mut self, expected: Plan) -> Option<&T> {
+        self.handoff_mut(expected).map(|p| &*p)
+    }
+
+    /// Same one-shot handoff, with exclusive access to the released slot.
+    /// A downstream owner can swap in an equivalent spare instead of copying
+    /// the picture. No worker can reuse the slot during this borrow.
+    pub fn handoff_mut(&mut self, expected: Plan) -> Option<&mut T> {
         let at = expected.decision.presentation;
         if self.tick != expected.render_by || self.last_output.is_some_and(|last| last >= at) {
             return None;
@@ -194,7 +201,7 @@ impl<T> Pool<T> {
             .iter()
             .position(|s| matches!(s, Slot::Ready(p, _) if *p == expected));
         self.discard(|p| p.decision.presentation <= at);
-        match &self.slots[index?] {
+        match &mut self.slots[index?] {
             Slot::Free(pixels) => Some(pixels),
             _ => unreachable!(),
         }

@@ -14,7 +14,68 @@ use std::{
 };
 
 const INPUTS: usize = 12;
-const BUDGET_US: u64 = 240_000;
+#[path = "../common/loopback.rs"]
+mod loopback;
+const LEAD: usize = 12;
+const BUDGET_US: u64 = LEAD as u64 * 20_000;
+
+struct Slot {
+    source: Option<usize>,
+    pixels: Vec<u8>,
+}
+
+struct Results(Vec<Mutex<Slot>>);
+
+impl Results {
+    fn new() -> Self {
+        Self(
+            (0..=LEAD)
+                .map(|_| {
+                    Mutex::new(Slot {
+                        source: None,
+                        pixels: vec![0xff; BYTES],
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn offer(&self, job: &Job, output: &mut Vec<u8>) -> Result<u64> {
+        let mut slot = self.0[job.source % self.0.len()].lock().unwrap();
+        let us = publication_offset_us(job.released)?;
+        if us < BUDGET_US && slot.source.is_none_or(|old| old < job.source) {
+            std::mem::swap(&mut slot.pixels, output);
+            slot.source = Some(job.source);
+        }
+        Ok(us)
+    }
+
+    fn play(&self, base: u64, lag: u64, count: usize) -> Result<serde_json::Value> {
+        let frames = count - DELAY;
+        let preroll = lag + (DELAY + LEAD) as u64;
+        let mut output = loopback::Loopback::new(preroll, frames, Some(base))?;
+        thread::sleep(
+            output
+                .start
+                .saturating_duration_since(std::time::Instant::now()),
+        );
+        for i in 0..frames {
+            super::wake(base + preroll + i as u64, 0)?;
+            {
+                // Never wait for a processor, including at the deadline.
+                let mut slot = self.0[i % self.0.len()].try_lock().ok();
+                output.stage(
+                    i,
+                    slot.as_mut()
+                        .filter(|s| s.source == Some(i))
+                        .map(|s| &mut s.pixels),
+                )?;
+            }
+            output.publish(i)?;
+        }
+        Ok(output.report())
+    }
+}
 
 struct Job {
     source: usize,
@@ -98,10 +159,19 @@ pub(super) struct Pool {
     pub submit: SendGrade,
     workers: Vec<JoinHandle<Result<Completions>>>,
     reference: Arc<Reference>,
+    results: Option<Arc<Results>>,
+    programme: Option<serde_json::Value>,
 }
 
 impl Pool {
-    pub fn new(mode: Mode<'_>, lanes: usize, path: &Path, count: usize) -> Result<Self> {
+    pub fn new(
+        mode: Mode<'_>,
+        lanes: usize,
+        path: &Path,
+        count: usize,
+        programme: bool,
+    ) -> Result<Self> {
+        let results = programme.then(|| Arc::new(Results::new()));
         let reference = Arc::new(Reference::new(mode, path)?);
         let (jobs, rx) = sync_channel::<Job>(INPUTS);
         let rx = Arc::new(Mutex::new(rx));
@@ -114,6 +184,7 @@ impl Pool {
             let rx = rx.clone();
             let recycle = recycle.clone();
             let reference = reference.clone();
+            let results = results.clone();
             workers.push(thread::spawn(move || -> Result<_> {
                 let mut output = vec![0xff; BYTES];
                 let mut completed = Vec::with_capacity(count);
@@ -122,7 +193,11 @@ impl Pool {
                     let Ok(job) = job else { break };
                     reference.transform.frame(&job.pixels, &mut output)?;
                     reference.check(&job, &output)?;
-                    completed.push((job.source, publication_offset_us(job.released)?));
+                    let us = match &results {
+                        Some(slots) => slots.offer(&job, &mut output)?,
+                        None => publication_offset_us(job.released)?,
+                    };
+                    completed.push((job.source, us));
                     recycle.send(job.pixels)?;
                 }
                 Ok(completed)
@@ -135,7 +210,18 @@ impl Pool {
             },
             workers,
             reference,
+            results,
+            programme: None,
         })
+    }
+
+    pub fn play(&mut self, base: u64, lag: u64, count: usize) -> Result<()> {
+        self.programme = self
+            .results
+            .as_ref()
+            .map(|r| r.play(base, lag, count))
+            .transpose()?;
+        Ok(())
     }
 
     pub fn finish(self, count: usize) -> Result<(bool, serde_json::Value)> {
@@ -164,10 +250,12 @@ impl Pool {
         times.sort_unstable();
         let n = times.len();
         Ok((
-            missing.is_empty() && late.is_empty(),
+            missing.is_empty()
+                && late.is_empty()
+                && self.programme.as_ref().is_none_or(|r| r["clean"] == true),
             serde_json::json!({
                 "process_list":self.reference.transform.id,"workers":lanes,"input_slots":INPUTS,
-                "verified":n,"budget_us":BUDGET_US,"missing":missing,"late":late,
+                "verified":n,"budget_us":BUDGET_US,"missing":missing,"late":late,"programme":self.programme,
                 "finish_us":{"median":times.get(n/2),"p95":times.get((95*n).div_ceil(100).saturating_sub(1)),"max":times.last()}
             }),
         ))

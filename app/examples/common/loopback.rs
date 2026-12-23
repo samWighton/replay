@@ -1,10 +1,16 @@
 //! One temporary programme Flow. Rendered pixels cross a real MXL boundary
 //! only on their presentation tick, one period after private handoff.
-use super::{FRAME_BYTES, PERIOD, Pixels};
 use anyhow::{Result, ensure};
+use replay_mxl::BYTES as FRAME_BYTES;
 use replay_mxl::{FlowId, Reader, Writer, now, publication_offset_us, until};
 use serde_json::{Value, json};
-use std::{fs::File, thread, time::Instant};
+use std::{
+    fs::File,
+    thread,
+    time::{Duration, Instant},
+};
+
+const PERIOD: Duration = Duration::from_millis(20);
 
 pub(super) struct Loopback {
     reader: Reader,
@@ -13,14 +19,14 @@ pub(super) struct Loopback {
     flow: FlowId,
     first: u64,
     pub start: Instant,
-    pending: Pixels,
-    received: Pixels,
+    pending: Vec<u8>,
+    received: Vec<u8>,
     black: Vec<usize>,
     offsets: Vec<Option<u64>>,
 }
 
 impl Loopback {
-    pub fn new(preroll: u64, frames: usize) -> Result<Self> {
+    pub fn new(preroll: u64, frames: usize, epoch: Option<u64>) -> Result<Self> {
         let domain = tempfile::tempdir_in("/dev/shm")?;
         replay_app::shm::Budget::session(&File::open(domain.path())?)?.check()?;
         std::fs::write(
@@ -37,9 +43,17 @@ impl Loopback {
             "invalid TAI clock"
         );
         // Leave time for the proxy lanes to load their independent inputs.
-        let epoch = current + 12;
+        let external = epoch.is_some();
+        let epoch = epoch.unwrap_or(current + 12);
+        ensure!(
+            (current..=current + 100).contains(&epoch),
+            "invalid loopback epoch"
+        );
         let wait = until(epoch)?;
-        ensure!(wait <= PERIOD * 13, "TAI clock moved backwards");
+        ensure!(
+            wait <= PERIOD * if external { 101 } else { 13 },
+            "TAI clock moved backwards"
+        );
         Ok(Self {
             reader,
             writer,
@@ -54,10 +68,11 @@ impl Loopback {
         })
     }
 
-    pub fn stage(&mut self, i: usize, pixels: Option<&[u8]>) -> Result<()> {
+    pub fn stage(&mut self, i: usize, pixels: Option<&mut Vec<u8>>) -> Result<()> {
         ensure!(self.offsets.len() == i, "out-of-order private handoff");
         if let Some(pixels) = pixels {
-            self.pending.copy_from_slice(pixels);
+            ensure!(pixels.len() == FRAME_BYTES, "wrong programme picture size");
+            std::mem::swap(&mut self.pending, pixels);
         } else {
             self.black.push(i);
             replay_processing::v210::black(&mut self.pending)?;

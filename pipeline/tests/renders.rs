@@ -57,6 +57,27 @@ fn frame(at: u64, revision: u64) -> Plan {
 }
 
 #[test]
+fn staged_picture_stays_owned_while_the_next_worker_reuses_the_spare() {
+    let mut pool = Pool::new([vec![41]].into_iter());
+    let mut staged = vec![7];
+    let spare = staged.as_ptr();
+    let first = frame(8, 0);
+    let worker = pool.start(first, first.production).unwrap();
+    assert!(matches!(pool.complete(worker, true), Ok(true)));
+    pool.advance_to(7);
+    std::mem::swap(&mut staged, pool.handoff_mut(first).unwrap());
+    assert!(pool.handoff(first).is_none());
+    let next = frame(9, 0);
+    let mut worker = pool.start(next, next.production).unwrap();
+    assert_eq!(worker.pixels_mut().as_ptr(), spare);
+    worker.pixels_mut()[0] = 42;
+    assert_eq!(staged, [41]);
+    assert!(matches!(pool.complete(worker, true), Ok(true)));
+    pool.advance_to(8);
+    assert_eq!(pool.handoff(next).unwrap(), &[42]);
+}
+
+#[test]
 fn recut_keeps_earlier_output_and_does_not_reuse_an_inflight_buffer() {
     let mut pool = Pool::new([vec![0], vec![0]].into_iter());
     let first = frame(8, 0);

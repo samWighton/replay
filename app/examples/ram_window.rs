@@ -145,14 +145,22 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let (args, grading) = match args.as_slice() {
+    let (args, programme) = match args.as_slice() {
+        [rest @ .., flag] if flag == "--programme" => (rest, true),
+        rest => (rest, false),
+    };
+    let (args, grading) = match args {
         [rest @ .., flag, n, path] if flag == "--grade" => {
             let lanes = n.parse::<usize>()?;
             ensure!((1..=12).contains(&lanes), "expected 1–12 grade workers");
-            (rest, Some((lanes, std::path::Path::new(path))))
+            (rest, Some((lanes, std::path::Path::new(path), programme)))
         }
         rest => (rest, None),
     };
+    ensure!(
+        !programme || grading.is_some(),
+        "--programme requires --grade WORKERS FILE.clf"
+    );
     let (args, desk) = match args {
         [rest @ .., flag, n] if flag == "--desk-us" => {
             let (start, end) = n.split_once(':').unwrap_or((n, n));
@@ -178,7 +186,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR] [--hq-phase-us N] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--programme]]]"
         )
     };
     let workers = workers.parse()?;

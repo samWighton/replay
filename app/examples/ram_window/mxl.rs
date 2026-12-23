@@ -331,7 +331,7 @@ pub(super) fn trial(
     mode: Mode,
     phase: u64,
     desk: Option<(u64, u64)>,
-    grading: Option<(usize, &Path)>,
+    grading: Option<(usize, &Path, bool)>,
 ) -> Result<()> {
     let tmp = fixture()?;
     let domain = tmp.path();
@@ -339,8 +339,8 @@ pub(super) fn trial(
     let mut all = Shard::empty(count);
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, workers);
-    let pool = grading
-        .map(|(lanes, path)| grade::Pool::new(mode, lanes, path, count))
+    let mut pool = grading
+        .map(|(lanes, path, programme)| grade::Pool::new(mode, lanes, path, count, programme))
         .transpose()?;
     thread::scope(|scope| -> Result<()> {
         let mut tasks = Vec::new();
@@ -373,6 +373,9 @@ pub(super) fn trial(
         }
         for (tx, _) in &tasks {
             tx.send(base)?;
+        }
+        if let Some(p) = &mut pool {
+            p.play(base, lag, count)?;
         }
         if let Some(times) = &mut proxy_finish {
             for (_, task) in proxy_tasks {

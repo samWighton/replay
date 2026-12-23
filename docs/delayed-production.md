@@ -113,6 +113,34 @@ completed results held ahead of handoff, excluding the one due now. Memory
 is a payload estimate, not a measurement. The comparison rows keep all
 other settings fixed.
 
+**L · Compare render leads** tests all 51 settings from zero to 50 frames
+in the background. It keeps the arrival trace, edit, return and worker
+settings fixed. A candidate must preserve every picture delivered by the
+current recipe, even when moving a miss elsewhere would reduce the total.
+Among those candidates the desk chooses the fewest misses, then the
+smallest lead. Press **L** again to apply the suggested lead. Changing
+the recipe discards an obsolete result.
+
+```sh
+replay-desk --pipeline --sweep | jq '.lead_sweep'
+replay-desk --pipeline DMFP1:10:50:1:20:84:12:cut:100:10 --sweep | jq '.lead_sweep'
+```
+
+`--sweep` extends the original recipe's JSON with `misses_by_lead` and
+`new_misses_by_lead` indexed by lead, plus `best_lead` and `best_misses`.
+The default pair of 12-tick interruptions needs 12 frames at 100 fps
+and 16 at 84 fps to avoid misses in these 200 simulated pictures. These
+are finite rehearsal minima, not operating margins. A declared input
+loss remains lost at every lead.
+
+More lead can also hurt. In `DMFP3:10:50:8:20:57:9:grade:73:15:5:101`,
+18 frames of lead delivers all 200; at 20 the grade change misses
+frames 73 and 74. With read time increased from eight to nine ticks,
+the original 20-frame lead misses 126. A 29-frame lead misses only 104
+but introduces a new miss at frame 75. The comparison instead offers 27
+frames, with 108 misses and no new ones. This overloaded case still
+needs a shorter read time or a different pipeline.
+
 **Click the chart** to move the cut or grade change. The white line marks
 the first revised frame. Use **[** / **]** to nudge by one frame (Shift
 for ten). The presentation clock stays fixed while the model recalculates

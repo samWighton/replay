@@ -27,7 +27,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
             anyhow::ensure!(i < FRAMES, "HQ frame must be 0–199");
             (rest, mode.to_str(), Some(i))
         }
-        [rest @ .., mode] if mode == "--json" || mode == "--hq" => (rest, mode.to_str(), None),
+        [rest @ .., mode] if mode == "--json" || mode == "--hq" || mode == "--sweep" => {
+            (rest, mode.to_str(), None)
+        }
         _ => (args, None, None),
     };
     let (args, paths) = match args {
@@ -48,7 +50,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .parse::<Scenario>()
             .map_err(anyhow::Error::msg)?,
         _ => bail!(
-            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample|--clips A.v210 B.v210 FILE.clf] [--json|--hq [FRAME]]"
+            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample|--clips A.v210 B.v210 FILE.clf] [--json|--hq [FRAME]|--sweep]"
         ),
     };
     let fixture = paths
@@ -60,8 +62,13 @@ pub fn run(args: &[OsString]) -> Result<()> {
         Some("--hq") => fixture
             .context("--hq requires --sample or --clips")?
             .export(draft, trace.as_deref(), frame.unwrap_or(draft.at)),
-        Some("--json") => {
+        Some("--json" | "--sweep") => {
             let mut report = evidence(draft, trace.as_deref())?;
+            if mode == Some("--sweep") && report["status"] == "simulated" {
+                let sweep = super::sweep::compare(draft, trace.as_deref())
+                    .context("Cannot evaluate every render lead")?;
+                report["lead_sweep"] = json!(sweep);
+            }
             if let Some(rows) = trace {
                 report["arrival_offsets"] = json!(&rows[..]);
             }

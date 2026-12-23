@@ -7,6 +7,7 @@ use gpui::{
 use replay_pipeline::rehearsal::{ArrivalTrace, Change, FRAMES, Miss, Report, Scenario};
 mod recipe;
 mod sample;
+mod sweep;
 pub use recipe::run;
 
 const PANEL: u32 = 0x172331;
@@ -35,6 +36,7 @@ const HELP: [&str; 9] = [
 ];
 
 struct Lab {
+    sweep: sweep::Search,
     trace: Option<Box<ArrivalTrace>>,
     sample: Option<sample::Monitor>,
     inspect: Option<usize>,
@@ -176,6 +178,7 @@ impl Lab {
     fn replace(&mut self, draft: Scenario) {
         self.notice = None;
         if self.draft != draft {
+            self.sweep.invalidate();
             self.inspect = None;
             self.model = Model::new(draft, self.trace.as_deref());
             self.draft = draft;
@@ -200,6 +203,10 @@ impl Lab {
         let mut draft = self.draft;
         let step = if key.modifiers.shift { 10 } else { 1 };
         match event.keystroke.key.as_str() {
+            "l" if !event.is_held => {
+                self.lead_action(cx);
+                return;
+            }
             "escape" => self.inspect = None,
             "," | "." if self.model.is_some() => {
                 let at = self.inspect.unwrap_or(draft.at);
@@ -591,7 +598,8 @@ impl Render for Lab {
                 } else {
                     div().flex().gap_5().child(self.inspector(false, cx)).child(report)
                 })
-                .child(row().flex_wrap().child(text("↑ ↓  Select      ← →  Adjust      Recalculates on change", MUTED))
+                .child(row().flex_wrap().child(text("↑ ↓  Select      ← →  Adjust", MUTED))
+                    .children(self.lead_control(cx))
                     .child(text("R   Reset", BLUE).id("reset").cursor_pointer()
                         .on_click(cx.listener(|lab, _, _, cx| { lab.replace(Scenario::default()); cx.notify(); })))))
     }
@@ -620,6 +628,7 @@ fn open(
                 let focus = cx.focus_handle();
                 window.focus(&focus);
                 cx.new(|_| Lab {
+                    sweep: Default::default(),
                     sample,
                     inspect: None,
                     focus,

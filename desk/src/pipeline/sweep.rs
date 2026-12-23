@@ -1,0 +1,169 @@
+//! Measure the whole bounded lead range: eager work may be invalidated
+//! by an edit, so increasing lead isn't assumed to improve the result.
+use super::{AMBER, ArrivalTrace, BLUE, Lab, MINT, MUTED, Scenario, text};
+use gpui::{Context, prelude::*, rgb};
+
+#[derive(serde::Serialize)]
+pub(super) struct Sweep {
+    misses_by_lead: Vec<usize>,
+    new_misses_by_lead: Vec<usize>,
+    best_lead: u8,
+    best_misses: usize,
+}
+
+pub(super) fn compare(s: Scenario, trace: Option<&ArrivalTrace>) -> Option<Sweep> {
+    let baseline = s.run_with(trace).ok()?;
+    let mut misses_by_lead = Vec::with_capacity(51);
+    let mut new_misses_by_lead = Vec::with_capacity(51);
+    let mut best = (baseline.misses, s.ahead);
+    for ahead in 0..=50 {
+        let candidate = Scenario { ahead, ..s }.run_with(trace).ok()?;
+        // A smaller count alone can hide a newly missed cut or return.
+        let new_misses = baseline
+            .frames
+            .iter()
+            .zip(&candidate.frames)
+            .filter(|(old, new)| old.picture().is_some() && new.picture().is_none())
+            .count();
+        if new_misses == 0 {
+            best = best.min((candidate.misses, ahead));
+        }
+        misses_by_lead.push(candidate.misses);
+        new_misses_by_lead.push(new_misses);
+    }
+    Some(Sweep {
+        best_lead: best.1,
+        best_misses: best.0,
+        misses_by_lead,
+        new_misses_by_lead,
+    })
+}
+
+#[derive(Default)]
+pub(super) enum Search {
+    #[default]
+    Idle,
+    Running,
+    Ready(Sweep),
+    Failed,
+}
+
+impl Search {
+    pub(super) fn invalidate(&mut self) {
+        if !matches!(self, Self::Running) {
+            *self = Self::Idle;
+        }
+    }
+}
+
+impl Lab {
+    pub(super) fn lead_action(&mut self, cx: &mut Context<Self>) {
+        if self.model.is_none() {
+            return;
+        }
+        let s = self.draft;
+        match &self.sweep {
+            Search::Running => return,
+            Search::Ready(result) => {
+                self.field = 2;
+                self.replace(Scenario {
+                    ahead: result.best_lead,
+                    ..s
+                });
+            }
+            Search::Idle | Search::Failed => {
+                self.sweep = Search::Running;
+                let trace = self.trace.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { compare(s, trace.as_deref()) })
+                        .await;
+                    let _ = this.update(cx, |lab, cx| {
+                        lab.sweep = if lab.draft == s {
+                            result.map_or(Search::Failed, Search::Ready)
+                        } else {
+                            Search::Idle
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn lead_control(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        self.model.as_ref()?;
+        let s = self.draft;
+        let (label, colour, target) = match &self.sweep {
+            Search::Idle => ("L · Compare render leads".into(), BLUE, None),
+            Search::Running => return Some(text("Testing 0–50 frames…", MUTED)),
+            Search::Failed => ("L · Comparison failed · Retry".into(), AMBER, None),
+            Search::Ready(result) => {
+                let n = result.best_lead;
+                let misses = result.best_misses;
+                let colour = if misses == 0 { MINT } else { AMBER };
+                let label = format!("Lead {n} fr · {misses} missed");
+                if n == s.ahead {
+                    return Some(text(label, colour));
+                }
+                (format!("{label} · L to apply"), colour, Some(n))
+            }
+        };
+        Some(
+            gpui::div().child(
+                text(label, colour)
+                    .id("lead-search")
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(0x25435b)))
+                    .on_click(cx.listener(move |lab, _, _, cx| {
+                        let current = match &lab.sweep {
+                            Search::Ready(r) => Some(r.best_lead),
+                            _ => None,
+                        };
+                        if lab.draft == s && current == target {
+                            lab.lead_action(cx);
+                        }
+                    })),
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_pipeline::rehearsal::FRAMES;
+
+    #[test]
+    fn lower_total_cannot_trade_away_a_previously_delivered_picture() {
+        let s: Scenario = "DMFP3:10:50:9:20:57:9:grade:73:15:5:101".parse().unwrap();
+        let sweep = compare(s, None).unwrap();
+        // Lead 29 drops picture 75, which the original lead of 20 delivered.
+        assert!(sweep.misses_by_lead[29] < sweep.best_misses);
+        assert_eq!(sweep.new_misses_by_lead[29], 1);
+        assert_eq!(sweep.new_misses_by_lead[usize::from(sweep.best_lead)], 0);
+        assert!(sweep.best_misses < sweep.misses_by_lead[20]);
+    }
+
+    #[test]
+    fn a_lead_can_cover_a_stall_but_never_replaces_a_lost_source() {
+        let s = Scenario::default();
+        let clean = compare(s, None).unwrap();
+        assert!(clean.best_lead > 0);
+        assert_eq!(clean.best_misses, 0);
+        assert_eq!(clean.new_misses_by_lead[0], clean.misses_by_lead[0]);
+        let mut trace = [[Some(0); 2]; FRAMES];
+        trace[s.at][1] = None;
+        let loss = compare(s, Some(&trace)).unwrap();
+        assert_eq!(loss.best_misses, 1);
+        assert_eq!(loss.misses_by_lead.len(), 51);
+        assert!(
+            loss.misses_by_lead[..usize::from(loss.best_lead)]
+                .iter()
+                .all(|&n| n > 1)
+        );
+    }
+}

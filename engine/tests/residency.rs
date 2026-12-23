@@ -17,6 +17,40 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn unopened_tail_stays_pinned_and_group_refusal_preserves_dispatch_order() {
+    let mut a = Residency::new(80);
+    let mut b = Residency::new(80);
+    for i in 0..80 {
+        record(&mut a, i);
+    }
+    let mut plan = (0..50)
+        .map(|i| need(i, i + 1, Some(i + 2), i + 3))
+        .collect::<Vec<_>>();
+    a.replace(&plan).unwrap();
+    assert_eq!(a.occupancy().demanded_only, 50);
+    assert!(a.prefetch().is_none());
+    assert_eq!(a.backlog().upcoming, 0);
+    a.advance_to(1);
+    b.advance_to(1);
+    assert_eq!(a.next_recorded_read(), Some(plan[0]));
+    assert_eq!(a.backlog().upcoming, 1);
+    // A later source opens first. A failed ordered replacement on
+    // another Flow must not install its hint over this edit.
+    plan[49] = need(49, 1, Some(1), 60);
+    a.replace(&plan).unwrap();
+    assert!(Residency::replace_pair(&mut a, &plan[..49], &mut b, &[need(0, 2, None, 2)]).is_err());
+    a.assert_consistent();
+    assert_eq!(a.next_recorded_read(), Some(plan[49]));
+    assert_eq!(a.backlog().due, 1);
+    assert_eq!(a.read_queue().hard, 2);
+    a.advance_to(51);
+    assert_eq!(a.next_prefetch(), Some(plan[49]));
+    assert_eq!(a.backlog().overdue, 1);
+    a.advance_to(60);
+    assert_eq!(a.next_prefetch(), None);
+}
+
+#[test]
 fn ordered_live_windows_match_shuffled_and_overlapping_subscriptions() {
     let mut sorted = Residency::new(80);
     let mut mixed = Residency::new(80);

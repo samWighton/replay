@@ -129,6 +129,10 @@ pub struct Residency {
     writes: usize,
     active: Vec<Requirement>,
     scratch: Vec<Requirement>,
+    // A sliding subscription usually opens in source order. Keep the
+    // proposed hint separate until all Flows have passed admission.
+    active_by_open: bool,
+    scratch_by_open: bool,
     // An empty dispatch scan remains valid until time, demand or I/O changes.
     idle: bool,
     next: u64,
@@ -180,6 +184,8 @@ impl Residency {
             writes,
             active: Vec::with_capacity(MAX_FRAMES),
             scratch: Vec::with_capacity(MAX_FRAMES),
+            active_by_open: true,
+            scratch_by_open: true,
             idle: true,
             next: 0,
             last_capture: None,
@@ -628,6 +634,8 @@ impl Residency {
         // windows untouched. Edits can still supply any order or overlap.
         let mut ordered = true;
         let mut previous = None;
+        let mut by_open = true;
+        let mut last_open = 0;
         for r in plan {
             let w = r.window;
             if w.earliest >= w.expiry || w.deadline.is_some_and(|d| !w.contains(d)) {
@@ -635,7 +643,10 @@ impl Residency {
             }
             ordered &= w.expiry > self.next && previous.is_none_or(|n| n < r.source);
             previous = Some(r.source);
+            by_open &= last_open <= w.earliest;
+            last_open = w.earliest;
         }
+        self.scratch_by_open = ordered && by_open;
         self.scratch.clear();
         self.scratch.extend_from_slice(plan);
         let grains = if ordered {
@@ -692,6 +703,7 @@ impl Residency {
 
     fn commit(&mut self) {
         std::mem::swap(&mut self.active, &mut self.scratch);
+        self.active_by_open = self.scratch_by_open;
         self.idle = false;
         for b in &mut self.buffers[self.writes..] {
             let (Buffer::Busy(r) | Buffer::Ready(r) | Buffer::Failed(r)) = b else {
@@ -761,9 +773,23 @@ impl Residency {
         self.buffers[buffer] = Buffer::Busy(req);
         Some((req, evicted))
     }
+    // Future windows still protect disk slots. Only delivery and
+    // backlog scans can ignore the unopened suffix. Expiry removes
+    // entries in place and preserves any ordering established at commit.
+    fn demand(&self) -> &[Requirement] {
+        if self.active_by_open {
+            let n = self
+                .active
+                .partition_point(|r| r.window.earliest <= self.next);
+            &self.active[..n]
+        } else {
+            &self.active
+        }
+    }
+
     fn read_candidates(&self) -> impl Iterator<Item = (usize, u64, Window)> + '_ {
         // Reading cells (including cancelled I/O) are never candidates.
-        self.active
+        self.demand()
             .iter()
             .filter_map(|&Requirement { source, window }| {
                 if !window.contains(self.next)
@@ -915,7 +941,7 @@ impl Residency {
     pub fn backlog(&self) -> Backlog {
         let mut backlog = Backlog::default();
         let priority = |r: Requirement| (r.window.deadline, r.window.expiry, r.source);
-        for &r in &self.active {
+        for &r in self.demand() {
             let Some(deadline) = r.window.deadline else {
                 continue;
             };
@@ -977,6 +1003,7 @@ impl Residency {
     /// Full cross-table audit for simulation and shutdown, not the dispatch
     /// path. Reconstruct ownership independently of the cached counters.
     pub fn assert_consistent(&self) {
+        assert!(!self.active_by_open || self.active.is_sorted_by_key(|r| r.window.earliest));
         assert!(self.active.len() <= MAX_FRAMES && self.holds.len() <= MAX_HOLDS);
         for req in &self.active {
             let w = req.window;

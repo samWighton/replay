@@ -76,6 +76,21 @@ from 5.833 / 5.796 to 2.503 / 2.482 µs. Two disjoint windows for
 each of 50 timestamps cost more: 392 / 392 to 490 / 482 ns.
 These are CPU measurements with immediate in-memory completions.
 
+When opening times are also nondecreasing, dispatch and backlog
+queries can binary-search the first future window. All requests,
+including that future suffix, continue to reserve their disk slots.
+The ordering hint is committed with the subscription, so a rejected
+group edit cannot hide an earlier deadline on another Flow. Merged
+and reordered plans still use a full scan.
+
+With the same `window_cost` workloads and immediate completions,
+the six digests matched in a second before/after/after/before trial.
+At delay 1,500 the medians went from 13.261 / 13.280 to 6.750 /
+6.800 µs per turn without monitoring, and 19.990 / 19.860 to
+11.780 / 11.851 µs with monitoring. At delay 50 the monitored
+1,800-slot medians overlapped (6.960 / 6.150 versus 6.750 / 6.750
+µs). These measurements exclude physical I/O and media processing.
+
 ## Held ranges and eviction
 
 Every hold protects a complete interval of already committed Grains.

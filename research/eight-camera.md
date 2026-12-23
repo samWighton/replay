@@ -809,6 +809,58 @@ trial's grade peak during overlap alone was 110.853 ms. The extra
 its budget stayed at 320 ms in both. These short runs do not establish
 an advantage for either delay.
 
+A subsequent five-minute input run with 30 s programme delay,
+the faster eight-bit display conversion and per-render CPU timing
+**failed on one of the 13,500 fully concurrent turns**. All 120,000
+HQ captures, 29,976 reads, 128 tail cells and 14,988 graded programme
+pictures passed. At turn 4,113 the JPEG sampler returned `pending`
+for D and H at 12.083 ms, before either publication started.
+
+| Camera | Render start | Elapsed render | Thread CPU | Publication interval |
+|---|---:|---:|---:|---:|
+| D | 2.340 ms | 11.774 ms | 1.914 ms | 14.114–14.147 ms |
+| H | 7.954 ms | 6.881 ms | 1.528 ms | 14.835–14.890 ms |
+
+On the same release turn, HQ capture of E at **source 2,642**
+took 10.675 ms elapsed and 1.844 ms CPU. Neither that observation
+nor the proxy data identify a specific scheduler or blocking cause.
+The overlap JPEG p99 was 10.315 ms and peak 16.003 ms; the latter
+does not imply all cameras were delivered. The incomplete set
+itself finished in 13.165 ms with two fewer pictures to encode.
+
+### Trade grade time for sampling slack at a cut
+
+Use `--paired-clips "$clips" --cut-slip-us 30000 --hq-phase-us 4000`
+to delay only the HQ publisher shard carrying the incoming programme
+angle at each camera change. The injected delay (1–40,000 µs) is added
+to the normal publication phase. At source 13 the cut is A → C: with
+four shards, C and D wait until at least +34 ms on that source's HQ
+clock. Subsequent pictures stay in order and keep their original
+targets. No extra wait applies to the proxy, capture or output. This
+is an intentional adverse timing test, not a measured network trace.
+
+Keep `--offset 470` and the presentation time at source + 500 ticks.
+Try `--mxl 471 --grade-lead 16`, `--mxl 472 --grade-lead 15` and
+`--mxl 473 --grade-lead 14` with the other arguments as above. Each
+extra 20 ms before the first exact HQ sample costs 20 ms of private
+render budget. A missing incoming camera cannot produce a grade.
+Preserving programme continuity does not erase an over-budget
+publication: **all three runs must fail combined acceptance** at
+the injected +34 ms phase.
+
+In the eight-input inspector, **J** follows the next injected cut
+from the selected source to HQ publication. **O** locates that
+picture's output even on the release clock. **C** still visits only
+failed cuts. The slip is a requested delay on a shard; the reported
+publication duration is the actual slowest shard finish from the
+nominal release, not necessarily that of the incoming camera.
+For these trials `cut_checks` saves both intervals for that specific
+camera before reducing by shard. `publish_us` is relative to the
+nominal HQ publication tick; `capture_us` is relative to the capture
+tick. The inspector adds `(N − D) × 20 ms` to the latter to compare
+both on the publication clock. A check ending before publication
+starts cannot see the Grain. Overlap alone cannot prove availability.
+
 ### Inspect an eight-input trial
 
 For an uninterrupted five-minute rehearsal set the turn count to

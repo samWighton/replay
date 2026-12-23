@@ -1,6 +1,6 @@
 //! Independent paced MXL publishers and capture shards. Each endpoint
 //! stays on its creating thread. A miss invalidates that slot immediately.
-use super::{BYTES, CAMERAS, Camera, DELAY, SLOTS};
+use super::{BYTES, CAMERAS, CUT_INTERVAL, Camera, DELAY, SLOTS, programme_camera};
 use anyhow::{Context, Result, ensure};
 use replay_mxl::{ProxyPair, Reader, now, publication_offset_us, until};
 #[path = "grade.rs"]
@@ -85,6 +85,30 @@ struct Publisher {
 }
 
 impl Publisher {
+    fn publish(
+        &mut self,
+        first: usize,
+        base: u64,
+        phase: Phase<'_>,
+        outputs: &mut [replay_mxl::Writer],
+        published: &mut [Transfer],
+    ) -> Result<()> {
+        let count = published.len();
+        for (tick, finish) in published.iter_mut().enumerate() {
+            let index = base + tick as u64;
+            let release = index + phase.offset;
+            let us = phase.publish_at(first, outputs.len(), tick, count);
+            let source = self.prepare(first, tick, release + us / 20_000, us % 20_000)?;
+            *finish = Transfer::begin(first, release)?;
+            for (local, (frame, writer)) in source.iter().zip(&mut *outputs).enumerate() {
+                let cpu_start = thread_us();
+                writer.publish(index, frame)?;
+                finish.mark(local, release, cpu_start)?;
+            }
+        }
+        Ok(())
+    }
+
     // Stamp the synthetic input once. Never overwrite a borrowed bank
     // or wait for a slow reader to free a handoff slot.
     fn prepare(&mut self, first: usize, tick: usize, index: u64, phase: u64) -> Result<&[Vec<u8>]> {
@@ -249,7 +273,7 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
             t.through[1] = 19_960 + i as u64 + first as u64;
             t.cpu[1] = 2000 + first as u64;
         }
-        all.merge(s);
+        all.merge(s, 2, false);
     }
     let report = transfers(all.captured, 2);
     assert_eq!(report["late"], serde_json::json!([38, 39]));
@@ -262,7 +286,27 @@ fn peak_transfer_preserves_the_winning_shards_own_start_and_camera_order() {
     assert_eq!(slow[31]["source"], 8);
 }
 
+#[derive(serde::Serialize)]
+struct CutCheck {
+    source: usize,
+    camera: usize,
+    publish_us: [u64; 2],
+    capture_us: [u64; 2],
+}
+
+impl Transfer {
+    fn interval(&self, local: usize) -> [u64; 2] {
+        let start = if local == 0 {
+            self.start
+        } else {
+            self.through[local - 1]
+        };
+        [start, self.through[local]]
+    }
+}
+
 struct Shard {
+    cuts: Vec<CutCheck>,
     checked: usize,
     grade: Option<(bool, serde_json::Value)>,
     published: Vec<Transfer>,
@@ -274,6 +318,7 @@ struct Shard {
 impl Shard {
     fn empty(count: usize) -> Self {
         Self {
+            cuts: Vec::new(),
             checked: 0,
             grade: None,
             published: vec![Transfer::default(); count],
@@ -282,7 +327,23 @@ impl Shard {
             reads: 0,
         }
     }
-    fn merge(&mut self, s: Self) {
+    fn merge(&mut self, s: Self, width: usize, check_cuts: bool) {
+        // Preserve the incoming angle before the slowest-shard
+        // reduction can discard its observation. No timed-path work.
+        if check_cuts {
+            for source in (CUT_INTERVAL - DELAY..self.gaps.len() - DELAY).step_by(CUT_INTERVAL) {
+                let camera = programme_camera(source + DELAY);
+                let first = s.published[source].first;
+                if (first..first + width).contains(&camera) {
+                    self.cuts.push(CutCheck {
+                        source,
+                        camera,
+                        publish_us: s.published[source].interval(camera - first),
+                        capture_us: s.captured[source].interval(camera - first),
+                    });
+                }
+            }
+        }
         self.reads += s.reads;
         for i in 0..self.gaps.len() {
             if s.published[i].finish() > self.published[i].finish() {
@@ -319,10 +380,60 @@ fn wake(tick: u64, phase: u64) -> Result<()> {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Phase<'a> {
+    pub cut_slip_us: u64,
     pub offset: u64,
     pub cpus: Option<&'a [usize]>,
     pub publish: u64,
     pub capture: u64,
+}
+
+impl Phase<'_> {
+    // Delay just the shard carrying the incoming programme angle.
+    // Source indices, nominal releases and receiver clocks never move.
+    fn publish_at(self, first: usize, width: usize, tick: usize, count: usize) -> u64 {
+        let read = tick + DELAY;
+        let incoming = programme_camera(read);
+        if read < count
+            && read.is_multiple_of(CUT_INTERVAL)
+            && (first..first + width).contains(&incoming)
+        {
+            self.publish + self.cut_slip_us
+        } else {
+            self.publish
+        }
+    }
+}
+
+#[test]
+fn only_incoming_shard_slips_at_scheduled_cuts() {
+    let p = Phase {
+        publish: 4000,
+        cut_slip_us: 30000,
+        ..Phase::default()
+    };
+    for width in [1, 2, 4, 8] {
+        for i in 0..113 {
+            let affected = (0..8)
+                .step_by(width)
+                .filter(|&c| p.publish_at(c, width, i, 113) == 34000)
+                .collect::<Vec<_>>();
+            let camera = match i {
+                13 => Some(2),
+                38 => Some(4),
+                63 => Some(6),
+                88 => Some(0),
+                _ => None,
+            };
+            assert_eq!(
+                affected,
+                camera
+                    .map(|c| c / width * width)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    assert_eq!(p.publish_at(0, 8, 88, 100), 4000);
 }
 
 fn check_cpus(cpus: Option<&[usize]>) -> Result<()> {
@@ -439,17 +550,7 @@ fn shard(
         wait.recv()?;
         let base = publisher.go.recv()?;
         start.send(base)?;
-        for (tick, finish) in published.iter_mut().enumerate() {
-            let index = base + tick as u64;
-            let release = index + phase.offset;
-            let source = publisher.prepare(first, tick, release, phase.publish)?;
-            *finish = Transfer::begin(first, release)?;
-            for (local, (frame, writer)) in source.iter().zip(&mut outputs).enumerate() {
-                let cpu_start = thread_us();
-                writer.publish(index, frame)?;
-                finish.mark(local, release, cpu_start)?;
-            }
-        }
+        publisher.publish(first, base, phase, &mut outputs, &mut published)?;
         let (captured, gaps, histories) = consumer
             .join()
             .map_err(|_| anyhow::anyhow!("capture shard panicked"))??;
@@ -457,6 +558,7 @@ fn shard(
         let history = History::checked(first, publisher.sources, histories)?;
         Ok((
             Shard {
+                cuts: Vec::new(),
                 checked: 0,
                 grade: None,
                 published,
@@ -646,7 +748,7 @@ pub(super) fn trial(
             let (s, history) = task
                 .join()
                 .map_err(|_| anyhow::anyhow!("publisher panicked"))??;
-            all.merge(s);
+            all.merge(s, width, phase.cut_slip_us != 0);
             histories.push(history);
         }
         Ok(base)
@@ -674,6 +776,7 @@ fn report(
     desk: Option<((u64, u64), Delivery)>,
 ) -> Result<()> {
     let Shard {
+        mut cuts,
         checked,
         grade,
         published,
@@ -681,6 +784,7 @@ fn report(
         gaps,
         reads,
     } = combined;
+    cuts.sort_unstable_by_key(|c| c.source);
     let count = gaps.len();
     let missing = gaps
         .iter()
@@ -706,6 +810,8 @@ fn report(
             "grade":grade.map(|(_,data)|data),"shared_source":mode.shared(),
             "clip_frames":if matches!(mode,Mode::Clips(_)|Mode::PairedClips(_)){8}else{0},
             "first_grain":first_grain,"mxl_lag":lag,"hq_offset":phase.offset,
+            "cut_slip_us":phase.cut_slip_us,
+            "cut_checks":cuts,
             "hq_phase_us":phase.publish,"capture_phase_us":phase.capture,"hq_cpus":phase.cpus,
             "shards":workers,"frames":count,"missing_masks":missing,"delayed_reads":reads,
             "publisher_finish_us":transfers(published,CAMERAS/workers),

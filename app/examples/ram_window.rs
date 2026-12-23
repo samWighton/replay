@@ -19,7 +19,12 @@ const DELAY: usize = 12;
 const MAX_TURNS: usize = 15_000;
 const MAX_OFFSET: u64 = 1500;
 const MAX_GRADE_LEAD: usize = 50;
+const CUT_INTERVAL: usize = 25;
 const PERIOD: Duration = Duration::from_millis(20);
+
+fn programme_camera(read: usize) -> usize {
+    2 * ((read / CUT_INTERVAL) % (CAMERAS / 2))
+}
 
 struct Camera {
     id: usize,
@@ -82,7 +87,7 @@ impl Camera {
         self.replacements[slot] = Some(std::mem::replace(spare, self.ring[slot].clone()));
     }
     fn selected(&self, tick: usize) -> bool {
-        tick >= DELAY && self.id / 2 == (tick / 25) % (CAMERAS / 2)
+        tick >= DELAY && self.id / 2 == programme_camera(tick) / 2
     }
     fn select(&mut self, tick: usize, loan: bool) {
         if self.selected(tick) {
@@ -347,6 +352,7 @@ fn hq_phase(args: &[String]) -> Result<(&[String], mxl::Phase<'static>)> {
                 rest,
                 mxl::Phase {
                     offset: 0,
+                    cut_slip_us: 0,
                     cpus: None,
                     publish: publish.parse()?,
                     capture: capture.parse()?,
@@ -390,6 +396,17 @@ fn sampling_is_relative_to_publication_and_must_overlap_the_proxy_window() {
 
 fn fixture_mode(args: &[String]) -> Result<(&[String], mxl::Mode<'_>, mxl::Phase<'static>)> {
     let (args, mut phase) = hq_phase(args)?;
+    let args = match args {
+        [rest @ .., flag, value] if flag == "--cut-slip-us" => {
+            phase.cut_slip_us = value.parse()?;
+            ensure!(
+                (1..=40_000).contains(&phase.cut_slip_us),
+                "expected 1–40000 µs of extra HQ delay at cuts"
+            );
+            rest
+        }
+        rest => rest,
+    };
     let (args, mode) = match args {
         [rest @ .., flag] if flag == "--paired" => (rest, mxl::Mode::Independent),
         [rest @ .., flag] if flag == "--shared" => (rest, mxl::Mode::Shared),
@@ -409,6 +426,10 @@ fn fixture_mode(args: &[String]) -> Result<(&[String], mxl::Mode<'_>, mxl::Phase
         }
         rest => rest,
     };
+    ensure!(
+        phase.cut_slip_us == 0 || matches!(mode, mxl::Mode::PairedClips(_)),
+        "--cut-slip-us requires --paired-clips"
+    );
     Ok((args, mode, phase))
 }
 
@@ -433,7 +454,7 @@ fn main() -> Result<()> {
     };
     let [workers, count] = args else {
         anyhow::bail!(
-            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
+            "usage: ram_window WORKERS TURNS [--mxl LAG [--paired|--shared|--shared-clips DIR|[--offset D] --paired-clips DIR [--cut-slip-us US]] [--hq-phase-us PUBLISH[:CAPTURE]] [--hq-cpus PUB:CAP:...] [--desk-us START[:UNTIL]] [--grade WORKERS FILE.clf [--grade-cpus ID:ID:...] [--quiet-us N] [--grade-nice INC] [--reserve-us N] [--grade-lead TICKS] [--loan] [--programme]]]"
         )
     };
     let workers = workers.parse()?;

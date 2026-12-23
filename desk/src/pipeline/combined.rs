@@ -33,6 +33,10 @@ struct Report {
     first_grain: Option<u64>,
     #[serde(default)]
     hq_offset: u64,
+    #[serde(default)]
+    cut_slip_us: u64,
+    #[serde(default)]
+    cut_checks: Vec<CutCheck>,
     hq_phase_us: u64,
     capture_phase_us: Option<u64>,
     delayed_reads: usize,
@@ -66,6 +70,46 @@ struct Transfer {
 fn clock_allowance(wall: u64) -> u64 {
     // Independent microsecond clocks can differ slightly in rate.
     wall.saturating_add(2 + wall / 1000)
+}
+
+#[derive(Deserialize)]
+struct CutCheck {
+    source: usize,
+    camera: usize,
+    publish_us: [u64; 2],
+    capture_us: [u64; 2],
+}
+
+impl CutCheck {
+    fn valid(&self, r: &Report) -> bool {
+        let [a, b] = self.publish_us;
+        let [c, d] = self.capture_us;
+        self.camera == pair(self.source)
+            && a >= r.hq_phase_us + r.cut_slip_us
+            && a <= b
+            && b <= r.publisher_finish_us.samples[self.source]
+            && c <= d
+            && d <= r.capture_finish_us.samples[self.source]
+            && (d.saturating_add((r.mxl_lag - r.hq_offset) * PERIOD) >= a
+                || mask(&r.missing_masks, self.source) & (1 << self.camera) != 0)
+    }
+    fn detail(&self, slack: u64) -> String {
+        let [a, b] = self.publish_us.map(|t| t as f64 / 1000.);
+        let [c, d] = self
+            .capture_us
+            .map(|t| t.saturating_add(slack) as f64 / 1000.);
+        let order = if d < a {
+            "Checked before publish"
+        } else if c > b {
+            "Checked after publish"
+        } else {
+            "Intervals overlap"
+        };
+        format!(
+            "{} · Publish {a:.3}–{b:.3} ms · Capture {c:.3}–{d:.3} ms · {order}",
+            char::from(b'A' + self.camera as u8)
+        )
+    }
 }
 
 impl Transfer {
@@ -475,6 +519,16 @@ impl Point {
 
 impl Report {
     fn detail(&self, lane: usize, slot: usize) -> gpui::Div {
+        if matches!(lane, 2 | 3)
+            && let Ok(index) = self
+                .cut_checks
+                .binary_search_by_key(&(slot - self.delay(lane)), |c| c.source)
+        {
+            return text(
+                self.cut_checks[index].detail((self.mxl_lag - self.hq_offset) * PERIOD),
+                BLUE,
+            );
+        }
         if lane == 4
             && let Some(job) = self.grade.job(slot - self.delay(4))
         {
@@ -561,6 +615,34 @@ impl Report {
     }
     fn programme_delay(&self) -> usize {
         self.mxl_lag as usize + READ + self.grade.input_slots + 1
+    }
+
+    fn cuts(&self) -> impl Iterator<Item = usize> {
+        (25 - READ..self.frames - READ).step_by(25)
+    }
+
+    fn slip_label(&self, source: usize, missed: usize) -> String {
+        let n = self.cuts().count();
+        let status = if self.cuts().any(|i| i == source) {
+            let angle = pair(source);
+            let captured = mask(&self.missing_masks, source) & (1 << angle) == 0;
+            let outcome = if !captured {
+                "HQ missing"
+            } else if self.point(5, source + self.delay(5)).unwrap().fault() {
+                "output fault"
+            } else {
+                "graded on time"
+            };
+            format!("{} at {source}: {outcome}", char::from(b'A' + angle as u8))
+        } else {
+            "Next cut".into()
+        };
+        format!(
+            "J   Injected +{} ms at cuts   ·   Sampling lag {} ms   ·   {}/{n} cuts on time   ·   {status} ›",
+            self.cut_slip_us as f64 / 1000.,
+            (self.mxl_lag - self.hq_offset) * 20,
+            n - missed
+        )
     }
     // All six lanes have a scheduled observation from the first
     // programme picture until the last live proxy, inclusive.
@@ -693,6 +775,8 @@ impl Report {
                 && matches!(self.shards, 1 | 2 | 4 | 8)
                 && valid_placement(self.hq_cpus.as_deref(), 2 * self.shards)
                 && self.hq_offset <= 1500
+                && self.cut_slip_us <= 40_000
+                && (!self.shared_source || self.cut_slip_us == 0)
                 && (self.hq_offset + 1..=self.hq_offset + 3).contains(&self.mxl_lag)
                 && self.mxl_lag + READ as u64 + 51 < n as u64
                 && self.hq_phase_us <= 10000
@@ -746,6 +830,15 @@ impl Report {
                 "Invalid input timing"
             );
         }
+        ensure!(
+            if self.cut_slip_us == 0 {
+                self.cut_checks.is_empty()
+            } else {
+                self.cut_checks.iter().map(|c| c.source).eq(self.cuts())
+                    && self.cut_checks.iter().all(|c| c.valid(self))
+            },
+            "Inconsistent injected cut evidence"
+        );
         self.publisher_finish_us
             .check_transfers(8 / self.shards, None)?;
         ensure!(
@@ -917,6 +1010,14 @@ impl Axis {
             }
             "w" => return self.peaks[lane].map(|(i, _)| (i, lane)),
             "o" => return report.counterpart(slot, lane),
+            "j" if report.cut_slip_us > 0 => {
+                let source = slot - report.delay(lane);
+                let next = report
+                    .cuts()
+                    .find(|&i| i > source)
+                    .or_else(|| report.cuts().next())?;
+                return Some((next + report.delay(2), 2));
+            }
             "n" => return self.incidents[lane].next(slot).map(|i| (i, lane)),
             "up" => {
                 return (0..lane)
@@ -1526,6 +1627,14 @@ impl Render for View {
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
             .child(self.continuity(cx))
+            .when(r.cut_slip_us>0, |el|el.child(text(r.slip_label(follow,self.output.missed_cuts.len()),BLUE)
+                .id("next-injection").cursor_pointer().bg(rgb(PANEL)).px_2()
+                .hover(|el|el.bg(rgb(0x25435b)))
+                .on_click(cx.listener(|v,_,_,cx|{
+                    if let Some((slot,lane))=v.axis.navigate(&v.report,v.slot,v.anchor,"j"){
+                        v.slot=slot;v.anchor=lane;cx.notify();
+                    }
+                }))))
             .child(self.diagnosis(cx))
             .when(black>0,|el|el.child(text(substitutions,AMBER)))
             .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
@@ -1553,7 +1662,7 @@ impl Render for View {
                 if e.keystroke.key=="l" && !e.is_held {v.cycle_link(cx);return;}
                 if e.keystroke.key=="k" && !e.is_held {v.jump_link(cx);return;}
                 if e.keystroke.key=="f" && !e.is_held {v.jump_overlap(cx);return;}
-                if e.keystroke.key=="o" && e.is_held {return;}
+                if matches!(e.keystroke.key.as_str(),"o"|"j") && e.is_held {return;}
                 if matches!(e.keystroke.key.as_str(),"c"|"g") && !e.is_held {
                     v.jump_output(e.keystroke.key=="c",cx);return;
                 }
@@ -1641,6 +1750,8 @@ mod tests {
             mxl_lag: 1,
             first_grain: None,
             hq_offset: 0,
+            cut_slip_us: 0,
+            cut_checks: vec![],
             hq_phase_us: 4000,
             capture_phase_us: None,
             delayed_reads: 376,
@@ -1688,6 +1799,53 @@ mod tests {
             },
             clean: true,
         }
+    }
+
+    #[test]
+    fn cut_slip_navigation_keeps_the_source_and_never_moves_the_receivers() {
+        let mut r = fixture();
+        r.cut_slip_us = 30000;
+        assert!(r.validate().is_err());
+        r.shared_source = false;
+        r.hq_offset = 100;
+        r.mxl_lag = 102;
+        r.first_grain = Some(899);
+        assert!(r.validate().is_err());
+        r.clean = false;
+        r.publisher_finish_us.late = r.cuts().collect();
+        r.cut_checks = r
+            .cuts()
+            .map(|source| CutCheck {
+                source,
+                camera: pair(source),
+                publish_us: [34000, 35000],
+                capture_us: [500, 1500],
+            })
+            .collect();
+        for &i in &r.publisher_finish_us.late {
+            r.publisher_finish_us.samples[i] = 35000;
+        }
+        r.validate().unwrap();
+        r.release = true;
+        let axis = Axis::new(&r);
+        assert_eq!(axis.navigate(&r, 0, 0, "j"), Some((113, 2)));
+        assert_eq!(axis.navigate(&r, 140, 5, "j"), Some((138, 2)));
+        assert_eq!(axis.navigate(&r, 288, 2, "j"), Some((113, 2)));
+        assert_eq!(r.counterpart(113, 2), Some((140, 5)));
+        assert!(r.slip_label(13, 0).contains("7/7 cuts on time"));
+        assert_eq!(r.cuts().last(), Some(163));
+        assert!(r.cut_checks[0].detail(20000).contains("before publish"));
+        assert!(r.cut_checks[0].detail(40000).contains("after publish"));
+        r.cut_checks[0].publish_us = [43000, 44000];
+        r.publisher_finish_us.samples[13] = 44000;
+        assert!(r.validate().is_err());
+        r.cut_checks[0].publish_us = [34000, 35000];
+        r.validate().unwrap();
+        r.cut_checks[0].camera = 3;
+        assert!(r.validate().is_err());
+        r.cut_checks[0].camera = 2;
+        r.cut_checks[0].publish_us[0] = 33999;
+        assert!(r.validate().is_err());
     }
 
     #[test]

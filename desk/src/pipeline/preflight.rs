@@ -458,17 +458,14 @@ impl View {
             plot = plot.child(
                 div()
                     .id((name, i))
-                    .flex_1()
+                    .w(gpui::relative(1. / PAGE as f32))
                     .h_full()
                     .cursor_pointer()
-                    .bg(rgb(if i == self.slot {
-                        0xffffff
-                    } else if color == MINT {
-                        0x27645d
-                    } else {
-                        color
-                    }))
-                    .hover(|el| el.bg(rgb(0xc7d6df)))
+                    .bg(rgb(if color == MINT { 0x27645d } else { color }))
+                    .when(i == self.slot, |el| {
+                        el.border_1().border_color(rgb(0xffffff))
+                    })
+                    .hover(|el| el.border_1().border_color(rgb(0xc7d6df)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.slot = i;
                         cx.notify();
@@ -541,10 +538,22 @@ impl Render for View {
                         )
                         .child(
                             text(
-                                format!("{} / {} common sets complete", c.complete, range.len()),
+                                format!(
+                                    "Lag {} ticks   ·   {} / {} complete{}",
+                                    c.lag,
+                                    c.complete,
+                                    range.len(),
+                                    if self.delta.is_some() { "   L ›" } else { "" }
+                                ),
                                 if passed { MINT } else { AMBER },
                             )
-                            .text_xl(),
+                            .text_xl()
+                            .id("active-receiver")
+                            .when(self.delta.is_some(), |el| {
+                                el.cursor_pointer()
+                                    .hover(|el| el.bg(rgb(PANEL)))
+                                    .on_click(cx.listener(|v, _, _, cx| v.toggle(cx)))
+                            }),
                         ),
                 )
                 .child(text(
@@ -777,6 +786,37 @@ mod tests {
         assert!(overrun_detail(&checks, &[7], 1000, 21000).is_none());
         checks[0].after_first_hq_us = Some(3000);
         assert!(overrun_detail(&checks, &[31], 1000, 21000).is_none());
+    }
+
+    #[test]
+    fn diagnosis_names_only_missed_current_proxies_that_passed_at_twenty_ms() {
+        let mut input = paired();
+        input.sample.current = Some(Current {
+            unavailable: [vec![25], vec![25, 26]],
+            wait_until_us: 12000,
+            peak_wake_us: 30,
+            peak_finish_us: 15000,
+            overruns: vec![],
+        });
+        input.validate().unwrap();
+        let comparison = serde_json::from_value::<graded::Receiver>(receiver(&input))
+            .unwrap()
+            .join(&input)
+            .unwrap();
+        assert!(comparison.diagnosis(&input, 25).0.contains("A + B"));
+        assert!(
+            comparison
+                .diagnosis(&input, 26)
+                .0
+                .contains("proxy B missed")
+        );
+        input.sample.proxies[1].unavailable.push(26);
+        assert!(
+            !comparison
+                .diagnosis(&input, 26)
+                .0
+                .contains("available at +20 ms")
+        );
     }
 
     #[test]

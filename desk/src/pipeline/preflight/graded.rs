@@ -231,10 +231,43 @@ impl Comparison {
                 "Relay available. Grade absent twice. Check processor faults.",
                 AMBER,
             ),
-            (false, false) if report.sample.missing(i) => (
-                "Relay and grade available. Check the other input and proxies.",
-                AMBER,
-            ),
+            (false, false) if report.sample.missing(i) => {
+                let s = &report.sample;
+                if s.angles[1 - camera].missing(i) {
+                    return (
+                        if camera == 0 {
+                            "HQ B missed at input. Relay and grade A available."
+                        } else {
+                            "HQ A missed at input. Relay and grade B available."
+                        },
+                        AMBER,
+                    );
+                }
+                if let Some(current) = &s.current
+                    && (0..2).all(|lane| !s.lanes()[lane].1.missing(i))
+                {
+                    let missing = current
+                        .unavailable
+                        .each_ref()
+                        .map(|v| v.binary_search(&i).is_ok());
+                    return (
+                        match missing {
+                            [true, true] => {
+                                "Current proxies A + B missed · both available at +20 ms. Grade available."
+                            }
+                            [true, false] => {
+                                "Current proxy A missed · available at +20 ms. Grade available."
+                            }
+                            [false, true] => {
+                                "Current proxy B missed · available at +20 ms. Grade available."
+                            }
+                            _ => unreachable!("complete inputs"),
+                        },
+                        BLUE,
+                    );
+                }
+                ("Relay and grade available. Check proxy sampling.", AMBER)
+            }
             _ => ("All checks available for this Grain.", MINT),
         }
     }

@@ -455,9 +455,14 @@ impl View {
         let mut plot = div().flex().w_full().h(px(height)).bg(rgb(PANEL));
         for i in start..end {
             let (_, color) = self.status(index, i);
+            let grain = sample.first_grain + i as u64;
             plot = plot.child(
                 div()
                     .id((name, i))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| super::TimelineTip(format!("Frame {i} · Grain {grain}")))
+                            .into()
+                    })
                     .w(gpui::relative(1. / PAGE as f32))
                     .h_full()
                     .cursor_pointer()

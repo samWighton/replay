@@ -454,13 +454,18 @@ against the **same running processor** at different lags, e.g. 55 and
 replay-desk --pipeline --inputs inputs.json --graded near.json --later far.json
 ```
 
-Press **L** or click the comparison line to switch receiver lag while
-keeping the same absolute Grain selected. **M** follows the active
+Press **L** or click the lag beside the complete-set count or the
+comparison line to switch receiver lag while keeping the same absolute
+Grain selected. Hover to identify a frame and Grain without moving the
+selection. The final page uses the same time scale as earlier pages.
+**M** follows the active
 receiver's incomplete sets. The comparison includes only the three-way
 intersection and checks the full ProcessList ID and grade Flow, not the
 abbreviated label. It counts complete sets gained, lost and incomplete
 at both lags. A proxy miss counts at both lags even when the grade
-arrives. Append `--json` to export these three lists of absolute Grains
+arrives. When a current proxy missed but both proxies passed the
++20 ms check, the diagnosis names each affected camera if HQ, relay
+and grade also passed. Append `--json` to export these three lists of absolute Grains
 and the two complete-set counts without opening a window.
 
 ### Parallel grading and bounded catch-up

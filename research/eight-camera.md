@@ -849,6 +849,32 @@ with more than 10 ms outside measured thread CPU. Two JPEG sets were
 late and another lacked G/H, despite 2,988 timely programme outputs.
 This motivates testing scheduling separately from copy throughput.
 
+For a Linux experiment, put `--grade-cpus 1:2:3:5:6:7` immediately
+after the CLF file to restrict six private grade workers to one logical
+CPU each. Check `lscpu -e=CPU,CORE,CACHE` first: those indices refer to
+different physical cores on this test machine only. The IDs must be
+distinct, inside the inherited affinity mask and in worker order.
+Each worker checks its effective mask. `grade.worker_cpus` records the
+list or null for the default inherited mask. This does not reserve cores,
+change other threads' masks or give media work real-time priority.
+
+Four 60-second loan runs in inherited/pinned/pinned/inherited order
+used the same 320 ms grade budget and 5 ms quiet interval. Pinning to
+`1:2:3:5:6:7` (six distinct physical cores, three per L3 group) lowered
+pooled grade p99 from 200.493 to 179.614 ms. Both configurations
+delivered 5,976/5,976 on-time graded pictures. Neither passed the
+combined test in either run:
+
+| Grade workers | Late HQ publish / capture | JPEG incomplete / late |
+| --- | ---: | ---: |
+| Inherited | 4 / 4 | 1 / 0 |
+| Pinned | 3 / 10 | 0 / 1 |
+
+The slowest pinned capture finished at 31.986 ms; 16.476 ms of the
+25.280 ms shard interval was outside its thread CPU time. A shorter
+grade tail did not buy a better capture tail. Keep inherited affinity
+as the default. This test did not isolate the capture threads.
+
 Use **T** or click the time-axis label to align by **scheduled release
 tick**. The blue lane name identifies the observation that stays selected.
 Click a lane's bar first to follow a particular measurement. Each row
@@ -871,8 +897,11 @@ Stepping holds that lane while it has a scheduled observation. **W**
 finds its largest measured duration even if its badge shows a fault
 count. Missing durations are excluded. **M** advances to the next affected
 source across pages or the least spare time in a passing run.
-Click a lane's fault count or press **N** on the selected lane to jump to its next run of faults, or its
-peak value to locate that picture. Page Up/Down move 150 pictures. Check the input
+Click a lane's fault count or press **N** on the selected lane to jump
+to its next run of faults. A single run shows its inclusive endpoints;
+multiple runs show their count. The range follows the active clock,
+including across page boundaries. Hover a bar for the source and Grain
+or release turn. Page Up/Down move 150 pictures. Check the input
 letter and original Grain before diagnosing the grade. Black staged
 and skipped are distinct: a skipped output never reached the receiver.
 The report checks local deadlines, not a physical desk link.

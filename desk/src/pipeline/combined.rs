@@ -146,7 +146,7 @@ impl Timing {
             shard.push(camera(t.through_us.len() - 1));
         }
         let mut line = format!(
-            "{name} {shard}   ·   Start +{:.3} ms   ·   Longest step {} {:.3} ms",
+            "{name} group {shard}   ·   Start +{:.3} ms   ·   Longest step {} {:.3} ms",
             t.start_us as f64 / 1000.,
             camera(longest.0),
             longest.1 as f64 / 1000.
@@ -181,6 +181,7 @@ struct Grades {
 }
 #[derive(Deserialize)]
 struct Grade {
+    worker_cpus: Option<Vec<usize>>,
     #[serde(default)]
     loan: bool,
     #[serde(default)]
@@ -317,9 +318,9 @@ impl Report {
     fn detail(&self, lane: usize, slot: usize) -> gpui::Div {
         let transfer = match lane {
             2 => self.publisher_finish_us.detail(slot, "Publish"),
-            3 => self
-                .capture_finish_us
-                .detail(slot - self.delay(3), "Capture"),
+            3 => slot
+                .checked_sub(self.delay(3))
+                .and_then(|i| self.capture_finish_us.detail(i, "Capture")),
             _ => None,
         };
         if let Some(s) = transfer {
@@ -327,6 +328,14 @@ impl Report {
         }
         if let Some(fault) = self.output_fault(slot) {
             return text(fault, AMBER);
+        }
+        if (lane == 2 && self.publisher_finish_us.slowest_shards.is_some())
+            || (lane == 3 && self.capture_finish_us.slowest_shards.is_some())
+        {
+            return text(
+                format!("{} outside slowest 32   ·   W inspect peak", NAMES[lane]),
+                MUTED,
+            );
         }
         text(
             format!(
@@ -474,13 +483,6 @@ impl Report {
             .find(|&i| (0..6).any(|l| self.point(l, i).is_some_and(|p| p.fault())))
     }
 
-    fn next_run(&self, lane: usize, i: usize) -> usize {
-        let fault = |n| self.point(lane, n).is_some_and(|p| p.fault());
-        (i + 1..self.width())
-            .chain(0..=i)
-            .find(|&n| fault(n) && (n == 0 || !fault(n - 1)))
-            .unwrap_or(i)
-    }
     fn validate(&self) -> Result<()> {
         let n = self.frames;
         ensure!(
@@ -553,6 +555,13 @@ impl Report {
             (12..=50).contains(&g.input_slots)
                 && g.budget_us == g.input_slots as u64 * PERIOD
                 && (1..=12).contains(&g.workers)
+                && g.worker_cpus
+                    .as_ref()
+                    .is_none_or(|cpus| cpus.len() == g.workers
+                        && cpus
+                            .iter()
+                            .enumerate()
+                            .all(|(i, id)| *id < 1024 && !cpus[..i].contains(id)))
                 && g.quiet_us <= 6000
                 && g.nice_increment <= 19
                 && g.reserve_us < g.budget_us
@@ -620,10 +629,53 @@ struct View {
     report: Report,
     focus: gpui::FocusHandle,
     slot: usize,
-    totals: [usize; 6],
+}
+
+#[derive(Default)]
+struct Incidents {
+    total: usize,
+    runs: Vec<std::ops::Range<usize>>,
+}
+
+impl Incidents {
+    fn new(report: &Report, lane: usize) -> Self {
+        let mut incidents = Self::default();
+        for i in 0..report.width() {
+            if report.point(lane, i).is_some_and(|p| p.fault()) {
+                incidents.total += 1;
+                if let Some(last) = incidents.runs.last_mut().filter(|run| run.end == i) {
+                    last.end += 1;
+                } else {
+                    incidents.runs.push(i..i + 1);
+                }
+            }
+        }
+        incidents
+    }
+    fn next(&self, slot: usize) -> Option<usize> {
+        let n = self.runs.partition_point(|r| r.start <= slot);
+        self.runs
+            .get(n)
+            .or_else(|| self.runs.first())
+            .map(|r| r.start)
+    }
+    fn badge(&self) -> Option<String> {
+        match self.runs.as_slice() {
+            [] => None,
+            [r] if self.total == 1 => Some(format!("Fault at {} ›", r.start)),
+            [r] => Some(format!(
+                "{} faults · {}–{} ›",
+                self.total,
+                r.start,
+                r.end - 1
+            )),
+            runs => Some(format!("{} faults · {} runs ›", self.total, runs.len())),
+        }
+    }
 }
 
 struct Axis {
+    incidents: [Incidents; 6],
     pages: Vec<Page>,
     closest: usize,
     peaks: [Option<(usize, u64)>; 6],
@@ -649,7 +701,7 @@ impl Axis {
                 return Some((i, report.anchor(i)));
             }
             "w" => return self.peaks[lane].map(|(i, _)| (i, lane)),
-            "n" => return Some((report.next_run(lane, slot), lane)),
+            "n" => return self.incidents[lane].next(slot).map(|i| (i, lane)),
             "up" => {
                 return (0..lane)
                     .rev()
@@ -693,6 +745,7 @@ impl Axis {
     }
     fn new(report: &Report) -> Self {
         Self {
+            incidents: std::array::from_fn(|lane| Incidents::new(report, lane)),
             pages: report.pages(),
             closest: report.closest(),
             peaks: std::array::from_fn(|l| report.peak(l)),
@@ -752,9 +805,21 @@ impl View {
         let release = self.report.release;
         for (index, page) in self.axis.pages.iter().enumerate() {
             let jump = page.jump;
+            let last = ((index + 1) * PAGE).min(self.report.width()) - 1;
+            let affected = page.affected;
             strip = strip.child(
                 div()
                     .id(("jump-page", index))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| {
+                            super::TimelineTip(format!(
+                                "{} {}–{last} · {affected} affected",
+                                if release { "Turns" } else { "Frames" },
+                                index * PAGE
+                            ))
+                        })
+                        .into()
+                    })
                     .flex_1()
                     .h_full()
                     .bg(rgb(if page.affected == 0 { 0x286b69 } else { AMBER }))
@@ -816,6 +881,8 @@ impl View {
                 el.child(
                     text(format!("G   Longest gap {} ms   ›", 20 * c.longest), AMBER)
                         .id("longest-gap")
+                        .bg(rgb(PANEL))
+                        .px_2()
                         .cursor_pointer()
                         .hover(|el| el.bg(rgb(PANEL)))
                         .on_click(cx.listener(|v, _, _, cx| v.jump_output(false, cx))),
@@ -831,6 +898,8 @@ impl View {
                         AMBER,
                     )
                     .id("missed-cut")
+                    .bg(rgb(PANEL))
+                    .px_2()
                     .cursor_pointer()
                     .hover(|el| el.bg(rgb(PANEL)))
                     .on_click(cx.listener(|v, _, _, cx| v.jump_output(true, cx))),
@@ -844,6 +913,8 @@ impl View {
         let release = r.release;
         for i in start..(start + PAGE).min(r.width()) {
             let point = r.point(lane, i);
+            let source = point.as_ref().map(|_| i - r.delay(lane));
+            let base = r.grade.programme.first - r.programme_delay() as u64;
             let (color, h) = match point {
                 None => (0x364557, 0.1),
                 Some(p) if p.fault() => (AMBER, 1.),
@@ -852,6 +923,16 @@ impl View {
             plot = plot.child(
                 div()
                     .id((NAMES[lane], i))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| {
+                            super::TimelineTip(match source {
+                                Some(s) if release => format!("Turn {i} · Source {s}"),
+                                Some(s) => format!("Source {s} · Grain {}", base + s as u64),
+                                None => "Not scheduled".into(),
+                            })
+                        })
+                        .into()
+                    })
                     .w(gpui::relative(1. / PAGE as f32))
                     .flex()
                     .flex_col()
@@ -894,26 +975,26 @@ impl View {
                 }
             },
         );
-        let total = self.totals[lane];
-        let count = if total == 0 {
+        let incidents = &self.axis.incidents[lane];
+        let total = incidents.total;
+        let count = incidents.badge().unwrap_or_else(|| {
             let (_, us) = self.axis.peaks[lane].unwrap();
             format!("Peak {:.3} ms", us as f64 / 1000.)
-        } else if total == 1 {
-            "1 fault".to_string()
-        } else {
-            format!("{total} faults")
-        };
+        });
         let badge = text(count, if total == 0 { MINT } else { AMBER })
             .id(("lane-fault", lane))
             .map(|el| {
                 el.cursor_pointer()
                     .hover(|el| el.bg(rgb(PANEL)))
                     .on_click(cx.listener(move |v, _, _, cx| {
+                        if release != v.report.release {
+                            return;
+                        }
                         v.anchor = lane;
                         v.slot = if total == 0 {
                             v.axis.peaks[lane].unwrap().0
                         } else {
-                            v.report.next_run(lane, v.slot)
+                            v.axis.incidents[lane].next(v.slot).unwrap()
                         };
                         cx.notify();
                     }))
@@ -955,22 +1036,25 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = window.viewport_size().height < px(670.);
+        let narrow = window.viewport_size().width < px(980.);
         let r = &self.report;
         let p = &r.grade.programme;
         let i = self.slot;
         let start = i / PAGE * PAGE;
         let n = r.width();
         let verdict = if r.clean {
-            text("Local checks passed", MINT)
+            text("All local checks passed", MINT)
+        } else if self.output.longest == 0 {
+            text("Programme intact · Input faults", AMBER)
         } else {
-            text("Local checks failed", AMBER)
+            text("Programme impaired", AMBER)
         };
         let source = p.first - r.programme_delay() as u64 + i as u64;
         let cut = if r.release {
             format!("Turn {i}   ·   TAI tick {source}")
         } else if i < n - READ {
             format!(
-                "Grade {}   →   Programme Grain {}",
+                "{} → Programme {}",
                 char::from(b'A' + pair(i) as u8),
                 p.first + i as u64
             )
@@ -981,8 +1065,8 @@ impl Render for View {
             String::new()
         } else {
             format!(
-                "   ·   Reserve {} µs   ·   {} declined",
-                r.grade.reserve_us,
+                " · Reserve {} ms · {} declined",
+                r.grade.reserve_us as f64 / 1000.,
                 r.grade.declined.len()
             )
         };
@@ -1005,23 +1089,31 @@ impl Render for View {
                 black - misses
             )
         };
-        let axis = if r.release {
-            "T   Release time → source".to_owned()
+        let anchor = if narrow {
+            ["Proxy", "JPEG", "Publish", "Capture", "Grade", "Programme"][self.anchor]
         } else {
-            format!("T   Source {i} → release time")
+            NAMES[self.anchor]
+        };
+        let follow = i - r.delay(self.anchor);
+        let axis = format!("T   {} ›", if r.release { "Source" } else { "Release" });
+        let workers = if r.grade.worker_cpus.is_some() {
+            "pinned"
+        } else {
+            "workers"
         };
         let mut body=div().flex().flex_col().p_4().gap_2().when(compact,|el|el.p_3().gap_1())
             .child(row().flex_wrap().child(div().text_2xl().child("Eight-camera rehearsal")).child(verdict.text_xl()))
             .child(self.continuity(cx))
+            .child(r.detail(self.anchor,i))
             .when(black>0,|el|el.child(text(substitutions,AMBER)))
-            .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} workers  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
+            .child(text(format!("SYNTHETIC  /  {} frames  ·  {} shards  ·  {phase}  ·  {} {workers}  ·  Quiet {} µs{reserve}",r.frames,r.shards,r.grade.workers,r.grade.quiet_us),MUTED))
             .child(row().flex_wrap().child(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames))
                 .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
-            .child(row().flex_wrap().child(text(axis,BLUE).id("clock-axis").cursor_pointer()
-                .hover(|el|el.bg(rgb(PANEL))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx))))
-                .when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE)))
-            .child(r.detail(self.anchor,i));
+            .child(row().flex_wrap().child(text(format!("{anchor} · Source {follow}"),BLUE))
+                .when(!r.release,|el|el.child(format!("Grain {source}"))).child(text(cut,BLUE))
+                .child(text(axis,BLUE).id("clock-axis").cursor_pointer().bg(rgb(PANEL)).px_2()
+                .hover(|el|el.bg(rgb(0x25435b))).on_click(cx.listener(|v,_,_,cx|v.toggle(cx)))));
         for lane in 0..6 {
             body = body.child(self.strip(lane, if compact { 19. } else { 28. }, cx));
         }
@@ -1064,11 +1156,6 @@ pub(super) fn open(path: &Path) -> Result<()> {
     report.release = true;
     let other_axis = Axis::new(&report);
     report.release = false;
-    let totals = std::array::from_fn(|l| {
-        (0..report.frames)
-            .filter(|&i| report.point(l, i).is_some_and(|p| p.fault()))
-            .count()
-    });
     Application::new().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(900.), px(640.)), cx);
         cx.on_window_closed(|cx| cx.quit()).detach();
@@ -1088,7 +1175,6 @@ pub(super) fn open(path: &Path) -> Result<()> {
                     report,
                     focus,
                     slot,
-                    totals,
                 })
             },
         )
@@ -1138,6 +1224,7 @@ mod tests {
                 input_slots: 12,
                 verified: 188,
                 workers: 6,
+                worker_cpus: None,
                 nice_increment: 0,
                 quiet_us: 0,
                 reserve_us: 0,
@@ -1387,6 +1474,44 @@ mod tests {
     }
 
     #[test]
+    fn a_single_grade_incident_follows_both_release_clocks() {
+        let mut r = fixture();
+        for source in 148..152 {
+            r.grade.finish_us.samples[source] = Some(260000);
+            r.grade.late.push(source);
+            r.grade.programme.black_staged.push(source);
+        }
+        r.clean = false;
+        r.grade.programme.clean = false;
+        r.validate().unwrap();
+        let source = Axis::new(&r);
+        assert_eq!(
+            source.incidents[4].badge().as_deref(),
+            Some("4 faults · 148–151 ›")
+        );
+        assert_eq!(source.incidents[4].runs, source.incidents[5].runs);
+        r.release = true;
+        let turns = Axis::new(&r);
+        assert_eq!(turns.navigate(&r, 0, 4, "n"), Some((161, 4)));
+        assert_eq!(turns.navigate(&r, 161, 5, "n"), Some((174, 5)));
+        assert_eq!(
+            turns.incidents[5].badge().as_deref(),
+            Some("4 faults · 174–177 ›")
+        );
+    }
+
+    #[test]
+    fn a_report_cannot_assign_multiple_workers_to_one_pinned_cpu() {
+        let mut r = fixture();
+        r.grade.worker_cpus = Some(vec![1, 2, 3, 5, 6, 7]);
+        r.validate().unwrap();
+        r.grade.worker_cpus.as_mut().unwrap()[5] = 1;
+        assert!(r.validate().is_err());
+        r.grade.worker_cpus.as_mut().unwrap().pop();
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
     fn passing_run_selects_least_spare_time_not_longest_grade() {
         let mut r = fixture();
         r.grade.finish_us.samples[4] = Some(239900);
@@ -1427,8 +1552,10 @@ mod tests {
         r.clean = false;
         r.validate().unwrap();
         assert_eq!(r.next(150), Some(150));
-        assert_eq!(r.next_run(1, 149), 199);
-        assert_eq!(r.next_run(1, 199), 149);
+        let incidents = Incidents::new(&r, 1);
+        assert_eq!(incidents.runs, [149..151, 199..200]);
+        assert_eq!(incidents.next(149), Some(199));
+        assert_eq!(incidents.next(199), Some(149));
         assert!(r.point(1, 149).unwrap().label().contains("BH"));
         assert!(!r.point(5, 149).unwrap().fault());
         assert!(r.point(5, 199).is_none());

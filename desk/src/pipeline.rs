@@ -15,6 +15,21 @@ pub use recipe::run;
 
 const PANEL: u32 = 0x172331;
 const BLUE: u32 = 0x87caff;
+
+struct TimelineTip(String);
+
+impl Render for TimelineTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(rgb(PANEL))
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .text_color(rgb(0xf2f6fa))
+            .child(self.0.clone())
+    }
+}
 const FIELDS: [&str; 10] = [
     "HQ arrival",
     "Output delay",

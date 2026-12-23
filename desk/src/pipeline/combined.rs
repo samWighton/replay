@@ -1468,18 +1468,12 @@ impl Report {
                     .1
             })
     }
-    fn peak(&self, lane: usize) -> Option<(usize, u64)> {
-        (0..self.width())
-            .filter_map(|i| {
-                let p = self.point(lane, i)?;
-                Some((i, p.us?))
-            })
-            .max_by_key(|&(i, t)| (t, std::cmp::Reverse(i)))
-    }
-    fn closest(&self) -> usize {
-        (0..LANES)
-            .filter_map(|lane| {
-                let (i, us) = self.peak(lane)?;
+    fn closest_peak(&self, peaks: &[Option<(usize, u64)>; LANES]) -> usize {
+        peaks
+            .iter()
+            .enumerate()
+            .filter_map(|(lane, &peak)| {
+                let (i, us) = peak?;
                 Some((self.point(lane, i)?.budget.saturating_sub(us), i))
             })
             .chain(self.read_drain_us.iter().enumerate().map(|(i, &us)| {
@@ -2031,19 +2025,13 @@ struct Incidents {
 }
 
 impl Incidents {
-    fn new(report: &Report, lane: usize) -> Self {
-        let mut incidents = Self::default();
-        for i in 0..report.width() {
-            if report.point(lane, i).is_some_and(|p| p.fault()) {
-                incidents.total += 1;
-                if let Some(last) = incidents.runs.last_mut().filter(|run| run.end == i) {
-                    last.end += 1;
-                } else {
-                    incidents.runs.push(i..i + 1);
-                }
-            }
+    fn record(&mut self, i: usize) {
+        self.total += 1;
+        if let Some(last) = self.runs.last_mut().filter(|run| run.end == i) {
+            last.end += 1;
+        } else {
+            self.runs.push(i..i + 1);
         }
-        incidents
     }
     fn next(&self, slot: usize) -> Option<usize> {
         let n = self.runs.partition_point(|r| r.start <= slot);
@@ -2075,29 +2063,15 @@ struct Overlap {
 }
 
 impl Overlap {
-    fn measure(report: &Report) -> Self {
-        let mut result = Self::default();
-        if report.release && report.has_delay() {
-            for turn in report.overlap() {
-                // Collapse simultaneous faults and near misses on the
-                // release clock. Each lane has its own deadline.
-                let spare = (0..LANES)
-                    .filter_map(|lane| report.point(lane, turn))
-                    .map(|point| point.spare())
-                    .min();
-                match spare {
-                    Some(0) => result.faults += 1,
-                    Some(us) => {
-                        result.tight += usize::from(us < 5_000);
-                        if result.closest.is_none_or(|(best, _)| us < best) {
-                            result.closest = Some((us, turn));
-                        }
-                    }
-                    None => {}
-                }
+    fn record(&mut self, turn: usize, spare: u64) {
+        if spare == 0 {
+            self.faults += 1;
+        } else {
+            self.tight += usize::from(spare < 5_000);
+            if self.closest.is_none_or(|(best, _)| spare < best) {
+                self.closest = Some((spare, turn));
             }
         }
-        result
     }
 
     fn tip(&self) -> String {
@@ -2193,13 +2167,63 @@ impl Axis {
             .find(|p| p.affected != 0)
             .map_or(self.closest, |p| p.jump)
     }
+    // Visit each scheduled point once per clock. Incidents count lane
+    // failures; the overview and overlap count distinct affected turns.
     fn new(report: &Report) -> Self {
+        let mut incidents: [Incidents; LANES] = Default::default();
+        let mut peaks = [None; LANES];
+        let mut overlap = Overlap::default();
+        let shared = if report.release && report.has_delay() {
+            report.overlap()
+        } else {
+            0..0
+        };
+        let width = report.width();
+        let span = report.overview_span();
+        let show = report.frames > MINUTE || report.has_delay();
+        let mut pages = Vec::with_capacity(if show { width.div_ceil(span) } else { 0 });
+        for first in (0..width).step_by(span) {
+            let mut page = Page {
+                affected: 0,
+                jump: first,
+            };
+            let mut best = u64::MAX;
+            for i in first..(first + span).min(width) {
+                let mut spare = u64::MAX;
+                for (lane, (peak, events)) in peaks.iter_mut().zip(&mut incidents).enumerate() {
+                    let Some(point) = report.point(lane, i) else {
+                        continue;
+                    };
+                    if let Some(us) = point.us
+                        && peak.is_none_or(|(_, worst)| us > worst)
+                    {
+                        *peak = Some((i, us));
+                    }
+                    let margin = point.spare();
+                    if margin == 0 {
+                        events.record(i);
+                    }
+                    spare = spare.min(margin);
+                }
+                if shared.contains(&i) && spare != u64::MAX {
+                    overlap.record(i, spare);
+                }
+                if spare < best {
+                    best = spare;
+                    page.jump = i;
+                }
+                page.affected += usize::from(spare == 0);
+            }
+            if show {
+                pages.push(page);
+            }
+        }
         Self {
-            overlap: Overlap::measure(report),
-            incidents: std::array::from_fn(|lane| Incidents::new(report, lane)),
-            pages: report.pages(),
-            closest: report.closest(),
-            peaks: std::array::from_fn(|l| report.peak(l)),
+            incidents,
+            peaks,
+            pages,
+            overlap,
+            closest: report.closest_peak(&peaks),
         }
     }
 }
@@ -2238,43 +2262,6 @@ impl Report {
         } else {
             PAGE
         }
-    }
-
-    fn pages(&self) -> Vec<Page> {
-        if self.frames <= MINUTE && !self.has_delay() {
-            return Vec::new();
-        }
-        let span = self.overview_span();
-        (0..self.width())
-            .step_by(span)
-            .map(|first| {
-                let mut jump = first;
-                let mut best = u64::MAX;
-                let mut affected = 0;
-                for i in first..(first + span).min(self.width()) {
-                    let mut fault = false;
-                    for lane in 0..LANES {
-                        let Some(p) = self.point(lane, i) else {
-                            continue;
-                        };
-                        if p.fault() {
-                            fault = true;
-                            if affected == 0 {
-                                jump = i;
-                            }
-                            break;
-                        }
-                        let margin = p.spare();
-                        if affected == 0 && margin < best {
-                            jump = i;
-                            best = margin;
-                        }
-                    }
-                    affected += usize::from(fault);
-                }
-                Page { affected, jump }
-            })
-            .collect()
     }
 }
 
@@ -3209,7 +3196,12 @@ pub(super) fn open(path: &Path, bank: Option<super::sample::Bank>) -> Result<()>
             5,
         )
     } else {
-        let slot = report.next(0).unwrap_or(axis.closest);
+        let slot = axis
+            .incidents
+            .iter()
+            .filter_map(|events| events.runs.first().map(|r| r.start))
+            .min()
+            .unwrap_or(axis.closest);
         (slot, report.anchor(slot))
     };
     report.release = true;
@@ -3515,7 +3507,7 @@ mod tests {
         assert_eq!(r.unscheduled(2, 99), "Starts in 0.02 s");
         assert_eq!(r.unscheduled(3, 301), "Ended at turn 300");
         assert_eq!(r.unscheduled(4, 301), "Ended at turn 300");
-        assert_eq!(r.peak(2), Some((150, 15000)));
+        assert_eq!(Axis::new(&r).peaks[2], Some((150, 15000)));
         assert_eq!(r.counterpart(150, 2), Some((176, 5)));
         assert_eq!(r.overlap(), 126..200);
         assert_eq!(
@@ -3921,14 +3913,14 @@ mod tests {
         r.grade.programme.clean = false;
         r.clean = false;
         r.validate().unwrap();
-        let pages = r.pages();
+        let pages = Axis::new(&r).pages;
         assert_eq!(pages.len(), 100);
         assert_eq!(pages[0].jump, 41);
         assert_eq!(pages[301 / r.overview_span()].jump, 301);
         assert_eq!(pages[99].jump, last);
         assert_eq!(pages.iter().map(|p| p.affected).sum::<usize>(), 2);
         r.release = true;
-        let pages = r.pages();
+        let pages = Axis::new(&r).pages;
         assert_eq!(pages.len(), 101);
         assert_eq!(pages[0].jump, 42);
         assert_eq!(pages[100].affected, 2);
@@ -4003,7 +3995,7 @@ mod tests {
         assert_eq!(r.change_axis(150, 3), (151, 3));
         assert_eq!(r.next(0), Some(151));
         assert_eq!(r.next(152), Some(151));
-        assert_eq!(r.peak(3), Some((151, 21_000)));
+        assert_eq!(Axis::new(&r).peaks[3], Some((151, 21_000)));
         assert!(r.point(1, 151).unwrap().fault());
         assert_eq!(r.width(), 214);
         assert!(r.point(4, 12).is_none());
@@ -4196,8 +4188,8 @@ mod tests {
         r.grade.finish_us.samples[4] = Some(239900);
         r.desk.finish_us.samples[6] = 19999;
         r.validate().unwrap();
-        assert_eq!(r.closest(), 6);
-        assert_eq!(r.peak(4), Some((4, 239900)));
+        assert_eq!(Axis::new(&r).closest, 6);
+        assert_eq!(Axis::new(&r).peaks[4], Some((4, 239900)));
         assert_eq!(r.point(1, 6).unwrap().label(), "19.999 ms");
     }
 
@@ -4231,7 +4223,7 @@ mod tests {
         r.clean = false;
         r.validate().unwrap();
         assert_eq!(r.next(150), Some(150));
-        let incidents = Incidents::new(&r, 1);
+        let incidents = &Axis::new(&r).incidents[1];
         assert_eq!(incidents.runs, [149..151, 199..200]);
         assert_eq!(incidents.next(149), Some(199));
         assert_eq!(incidents.next(199), Some(149));
@@ -4454,7 +4446,7 @@ mod tests {
         assert!(r.validate().is_err());
         r.grade.immutable = None;
         r.read_drain_us[47] = 19999;
-        assert_eq!(r.closest(), 187);
+        assert_eq!(Axis::new(&r).closest, 187);
         assert_eq!(r.anchor(187), 4);
         r.read_drain_us[47] = 20000;
         assert!(r.validate().is_err());

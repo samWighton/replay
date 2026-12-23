@@ -3379,6 +3379,15 @@ proof, both 70-picture sequences and five alternative originals.
 Camera and return pictures matched the short run outside the stamps.
 This single pass leaves the preceding deadline failure unresolved.
 
+The desk builds the incident runs, peaks, overview and overlap margins
+in one pass per clock. In the Linux debug build, median time to index
+**both** clocks over 13 iterations dropped from 199.002 to 51.534 ms
+for this report and from 101.084 to 25.930 ms for the preceding
+five-minute failure. This excludes JSON loading, JPEG decoding and
+drawing. Both implementations agreed on every overview jump, affected
+count, lane peak, incident interval, closest position and overlap
+summary across six saved reports, including missing HQ and proxy cases.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

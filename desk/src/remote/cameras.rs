@@ -50,6 +50,7 @@ struct Report {
 }
 
 struct Sample {
+    reply_bytes: usize,
     report: Report,
     images: [Option<Arc<RenderImage>>; 2],
 }
@@ -117,6 +118,7 @@ impl Sample {
             expected.is_none_or(|epoch| epoch == c.epoch),
             "Camera session epoch mismatch"
         );
+        let reply_bytes = packet.encoded_len();
         let images = packet.images.map(|bytes| {
             if bytes.is_empty() {
                 None
@@ -124,7 +126,11 @@ impl Sample {
                 decode_proxy(bytes).ok()
             }
         });
-        Ok(Self { report, images })
+        Ok(Self {
+            report,
+            images,
+            reply_bytes,
+        })
     }
 }
 
@@ -188,12 +194,68 @@ fn camera_sample_must_match_session_and_lookback_not_the_feed_or_recording_tick(
 }
 
 struct Link {
+    cadence: Cadence,
     proxies: Option<[String; 2]>,
     remote: Remote,
     request: String,
     expected: Option<u64>,
 }
 impl Link {
+    fn interval(&self, r: &Report, start: Instant) -> Duration {
+        self.cadence
+            .next_after(Some(&r.timing), start.elapsed(), r.setup.lookback)
+    }
+
+    fn measure(&self, count: usize) -> Result<()> {
+        ensure!(
+            (2..=super::delivery::LIMIT).contains(&count),
+            "Expected 2–100 camera samples"
+        );
+        let mut clock = Progress::default();
+        let mut window = super::delivery::Window::default();
+        let mut adjustments = 0;
+        let connected = Instant::now();
+        let first = self.read()?;
+        let setup_us = connected.elapsed().as_micros();
+        observe(&mut clock, &first.report, connected)?;
+        std::thread::sleep(
+            self.interval(&first.report, connected)
+                .saturating_sub(connected.elapsed()),
+        );
+        let setup = first.report.setup;
+        for i in 0..count {
+            let start = Instant::now();
+            let s = self.read()?;
+            let r = &s.report;
+            ensure!(r.setup == setup, "Camera session changed");
+            observe(&mut clock, r, start)?;
+            let decoded = s.images.each_ref().map(Option::is_some);
+            window.record_images(
+                (setup.epoch, r.grain - setup.epoch),
+                Some(&r.timing),
+                &decoded[..setup.flows.len()],
+                s.reply_bytes,
+                start,
+                clock.expired(),
+            );
+            if i + 1 < count {
+                let next = self.interval(r, start);
+                adjustments += usize::from(next != self.cadence.interval());
+                std::thread::sleep(next.saturating_sub(start.elapsed()));
+            }
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "setup_us":setup_us,"clock_confirmed":!clock.stale(),"lookback":setup.lookback,
+                "flows":setup.flows,"proxy_flows":setup.proxy_flows,"publication_offset":setup.publication_offset,
+                "interval_ms":self.cadence.interval().as_millis(),"align50":matches!(self.cadence,Cadence::Aligned),
+                "phase_adjustments":adjustments,"camera_requests":window.camera_summary(self.cadence.interval())
+            })
+        );
+        Ok(())
+    }
+
     fn read(&self) -> Result<Sample> {
         let sample = Sample::decode(
             self.remote
@@ -307,7 +369,7 @@ impl View {
                     .await;
                 let interval = match &result {
                     Err(_) => Duration::from_secs(1),
-                    Ok(_) => Cadence::Fast.interval(),
+                    Ok(s) => link.interval(&s.report, start),
                 };
                 if this
                     .update(cx, |view, cx| view.update(result, start, cx))
@@ -498,6 +560,24 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
     let [host, path, extra @ ..] = args else {
         anyhow::bail!("Expected HOST SESSION [INPUT_DOMAIN [--proxies FLOW_A FLOW_B]]")
     };
+    let (extra, measure) = match extra {
+        [flag, count, rest @ ..] if check && flag == "--measure" => (
+            rest,
+            Some(
+                count
+                    .to_str()
+                    .context("Expected camera sample count")?
+                    .parse::<usize>()?,
+            ),
+        ),
+        _ => (extra, None),
+    };
+    let (extra, cadence) = match extra {
+        [rest @ .., flag] if flag == "--align50" && (!check || measure.is_some()) => {
+            (rest, Cadence::Aligned)
+        }
+        _ => (extra, Cadence::Fast),
+    };
     let (extra, proxies) = match extra {
         [dir, flag, a, b] if flag == "--proxies" => {
             let ids = [a, b].map(|v| v.to_str().unwrap_or_default().to_owned());
@@ -522,6 +602,7 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
         _ => anyhow::bail!("Expected external input domain under /dev/shm"),
     };
     let link = Arc::new(Link {
+        cadence,
         proxies,
         remote: Remote::new(
             host.to_str().unwrap_or_default(),
@@ -530,6 +611,9 @@ pub(crate) fn start(args: &[OsString], check: bool, expected: Option<u64>) -> Re
         request,
         expected,
     });
+    if let Some(count) = measure {
+        return link.measure(count);
+    }
     if check {
         return link.check();
     }

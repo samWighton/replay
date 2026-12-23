@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LIMIT: usize = 100;
+pub(super) const LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) enum Cadence {
@@ -34,6 +34,15 @@ impl Cadence {
     }
 
     pub fn next(self, timing: Option<&ReturnTiming>, elapsed: Duration) -> Duration {
+        self.next_after(timing, elapsed, 0)
+    }
+
+    pub(super) fn next_after(
+        self,
+        timing: Option<&ReturnTiming>,
+        elapsed: Duration,
+        lookback: u64,
+    ) -> Duration {
         let nominal = self.interval();
         let (Self::Aligned, Some(t)) = (self, timing) else {
             return nominal;
@@ -41,7 +50,13 @@ impl Cadence {
         // boundary - service estimates the phase at which the bridge
         // received our request. No shared workstation clock is required.
         // Aim just after the next tick. Never queue catch-up requests.
-        let Some(phase) = t.boundary_us.checked_sub(t.service_us) else {
+        // External cameras intentionally sample one older index. Remove
+        // only that declared lookback for pacing, never for age or expiry.
+        let Some(phase) = t
+            .boundary_us
+            .checked_sub(t.service_us)
+            .and_then(|age| age.checked_sub(lookback.checked_mul(20_000)?))
+        else {
             return nominal;
         };
         if phase >= 20_000 || elapsed >= nominal || u128::from(t.service_us) > elapsed.as_micros() {
@@ -153,35 +168,70 @@ impl Age {
 }
 
 impl Window {
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    pub fn record(&mut self, s: &Snapshot, started: Instant, expired: bool) {
+    pub(super) fn record_images(
+        &mut self,
+        clock: (u64, u64),
+        timing: Option<&ReturnTiming>,
+        images: &[bool],
+        reply_bytes: usize,
+        started: Instant,
+        expired: bool,
+    ) {
         let received = Instant::now();
         let elapsed_us = received
             .duration_since(started)
             .as_micros()
             .try_into()
             .unwrap_or(u64::MAX);
-        let decoded = [&s.programme_output, &s.preview_output]
-            .map(|r| r.as_ref().is_some_and(|bus| bus.proxy.is_some()));
-        let dual = s.inputs[1].is_some();
+        let decoded = [images[0], images.get(1) == Some(&true)];
+        let dual = images.len() == 2;
         self.push(Sample {
             expired,
-            reply_bytes: s.reply_bytes,
+            reply_bytes,
             received,
-            epoch: s.inspection.epoch,
-            tick: s.inspection.tick,
+            epoch: clock.0,
+            tick: clock.1,
             elapsed_us,
-            age_bound_us: s
-                .return_timing
-                .as_ref()
-                .filter(|_| decoded[0] && (!dual || decoded[1]))
-                .and_then(|timing| timing.age_bound(elapsed_us)),
             decoded,
             dual,
+            age_bound_us: timing
+                .and_then(|t| t.age_bound(elapsed_us))
+                .filter(|_| decoded[0] && (!dual || decoded[1])),
         });
+    }
+
+    pub(super) fn camera_summary(&self, interval: Duration) -> serde_json::Value {
+        let mut report = serde_json::json!(self.summary(interval));
+        let Some(fields) = report.as_object_mut() else {
+            return report;
+        };
+        for (from, to) in [
+            ("programme_decoded", "a_decoded"),
+            ("preview_decoded", "b_decoded"),
+            ("output_age", "input_age"),
+        ] {
+            if let Some(value) = fields.remove(from) {
+                fields.insert(to.into(), value);
+            }
+        }
+        report
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn record(&mut self, s: &Snapshot, started: Instant, expired: bool) {
+        let decoded = [&s.programme_output, &s.preview_output]
+            .map(|r| r.as_ref().is_some_and(|bus| bus.proxy.is_some()));
+        let n = if s.inputs[1].is_some() { 2 } else { 1 };
+        self.record_images(
+            (s.inspection.epoch, s.inspection.tick),
+            s.return_timing.as_ref(),
+            &decoded[..n],
+            s.reply_bytes,
+            started,
+            expired,
+        );
     }
 
     fn push(&mut self, sample: Sample) {
@@ -367,6 +417,22 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_phase_keeps_lookback_in_age_and_rejects_stalled_clock() {
+        let t = ReturnTiming {
+            service_us: 2000,
+            boundary_us: 32000,
+        };
+        let elapsed = Duration::from_millis(4);
+        let interval = |n| {
+            Cadence::Aligned
+                .next_after(Some(&t), elapsed, n)
+                .as_millis()
+        };
+        assert_eq!([interval(0), interval(1), interval(2)], [20, 17, 20]);
+        assert_eq!(t.age_bound(4000), Some(34002));
+    }
 
     #[test]
     fn phase_correction_is_bounded_and_ignores_untrusted_or_old_samples() {

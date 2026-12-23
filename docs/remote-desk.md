@@ -485,6 +485,26 @@ show an unavailable proxy and still record successfully. The camera path
 neither reads disk nor waits for replay processing. By default, each
 request makes JPEGs directly from the production MXL inputs.
 
+To compare camera delivery over one persistent connection per test:
+
+```sh
+"$desk" --check-cameras "$host" "$session" --measure 100 "$domain" --proxies "$proxy_a" "$proxy_b"
+"$desk" --check-cameras "$host" "$session" --measure 100 "$domain" --proxies "$proxy_a" "$proxy_b" --align50
+"$desk" --cameras "$host" "$session" "$domain" --proxies "$proxy_a" "$proxy_b" --align50
+```
+
+`--measure 2..100` excludes the setup request. It reports incomplete
+delivery rather than failing on a missing JPEG. Check `clock_confirmed`,
+`camera_requests.a_decoded`, `b_decoded`, `fresh_sets_per_second`,
+`repeats` and `unsampled_ticks` together. `input_age` estimates age at
+decode, `before_next_reply` estimates how old that set gets before the
+next reply. Both include the external lookback and use complete sets
+only. Neither measures display latency. The default targets 20 ms.
+Experimental `--align50` subtracts just the declared lookback from
+phase feedback to aim for a request 4 ms after each recorder tick.
+Stale or inconsistent feedback falls back to fixed pacing. The age
+and freshness checks always charge the full lookback.
+
 ### Use paired MXL camera Flows
 
 Run `target/release/examples/practice paired A.mp4 B.mp4` on Linux for

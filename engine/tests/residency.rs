@@ -17,6 +17,55 @@ fn record(store: &mut Residency, source: u64) {
 }
 
 #[test]
+fn ordered_live_windows_match_shuffled_and_overlapping_subscriptions() {
+    let mut sorted = Residency::new(80);
+    let mut mixed = Residency::new(80);
+    for flow in [&mut sorted, &mut mixed] {
+        for i in 0..80 {
+            record(flow, i);
+        }
+        flow.hold(Hold {
+            start: 10,
+            end: 30,
+            until: 100,
+        })
+        .unwrap();
+    }
+    for tick in 1..52 {
+        sorted.advance_to(tick);
+        mixed.advance_to(tick);
+        let plan = (tick..tick + 25)
+            .map(|n| need(n, n.saturating_sub(5), Some(n), n + 1))
+            .collect::<Vec<_>>();
+        sorted.replace(&plan).unwrap();
+        let mut shuffled = plan.clone();
+        shuffled.rotate_left(7);
+        shuffled.extend(plan.iter().rev().step_by(3).copied());
+        shuffled.push(need(79, 0, None, tick));
+        mixed.replace(&shuffled).unwrap();
+        let mut bad = plan.clone();
+        bad[24].window.deadline = Some(bad[24].window.expiry);
+        assert_eq!(sorted.replace(&bad), Err("invalid residency window"));
+        assert_eq!(sorted.occupancy(), mixed.occupancy());
+        assert_eq!(sorted.backlog(), mixed.backlog());
+        loop {
+            let req = sorted.prefetch();
+            assert_eq!(req, mixed.prefetch());
+            let Some(req) = req else {
+                break;
+            };
+            let ok = req.source % 7 != 0;
+            assert_eq!(
+                sorted.complete(req.buffer, ok),
+                mixed.complete(req.buffer, ok)
+            );
+        }
+        sorted.assert_consistent();
+        mixed.assert_consistent();
+    }
+}
+
+#[test]
 fn committed_index_tracks_reordered_writes_failures_and_old_holds_at_wrap() {
     let mut store = Residency::with_buffers(32, 12, 12);
     let mut expected = std::collections::BTreeSet::new();

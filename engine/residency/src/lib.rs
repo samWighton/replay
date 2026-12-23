@@ -621,33 +621,27 @@ impl Residency {
         if plan.len() > MAX_FRAMES {
             return Err("too many requirements");
         }
-        self.scratch.clear();
-        self.scratch.extend_from_slice(plan);
-        self.scratch
-            .sort_unstable_by_key(|r| (r.source, r.window.earliest));
-        let mut count = 0;
-        let mut grains = 0;
-        for i in 0..self.scratch.len() {
-            let req = self.scratch[i];
-            let w = req.window;
+        // A continuous feed already has one live window per source in
+        // increasing order. Validate before copying, and leave those
+        // windows untouched. Edits can still supply any order or overlap.
+        let mut ordered = true;
+        let mut previous = None;
+        for r in plan {
+            let w = r.window;
             if w.earliest >= w.expiry || w.deadline.is_some_and(|d| !w.contains(d)) {
                 return Err("invalid residency window");
             }
-            if w.expiry <= self.next {
-                continue;
-            }
-            let same = count > 0 && self.scratch[count - 1].source == req.source;
-            if same && w.earliest <= self.scratch[count - 1].window.expiry {
-                let prev = &mut self.scratch[count - 1].window;
-                prev.expiry = prev.expiry.max(w.expiry);
-                prev.deadline = prev.deadline.into_iter().chain(w.deadline).min();
-            } else {
-                grains += usize::from(!same);
-                self.scratch[count] = req;
-                count += 1;
-            }
+            ordered &= w.expiry > self.next && previous.is_none_or(|n| n < r.source);
+            previous = Some(r.source);
         }
-        let proposal = &self.scratch[..count];
+        self.scratch.clear();
+        self.scratch.extend_from_slice(plan);
+        let grains = if ordered {
+            plan.len()
+        } else {
+            self.merge_windows()
+        };
+        let proposal = self.scratch.as_slice();
         let reserved = self.reserved(proposal, grains);
         let limit = self.disk.len() - self.writes;
         if reserved > limit {
@@ -665,8 +659,33 @@ impl Residency {
         {
             return Err("reads still occupy recording slots");
         }
-        self.scratch.truncate(count);
         Ok(())
+    }
+
+    fn merge_windows(&mut self) -> usize {
+        self.scratch
+            .sort_unstable_by_key(|r| (r.source, r.window.earliest));
+        let mut count = 0;
+        let mut grains = 0;
+        for i in 0..self.scratch.len() {
+            let req = self.scratch[i];
+            let w = req.window;
+            if w.expiry <= self.next {
+                continue;
+            }
+            let same = count > 0 && self.scratch[count - 1].source == req.source;
+            if same && w.earliest <= self.scratch[count - 1].window.expiry {
+                let prev = &mut self.scratch[count - 1].window;
+                prev.expiry = prev.expiry.max(w.expiry);
+                prev.deadline = prev.deadline.into_iter().chain(w.deadline).min();
+            } else {
+                grains += usize::from(!same);
+                self.scratch[count] = req;
+                count += 1;
+            }
+        }
+        self.scratch.truncate(count);
+        grains
     }
 
     fn commit(&mut self) {

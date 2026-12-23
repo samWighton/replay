@@ -26,6 +26,25 @@ the independent coverage iterator. In `window_cost` with monitoring
 and 1,800 slots, median turn time at delay 50 fell from 10.65–11.16
 to 9.43–9.46 µs. At delay 1,500 the ranges overlapped. No device I/O.
 
+## Ordered delivery windows
+
+The continuous feed supplies one unexpired window per timestamp in
+increasing order. Validate the windows and check that ordering in
+one pass. Such a plan can go directly into the preallocated scratch
+buffer. Expired windows, repeated timestamps and edits out of source
+order still take the sort and merge path. Both paths check capacity
+and outstanding reads before committing.
+
+On the same host, `window_cost` before/after/after/before matched
+all six digests. At 1,800 slots and delay 1,500, median time per
+turn fell from 15.790 / 15.911 to 13.210 / 13.270 µs without
+monitoring and from 22.541 / 22.800 to 20.441 / 20.401 µs with
+monitoring. At delay 50 with monitoring the medians overlapped.
+Isolated replacement of 1,500 ordered requests without holds fell
+from 5.833 / 5.796 to 2.503 / 2.482 µs. Two disjoint windows for
+each of 50 timestamps cost more: 392 / 392 to 490 / 482 ns.
+These are CPU measurements with immediate in-memory completions.
+
 ## Held ranges and eviction
 
 Every hold protects a complete interval of already committed Grains.

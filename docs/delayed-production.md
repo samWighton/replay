@@ -748,16 +748,17 @@ on the current clock. **Esc** returns to the original selection.
 The report carries these three slots only. No source files or bank
 are needed to view them. Leave off `--proof` for timing-only reports.
 
-**Check monitor latency separately.** Add `--return-us 8000` before
-`--proof` to sample Programme at +8 ms on an independent local reader.
+**Check monitor latency separately.** Start with `--return-us 2000:12000`
+before `--proof`. An independent reader starts at +2 ms and can wait
+for the exact Programme Grain until +12 ms. The completed JPEG still
+has a +20 ms deadline. Use `--return-us 8000` for a single immediate
+check at +8 ms without waiting.
 In the **Return JPEG** lane use **N** for the next problem, **W** for
 the slowest available image and **O** for publication of that picture.
 An early check can miss a good output; a late JPEG can also miss the
 20 ms target. Neither changes the number of cuts actually delivered.
 The monitor clock stops at local JPEG creation, before transmission.
-For early checks, `--return-us 2000:12000` starts at +2 ms and waits
-for the exact Grain until +12 ms. The same +20 ms deadline applies to
-the completed image. On the 32 slowest received images the desk shows
+On the 32 slowest received images the desk shows
 encode CPU and, if measured, runnable delays for the read and encode.
 These are portions of elapsed time, not extra stages.
 
@@ -774,6 +775,8 @@ When the model misses 20 ms, the amber summary shows how many turns
 missed and the minimum whole Mbit/s that passed this trace. “JPEG already
 late” means the local encoder path exhausted the deadline before the
 link could send the final bytes. A faster link alone cannot fix that.
+The model does not change the local verdict. To test a separate line
+for Programme, [size the return alone](../research/proxy-rate.md#what-would-a-dedicated-programme-confidence-path-need).
 
 **F** jumps between the first and last release turns with all lanes
 running. The all-lanes label counts affected turns once, even when
@@ -781,7 +784,6 @@ several lanes fail. On a clear interval it shows the smallest margin
 to any local deadline. Hover to see the closest clear turn and how
 many clear turns had less than 5 ms spare. This is a diagnostic, not
 a new deadline. The full verdict also checks the lead-in and tail.
-The model does not change the local verdict.
 
 When a selected fault coincides with another fault, press **Tab** or
 choose the highlighted turn to visit the next one on that same clock

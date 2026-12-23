@@ -201,3 +201,76 @@ output with the same range of the uninterrupted decode. The test checks
 random access, not packet-loss detection or recovery time on a network.
 All 1,128 pictures matched for each profile: 120 fresh decoders at
 GOP 10 and 53 at GOP 25, including the short groups at the ends.
+
+## What would a dedicated Programme confidence path need?
+
+Use a [seven-lane rehearsal](eight-camera.md#five-minutes-with-a-bounded-programme-return)
+with all independent Programme JPEGs received. This separate FIFO
+contains **only** that return. No camera tiles, outbound contribution
+or competing packets. It models the time until the last bit leaves
+the link, starting from the original presentation tick. A return
+already late locally cannot be rescued by infinite link speed.
+
+```sh
+rustc --edition 2024 -O research/return-rate.rs -o /tmp/opencode/return-rate
+set -o pipefail
+jq -r '.grade.programme.monitor.turn_us | to_entries[] |
+       [.key, .value[2], .value[3]] | @tsv' seven.json |
+  /tmp/opencode/return-rate 14988
+```
+
+Supply the expected picture count (input turns minus twelve). The
+screen requires every completion, in order, with nonzero bytes. It
+uses the measured release of each JPEG, not a fixed encode delay or
+mean picture size. It keeps unfinished service across ticks. Compare
+payload only with an illustrative 80 extra bytes for every 1,200 bytes
+of payload or part thereof. This is a sizing assumption, not a trace of
+SSH, RTP or any specific wire format. Rate is decimal Mbit/s. Count
+an exact deadline hit as late before rounding peak time up to µs.
+
+The 17, 14 and 12 ms columns of the experiment leave 3, 6 and 8 ms
+respectively within one 20 ms interval for propagation, decoding and
+display. These allowances are hypothetical. A 40 ms budget instead
+permits a second interval. `local` means at least one JPEG was still
+unavailable at the chosen deadline; `>1000` means none of the screened
+whole link rates passed. Neither case permits reporting a feasible
+minimum. This screen does not inspect the picture content or establish
+that the production was successful.
+
+For a check independent of FIFO simulation, when the deadline is at
+most one turn, every successful send must finish before the following
+turn starts. A passing trace therefore has no carry into the next
+turn. With `b` bits and `s` positive microseconds left at release,
+the minimum whole Mbit/s is `floor(b / s) + 1`. Take the maximum
+over pictures. The `+1` matters even on exact division. This shortcut
+does **not** work at 40 ms: an earlier picture may still occupy the
+line when its successor arrives.
+
+### Measured releases, simulated delivery
+
+Each five-minute trial below had 14,988 returned pictures. Payload
+averaged 6.258 Mbit/s, or 6.693 with the illustrative overhead. The
+table uses overhead and gives **minimum whole Mbit/s** for every
+picture to finish strictly before the indicated time:
+
+| Trial | 40 ms | 20 ms | 17 ms | 14 ms | 12 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10 s, immediate +8 ms | 8 | local | local | local | local |
+| 30 s, +2:12 ms, original | 8 | 21 | 34 | 109 | local |
+| 10 s, +2:12 ms, paired loads | 8 | 22 | 37 | 143 | local |
+| 30 s, +2:12 ms, paired loads | 8 | 20 | 40 | local | local |
+
+On the two paired-load traces, **25 Mbit/s** met the 20 ms wire
+deadline for every picture but left just 1.139 and 1.320 ms at the
+peaks. Reserving 3 ms for everything after transmission produced
+15 and 10 misses. At **50 Mbit/s** both cleared 17 ms, peaking at
+15.910 and 16.393 ms. Test that rate for a dedicated return with
+a small downstream budget; don't infer a 20 ms display guarantee.
+With a 6 ms reserve the second trace cannot pass even on an idle
+line: source 12980 was not encoded until +14.106 ms. The earlier
+immediate +8 ms trial similarly had a JPEG at +21.364 ms.
+
+All four long traces and six shorter phase comparisons were checked
+against an independent absolute-time FIFO at 10/25/50/100 Mbit/s and
+the one-turn formula above. The wire estimate excludes retransmission,
+packet loss, other streams and subscription/request overhead.

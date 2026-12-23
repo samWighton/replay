@@ -14,6 +14,8 @@ passed five minutes of local MXL, grading and confidence monitoring at
 30 s delay using regenerated HQ pictures. The [separate disk test](#local-eight-input-storage-screen)
 failed mixed capture and replay reads on the single client NVMe.
 No hourly price below is an accepted eight-camera production configuration.
+For the next purchase decision compare [drive endurance](#screen-the-drives-before-buying-a-recorder)
+and [Sydney costs at equal output load](#compare-the-same-output-load).
 
 ## What has actually been demonstrated?
 
@@ -146,6 +148,30 @@ only about 17% above that schedule. Adding 20% more recorded hours
 would exceed it. Verify the vendor's TBW, workload and warranty terms.
 For a continuously armed recorder this event schedule is invalid:
 each pair writes 47.776 TB per day even when nobody saves a replay.
+
+### What would qualify an eight-camera recorder?
+
+For a three-hour event at 50 Hz, require **540,000 source turns and
+4,320,000 captured pictures** from live Flows. With the same two reads
+starting on turn twelve, expect 1,079,976 deliveries. Every selection
+must resolve to the original Flow and Grain on recorded media, including
+the oldest permitted protected picture after wrap. Reproducing the
+pixels from a second generator does not exercise retention.
+
+Run first with the two reads on the busiest drive, then with rotation,
+real protection churn and live changes at both 10 s and 30 s delay.
+Check every enabled camera set, independent Programme receiver, return
+and cut against a separate decision log. Preserve missing, refused,
+late, black and skipped outcomes individually. Report consecutive
+failures and the first picture after each change, not just throughput.
+Include cold startup, handoffs and output drain. Time the actual desk
+receiver separately from the local JPEG deadline. Use a dedicated
+test rig: just one such capture writes 23.89 TB before any repeats.
+
+A five-minute run is only 1/36 of this input duration. Even a perfect
+result cannot distinguish an occasional shared scheduling stall from
+a stable system. The seven lanes share resources; counting them as
+seven independent trials would overstate the evidence.
 
 ## Scale by reducing crossings
 
@@ -385,7 +411,47 @@ egress, **$9.05/h** including one `i4i.12xlarge` or **$18.10/h** for
 two independently transmitting paths. The additional Programme JPEG
 alone costs $0.32/h per copy. Don't count it twice if already in the
 24 Mbit/s. These are sizing examples, not a production minimum: the
-local trial missed one return deadline and cannot demonstrate a WAN SLA.
+original immediate-read trial missed one return deadline. Later
+[bounded checks](#five-minute-confirmation-after-pairing-v210-loads)
+improved local results. Neither establishes a WAN SLA. Use the
+[dedicated return screen](proxy-rate.md#what-would-a-dedicated-programme-confidence-path-need)
+to distinguish average payload cost from the link capacity needed
+to finish a late picture.
+
+### Compare the same output load
+
+Hold egress at 80.146 Mbit/s for each independent path. At 200 events
+of three hours per year, this is 21.64 decimal TB per path per year,
+about 1.80 TB/month if evenly distributed. Use the same first-tier
+assumptions as above, with other account traffic excluded.
+
+| Sydney candidate | Single USD/h | Both paths USD/h | Single, 600 h/year |
+| --- | ---: | ---: | ---: |
+| m6in.8xlarge, hypothetical RAM history | 6.92 | 13.84 | $4,152 |
+| m6idn.8xlarge, 1,900 GB NVMe | 7.33 | 14.66 | $4,399 |
+| i4i.12xlarge, three NVMe | 9.05 | 18.10 | $5,429 |
+
+Annual figures use unrounded rates, with instances running only for
+the programme. This understates paid time for warmup and rehearsal.
+For a venue comparison at the same 600 h/year, a $12k net purchase
+spread over five years and 0.6 kW at $0.25/kWh is **$4.15/h**.
+Against the three-drive cloud example that leaves about **$2,939/year**
+for drive replacement, site connectivity and other incremental venue
+costs before reaching the same subtotal. Recompute with actual quotes
+and include any extra cloud-side costs on the other side. Neither
+the 1,900 GB candidate nor the proposed three-drive placement
+has passed mixed recording. The latter would have to balance eight
+inputs across three devices, not the four-pair layout above.
+
+On three local disks, a 3/3/2 assignment puts 829.44 MB/s of writes
+on each busier disk. Simply placing A–C, D–F and G–H together can add
+552.96 MB/s of reads on one of those disks. With the rehearsal's fixed
+A/B, C/D, E/F, G/H read pairs, round-robin A/D/G, B/E/H, C/F instead
+puts each partner on a different disk. The busiest mixed disk then
+sees at most 829.44 MB/s write plus 276.48 MB/s read. That bound fails
+as soon as both requested angles share a disk, e.g. A and D. Test
+that case as well; don't constrain editorial choices to pass a storage
+benchmark. These are byte budgets, not measured EC2 service rates.
 
 ### Is copying eight inputs into RAM plausible?
 
@@ -1523,17 +1589,21 @@ their deadlines, including 599 cuts. Fifteen slice rechecks succeeded.
 The three proof JPEGs matched the earlier 30 s run exactly. All return
 sizes and the total camera payload also matched; sizes are not checksums.
 
-| Local stage | 10 s concurrent p99 (ms) | 10 s full peak (ms) |
-| --- | ---: | ---: |
-| Camera proxy publish | 3.978 | 9.813 |
-| Camera JPEG set | 5.834 | 13.675 |
-| HQ publish | 11.749 | 14.896 |
-| HQ capture | 11.961 | 14.340 |
-| Grade (300 ms budget) | 79.393 | 231.893 |
-| Programme publish | 2.658 | 5.962 |
-| Programme JPEG | 9.371 | 12.971 |
+The **30 s repeat also passed** with the same picture counts, all
+599 cuts, identical proof JPEGs and 14 successful slice rechecks.
+It ran 16,488 release turns, 13,500 with all seven lanes active.
 
-The tightest deadline was HQ publication of source 3891 on turn 4361
+| Local stage (ms) | 10 s concurrent p99 | 10 s full peak | 30 s concurrent p99 | 30 s full peak |
+| --- | ---: | ---: | ---: | ---: |
+| Camera proxy publish | 3.978 | 9.813 | 3.944 | 15.910 |
+| Camera JPEG set | 5.834 | 13.675 | 5.838 | 16.223 |
+| HQ publish | 11.749 | 14.896 | 11.669 | 15.729 |
+| HQ capture | 11.961 | 14.340 | 11.865 | 15.918 |
+| Grade (300 ms budget) | 79.393 | 231.893 | 79.093 | 217.367 |
+| Programme publish | 2.658 | 5.962 | 2.656 | 4.306 |
+| Programme JPEG | 9.371 | 12.971 | 9.296 | 14.106 |
+
+At 10 s the tightest deadline was HQ publication of source 3891 on turn 4361
 (5.104 ms spare). Grade margin at the revised cut was 68.107 ms versus
 at least 207.301 ms outside the two look boundaries at other cuts.
 The slowest cut publication took +2.862 ms and the slowest cut return
@@ -1541,6 +1611,18 @@ The slowest cut publication took +2.862 ms and the slowest cut return
 16.814 ms paced. Model minima were 71/82/82 Mbit/s including the
 return, versus 63/75/75 for cameras alone. With 75 Mbit/s, both
 competing profiles missed 14,988 turns and peaked above 19 s.
+
+At 30 s the revised cut had 82.633 ms spare. The slowest publication
+and return at cuts were +3.204 ms and +9.523 ms. Of seven turns with
+less than 5 ms spare, **four were in the lead-in**. During overlap the
+closest was HQ capture at turn 9301 with 4.082 ms spare. Across the
+full run it was camera H's JPEG at turn 270 with 3.777 ms spare.
+Encoding accounted for 7.151 ms elapsed, including 1.108 ms CPU and
+6.022 ms runnable wait. The same turn limited the 100 Mbit/s joint
+FIFO to 17.284 ms with no backlog ahead of its last 106,032 bits.
+Joint minima were 72/82/82 Mbit/s. At 75 Mbit/s, burst missed 14,988
+turns and paced missed 14,990. These are local trials plus offline
+models, not remote monitoring or eight-camera recording acceptance.
 
 ### Programme decision slips at cuts
 

@@ -137,6 +137,31 @@ The last stage does not use the accumulator. Changing the half-code
 rounding through a signed intermediate gave little further benefit and
 was discarded.
 
+### Accumulate vertically before separating luma and chroma
+
+For each six-pixel group take the same four words from six successive
+lines. Each ten-bit position totals at most 6,138. Shift the top sample
+down four bits after masking off padding and keep the bottom sample in
+place, so the two sums occupy independent 16-bit halves. The middle
+sample sums separately. Only separate Y′, Cb and Cr after all six lines.
+Combining two outer-word sums before splitting still fits (12,276 per
+half). This keeps the accumulators local to one column, unlike the
+earlier full-plane experiment. Full-scale, isolated chroma and noisy
+padding tests check the integer totals and packed outputs.
+
+Four 40-sample median measurements per executable per fixture, in
+old/new/new/old then reversed order. Median of medians, ms/picture:
+
+| Stage | Wide before → after | Isolation before → after |
+| --- | ---: | ---: |
+| BGRA thumbnail | 0.979 → 0.819 | 0.971 → 0.817 |
+| RGB thumbnail | 0.983 → 0.821 | 0.967 → 0.820 |
+| Small v210 | 0.657 → 0.494 | 0.646 → 0.491 |
+| Small v210 to RGB (unchanged) | 0.533 → 0.534 | 0.528 → 0.534 |
+
+This saved about one quarter of the local downsampling time on both
+fixtures. The measurements exclude MXL copies, scheduling and encoding.
+
 ## Picture bridge: pair latency
 
 ```sh

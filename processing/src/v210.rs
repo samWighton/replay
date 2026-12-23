@@ -342,21 +342,31 @@ pub fn thumbnail_rgb(src: &[u8], dst: &mut [u8]) -> Result<()> {
 
 fn block_sums(band: &[u8; 6 * ROW_BYTES]) -> [[u32; 3]; PROXY_WIDTH] {
     let mut sums = [[0u32; 3]; PROXY_WIDTH];
-    for line in band.as_chunks::<ROW_BYTES>().0 {
-        for (block, sum) in line.as_chunks::<16>().0.iter().zip(&mut sums) {
-            // One v210 group spans exactly one proxy column. Drop
-            // padding before adding. Six lines × six luma codes ×
-            // 1023 = 36,828 maximum; chroma has half as many terms.
-            // No sum can wrap. Avoid a per-column overflow branch.
-            let words = block.as_chunks::<4>().0;
-            let [a, b, c, d] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
-            let lo = |v: u32| v & 1023;
-            let mid = |v: u32| (v >> 10) & 1023;
-            let hi = |v: u32| (v >> 20) & 1023;
-            sum[0] = sum[0].wrapping_add(mid(a) + lo(b) + hi(b) + mid(c) + lo(d) + hi(d));
-            sum[1] = sum[1].wrapping_add(lo(a) + mid(b) + hi(c));
-            sum[2] = sum[2].wrapping_add(hi(a) + lo(c) + mid(d));
+    // Sum six vertically aligned groups before deinterleaving. Each
+    // column of ten-bit codes totals at most 6 * 1023 = 6138. The outer
+    // two codes can share a u32 without carrying across the halfwords.
+    let lines = band.as_chunks::<ROW_BYTES>().0;
+    for (x, sum) in sums.iter_mut().enumerate() {
+        let mut outer = [0u32; 4];
+        let mut middle = [0u32; 4];
+        for line in lines {
+            let group = &line.as_chunks::<16>().0[x];
+            for (i, word) in group.as_chunks::<4>().0.iter().enumerate() {
+                let v = u32::from_le_bytes(*word);
+                outer[i] = outer[i].wrapping_add((v & 1023) | ((v >> 4) & 0x03ff_0000));
+                middle[i] = middle[i].wrapping_add((v >> 10) & 1023);
+            }
         }
+        let [a, b, c, d] = outer;
+        let [e, f, g, h] = middle;
+        let y = b.wrapping_add(d);
+        *sum = [
+            e.wrapping_add(g)
+                .wrapping_add(y & 65535)
+                .wrapping_add(y >> 16),
+            f.wrapping_add(a & 65535).wrapping_add(c >> 16),
+            h.wrapping_add(c & 65535).wrapping_add(a >> 16),
+        ];
     }
     sums
 }
@@ -781,6 +791,28 @@ mod tests {
             l.bins.each_ref().map(|b| b.iter().sum::<u32>()),
             [2073600, 1036800, 1036800]
         );
+    }
+
+    #[test]
+    fn column_totals_preserve_full_scale_and_keep_chroma_separate() {
+        let mut band = [0xff; 6 * ROW_BYTES];
+        assert_eq!(block_sums(&band), [[36828, 18414, 18414]; PROXY_WIDTH]);
+        for (row, line) in band.as_chunks_mut::<ROW_BYTES>().0.iter_mut().enumerate() {
+            // Saturated Cb, zero Cr, alternating black and full-scale Y.
+            let y = if row % 2 == 0 { 0 } else { 1023 };
+            for group in line.as_chunks_mut::<16>().0 {
+                for (word, codes) in group.as_chunks_mut::<4>().0.iter_mut().zip([
+                    [1023u32, y, 0],
+                    [y, 1023, y],
+                    [0, y, 1023],
+                    [y, 0, y],
+                ]) {
+                    let [a, b, c] = codes;
+                    *word = (0xc000_0000 | a | (b << 10) | (c << 20)).to_le_bytes();
+                }
+            }
+        }
+        assert_eq!(block_sums(&band), [[18414, 18414, 0]; PROXY_WIDTH]);
     }
 
     #[test]

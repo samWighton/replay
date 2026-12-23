@@ -167,6 +167,7 @@ pub(super) struct Miss {
 }
 
 pub(super) struct Evidence {
+    pub samples: super::samples::Samples,
     pub expired: Vec<u8>,
     pub offsets: Vec<u64>,
     pub rows: Vec<Desk>,
@@ -207,8 +208,7 @@ fn sample(
     width: usize,
     go: super::Start,
     (phase, end): (u64, u64),
-    rows: &mut [Desk],
-    misses: &mut Vec<Miss>,
+    (rows, misses, samples): (&mut [Desk], &mut Vec<Miss>, &mut super::samples::Samples),
 ) -> Result<()> {
     let mut inputs = (first..first + width)
         .map(|id| Ok((ProxyReader::new(domain, pair(id)?)?, vec![0; PROXY_BYTES])))
@@ -268,6 +268,7 @@ fn sample(
             if row.gaps & (1 << (first + i)) == 0 {
                 replay_app::proxy::encode_into(buf, &mut rgb, &mut jpeg)?;
                 row.bytes += jpeg.len();
+                samples.retain(tick, first + i, &mut jpeg);
             }
         }
         row.last.encode_cpu_us = super::thread_us().saturating_sub(cpu);
@@ -341,13 +342,15 @@ impl Feed {
     }
 }
 
+pub(super) type Sampler = ((u64, u64), super::Start, super::samples::Samples);
+
 pub(super) fn run(
     domain: &Path,
     first: usize,
     width: usize,
     count: usize,
     go: super::Start,
-    desk: Option<((u64, u64), super::Start)>,
+    desk: Option<Sampler>,
     mut source: Feed,
 ) -> Result<Evidence> {
     let mut angles = (first..first + width)
@@ -361,15 +364,16 @@ pub(super) fn run(
     let mut misses = Vec::<Miss>::with_capacity(KEEP);
     let queue = RunQueue::open();
     let mut rows = vec![Desk::default(); if desk.is_some() { count } else { 0 }];
+    let mut samples = super::samples::Samples::default();
     thread::scope(|scope| -> Result<()> {
         #[cfg(feature = "bridge")]
-        let consumer = desk.map(|(phase, start)| {
-            let output = &mut rows;
-            let evidence = &mut misses;
-            scope.spawn(move || sample(domain, first, width, start, phase, output, evidence))
+        let consumer = desk.map(|(phase, start, targets)| {
+            samples = targets;
+            let output = (rows.as_mut_slice(), &mut misses, &mut samples);
+            scope.spawn(move || sample(domain, first, width, start, phase, output))
         });
         #[cfg(not(feature = "bridge"))]
-        let _ = (scope, &mut rows, desk);
+        let _ = (scope, &mut rows, &mut samples, desk);
         let base = go.ready()?;
         for (tick, finish) in offsets.iter_mut().enumerate() {
             let index = base + tick as u64;
@@ -411,6 +415,7 @@ pub(super) fn run(
         }
     }
     Ok(Evidence {
+        samples,
         expired,
         offsets,
         rows,

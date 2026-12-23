@@ -25,6 +25,8 @@ mod proxies;
 mod recut;
 #[path = "runqueue.rs"]
 mod runqueue;
+#[path = "samples.rs"]
+mod samples;
 use runqueue::RunQueue;
 use std::{
     fs::File,
@@ -220,12 +222,17 @@ fn id(i: usize) -> String {
     format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7b{i}")
 }
 
+fn identities(i: usize) -> [String; 3] {
+    [
+        format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7a{i}"),
+        id(i),
+        format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7c{i}"),
+    ]
+}
+
 fn pair(i: usize) -> Result<ProxyPair> {
-    ProxyPair::new(
-        &format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7a{i}"),
-        &id(i),
-        &format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7c{i}"),
-    )
+    let [source, production, proxy] = identities(i);
+    ProxyPair::new(&source, &production, &proxy)
 }
 
 struct Input {
@@ -587,6 +594,8 @@ impl Shard {
         pool: Option<grade::Pool>,
         histories: Vec<History>,
         mut phase: Phase<'_>,
+        desk: &mut Delivery,
+        epoch: u64,
     ) -> Result<()> {
         if let Some(gate) = pool.as_ref().and_then(|p| p.submit.gate.as_ref()) {
             phase.rotation = gate.rotation();
@@ -595,6 +604,9 @@ impl Shard {
         self.grade = pool
             .map(|p| p.finish(self.gaps.len(), eligible, History::reclaimed(&histories)))
             .transpose()?;
+        if let Some((_, grade)) = &mut self.grade {
+            std::mem::take(&mut desk.samples).attach(phase.rotation, epoch, &desk.rows, grade)?;
+        }
         self.verify_tail(histories, phase)
     }
     fn verify_tail(&mut self, histories: Vec<History>, phase: Phase<'_>) -> Result<()> {
@@ -1179,6 +1191,7 @@ fn start_clock(starts: Vec<Receiver<SyncSender<u64>>>) -> Result<u64> {
 }
 
 struct Delivery {
+    samples: samples::Samples,
     misses: Vec<proxies::Miss>,
     rows: Vec<proxies::Desk>,
     replies: Vec<link::Reply>,
@@ -1191,6 +1204,7 @@ impl Delivery {
         epoch: u64,
     ) -> serde_json::Value {
         let Self {
+            samples: _,
             rows,
             replies,
             mut misses,
@@ -1224,6 +1238,7 @@ impl Delivery {
 
     fn new(count: usize, workers: usize) -> Self {
         Self {
+            samples: samples::Samples::default(),
             misses: Vec::with_capacity(workers * proxies::KEEP),
             rows: vec![proxies::Desk::default(); count],
             replies: Vec::with_capacity(count * workers),
@@ -1240,6 +1255,7 @@ fn combine(
         .join()
         .map_err(|_| anyhow::anyhow!("proxy worker panicked"))??;
     desk.misses.extend(result.misses);
+    desk.samples.merge(result.samples);
     for (loss, expired) in losses.iter_mut().zip(result.expired) {
         loss.expired |= expired;
     }
@@ -1321,6 +1337,21 @@ pub(super) struct GradeConfig<'a> {
     pub reserve_us: u64,
 }
 
+fn sampler(
+    starts: &mut Vec<Receiver<SyncSender<u64>>>,
+    window: (u64, u64),
+    phase: Phase<'_>,
+    proof: Option<usize>,
+    first: usize,
+    width: usize,
+) -> proxies::Sampler {
+    (
+        window,
+        Start::new(starts),
+        samples::Samples::prepare(phase, proof, first, width),
+    )
+}
+
 pub(super) fn trial(
     workers: usize,
     count: usize,
@@ -1340,6 +1371,7 @@ pub(super) fn trial(
     let mut histories = Vec::with_capacity(workers);
     let mut proxy_finish = (mode != Mode::Hq).then(|| vec![0; count]);
     let mut desk_rows = Delivery::new(if desk.is_some() { count } else { 0 }, proxy_count);
+    let proof = grading.as_ref().and_then(|c| c.proof);
     let mut pool = grading
         .map(|config| grade::Pool::new(mode, count, config, phase))
         .transpose()?;
@@ -1356,7 +1388,8 @@ pub(super) fn trial(
                 let shard_id = proxy_tasks.len();
                 let first = shard_id * proxy_width;
                 let go = Start::new(&mut starts);
-                let sampler = desk.map(|us| (us, Start::new(&mut starts)));
+                let sampler =
+                    desk.map(|us| sampler(&mut starts, us, phase, proof, first, proxy_width));
                 proxy_tasks.push(scope.spawn(move || {
                     pin(phase.proxy_cpus.map(|ids| ids[shard_id]))?;
                     proxies::run(domain, first, proxy_width, count, go, sampler, source)
@@ -1387,7 +1420,7 @@ pub(super) fn trial(
         }
         Ok((base, setup_us))
     })?;
-    all.finish(pool, histories, phase)?;
+    all.finish(pool, histories, phase, &mut desk_rows, first_grain)?;
     report(
         mode,
         workers,

@@ -6,11 +6,66 @@ type Pictures = [Option<Arc<gpui::RenderImage>>; 3];
 
 #[derive(Deserialize)]
 pub(super) struct Proof {
+    inputs: Option<Inputs>,
     source: usize,
     flow: String,
     grain: u64,
     #[serde(deserialize_with = "images")]
     jpeg: Pictures,
+}
+
+#[derive(Deserialize)]
+struct Inputs {
+    labels: [(usize, u64, [String; 3]); 3],
+    #[serde(deserialize_with = "images")]
+    jpeg: Pictures,
+}
+
+impl Report {
+    pub(super) fn valid_inputs(&self) -> bool {
+        let Some(p) = &self.grade.programme.proof else {
+            return true;
+        };
+        let Some(inputs) = &p.inputs else {
+            return true;
+        };
+        let Some(base) = self.first_grain else {
+            return false;
+        };
+        inputs
+            .labels
+            .iter()
+            .enumerate()
+            .all(|(j, (id, grain, ids))| {
+                let ordinal = p.source - 1 + j;
+                let source = self.replayed(ordinal).unwrap_or(ordinal);
+                *id == self.grade.camera(ordinal)
+                    && base.checked_add(source as u64) == Some(*grain)
+                    && ids.iter().zip(['a', 'b', 'c']).all(|(label, kind)| {
+                        label == &format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7{kind}{id}")
+                    })
+                    && inputs.jpeg[j].is_none()
+                        == (mask(&self.desk.missing_masks, source) & (1 << id) != 0)
+            })
+    }
+}
+
+fn picture(image: &Option<Arc<gpui::RenderImage>>, height: f32, absent: &'static str) -> gpui::Div {
+    let frame = div()
+        .w_full()
+        .h(px(height))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(0x253547));
+    match image {
+        Some(img) => frame.child(
+            gpui::img(img.clone())
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain),
+        ),
+        None => frame.child(text(absent, AMBER)),
+    }
 }
 
 fn images<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Pictures, D::Error> {
@@ -70,6 +125,57 @@ impl Programme {
 }
 
 #[test]
+fn camera_proof_checks_original_grains_edit_and_proxy_gaps_separately() {
+    let mut r = super::tests::fixture();
+    r.first_grain = Some(1000);
+    r.replay_start = Some(574);
+    r.replay_source = Some(127);
+    r.grade.replay_cut = Some((574, 1, 581, 5));
+    r.desk.missing_masks = vec![(133, 2), (134, 32), (135, 32)];
+    let labels = std::array::from_fn(|i| {
+        let id = if i == 0 { 1 } else { 5 };
+        (
+            id,
+            1133 + i as u64,
+            ['a', 'b', 'c'].map(|kind| format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7{kind}{id}")),
+        )
+    });
+    r.grade.programme.proof = Some(Proof {
+        inputs: Some(Inputs {
+            labels,
+            jpeg: [None, None, None],
+        }),
+        source: 581,
+        flow: String::new(),
+        grain: 1634,
+        jpeg: [None, None, None],
+    });
+    assert!(r.valid_inputs());
+    r.missing_masks = vec![(134, 32)];
+    assert!(r.valid_inputs());
+    r.desk.missing_masks.remove(1);
+    assert!(!r.valid_inputs());
+    r.desk.missing_masks.insert(1, (134, 32));
+    r.grade.replay_cut = Some((574, 1, 582, 5));
+    assert!(!r.valid_inputs());
+    r.grade.replay_cut = Some((574, 1, 581, 5));
+    r.first_grain = Some(1001);
+    assert!(!r.valid_inputs());
+    r.first_grain = Some(1000);
+    let inputs = r
+        .grade
+        .programme
+        .proof
+        .as_mut()
+        .unwrap()
+        .inputs
+        .as_mut()
+        .unwrap();
+    inputs.labels[1].2.swap(1, 2);
+    assert!(!r.valid_inputs());
+}
+
+#[test]
 fn proof_separates_black_delivery_from_a_missing_or_late_return() {
     let mut p = super::tests::fixture().grade.programme;
     assert!(p.proof_return(0).is_none());
@@ -99,6 +205,7 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
     let flow = "3223289a-7d9b-42cd-bb86-060dd191e260".to_owned();
     p.flow = Some(flow.clone());
     p.proof = Some(Proof {
+        inputs: None,
         source: 13,
         flow,
         grain: p.first + 13,
@@ -115,9 +222,48 @@ fn skips_are_not_substitute_pictures_and_proof_cannot_move_between_flows() {
 }
 
 impl View {
+    fn sampled_input(
+        &self,
+        inputs: &Inputs,
+        i: usize,
+        j: usize,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let r = &self.report;
+        let source = r.replayed(i).unwrap_or(i);
+        let (id, grain, [source_id, production, proxy]) = &inputs.labels[j];
+        let captured = mask(&r.missing_masks, source) & (1 << id) == 0;
+        let status = if captured {
+            "HQ captured"
+        } else {
+            "HQ missing"
+        };
+        let tip = format!("Grain {grain}\nSource {source_id}\nProxy {proxy}\nHQ {production}");
+        div()
+            .id(("proof-input", j))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .cursor_pointer()
+            .child(text(
+                format!("Camera proxy · {status} ›"),
+                if captured { BLUE } else { AMBER },
+            ))
+            .child(picture(&inputs.jpeg[j], 128., "Proxy not sampled"))
+            .hover(|el| el.bg(rgb(0x25435b)))
+            .tooltip(move |_, cx| cx.new(|_| super::super::TimelineTip(tip.clone())).into())
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.slot = source + v.report.delay(1);
+                v.anchor = 1;
+                v.showing_proof = false;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     fn proof_evidence(&self, i: usize, j: usize, cx: &Context<Self>) -> gpui::Div {
         let r = &self.report;
-        let mut evidence = div().flex().flex_col().gap_2();
+        let mut evidence = div().flex().flex_col().gap_1();
         if let Some((label, colour)) = r.grade.programme.proof_return(i) {
             evidence = evidence.child(text(label, colour));
         }
@@ -196,33 +342,19 @@ impl View {
                     us as f64 / 1000.
                 ),
             };
-            let mut picture = div()
-                .w_full()
-                .h(px(170.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(0x253547));
-            picture = match image {
-                Some(image) => picture.child(
-                    gpui::img(image.clone())
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Contain),
-                ),
-                None => picture.child("No readback"),
-            };
+            let height = if proof.inputs.is_some() { 128. } else { 170. };
             pictures = pictures.child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
                     .p_2()
                     .bg(rgb(PANEL))
                     .child(text(
                         format!(
-                            "{} · {} · Camera {}",
+                            "{} · {} · Cam {}",
                             ["Before", "Selected", "After"][j],
                             self.report
                                 .replayed(i)
@@ -231,7 +363,11 @@ impl View {
                         ),
                         if j == 1 { BLUE } else { MUTED },
                     ))
-                    .child(picture)
+                    .when_some(proof.inputs.as_ref(), |el, inputs| {
+                        el.child(self.sampled_input(inputs, i, j, cx))
+                            .child(text("Programme", MUTED))
+                    })
+                    .child(picture(image, height, "No readback"))
                     .child(text(status, colour))
                     .child(format!("Output tick {}", p.first + i as u64))
                     .child(self.proof_evidence(i, j, cx))
@@ -252,10 +388,10 @@ impl View {
             .on_key_down(cx.listener(|v,e:&gpui::KeyDownEvent,_,cx|{
                 if !e.is_held && matches!(e.keystroke.key.as_str(),"escape"|"p") && e.keystroke.modifiers==Default::default(){v.showing_proof=false;cx.notify();}
             }))
-            .child(div().flex().flex_col().gap_4()
-                .child(row().justify_between().child("PROGRAMME · Synthetic MXL readback")
+            .child(div().flex().flex_col().gap_2()
+                .child(row().justify_between().child("Synthetic MXL rehearsal · Programme readback")
                     .child(text("Esc · Back to timing",BLUE).id("back").cursor_pointer().on_click(cx.listener(|v,_,_,cx|{v.showing_proof=false;cx.notify();}))))
                 .child(format!("Output Flow {}",proof.flow)).child(pictures)
-                .child(text("JPEGs from verified receiver bytes · Camera labels follow the edit plan · Times relative to presentation",MUTED)))
+                .child(text("Programme from verified receiver bytes · Camera labels follow the edit plan · Times relative to presentation",MUTED)))
     }
 }

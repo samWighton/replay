@@ -1686,7 +1686,10 @@ impl Report {
                 && p.first.checked_add(self.frames as u64).is_some(),
             "Invalid output window"
         );
-        ensure!(p.valid_proof(), "Inconsistent programme readback pictures");
+        ensure!(
+            p.valid_proof() && self.valid_inputs(),
+            "Inconsistent programme or camera proof"
+        );
         ensure!(p.valid_monitor(), "Invalid programme monitor samples");
         ensure!(
             self.valid_replay_returns(),

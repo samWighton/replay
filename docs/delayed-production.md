@@ -745,8 +745,18 @@ camera name is the planned angle even when the output is black.
 Choose **Inspect timing** beneath a picture to follow it to Programme
 on the current clock. **Esc** returns to the original selection.
 
-The report carries these three slots only. No source files or bank
-are needed to view them. Leave off `--proof` for timing-only reports.
+With `--desk-us` the top picture is the camera JPEG sampled at the
+original source time. Click it to inspect the Desk JPEG lane, or
+hover for the Grain, Source and both Flow IDs. Compare it with
+Programme below. **Proxy not sampled** can coexist with a good
+Programme picture. Conversely, a clear proxy can sit above black
+when a camera's HQ mark is incomplete. **HQ captured** refers to
+that picture alone. Use **HQ gap** for the first missing picture
+anywhere in the mark.
+
+The report carries only these three positions. No source files or
+bank are needed to view them. Older reports can show Programme
+alone. Leave off `--proof` for timing-only reports.
 
 **Check monitor latency separately.** Start with `--return-us 2000:12000`
 before `--proof`. An independent reader starts at +2 ms and can wait

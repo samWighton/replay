@@ -1896,6 +1896,36 @@ the transition from zero to one early copy. With B176 deliberately
 omitted, all 17 B positions went black while all 33 F pictures
 and all 715 confidence returns arrived. No grade was refused.
 
+A five-minute run then held 12127–12176 for playback at turn 13627,
+replacing H:49:A with B:17:F one tick before dispatch. The decision
+left 19.941 ms spare. All 120,000 HQ captures, 29,976 verified reads,
+15,000 camera JPEG sets, 14,988 Programme pictures and independent
+returns passed, including 600 angle changes. The first revised grade
+had 80.544 ms left. The last capture attempt peaked at +15.144 ms
+and the full capture turn at +16.191 ms. Only camera sampling had
+a wider +2 to +14 ms window; Programme sampling stayed at +2 to
++12 ms. Peak JPEG completion was +12.944 ms for cameras and
++12.933 ms for Programme. This single pass cannot attribute the
+improvement to the extra sampling budget.
+
+The combined FIFO model needed 72 Mbit/s to finish within 20 ms,
+82 with a 24 Mbit/s outgoing burst and 83 with paced output.
+At 100 Mbit/s the respective peaks were 15.388, 16.271 and
+17.123 ms, excluding network transit, decoding and display.
+
+When `--desk-us` and `--proof` are both set, the sampler swaps out
+the three corresponding camera JPEGs after accounting for their
+bytes. A proposed recut can require up to three additional candidates
+because camera sampling precedes the decision. The spare destinations
+are allocated before the epoch, at most six × 256 KiB. Once the
+decision is final, only the selected camera samples are included in
+`grade.programme.proof.inputs`. Each label records the camera index,
+original Grain index and `[Source, HQ Flow, proxy Flow]` UUIDs. The
+desk checks these against the rehearsal identities, effective edit,
+original timestamps and proxy gap masks. The images are unauthenticated.
+A null input means no JPEG was sampled for that camera. It makes no
+claim about the HQ read or the Programme receiver.
+
 With `--loan`, a protected replay picture and the same picture on
 its first ordinary read can share the retained bytes directly. The
 final E dispatches can also borrow since capture has stopped. Each

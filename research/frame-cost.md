@@ -856,6 +856,13 @@ to 69.89 and 69.10 ms. Padding the samples to four floats gave 56.80
 and 55.70 ms, too small a gain to justify a third more LUT memory.
 Keep three channels and a runtime edge length.
 
+Retesting grid specialisation **once per 64-pixel batch** instead of
+per pixel preserved twelve full-picture outputs byte for byte. It still
+did not help. In a baseline / specialised / specialised / baseline
+sequence, serial means averaged 47.06 → 47.75 ms on wide 33³ and
+45.13 → 45.65 ms on isolation 65³. Four-worker means were 13.94 →
+14.01 ms and 13.06 → 13.47 ms. Retain the runtime edge here too.
+
 `frame_cost` means in ms for 40 pictures per case, repeated in reverse
 order. The release reference used the original sorted axes and the
 same proxy optimisations. All twelve complete MXL `grade` outputs

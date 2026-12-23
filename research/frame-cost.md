@@ -960,6 +960,17 @@ Keep the change for serial whole-picture workers and four-band work.
 Eight-band means were slightly worse; the improvement does not apply
 to every worker layout.
 
+Next, quantise 192 consecutive alternating chroma/luma codes at a
+time before grouping into 64 packed words. The 768-byte temporary
+block ends on both a pair and a word boundary. The half-code sweep
+and twelve complete v210 references passed again. Two 40-picture
+runs per binary, reversing order, gave mean serial 46.05 → 45.24 ms
+wide and 43.96 → 43.52 ms isolation. Four-band means fell from 13.52
+to 13.31 and 12.83 to 12.65 ms respectively. Eight-band performance
+was mixed: 8.52 → 7.89 ms wide but 8.32 → 8.39 ms isolation, with
+isolation p95 reaching 11.50 ms. The main target remains the serial
+whole-picture worker.
+
 ### Clock the prepared pictures through MXL
 
 Added an isolated MXL output and synchronous readback to the timed

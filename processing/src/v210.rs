@@ -521,24 +521,40 @@ fn rounded_code(v: f32, min: u16, max: u16) -> u32 {
     u32::from(((v * 2.) as u16).div_ceil(2).clamp(min, max))
 }
 
-fn pack(row: &[f32], dst: &mut [u8], clipping: &Clipping) {
+fn pack(row: &[f32; WIDTH * 2], dst: &mut [u8], clipping: &Clipping) {
     let [luma, chroma] = clipping.limits();
-    // The packed sequence alternates C,Y even across three-sample words.
-    let limits = [chroma, luma];
-    for (n, (triple, word)) in row
-        .as_chunks::<3>()
+    // Quantise alternating chroma/luma pairs before grouping into
+    // triples. Each block ends on both a pair and a word boundary.
+    const CODES: usize = 192;
+    const {
+        assert!((WIDTH * 2).is_multiple_of(CODES) && CODES.is_multiple_of(6));
+    }
+    let mut codes = [0u32; CODES];
+    for (input, output) in row
+        .as_chunks::<CODES>()
         .0
         .iter()
-        .zip(dst.as_chunks_mut::<4>().0)
-        .enumerate()
+        .zip(dst.as_chunks_mut::<{ CODES / 3 * 4 }>().0)
     {
-        let mut bits = 0;
-        for (i, v) in triple.iter().enumerate() {
-            let (min, max) = limits[(n + i) % 2];
-            let code = rounded_code(*v, min, max);
-            bits |= code << (10 * i);
+        for (&[c, y], out) in input
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(codes.as_chunks_mut::<2>().0)
+        {
+            *out = [
+                rounded_code(c, chroma.0, chroma.1),
+                rounded_code(y, luma.0, luma.1),
+            ];
         }
-        word.copy_from_slice(&bits.to_le_bytes());
+        for (&[a, b, c], word) in codes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(output.as_chunks_mut::<4>().0)
+        {
+            *word = (a | b << 10 | c << 20).to_le_bytes();
+        }
     }
 }
 

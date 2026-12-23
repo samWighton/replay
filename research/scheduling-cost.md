@@ -4,6 +4,31 @@ One **turn** is one output tick for **both** cameras and **both** buses. This
 measures CPU-only work in the production `Schedule`, `Switcher` and `Residency`
 code with successful in-memory completions. It does not run a media session.
 
+## Advancing a continuous feed
+
+Once the elapsed source is known, the schedule can append one delivery
+window. Storage checks the surviving source range, opening order and
+capacity before appending. Expired entries are compacted when the
+preallocated vector fills. Active edits and the turn on which the last
+clip expires still rebuild the full plan, since a merged window can
+carry an earlier deadline. A 5,400-turn differential test checked
+dispatch, eviction, occupancy and backlog with an offset, a hold and
+failed writes and reads.
+
+Standalone `rustc -O -C overflow-checks=yes` runs of the dual scheduling
+test, adding a steady delay of 1,500 ticks, old/new/new/old. Medians
+in µs per turn at 1,800 slots per camera, 4,096 measured turns:
+
+| Delay | Full replacement | Append elapsed |
+|---|---:|---:|
+| 12 | 0.78 / 0.79 | 0.52 / 0.52 |
+| 1,500 | 11.09 / 11.29 | 0.60 / 0.61 |
+| 1,796 | 12.96 / 13.38 | 0.62 / 0.62 |
+
+At 1,796 ticks there is little room before compaction; append p99
+was 2.53–2.56 µs. The mixed 1,500-tick scenario still spent
+roughly 82–85 µs on the median turn between edit bursts.
+
 ## Committed coverage at the feed boundary
 
 For the sorted committed slots below an exclusive feed end, the distance

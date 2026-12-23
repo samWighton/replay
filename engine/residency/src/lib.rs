@@ -651,6 +651,58 @@ impl Residency {
         Ok(())
     }
 
+    /// Append only the just-elapsed source to a continuous subscription.
+    /// The caller owns the timing of every window. Existing windows are
+    /// left unchanged, including any reads in flight. Fall back to a full
+    /// slide when an edit changed the prefix or the order of openings.
+    pub fn extend_elapsed(
+        &mut self,
+        offset: u64,
+        start: u64,
+        window: Window,
+    ) -> Result<(), &'static str> {
+        let source = self
+            .next
+            .checked_sub(1)
+            .and_then(|tick| tick.checked_sub(offset))
+            .ok_or("no elapsed source")?;
+        let matches_prefix = if self.active.is_empty() {
+            start == source
+        } else {
+            self.continuous_demand() == Some(start..source)
+        };
+        if !matches_prefix {
+            return Err("different subscription prefix");
+        }
+        if window.earliest >= window.expiry
+            || window.expiry <= self.next
+            || window.deadline.is_some_and(|d| !window.contains(d))
+            || self
+                .active
+                .last()
+                .is_some_and(|r| r.window.earliest > window.earliest)
+        {
+            return Err("invalid subscription extension");
+        }
+        // As in slide_offset, retiring reads may consume the reserve
+        // only because this single new source is the elapsed tick.
+        let reserved = self.reserved(&self.active, self.active.len())
+            + usize::from(!held(&self.holds, source));
+        if reserved > self.disk.len() - self.writes {
+            return Err("no room for ingest");
+        }
+        if self.active.entries.len() == MAX_FRAMES {
+            let len = self.active.len();
+            self.active.entries.copy_within(self.active.skipped.., 0);
+            self.active.entries.truncate(len);
+            self.active.skipped = 0;
+        }
+        self.active.entries.push(Requirement { source, window });
+        self.active_by_open = true;
+        self.idle = false;
+        Ok(())
+    }
+
     /// Replace two subscriptions on the same session clock.
     pub fn replace_pair(
         a: &mut Self,

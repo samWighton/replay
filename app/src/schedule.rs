@@ -1298,7 +1298,7 @@ impl Schedule {
                     at: start + delay,
                     speed: Speed::Normal,
                 },
-                (self.storage.read_capacity() - INSERT_TICKS * Bus::ALL.len()) as u64,
+                self.feed_lookahead(),
             )?;
         }
         Ok(())
@@ -1431,6 +1431,31 @@ impl Schedule {
         }
     }
 
+    fn feed_lookahead(&self) -> u64 {
+        (self.storage.read_capacity() - INSERT_TICKS * Bus::ALL.len()) as u64
+    }
+
+    fn extend_feed(&mut self) -> bool {
+        // Rebuild when either bus has clips or one just expired: a
+        // merged window can still carry the old insert's deadline.
+        if self.clips.iter().any(|t| t.0[0].is_some() || t.1.is_some()) {
+            return false;
+        }
+        let range = self.feed_window();
+        let Some(source) = range.end.checked_sub(1) else {
+            return false;
+        };
+        let due = source + self.delay as u64;
+        let window = Window {
+            earliest: due.saturating_sub(self.feed_lookahead() - 1),
+            deadline: Some(due),
+            expiry: due + 1,
+        };
+        self.storage
+            .extend_elapsed(self.publication_offset as u64, range.start, window)
+            .is_ok()
+    }
+
     /// Only advance after the programme writer has finished using the buffer.
     pub fn advance(&mut self) {
         self.next += 1;
@@ -1444,7 +1469,7 @@ impl Schedule {
         {
             self.cue = None;
         }
-        if self.delay != 0 {
+        if self.delay != 0 && !self.extend_feed() {
             let clips = self.clips;
             self.prepare(&clips)
                 .expect("delay budget reserved at admission");

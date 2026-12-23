@@ -335,6 +335,7 @@ impl Trial {
         &mut self,
         workers: &mut [Worker],
         reference: &[Clip; 2],
+        inputs: &[Clip; 2],
         start: Instant,
         wake: Option<&Receiver<()>>,
     ) -> Result<serde_json::Value> {
@@ -346,7 +347,7 @@ impl Trial {
             self.wake_us = self.wake_us.max(due.elapsed().as_micros());
             self.pool.advance_to(tick);
             if let Some(d) = &mut self.disk {
-                d.advance(tick)?;
+                d.advance(tick, inputs)?;
             }
             if let Some(t) = &mut self.trace {
                 t.advance(tick)
@@ -543,14 +544,20 @@ fn proxy_lanes(extra: &[std::ffi::OsString]) -> Result<ProxyLoad<'_>> {
 fn disk_path(
     args: &[std::ffi::OsString],
     traced: bool,
-) -> Result<(&[std::ffi::OsString], Option<&Path>)> {
+) -> Result<(&[std::ffi::OsString], Option<disk::Source<'_>>)> {
     match args {
-        [flag, dir, rest @ ..] if flag == "--disk" => {
+        [flag, dir, rest @ ..] if flag == "--disk" || flag == "--rolling" => {
             ensure!(
                 !traced,
                 "choose recorded disk inputs or a simulated arrival trace"
             );
-            Ok((rest, Some(Path::new(dir))))
+            Ok((
+                rest,
+                Some(disk::Source {
+                    root: Path::new(dir),
+                    rolling: flag == "--rolling",
+                }),
+            ))
         }
         _ => Ok((args, None)),
     }
@@ -567,7 +574,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--loop 1..8] [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--disk DIR] [--refill] [--proxy-lanes 2|4|8 [--iso-dir DIR]] [--mxl-loopback] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--loop 1..8] [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--disk DIR | --rolling DIR] [--refill] [--proxy-lanes 2|4|8 [--iso-dir DIR]] [--mxl-loopback] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -613,7 +620,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let mut trial = Trial::new(lead, pause, render, notice, frames)?;
     trial.trace = trace;
     trial.disk = disk
-        .map(|root| disk::Disk::record(root, &inputs, frames))
+        .map(|source| disk::Disk::record(source, &inputs, &trial.plans))
         .transpose()?;
     let report = measure(&mut trial, &transform, &inputs, workers, lanes, refill, mxl)?;
     println!("{report}");
@@ -680,7 +687,7 @@ fn measure(
                 trial.plans.len(),
                 preroll,
                 start,
-                |start| trial.run(&mut team, &reference, start, events),
+                |start| trial.run(&mut team, &reference, inputs, start, events),
             );
             #[cfg(not(feature = "bridge"))]
             unreachable!();
@@ -688,6 +695,7 @@ fn measure(
         trial.run(
             &mut team,
             &reference,
+            inputs,
             start.unwrap_or_else(Instant::now),
             events,
         )
@@ -696,6 +704,7 @@ fn measure(
         report["mxl"] = o.report();
     }
     let clean = report["hq_clean"] == true
+        && report["disk"]["rolling"]["clean"] != false
         && (lanes == 0 || report["proxies"]["clean"] == true)
         && (!mxl || report["mxl"]["clean"] == true);
     report["clean"] = json!(clean);

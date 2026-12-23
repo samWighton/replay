@@ -510,6 +510,31 @@ worker start. A paused worker can miss a start even with its input ready.
 `pressure_ticks` counts ticks with eligible reads waiting for a slot,
 not device latency. `reads` includes work superseded by the insert.
 
+### Capture while grading earlier pictures
+
+Replace `--disk DIR` with `--rolling DIR` to write two new pictures
+every 20 ms while reading the selected angle. Use the same 150–200
+handoff limit and free-space reserve. Each camera has 64 disk slots,
+four registered writes and eight reads. Total ring size: 707,788,800
+bytes. Input clips loop in memory, but each synthetic timestamp gets
+its own actual write, completion and disk location until displaced.
+
+The fixture models HQ arriving 450 ticks after its source timestamp,
+leaving one second before presentation on the ten-second timeline.
+It prefills the history before the first planned read, then drives
+capture from the paced clock through the last private handoff. This
+compresses startup; the nine seconds of inbound delay are arithmetic,
+not a network measurement. Future Grains do not reserve the entire
+disk. A selected input can only dispatch from its completed direct read.
+
+`disk.rolling.first_source` is the first timed capture. `gap_masks`
+contains one entry per release, bit 0 for A and bit 1 for B. Any refused
+capture fails strict acceptance, even on an unselected angle. The desk
+marks it at capture time, separately from any subsequent handoff miss.
+`evictions` counts overwritten pictures including prefilled history.
+An I/O error or drain timeout stops the trial. The last MXL publication
+has no corresponding capture release.
+
 `--refill` after the input options enables completion-driven private starts.
 Workers signal a capacity-one wake channel after returning their lease.
 A wake lets the coordinator collect all results and immediately reuse
@@ -540,7 +565,7 @@ replay-desk --pipeline --paced trial.json
 history under `/dev/shm`. It uses a fresh UUID, the SDK TAI clock and
 a second endpoint for immediate byte-for-byte readback. The domain
 is removed on normal exit. Inputs, read eligibility and edits are still
-fixtures. Only `--disk` uses physical reads. No running recorder or
+fixtures. `--disk` and `--rolling` use physical reads. No running recorder or
 external receiver is involved.
 
 At handoff the coordinator copies the verified result to one staging

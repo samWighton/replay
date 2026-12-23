@@ -15,6 +15,20 @@ use std::{
 
 const SLOTS: usize = WRITES + READS;
 const RESERVE: u64 = 20_000_000_000;
+// Synthetic inbound delay: selected HQ arrives one second before air.
+const ARRIVAL: u64 = 450;
+const HISTORY: usize = 64;
+
+pub struct Source<'a> {
+    pub root: &'a Path,
+    pub rolling: bool,
+}
+
+struct Ingest {
+    first: u64,
+    masks: Vec<u8>,
+    evictions: [usize; 2],
+}
 
 pub struct Disk {
     ring: Ring,
@@ -27,6 +41,7 @@ pub struct Disk {
     not_ready: Vec<usize>,
     copied: usize,
     peak_copy_us: u128,
+    ingest: Option<Ingest>,
 }
 
 fn angle(p: Plan) -> usize {
@@ -39,13 +54,24 @@ fn offset(camera: usize, disk: usize) -> u64 {
 }
 
 impl Disk {
-    pub fn record(root: &Path, inputs: &[Clip; 2], frames: usize) -> Result<Self> {
+    pub fn record(source: Source<'_>, inputs: &[Clip; 2], plans: &[Plan]) -> Result<Self> {
+        let Source { root, rolling } = source;
+        let frames = plans.len();
         ensure!(
             frames <= 200 && root.is_dir(),
             "use an existing recording directory and at most 200 handoffs"
         );
         // Preserve the same write reserve as a running recorder.
-        let capacity = frames + WRITES;
+        let first = plans[0]
+            .earliest
+            .checked_sub(ARRIVAL)
+            .context("insufficient HQ preroll")?;
+        let prefill = if rolling {
+            usize::try_from(first)?
+        } else {
+            frames
+        };
+        let capacity = if rolling { HISTORY } else { frames + WRITES };
         let store = Store::open(root, 2 * capacity, FRAME_BYTES, 2_300_000_000, RESERVE)?;
         let mut disk = Self {
             ring: Ring::new(store.file()?, 2 * SLOTS, FRAME_BYTES)?,
@@ -58,25 +84,40 @@ impl Disk {
             not_ready: Vec::with_capacity(frames),
             copied: 0,
             peak_copy_us: 0,
+            ingest: rolling.then(|| Ingest {
+                first,
+                masks: Vec::with_capacity(frames + 50),
+                evictions: [0; 2],
+            }),
         };
-        for i in 0..frames {
-            for (camera, clip) in inputs.iter().enumerate() {
-                let req = disk.cameras[camera]
-                    .capture(i as u64)
-                    .context("capture refused")?;
-                let slot = camera * SLOTS + req.buffer;
-                disk.ring
-                    .buffer_mut(slot)
-                    .copy_from_slice(&clip[i % clip.len()]);
-                disk.ring.start(slot, offset(camera, req.disk), true)?;
-                disk.pending += 1;
-            }
-            if (i + 1) % WRITES == 0 || i + 1 == frames {
+        for i in 0..prefill {
+            ensure!(disk.capture(i, inputs)? == 0, "prefill refused");
+            if (i + 1) % WRITES == 0 || i + 1 == prefill {
                 disk.drain()?;
                 disk.store.check_reserve()?;
             }
         }
         Ok(disk)
+    }
+
+    fn capture(&mut self, i: usize, inputs: &[Clip; 2]) -> Result<u8> {
+        let mut gaps = 0;
+        for (camera, clip) in inputs.iter().enumerate() {
+            let Some((req, evicted)) = self.cameras[camera].capture_with_eviction(i as u64) else {
+                gaps |= 1 << camera;
+                continue;
+            };
+            if let Some(ingest) = &mut self.ingest {
+                ingest.evictions[camera] += usize::from(evicted.is_some());
+            }
+            let slot = camera * SLOTS + req.buffer;
+            self.ring
+                .buffer_mut(slot)
+                .copy_from_slice(&clip[i % clip.len()]);
+            self.ring.start(slot, offset(camera, req.disk), true)?;
+            self.pending += 1;
+        }
+        Ok(gaps)
     }
 
     fn poll(&mut self) -> Result<()> {
@@ -107,11 +148,21 @@ impl Disk {
         Ok(())
     }
 
-    pub fn advance(&mut self, tick: u64) -> Result<()> {
+    pub fn advance(&mut self, tick: u64, inputs: &[Clip; 2]) -> Result<()> {
         for c in &mut self.cameras {
             c.advance_to(tick);
         }
-        self.poll()
+        self.poll()?;
+        if self.ingest.is_some() {
+            let i = usize::try_from(tick - ARRIVAL)?;
+            if i.is_multiple_of(50) {
+                self.store.check_reserve()?;
+            }
+            let mask = self.capture(i, inputs)?;
+            self.ingest.as_mut().unwrap().masks.push(mask);
+            self.poll()?;
+        }
+        Ok(())
     }
 
     pub fn submit(&mut self, tick: u64, plans: &[Plan], sent: &[bool]) -> Result<()> {
@@ -123,7 +174,12 @@ impl Disk {
                 self.not_ready
                     .push(usize::try_from(p.production.timestamp)?);
             }
-            if !started && tick < p.delivery {
+            // A rolling ring protects only arrived media. Future pictures
+            // cannot consume the capacity needed to admit this tick.
+            if !started
+                && tick < p.delivery
+                && (self.ingest.is_none() || p.production.timestamp <= tick - ARRIVAL)
+            {
                 let mut req = p.demand();
                 req.window.expiry = p.delivery + 1;
                 self.demands[angle(p)].push(req);
@@ -172,9 +228,17 @@ impl Disk {
         for c in &self.cameras {
             c.assert_consistent();
         }
-        Ok(json!({"recording_bytes":self.store.space().recording_bytes,
+        let rolling = self.ingest.as_ref().map(|r| {
+            json!({
+                "first_source":r.first,"arrival_ticks":ARRIVAL,"history":HISTORY,
+                "gap_masks":r.masks,"evictions":r.evictions,"clean":r.masks.iter().all(|&m|m==0)
+            })
+        });
+        Ok(
+            json!({"recording_bytes":self.store.space().recording_bytes,"rolling":rolling,
             "reads":self.reads,"pressure_ticks":self.pressure,"input_copies":self.copied,
             "unready_at_delivery":self.not_ready,
-            "peak_copy_us":self.peak_copy_us,"read_slots_per_angle":READS}))
+            "peak_copy_us":self.peak_copy_us,"read_slots_per_angle":READS}),
+        )
     }
 }

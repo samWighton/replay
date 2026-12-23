@@ -64,11 +64,49 @@ struct Arrivals {
 
 #[derive(Deserialize)]
 struct Disk {
+    rolling: Option<Rolling>,
     reads: [usize; 2],
     pressure_ticks: usize,
     input_copies: usize,
     peak_copy_us: u64,
     unready_at_delivery: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+struct Rolling {
+    first_source: usize,
+    arrival_ticks: usize,
+    history: usize,
+    gap_masks: Vec<u8>,
+    evictions: [usize; 2],
+    clean: bool,
+}
+
+impl Rolling {
+    fn validate(&self, frames: usize, preroll: usize) -> Result<()> {
+        ensure!(
+            self.arrival_ticks == 450
+                && self.first_source == 49 - preroll
+                && self.history == 64
+                && self.gap_masks.len() == frames + preroll
+                && self.gap_masks.iter().all(|&m| m <= 3)
+                && self.clean == self.gap_masks.iter().all(|&m| m == 0),
+            "Inconsistent rolling capture evidence"
+        );
+        for (camera, &count) in self.evictions.iter().enumerate() {
+            let recorded = self.first_source
+                + self
+                    .gap_masks
+                    .iter()
+                    .filter(|&&mask| mask & (1 << camera) == 0)
+                    .count();
+            ensure!(
+                count == recorded.saturating_sub(self.history),
+                "Inconsistent ring turnover"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -328,6 +366,9 @@ impl Trial {
                         .all(|&i| self.missed.contains(&i) && self.finish_margin_us[i].is_none()),
                 "Inconsistent direct I/O evidence"
             );
+            if let Some(r) = &d.rolling {
+                r.validate(self.frames, self.preroll())?;
+            }
         }
         if let Some(trace) = &self.arrival_trace {
             ensure!(
@@ -367,6 +408,7 @@ impl Trial {
         ensure!(
             self.clean
                 == (self.hq_clean
+                    && self.rolling().is_none_or(|r| r.clean)
                     && self.proxies.as_ref().is_none_or(|p| p.clean)
                     && self.mxl.as_ref().is_none_or(|o| o.clean)),
             "Inconsistent trial verdict"
@@ -376,6 +418,15 @@ impl Trial {
 
     fn preroll(&self) -> usize {
         self.lead + self.render_ticks + 1
+    }
+    fn rolling(&self) -> Option<&Rolling> {
+        self.disk.as_ref()?.rolling.as_ref()
+    }
+    fn capture_gap(&self, slot: usize) -> u8 {
+        self.rolling()
+            .and_then(|r| r.gap_masks.get(slot))
+            .copied()
+            .unwrap_or(0)
     }
     fn len(&self) -> usize {
         self.preroll() + self.frames + usize::from(self.mxl.is_some())
@@ -441,7 +492,8 @@ impl Trial {
                 .is_ok()
     }
     fn fault(&self, slot: usize) -> bool {
-        self.handoff(slot).is_some_and(|i| self.hq_fault(i))
+        self.capture_gap(slot) != 0
+            || self.handoff(slot).is_some_and(|i| self.hq_fault(i))
             || self
                 .publication(slot)
                 .is_some_and(|(o, i)| o.problem(i).is_some())
@@ -472,7 +524,8 @@ impl Trial {
         let (hq, proxy, output) = state(slot);
         let (old_hq, old_proxy, old_output) =
             slot.checked_sub(1).map_or((None, [0, 0], None), state);
-        (hq.is_some() && hq != old_hq)
+        self.capture_gap(slot) & !slot.checked_sub(1).map_or(0, |s| self.capture_gap(s)) != 0
+            || (hq.is_some() && hq != old_hq)
             || proxy[0] & !old_proxy[0] != 0
             || proxy[1] & !old_proxy[1] != 0
             || (output.is_some() && output != old_output)
@@ -595,7 +648,9 @@ impl View {
                     .size_full(),
             );
         for slot in start..end {
-            let (height, color) = if lane == Lane::Mxl {
+            let (height, color) = if lane == Lane::Hq && t.capture_gap(slot) != 0 {
+                (92., AMBER)
+            } else if lane == Lane::Mxl {
                 match t.publication(slot) {
                     None => (0., PANEL),
                     Some((o, i)) if o.problem(i).is_some() => (92., AMBER),
@@ -678,6 +733,18 @@ impl View {
             .rounded_md()
             .p_3()
             .child(div().text_lg().child(t.stage(self.slot)));
+        if let Some(r) = t.rolling()
+            && t.capture_gap(self.slot) != 0
+        {
+            let cameras = ["", "A", "B", "A + B"][usize::from(t.capture_gap(self.slot))];
+            card = card.child(text(
+                format!(
+                    "Capture gap   ·   {cameras}   ·   Source tick {}",
+                    r.first_source + self.slot
+                ),
+                AMBER,
+            ));
+        }
         if let Some(i) = t.handoff(self.slot) {
             let label = match t.finish_margin_us[i] {
                 None => t.no_start(i),
@@ -756,8 +823,12 @@ impl Render for View {
             .bg(rgb(0x0e1722)).text_color(rgb(0xf2f6fa)).text_sm()
             .child(div().flex().flex_col().gap_2().p_4()
                 .when(compact, |el|el.gap_1().p_3())
-                .child(row().flex_wrap().child(div().text_2xl().child(if t.disk.is_some() {"Recorded HQ trial"} else {"Measured CPU trial"})).child(verdict))
+                .child(row().flex_wrap().child(div().text_2xl().child(if t.rolling().is_some() {"Rolling capture trial"} else if t.disk.is_some() {"Recorded HQ trial"} else {"Measured CPU trial"})).child(verdict))
                 .child(text(t.setup(),MUTED))
+                .when_some(t.rolling(),|el,r|el.child(text(format!(
+                    "Dual ingest   ·   {} frames per ring   ·   {} overwrites   ·   {} capture gaps",
+                    r.history,r.evictions.iter().sum::<usize>(),r.gap_masks.iter().map(|m|m.count_ones()).sum::<u32>()
+                ),if r.clean {MUTED}else{AMBER})))
                 .when_some(t.disk.as_ref(),|el,d|el.child(text(format!(
                     "Direct reads   A {}   B {}   ·   {} ticks of read pressure   ·   Peak input copy {:.2} ms",
                     d.reads[0],d.reads[1],d.pressure_ticks,d.peak_copy_us as f64/1000.
@@ -831,6 +902,27 @@ pub(super) fn open(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rolling_gaps_are_timed_at_capture_even_when_the_other_angle_is_selected() {
+        let mut r = Rolling {
+            first_source: 14,
+            arrival_ticks: 450,
+            history: 64,
+            gap_masks: vec![0; 185],
+            evictions: [135, 135],
+            clean: true,
+        };
+        r.validate(150, 35).unwrap();
+        r.gap_masks[5] = 2;
+        assert!(r.validate(150, 35).is_err());
+        r.clean = false;
+        assert!(r.validate(150, 35).is_err());
+        r.evictions[1] -= 1;
+        r.validate(150, 35).unwrap();
+        r.first_source += 1;
+        assert!(r.validate(150, 35).is_err());
+    }
 
     #[test]
     fn per_camera_summary_counts_payload_over_all_releases() {
@@ -924,6 +1016,7 @@ mod tests {
         t.validate().unwrap();
         t.jobs = Some(152);
         t.disk = Some(Disk {
+            rolling: None,
             reads: [150, 3],
             pressure_ticks: 2,
             input_copies: 152,

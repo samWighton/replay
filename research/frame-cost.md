@@ -616,3 +616,23 @@ This short test demonstrates why pressure alone should not be shown as
 lost pictures. It measures pre-recorded direct reads alongside live-paced
 processing, not mixed capture writes, continuous operation or eight HQ
 input streams. Proxy generation still uses memory-resident fixtures.
+
+### Rolling mixed I/O under the same processing workload
+
+Repeated the two-stage paused case with `--rolling recordings` in
+place of `--disk recordings`. Both camera histories wrapped more than
+twice: 14 prefilled and 185 timed writes per camera, 135 evictions each,
+zero capture gaps. This exercised the same `io_uring` queue for capture
+and selected reads with 64 disk slots per camera. Synthetic HQ arrived
+one second before presentation. The recorder daemon was not running.
+
+The trial issued 148 A and three B reads for 150 jobs. All 150 HQ
+handoffs verified, minimum grade margin 104.891 ms, with no missing
+inputs at latest start despite 74 read-pressure ticks. All 185 proxy
+sets met 20 ms (peak 10.360 ms). All 150 MXL publications read back
+correctly without substitutions, skips or late outputs. Peak measured
+publication offset was 10.934 ms; the coordinator finished verification
+as late as 15.024 ms into its 20 ms allowance. A clean three-second
+excerpt is not evidence of sustained tail latency. It does show the
+coordinator has much less spare time than the private grade margin
+alone would suggest.

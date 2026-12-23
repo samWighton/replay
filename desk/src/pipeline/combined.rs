@@ -1655,7 +1655,7 @@ impl View {
             .id("jpeg-link")
             .cursor_pointer()
             .bg(rgb(PANEL))
-            .px_2()
+            .px_1()
             .hover(|el| el.bg(rgb(0x25435b)))
             .tooltip(move |_, cx| cx.new(|_| super::TimelineTip(tip.clone())).into())
             .on_click(cx.listener(|v, _, _, cx| v.cycle_link(cx)));
@@ -1674,7 +1674,7 @@ impl View {
                             .id("jpeg-peak")
                             .cursor_pointer()
                             .bg(rgb(PANEL))
-                            .px_2()
+                            .px_1()
                             .hover(|el| el.bg(rgb(0x25435b)))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 if v.rate == rate && v.traffic==traffic && v.joint==joint {
@@ -2113,6 +2113,7 @@ impl Render for View {
         }
         let compact = window.viewport_size().height < px(670.);
         let narrow = window.viewport_size().width < px(980.);
+        let small = window.viewport_size().width < px(880.);
         let r = &self.report;
         let p = &r.grade.programme;
         let i = self.slot;
@@ -2261,8 +2262,12 @@ impl Render for View {
                 None => text(format!("JPEG: {} / {} complete",r.desk.complete_sets,r.frames),0xf2f6fa),
             })
                 .children(self.proof_button(cx))
-                .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("Proxy rechecks: {}/{n} passed",r.desk.slice_recovered.unwrap()),BLUE)))
-                .child(text(format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late),if p.late+p.skipped>0{AMBER}else{MUTED})))
+                .when_some(r.desk.slice_rechecks.filter(|n|*n>0), |el,n|el.child(text(format!("{}: {}/{n}",if small {"Rechecks"}else{"Proxy rechecks passed"},r.desk.slice_recovered.unwrap()),BLUE)))
+                .child(text(if small && p.late+p.skipped==0 {
+                    format!("MXL: {} on time",p.read_back)
+                }else{
+                    format!("MXL transport: {} read back   ·   {} skipped   ·   {} late",p.read_back,p.skipped,p.late)
+                },if p.late+p.skipped>0{AMBER}else{MUTED})))
             .when(!self.axis.pages.is_empty(),|el|el.child(self.overview(cx)))
             .child(row().flex_wrap().child(text(format!("{anchor} · Source {follow}"),BLUE))
                 .when(self.sharing(),|el|el.child(self.shared_turn(cx)))

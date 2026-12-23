@@ -225,10 +225,10 @@ impl Model {
             let queue = if ms(p.queued_bits) >= 1000. {
                 format!("{:.3} s", ms(p.queued_bits) / 1000.)
             } else {
-                format!("{:.3} ms", ms(p.queued_bits))
+                format!("{:.3}", ms(p.queued_bits))
             };
             return format!(
-                "L  Model {} Mb/s › · last {:.3} + queue {queue} + send {:.3} ms",
+                "L  Model {} Mb/s › · {:.3} + queue {queue} + send {:.3} ms",
                 r.mbps,
                 ready as f64 / 1000.,
                 ms(p.batch_bits)

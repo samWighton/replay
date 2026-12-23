@@ -646,3 +646,14 @@ all capture, grade, proxy and publication budgets passed. These are two
 short observations, not a stable estimate of improvement. The revised
 acceptance criterion also checks that the coordinator services capture
 within the period, independent of eventual storage success.
+
+### Same input, revised processing
+
+With rolling dual capture, eight workers, 24 extra ticks, no pauses,
+eight render ticks and 14 ticks of notice, switched the grade on A at
+100–102 and restored it at 103. No proxy workload in this case. Three
+private pictures were invalidated. The cold path issued 153 A reads
+and zero B reads for 153 jobs. All 150 outputs matched the intended
+grade byte for byte and passed MXL readback. Finish margins for the
+three replacements were 164.138, 185.316 and 206.469 ms. Picture 103
+retained its prepared result with 568.388 ms to spare.

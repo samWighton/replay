@@ -32,20 +32,38 @@ type Clip = Vec<Pixels>;
 struct Grade {
     first: clf::Transform,
     second: Option<clf::Transform>,
+    alternate: Option<clf::Transform>,
 }
 
 impl Grade {
-    fn load(first: &Path, then: Option<&Path>) -> Result<Self> {
+    fn load(first: &Path, then: Option<&Path>, switch: bool) -> Result<Self> {
         let first = clf::load(first)?;
         let second = then.map(clf::load).transpose()?;
         ensure!(
             second.as_ref().is_none_or(|t| t.id != first.id),
             "choose distinct ProcessList IDs"
         );
-        Ok(Self { first, second })
+        let (second, alternate) = if switch {
+            (None, second)
+        } else {
+            (second, None)
+        };
+        Ok(Self {
+            first,
+            second,
+            alternate,
+        })
     }
 
-    fn frame(&self, src: &[u8], dst: &mut [u8]) -> Result<()> {
+    fn frame(&self, version: u128, src: &[u8], dst: &mut [u8]) -> Result<()> {
+        if version == 2 {
+            return self
+                .alternate
+                .as_ref()
+                .context("missing alternate grade")?
+                .frame(src, dst);
+        }
+        ensure!(version == 1, "unknown transform version");
         match &self.second {
             Some(next) => self.first.frame_then(next, src, dst),
             None => self.first.frame(src, dst),
@@ -106,7 +124,7 @@ fn worker<'a>(
             } else {
                 &clip[at]
             };
-            let result = transform.frame(src, job.lease.pixels_mut());
+            let result = transform.frame(job.plan.decision.transform, src, job.lease.pixels_mut());
             let finished = Instant::now();
             if reply
                 .send(Completion {
@@ -135,6 +153,7 @@ fn worker<'a>(
 }
 
 struct Trial {
+    switch_grade: bool,
     disk: Option<disk::Disk>,
     trace: Option<TraceInputs>,
     output: Option<loopback::Loopback>,
@@ -157,15 +176,15 @@ struct Trial {
     overrun: Vec<usize>,
 }
 
-fn plan(budget: Budget, index: usize, edit: Option<u64>) -> Result<Plan> {
+fn plan(budget: Budget, index: usize, edit: Option<u64>, switch_grade: bool) -> Result<Plan> {
     let revised = edit.is_some();
-    let pair = if revised { B } else { A };
+    let pair = if revised && !switch_grade { B } else { A };
     let timestamp = index as u64;
     let decision = Decision {
         source: pair.source,
         timestamp,
         presentation: FIRST + 1 + timestamp,
-        transform: 1,
+        transform: if revised && switch_grade { 2 } else { 1 },
         revision: u64::from(revised),
     };
     budget
@@ -174,7 +193,14 @@ fn plan(budget: Budget, index: usize, edit: Option<u64>) -> Result<Plan> {
 }
 
 impl Trial {
-    fn new(eager: u64, pause: u64, process: u64, notice: u64, frames: usize) -> Result<Self> {
+    fn new(
+        eager: u64,
+        pause: u64,
+        process: u64,
+        notice: u64,
+        frames: usize,
+        switch_grade: bool,
+    ) -> Result<Self> {
         ensure!((150..=3000).contains(&frames), "expected 150–3000 frames");
         ensure!(
             (1..=16).contains(&process) && (process + 2..=50).contains(&notice),
@@ -188,6 +214,7 @@ impl Trial {
         };
         let slots = usize::try_from(eager + process)?;
         Ok(Self {
+            switch_grade,
             disk: None,
             trace: None,
             output: None,
@@ -197,7 +224,7 @@ impl Trial {
             pause,
             pool: Pool::new((0..slots).map(|_| vec![0; FRAME_BYTES])),
             plans: (0..frames)
-                .map(|i| plan(budget, i, None))
+                .map(|i| plan(budget, i, None, switch_grade))
                 .collect::<Result<_>>()?,
             sent: vec![false; frames],
             margin_us: vec![None; frames],
@@ -217,7 +244,7 @@ impl Trial {
         let start = self.plans[INSERT.start].decision.presentation;
         self.discarded = self.pool.invalidate(start..start + INSERT.len() as u64);
         for i in INSERT {
-            self.plans[i] = plan(self.budget, i, Some(self.edit))?;
+            self.plans[i] = plan(self.budget, i, Some(self.edit), self.switch_grade)?;
             self.sent[i] = false;
             self.margin_us[i] = None;
         }
@@ -464,6 +491,13 @@ impl Trial {
         let revised = INSERT.contains(&i);
         ensure!(
             plan.production.timestamp == i as u64
+                && plan.production.flow
+                    == if revised && !self.switch_grade {
+                        B.production
+                    } else {
+                        A.production
+                    }
+                && plan.decision.transform == if revised && self.switch_grade { 2 } else { 1 }
                 && plan.decision.revision == u64::from(revised)
                 && pixels == &reference[usize::from(revised)][i % reference[0].len()],
             "wrong picture at {i}"
@@ -576,7 +610,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     };
     let [clf, a, b, workers, lead, pause, extra @ ..] = args else {
         anyhow::bail!(
-            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--loop 1..8] [--then SECOND.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--disk DIR | --rolling DIR] [--refill] [--proxy-lanes 2|4|8 [--iso-dir DIR]] [--mxl-loopback] [--require-clean]"
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--loop 1..8] [--then SECOND.clf | --switch-grade ALTERNATE.clf] [--render-ticks 1..16] [--notice 3..50] [--frames 150..3000 | --arrivals TRACE.json] [--disk DIR | --rolling DIR] [--refill] [--proxy-lanes 2|4|8 [--iso-dir DIR]] [--mxl-loopback] [--require-clean]"
         );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
@@ -588,9 +622,11 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         [flag, n, rest @ ..] if flag == "--loop" => (rest, usize::try_from(parse(n)?)?),
         _ => (extra, 1),
     };
-    let (extra, then) = match extra {
-        [flag, file, rest @ ..] if flag == "--then" => (rest, Some(Path::new(file))),
-        _ => (extra, None),
+    let (extra, then, switch) = match extra {
+        [flag, file, rest @ ..] if flag == "--then" || flag == "--switch-grade" => {
+            (rest, Some(Path::new(file)), flag == "--switch-grade")
+        }
+        _ => (extra, None, false),
     };
     let (extra, render) = match extra {
         [flag, n, rest @ ..] if flag == "--render-ticks" => (rest, parse(n)?),
@@ -617,9 +653,9 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (1..=8).contains(&workers) && lead <= 24 && pause <= 20,
         "workers 1–8, lead 0–24, pause 0–20"
     );
-    let transform = Grade::load(clf.as_ref(), then)?;
+    let transform = Grade::load(clf.as_ref(), then, switch)?;
     let inputs = [clip(a.as_ref(), count)?, clip(b.as_ref(), count)?];
-    let mut trial = Trial::new(lead, pause, render, notice, frames)?;
+    let mut trial = Trial::new(lead, pause, render, notice, frames, switch)?;
     trial.trace = trace;
     trial.disk = disk
         .map(|source| disk::Disk::record(source, &inputs, &trial.plans))
@@ -639,7 +675,19 @@ fn references(transform: &Grade, inputs: &[Clip; 2]) -> Result<[Clip; 2]> {
             .map(|frame| transform.reference(frame))
             .collect::<Result<Clip>>()
     };
-    let reference = [grade(&inputs[0])?, grade(&inputs[1])?];
+    let changed = if let Some(alt) = &transform.alternate {
+        inputs[0]
+            .iter()
+            .map(|frame| {
+                let mut dst = vec![0; FRAME_BYTES];
+                alt.frame(frame, &mut dst)?;
+                Ok(dst)
+            })
+            .collect::<Result<Clip>>()?
+    } else {
+        grade(&inputs[1])?
+    };
+    let reference = [grade(&inputs[0])?, changed];
     ensure!(
         reference[0].iter().zip(&reference[1]).all(|(a, b)| a != b),
         "choose distinct graded pictures at each timestamp"
@@ -715,12 +763,22 @@ fn measure(
     if lanes > 0 {
         report["proxies"]["input_files"] = json!(if load.directory.is_some() { 8 } else { 2 });
     }
-    report["process_list"] = json!(transform.second.is_none().then_some(&transform.first.id));
+    describe_grade(transform, &mut report);
+    Ok(report)
+}
+
+fn describe_grade(transform: &Grade, report: &mut serde_json::Value) {
+    let stage =
+        |t: &clf::Transform| json!({"id":t.id,"edge":t.edge(),"clipping":t.clipping.token()});
+    report["grade_insert"] = json!(transform.alternate.as_ref().map(stage));
+    report["process_list"] = json!(
+        (transform.second.is_none() && transform.alternate.is_none())
+            .then_some(&transform.first.id)
+    );
     report["stages"] = json!(
         std::iter::once(&transform.first)
             .chain(&transform.second)
-            .map(|t| json!({"id":t.id,"edge":t.edge(),"clipping":t.clipping.token()}))
+            .map(stage)
             .collect::<Vec<_>>()
     );
-    Ok(report)
 }

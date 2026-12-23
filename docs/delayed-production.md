@@ -481,6 +481,16 @@ means a declared gap. `pressure_ticks` counts ticks with recorded
 reads blocked after dispatch. If no jobs start, duration statistics
 are null and strict acceptance still fails.
 
+To revise a processing parameter without changing camera, replace
+`--then SECOND.clf` with `--switch-grade ALTERNATE.clf`. This selects
+the alternate ProcessList **instead of** the original for pictures
+100–102, then restores the original at 103. Both files need distinct
+IDs and visibly different outputs in the sense of different packed
+bytes at every fixture position. The input stays A throughout. B is
+still a capture and proxy workload, never a fallback for missing A.
+The desk labels the alternate and restoration points. `grade_insert`
+names the alternate; `stages` describes the original transform.
+
 For real direct reads, use `--disk DIR` after the optional `--frames`
 instead of an arrival trace. Supply an existing idle recording directory
 on a supported filesystem. The trial takes the recorder's directory lock,

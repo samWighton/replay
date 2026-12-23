@@ -19,6 +19,7 @@ struct Trial {
     #[serde(default)]
     between_tick_starts: usize,
     stages: Option<Vec<Stage>>,
+    grade_insert: Option<Stage>,
     schema: String,
     offline: bool,
     hz: usize,
@@ -53,6 +54,7 @@ fn still() -> usize {
 #[derive(Deserialize)]
 struct Stage {
     edge: usize,
+    id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -327,6 +329,21 @@ impl Trial {
             "Expected a replay-paced-1 trial"
         );
         let overruns = &self.verification_overran_presentation;
+        if let Some(alt) = &self.grade_insert {
+            let Some([original]) = self.stages.as_deref() else {
+                anyhow::bail!("Expected one original grade")
+            };
+            ensure!(
+                matches!(alt.edge, 33 | 65)
+                    && alt.id != original.id
+                    && [&original.id, &alt.id]
+                        .into_iter()
+                        .all(|id| id.as_ref().is_some_and(|s| !s.trim().is_empty()
+                            && s.len() <= 256
+                            && !s.chars().any(char::is_control))),
+                "Invalid grade change"
+            );
+        }
         let valid = |indices: &[usize]| {
             indices.iter().all(|&i| i < self.frames) && indices.windows(2).all(|p| p[0] < p[1])
         };
@@ -370,8 +387,11 @@ impl Trial {
                 self.arrival_trace.is_none()
                     && self.frames <= 200
                     && self.jobs == Some(d.input_copies)
-                    && d.reads[0] <= self.frames
-                    && d.reads[1] <= 3
+                    && if self.grade_insert.is_some() {
+                        d.reads[0] <= self.frames + 3 && d.reads[1] == 0
+                    } else {
+                        d.reads[0] <= self.frames && d.reads[1] <= 3
+                    }
                     && (self.verified..=d.reads.iter().sum()).contains(&d.input_copies)
                     && valid(&d.unready_at_delivery)
                     && d.unready_at_delivery
@@ -564,9 +584,17 @@ impl Trial {
         let event = if i == self.edit_offset {
             "Edit received"
         } else if (cut..end).contains(&i) {
-            "B insert"
+            if self.grade_insert.is_some() {
+                "A · Alternate grade"
+            } else {
+                "B insert"
+            }
         } else if i == end {
-            "Return to A"
+            if self.grade_insert.is_some() {
+                "A · Original grade restored"
+            } else {
+                "Return to A"
+            }
         } else if self
             .pause_offsets
             .iter()
@@ -868,8 +896,10 @@ impl Render for View {
                     d.reads[0],d.reads[1],d.pressure_ticks,d.peak_copy_us as f64/1000.
                 ),MUTED)))
                 .when_some(t.stages.as_ref(), |el, stages| el.child(text(format!(
-                    "CLF {}   ·   {} ms render budget   ·   {} ms edit notice{}",
-                    stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "), t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20,
+                    "CLF {}{}   ·   {} ms render budget   ·   {} ms edit notice{}",
+                    stages.iter().map(|s| format!("{}³",s.edge)).collect::<Vec<_>>().join(" → "),
+                    t.grade_insert.as_ref().map(|s|format!("   ·   A grade swap to {}³",s.edge)).unwrap_or_default(),
+                    t.render_ticks*20, (t.insert[0]+1-t.edit_offset)*20,
                     t.arrival_trace.as_ref().map(|a|format!("   ·   Trace: {} ticks of read pressure",a.pressure_ticks)).unwrap_or_default()
                 ),MUTED)))
                 .child(format!("HQ margin   ·   Higher is better   ·   {} missed   ·   {} verification overruns",t.missed.len(), t.verification_overran_presentation.len()))

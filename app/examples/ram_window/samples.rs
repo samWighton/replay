@@ -10,13 +10,20 @@ use std::sync::OnceLock;
 
 // The local controller has a 128 KiB datagram budget including Base64.
 // Each sampler publishes once, without waiting for another camera.
-#[cfg(any(feature = "bridge", test))]
-const PREVIEW_CAP: usize = 44 * 1024;
+pub(super) const PREVIEW_CAP: usize = 44 * 1024;
 
 pub(super) struct Comparison {
+    pub observed: OnceLock<Observation>,
     source: usize,
     cameras: [usize; 2],
     pictures: [OnceLock<Vec<u8>>; 2],
+}
+
+pub(super) struct Observation {
+    pub grain: u64,
+    pub verified: Option<(usize, usize)>,
+    pub finish_us: Option<u64>,
+    pub jpeg: Vec<u8>,
 }
 
 impl Comparison {
@@ -24,18 +31,37 @@ impl Comparison {
         let source = usize::try_from(insert.timestamp(p.first_change).unwrap()).unwrap();
         let read = usize::try_from(p.first_change).unwrap() + DELAY;
         Self {
+            observed: OnceLock::new(),
             source,
             cameras: [p.previous.camera(read), p.replacement.camera(read)],
             pictures: Default::default(),
         }
     }
 
-    pub fn packet(&self) -> serde_json::Value {
+    pub fn packet(&self, output_grain: u64) -> serde_json::Value {
         let images = self
             .pictures
             .each_ref()
             .map(|cell| cell.get().map(|bytes| STANDARD.encode(bytes)));
-        serde_json::json!({"source":self.source,"cameras":self.cameras,"jpeg_base64":images})
+        serde_json::json!({"output_grain":output_grain,"source":self.source,"cameras":self.cameras,"jpeg_base64":images})
+    }
+
+    pub fn feedback(&self, dispatch: u64, output: u64) -> Option<serde_json::Value> {
+        let o = self.observed.get()?;
+        if o.grain != output {
+            return None;
+        }
+        let image = (!o.jpeg.is_empty()).then(|| STANDARD.encode(&o.jpeg));
+        let status = match (o.finish_us, o.verified) {
+            (None, None) => "missing",
+            (Some(_), None) => "black",
+            (Some(_), Some(_)) => "verified",
+            (None, Some(_)) => return None,
+        };
+        Some(
+            serde_json::json!({"dispatch_grain":dispatch,"output_grain":output,
+            "status":status,"verified":o.verified,"finish_us":o.finish_us,"jpeg_base64":image}),
+        )
     }
 }
 
@@ -60,6 +86,40 @@ pub(super) struct Samples {
 }
 
 #[test]
+fn comparison_never_infers_a_return_from_the_proposal() {
+    let replay = replay_pipeline::Insert::new(127..152, 574).unwrap();
+    for (sample, verified, status) in [
+        (None, None, "missing"),
+        (Some(20000), None, "black"),
+        (Some(7400), Some((1, 127)), "verified"),
+    ] {
+        let old = Rotation::Edited(replay_pipeline::AngleCut::new(replay, [7, 0], 14).unwrap());
+        let p = super::recut::Proposal::parse("B:7:F:1", old, replay).unwrap();
+        let pair = Comparison::new(p, replay);
+        assert!(pair.feedback(700, 716).is_none());
+        let o = Observation {
+            grain: 716,
+            verified,
+            finish_us: sample,
+            jpeg: if sample.is_some() {
+                vec![1, 2, 3]
+            } else {
+                vec![]
+            },
+        };
+        assert!(pair.observed.set(o).is_ok());
+        assert!(pair.feedback(700, 717).is_none());
+        let packet = pair.feedback(700, 716).unwrap();
+        assert_eq!(packet["status"], status);
+        assert_eq!(packet["verified"], serde_json::json!(verified));
+        assert_eq!(
+            packet["jpeg_base64"],
+            serde_json::json!(sample.map(|_| "AQID"))
+        );
+    }
+}
+
+#[test]
 fn decision_pairs_use_the_exact_repeat_and_keep_proof_independent() {
     use replay_pipeline::{AngleCut, Insert, ReplaySpeed};
     let replay = Insert::at_speed(100..150, 547, ReplaySpeed::Quarter).unwrap();
@@ -80,7 +140,7 @@ fn decision_pairs_use_the_exact_repeat_and_keep_proof_independent() {
     a.retain(123, 1, &mut vec![1]);
     b.retain(124, 5, &mut vec![1; PREVIEW_CAP + 1]);
     assert_eq!(
-        pair.packet()["jpeg_base64"],
+        pair.packet(700)["jpeg_base64"],
         serde_json::json!([null, null])
     );
     let mut bytes = vec![2, 3];
@@ -91,13 +151,13 @@ fn decision_pairs_use_the_exact_repeat_and_keep_proof_independent() {
         [2, 3]
     );
     assert_eq!(
-        pair.packet()["jpeg_base64"],
+        pair.packet(700)["jpeg_base64"],
         serde_json::json!(["AgM=", null])
     );
     b.retain(124, 5, &mut vec![4, 5]);
     b.retain(124, 5, &mut vec![6, 7]);
     assert_eq!(
-        pair.packet()["jpeg_base64"],
+        pair.packet(700)["jpeg_base64"],
         serde_json::json!(["AgM=", "BAU="])
     );
 }

@@ -2510,6 +2510,22 @@ outside the stamp blocks. The desk displayed F and H at original
 12,120. Shared processing reused 45 grades, including three saved
 results, with 1.181358 s final render and transfer CPU.
 
+Seven subsequent 800-turn rehearsals delivered a separate receipt for
+the first changed output (612) to the native desk. Take and Keep
+passed, with independent JPEGs ready at +5.059 and +6.141 ms.
+Three missing H camera proxies left the selected still blank but
+the H return arrived at +7.060 ms. With F124 omitted, the desk
+showed actual black at 612 (64 black in total). With A100 omitted,
+612 verified on F but the last picture at 616 was black. With no
+reply, the original edit remained and the return matched Keep.
+Finally, sampling with zero wait at the boundary while Programme
+published at +6 ms missed all 788 returns. The desk showed the miss
+despite timely Programme and an accepted Take. All five injected
+failures failed combined acceptance. Across the twelve available
+camera and return stills, mean absolute RGB errors against separate
+JPEG decodes were below 0.012 code values per channel. Simulated
+stale and absent feedback both left the return unconfirmed.
+
 The grade verifier now reads only the planned pictures into one
 reusable buffer per look. The independent Programme monitor reads
 the two stamp rows directly for every picture. Each opens its own

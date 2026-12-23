@@ -313,6 +313,7 @@ fn sent_is_never_treated_as_accepted_without_matching_receipt() {
 }
 
 struct View {
+    returned: Option<comparison::Return>,
     packet: Vec<u8>,
     endpoint: Endpoint,
     offer: Option<Offer>,
@@ -352,6 +353,24 @@ impl View {
     fn receive(&mut self) -> State {
         let packet = &mut self.packet;
         let socket = &self.endpoint.socket;
+        if let State::Confirmed(take, ..) = self.state {
+            let offer = self.offer.as_ref().unwrap();
+            let pair = offer.comparison.as_ref().unwrap();
+            let result = match socket.recv(packet) {
+                Ok(n) if n < packet.len() => {
+                    pair.received(offer.dispatch_grain, offer.held, take, &packet[..n])
+                }
+                Err(e)
+                    if e.kind() == ErrorKind::WouldBlock
+                        && pair.until(offer).is_some_and(|t| now() < t) =>
+                {
+                    return self.state;
+                }
+                _ => None,
+            };
+            self.returned = Some(result.unwrap_or_else(|| comparison::Return::unknown(take)));
+            return self.state;
+        }
         match socket.recv_from(packet) {
             Ok((n, address)) if self.state == State::Waiting => {
                 let Some(offer) = serde_json::from_slice::<Offer>(&packet[..n])
@@ -394,11 +413,18 @@ impl View {
                     let before = v.state;
                     v.state = v.receive();
                     let tenth = v.remaining().div_ceil(100_000);
-                    if before != v.state || v.state == State::Open && tenth != last_tenth {
+                    if before != v.state
+                        || v.returned.is_some()
+                        || v.state == State::Open && tenth != last_tenth
+                    {
                         cx.notify();
                     }
                     last_tenth = tenth;
-                    !matches!(v.state, State::Done(..) | State::Confirmed(..))
+                    match v.state {
+                        State::Done(..) => false,
+                        State::Confirmed(..) => v.pending_return(),
+                        _ => true,
+                    }
                 });
                 if !matches!(running, Ok(true)) {
                     break;
@@ -406,6 +432,15 @@ impl View {
             }
         })
         .detach();
+    }
+
+    fn pending_return(&self) -> bool {
+        matches!(self.state, State::Confirmed(..))
+            && self.returned.is_none()
+            && self
+                .offer
+                .as_ref()
+                .is_some_and(|o| o.comparison.as_ref().and_then(|p| p.until(o)).is_some())
     }
 }
 
@@ -429,6 +464,12 @@ impl Render for View {
             ),
             State::Confirmed(_, label, color) | State::Done(label, color) => (label.into(), color),
         };
+        let (status, color) =
+            if let Some(issue) = self.returned.as_ref().and_then(comparison::Return::issue) {
+                (format!("{issue} · {status}"), AMBER)
+            } else {
+                (status, color)
+            };
         let risk = matches!(self.state, State::Confirmed(false, ..))
             && self
                 .offer
@@ -481,7 +522,7 @@ impl Render for View {
             };
             page = page.child(div().text_lg().child(detail));
             if let Some(pair) = &o.comparison {
-                page = page.child(pair.render());
+                page = page.child(pair.render(self.returned.as_ref()));
             }
             for take in [false, true] {
                 let missing = o.missing(take);
@@ -545,7 +586,14 @@ impl Render for View {
                     } else {
                         MUTED
                     }))
-                    .child(o.guidance(enabled, risk)),
+                    .child(if self.pending_return() && !risk {
+                        "Waiting for the first affected Programme return.".into()
+                    } else if self.returned.is_some() && !risk {
+                        "Return covers one output. Review the full insert in the rehearsal report."
+                            .into()
+                    } else {
+                        o.guidance(enabled, risk)
+                    }),
             );
         } else if self.state == State::Waiting {
             page = page.child(
@@ -579,6 +627,7 @@ pub fn run(path: &Path) -> Result<()> {
                 cx.new(|cx| {
                     View::listen(cx);
                     View {
+                        returned: None,
                         packet: vec![0; 128 * 1024],
                         endpoint,
                         focus,

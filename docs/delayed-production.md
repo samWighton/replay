@@ -851,6 +851,25 @@ The optional `comparison` object carries `source`, `cameras` and
 datagram. Each of the two JPEGs is limited to 44 KiB and becomes
 null if absent or larger. Sampling never waits for the controller.
 
+With the comparison enabled, `output_grain` identifies the first
+affected Programme presentation. After acknowledgement, the desk
+shows the selected camera proxy beside the independent return for
+that presentation. The time shown is from presentation to JPEG
+availability on the recorder. It excludes subsequent pixel checks,
+delivery and display. The return checks one output, so a verified
+picture can coexist with gaps later in the shot.
+
+The recorder sends a second, best-effort JSON datagram after two
+presentation ticks. It carries both Grain indices, `status`,
+`finish_us`, `verified` and `jpeg_base64`. The status distinguishes
+a checked picture (`verified` with `[camera, source]`), confirmed
+black substitution (`black`) and an unsuccessful observation
+(`missing`, with no time or image). Each image uses the same 44 KiB
+limit. An absent or inconsistent datagram leaves the return
+unconfirmed. It cannot change the earlier edit receipt. The desk
+waits up to 500 ms beyond the estimated presentation for this
+evidence. Review the full report for timing and continuity.
+
 From the same socket, reply to the sender with exactly `take G`
 or `keep G`, replacing G with that decimal dispatch index. Send no
 newline. Only the first datagram counts. A take still needs the

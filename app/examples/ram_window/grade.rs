@@ -1175,11 +1175,12 @@ impl Pool {
                 .context("programme already started")?
                 .start(preroll, Some(base))?;
             let tx = &self.submit;
+            let output_base = output.first;
             thread::scope(|s| -> Result<()> {
                 let choice = tx
                     .gate
                     .as_ref()
-                    .map(|g| s.spawn(move || g.decide(base + lag + DELAY as u64)));
+                    .map(|g| s.spawn(move || g.decide(base + lag + DELAY as u64, output_base)));
                 let edit = tx.revision.as_ref().map(|revision| {
                     s.spawn(move || revision.decide(tx, base + lag + DELAY as u64))
                 });

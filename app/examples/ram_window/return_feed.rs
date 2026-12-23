@@ -1,5 +1,6 @@
 //! Sample programme on its own clock, independently of the publisher's
 //! immediate readback. Time through JPEG availability, then check pixels.
+use super::super::samples::{Comparison, Observation, PREVIEW_CAP};
 use super::loopback::Loopback;
 #[path = "return_cost.rs"]
 mod return_cost;
@@ -163,7 +164,61 @@ pub(super) struct Monitor {
     edges: Vec<Vec<[Vec<u8>; 2]>>,
 }
 
+struct Feedback<'a> {
+    pair: &'a Comparison,
+    ordinal: u64,
+    buffer: Vec<u8>,
+}
+
+impl<'a> Feedback<'a> {
+    fn new(looks: &'a Looks) -> Option<Self> {
+        let gate = looks.base.gate.as_ref()?;
+        Some(Self {
+            pair: gate.comparison.as_deref()?,
+            ordinal: gate.first_change(),
+            buffer: vec![0xff; PREVIEW_CAP],
+        })
+    }
+    fn record(
+        &mut self,
+        grain: u64,
+        verified: Option<(usize, usize)>,
+        sample: Option<(u64, &[u8])>,
+    ) {
+        let mut jpeg = std::mem::take(&mut self.buffer);
+        jpeg.clear();
+        if let Some((_, bytes)) = sample
+            && bytes.len() <= PREVIEW_CAP
+        {
+            jpeg.extend_from_slice(bytes);
+        }
+        let _ = self.pair.observed.set(Observation {
+            grain,
+            verified,
+            finish_us: sample.map(|s| s.0),
+            jpeg,
+        });
+    }
+}
+
 impl Monitor {
+    fn observe(
+        &self,
+        reader: &mut Reader,
+        index: u64,
+        start: u64,
+        frame: &mut [u8],
+    ) -> Result<Option<replay_mxl::ProxyObservation>> {
+        if start >= 20_000 {
+            return Ok(None);
+        }
+        let budget = std::time::Duration::from_micros(
+            self.wait_until
+                .saturating_sub(publication_offset_us(index)?),
+        );
+        Ok(Some(reader.observe_monitor_for(index, frame, budget)?))
+    }
+
     // A legitimate grade can itself be black. Use the handoff decision
     // to select an expectation, never to trigger or delay the sample.
     pub fn mark(&self, source: usize, black: bool) {
@@ -190,6 +245,7 @@ impl Monitor {
         encode_into(&black, &mut rgb, &mut jpeg)?;
         let mut evidence = Evidence::new(looks, first, frames, self);
         evidence.images = images;
+        let mut feedback = Feedback::new(looks);
         for i in 0..frames {
             let index = first + i as u64;
             if stop.load(Ordering::Relaxed) {
@@ -198,37 +254,33 @@ impl Monitor {
             super::super::wake(index, self.phase)?;
             let start = publication_offset_us(index)?;
             let before = evidence.costs.sample();
-            let observation = if start >= 20_000 {
-                None
-            } else {
-                let budget = std::time::Duration::from_micros(
-                    self.wait_until
-                        .saturating_sub(publication_offset_us(index)?),
-                );
-                Some(reader.observe_monitor_for(index, &mut frame, budget)?)
-            };
+            let observation = self.observe(&mut reader, index, start, &mut frame)?;
             let wait = evidence.costs.elapsed(before);
             let read = publication_offset_us(index)?;
             if observation.is_some_and(|o| o.rechecked_slices) {
                 evidence.rechecks.push(i);
             }
             let status = observation.map(|o| o.status);
+            let reply = feedback.as_mut().filter(|f| f.ordinal == i as u64);
             if status != Some(ProxySample::Complete) {
                 if evidence.misses.len() < 32 {
                     evidence.misses.push((i, status));
                 }
                 evidence.rows.push((start, read, None, 0));
+                if let Some(f) = reply {
+                    f.record(index, None, None);
+                }
                 continue;
             }
             evidence
                 .costs
                 .encode(i, wait, || encode_into(&frame, &mut rgb, &mut jpeg))?;
-            evidence
-                .rows
-                .push((start, read, Some(publication_offset_us(index)?), jpeg.len()));
-            if self.substitutions[i].load(Ordering::Acquire) {
+            let finish = publication_offset_us(index)?;
+            evidence.rows.push((start, read, Some(finish), jpeg.len()));
+            let verified = if self.substitutions[i].load(Ordering::Acquire) {
                 ensure!(frame == black, "wrong black return at {i}");
                 evidence.black.push(i);
+                None
             } else {
                 let (camera, media) = self.verify(looks, i, &frame)?;
                 if media != i
@@ -236,6 +288,10 @@ impl Monitor {
                 {
                     rows.push((index, camera, media));
                 }
+                Some((camera, media))
+            };
+            if let Some(f) = reply {
+                f.record(index, verified, Some((finish, &jpeg)));
             }
             if let Some(images) = &mut evidence.images {
                 images.keep(i, &mut jpeg);

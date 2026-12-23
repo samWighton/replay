@@ -261,8 +261,9 @@ impl Gate {
         self.proposal.first_change
     }
 
-    pub fn decide(&self, read_base: u64) -> anyhow::Result<Receipt> {
+    pub fn decide(&self, read_base: u64, output_base: u64) -> anyhow::Result<Receipt> {
         let p = self.proposal;
+        let output = output_base + p.first_change;
         let tick = read_base + p.first_change - p.notice;
         super::wake(tick, 0)?;
         let controller = self.controller.as_ref().map(|peer| {
@@ -270,7 +271,7 @@ impl Gate {
                 p,
                 tick,
                 self.held.load(Ordering::Acquire),
-                self.comparison.as_deref(),
+                self.comparison.as_deref().map(|pair| (pair, output)),
             )
         });
         let start_us = super::publication_offset_us(tick)?;
@@ -279,6 +280,14 @@ impl Gate {
         ensure!(finish_us >= start_us, "TAI moved backwards during recut");
         if let Some(peer) = &self.controller {
             peer.confirm(tick + p.notice, outcome);
+            // This is the controller thread. Never hold up the MXL reader
+            // for serialisation, a socket write or a missing observation.
+            if let Some(pair) = &self.comparison
+                && super::wake(output + 2, 0).is_ok()
+                && let Some(packet) = pair.feedback(tick + p.notice, output)
+            {
+                peer.feedback(&packet);
+            }
         }
         Ok(Receipt {
             controller,

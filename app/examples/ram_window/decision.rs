@@ -44,7 +44,7 @@ impl Controller {
         proposal: Proposal,
         tick: u64,
         held: u8,
-        comparison: Option<&super::super::samples::Comparison>,
+        comparison: Option<(&super::super::samples::Comparison, u64)>,
     ) -> Reply {
         let dispatch = tick + proposal.notice;
         let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
@@ -64,8 +64,8 @@ impl Controller {
             "requested":proposal.replacement.edit(),
             "requested_second":proposal.replacement.second_cut(),
         });
-        if let Some(pair) = comparison {
-            request["comparison"] = pair.packet();
+        if let Some((pair, output)) = comparison {
+            request["comparison"] = pair.packet(output);
         }
         if self.socket.send(request.to_string().as_bytes()).is_err() {
             return Reply::Unavailable;
@@ -79,6 +79,10 @@ impl Controller {
     pub fn confirm(&self, dispatch: u64, outcome: &str) {
         // Loss of an acknowledgement must never reopen admission.
         let _ = self.socket.send(format!("{outcome} {dispatch}").as_bytes());
+    }
+
+    pub fn feedback(&self, packet: &serde_json::Value) {
+        let _ = self.socket.send(packet.to_string().as_bytes());
     }
 
     fn receive(&self, dispatch: u64, remaining: Duration) -> Reply {

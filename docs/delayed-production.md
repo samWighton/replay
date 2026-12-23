@@ -1022,7 +1022,9 @@ next release only if no HQ or proxy owner has reached it. The reply
 39-tick fallback there are 740 ms to request ages 2–38. The worker
 uses TAI for the decision. It never waits on a capture thread.
 
-Invalid, missing, late or unavailable replies leave the automatic
+Bind the desk before starting the rehearsal. A missing endpoint
+at setup prevents startup. Once running, invalid, missing, late
+or unavailable replies leave the automatic
 hold in place and fail the combined check. The report records the
 outcome in `retrospective_mark.command`. Its `request_us` and
 `finish_us` are measured from the request turn, including the
@@ -1030,6 +1032,17 @@ operator wait. `retrospective_mark.finish_us` measures each camera
 from the selected capture turn. Loan reservations remain conservative
 through the original fallback boundary. This is a local rehearsal
 protocol for one prepared interval, with no remote authentication.
+
+If the request includes `hold_receipt:true`, the worker also checks
+the capture owners at the next 20 ms boundary after the hold.
+Only when all eight owners have answered does it send
+`held LAST_GRAIN AFTER MASK`, with decimal bit 0 for A through bit 7
+for H. This is the actual initial HQ hold, separate from the later
+replay audit. The desk names any incomplete angles. It keeps the
+hold unconfirmed if this second message is absent. The worker
+records `[elapsed_us, mask]` in `command.observed_hold`, measured
+from the selected capture boundary. A null means the observation
+was unavailable. Delivery to the desk is best effort.
 
 With `REPLAY_WINDOW_DECISION_PROXIES=1`, the mark offer also shows
 the first and last pictures of the original edit. The camera labels

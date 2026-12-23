@@ -516,6 +516,43 @@ struct Shard {
 }
 
 impl Shard {
+    fn capture_input(
+        &mut self,
+        input: &mut Input,
+        tick: usize,
+        (index, release): (u64, u64),
+        phase: Phase<'_>,
+        grade: Option<&grade::SendGrade>,
+        decision: bool,
+    ) -> Result<()> {
+        let id = input.camera.id;
+        let gate = grade.and_then(|tx| tx.gate.as_ref());
+        if decision && self.signal.is_some() {
+            input.index.select_now(tick);
+        }
+        if !input.receive(tick, index)? {
+            self.gaps[tick] |= 1 << id;
+            if let Some(pair) = gate.and_then(|g| g.comparison.as_ref()) {
+                pair.missing(id, tick);
+            }
+        }
+        if decision && phase.mark_after > 0 {
+            self.mark_us[id] = Some(publication_offset_us(release)?);
+            if let Some(signal) = &self.signal {
+                signal.recorded(id, input.index.marked());
+            }
+        }
+        if let Some(gate) = gate {
+            if phase.audit.is_none() && decision && input.index.marked() {
+                gate.confirm(id);
+            }
+            if tick as u64 == gate.first_change() + (phase.extra + DELAY) as u64 {
+                input.camera.rotation = gate.freeze();
+            }
+        }
+        Ok(())
+    }
+
     fn capture_turn(
         &mut self,
         inputs: &mut [Input],
@@ -534,30 +571,8 @@ impl Shard {
         let width = inputs.len();
         for (local, input) in inputs.iter_mut().enumerate() {
             let start = accounting.begin();
-            if let Some(gap) = self.gaps.get_mut(tick) {
-                if decision && self.signal.is_some() {
-                    input.index.select_now(tick);
-                }
-                if !input.receive(tick, index)? {
-                    *gap |= 1 << input.camera.id;
-                    if let Some(pair) = grade
-                        .and_then(|g| g.gate.as_ref())
-                        .and_then(|g| g.comparison.as_ref())
-                    {
-                        pair.missing(input.camera.id, tick);
-                    }
-                }
-                if decision && phase.mark_after > 0 {
-                    self.mark_us[input.camera.id] = Some(publication_offset_us(release)?);
-                }
-                if let Some(gate) = grade.and_then(|tx| tx.gate.as_ref()) {
-                    if phase.audit.is_none() && decision && input.index.marked() {
-                        gate.confirm(input.camera.id);
-                    }
-                    if tick as u64 == gate.first_change() + (phase.extra + DELAY) as u64 {
-                        input.camera.rotation = gate.freeze();
-                    }
-                }
+            if tick < self.gaps.len() {
+                self.capture_input(input, tick, (index, release), phase, grade, decision)?;
                 if local + 1 == width && !phase.capture_first {
                     self.ingest[tick] = publication_offset_us(release)?;
                 }
@@ -706,6 +721,9 @@ impl Shard {
             .samples
             .cross_check(self.gaps.len() - (phase.slots() - phase.mark_len()));
         self.verify_tail(histories, phase, &mut check)?;
+        if let Some((_, mask)) = self.command.as_ref().and_then(|c| c.observed_hold) {
+            ensure!(mask == self.held, "mark receipt disagrees with resident HQ");
+        }
         check.finish(self.held, &self.gaps, &desk.rows)?;
         if let Some((_, grade)) = &mut self.grade {
             std::mem::take(&mut desk.samples).attach(phase.rotation, epoch, &desk.rows, grade)?;

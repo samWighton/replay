@@ -3480,6 +3480,28 @@ respective earlier sequences. Only the clean Take passed all checks.
 The eight-angle pictures are review evidence from a single original;
 they do not establish continuous eight-angle video at the desk.
 
+### Confirm the initial hold before the proposed edit
+
+Each camera owner now reports once when it has either held or
+rejected the requested interval. One atomic word keeps answers
+separate from successes. The command worker reads it after the
+selected capture period and sends the HQ mask only if all eight
+owners answered. The later full-picture audit remains independent.
+
+In four native desk trials the worker observed the hold 20.068–20.109 ms
+after the selected boundary. From receiving a valid command to
+observing the result took 23.163 ms for the clean mark, 29.821 ms
+with H100 absent and 28.391 ms with A100 absent. The desk showed
+8/8, 7/8 missing H and 7/8 missing A respectively. A timed-out
+request stayed amber even though all eight automatic holds succeeded.
+These offsets exclude transport back to the desk and display.
+
+Six scripted peers also checked the second datagram against the
+original Grain, selected age and final resident mask. Immediate,
+mid-window and last-safe-turn requests passed. Stale and silent
+requests produced automatic holds; A100 missing produced mask 254.
+All ten trials returned all 788 Programme pictures.
+
 The first uninterrupted 15,000-turn run (before moving that scan)
 captured all 120,000 HQ pictures, completed 29,976 selected reads
 and encoded all 15,000 desk sets. **It failed.** One desk set finished

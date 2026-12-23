@@ -22,6 +22,7 @@ pub(super) struct Retrospective {
 
 #[derive(Deserialize)]
 struct Command {
+    observed_hold: Option<(u64, u8)>,
     last_grain: u64,
     fallback_after: usize,
     request_us: u64,
@@ -39,6 +40,11 @@ impl Command {
                 .and_then(|base| base.checked_add((r.mark().end - 1) as u64))
                 == Some(self.last_grain)
             && self.request_us <= self.finish_us
+            && self.observed_hold.is_none_or(|(us, mask)| {
+                Some(mask) == r.held_camera_mask
+                    && us >= PERIOD
+                    && m.finish_us.iter().all(|&t| t <= us)
+            })
             && match self.outcome.as_str() {
                 "scheduled" => {
                     self.after < self.fallback_after
@@ -738,6 +744,7 @@ fn earlier_trigger_does_not_change_the_rolling_loan_reserve() {
     r.retained_extra_ticks = 23;
     let mut m = Retrospective {
         command: Some(Command {
+            observed_hold: None,
             last_grain: 1124,
             fallback_after: 39,
             request_us: 70,
@@ -752,6 +759,12 @@ fn earlier_trigger_does_not_change_the_rolling_loan_reserve() {
     };
     assert!(m.command.as_ref().unwrap().valid(&r, &m));
     assert!(m.command_fault(130).is_none());
+    r.held_camera_mask = Some(127);
+    for (us, mask, valid) in [(20001, 127, true), (19999, 127, false), (20000, 255, false)] {
+        m.command.as_mut().unwrap().observed_hold = Some((us, mask));
+        assert_eq!(m.command.as_ref().unwrap().valid(&r, &m), valid);
+    }
+    m.command.as_mut().unwrap().observed_hold = None;
     m.command.as_mut().unwrap().finish_us += 1;
     assert!(!m.command.as_ref().unwrap().valid(&r, &m));
     m.command.as_mut().unwrap().finish_us -= 1;

@@ -25,6 +25,9 @@ pub(super) fn join(worker: std::thread::ScopedJoinHandle<'_, Result<Receipt>>) -
 
 pub(super) struct Signal {
     pub pictures: Option<super::samples::Endpoints>,
+    // One update per capture owner per camera. The high byte records
+    // answers, including rejections; the low byte records actual holds.
+    holds: AtomicUsize,
     // Before commitment: greatest age reached by any participant.
     // Afterwards: FIXED plus the immutable selection age.
     state: AtomicUsize,
@@ -34,6 +37,16 @@ pub(super) struct Signal {
 }
 
 impl Signal {
+    pub fn recorded(&self, camera: usize, held: bool) {
+        self.holds
+            .fetch_or((256 + usize::from(held)) << camera, Ordering::Release);
+    }
+
+    fn held(&self) -> Option<u8> {
+        let word = self.holds.load(Ordering::Acquire);
+        (word >> 8 == 255).then_some(word.to_le_bytes()[0])
+    }
+
     fn select(&self, age: usize) -> bool {
         if age < 2 || age >= self.fallback {
             return false;
@@ -77,6 +90,7 @@ pub(super) struct Command {
 
 #[derive(serde::Serialize)]
 pub(super) struct Receipt {
+    pub observed_hold: Option<(u64, u8)>,
     last_grain: u64,
     fallback_after: usize,
     request_us: u64,
@@ -103,6 +117,7 @@ impl Command {
         socket.set_nonblocking(true)?;
         socket.connect(path)?;
         let signal = Arc::new(Signal {
+            holds: AtomicUsize::new(0),
             pictures: (std::env::var_os("REPLAY_WINDOW_DECISION_PROXIES").as_deref()
                 == Some("1".as_ref()))
             .then(|| super::samples::Endpoints::new(phase)),
@@ -118,6 +133,54 @@ impl Command {
             length: phase.mark_len(),
         }))
     }
+    fn offer(&self, last_grain: u64, deadline: u64) -> Result<String> {
+        let s = &self.signal;
+        let clock = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let mono = clock.tv_sec.cast_unsigned() * 1_000_000 + clock.tv_nsec.cast_unsigned() / 1000;
+        let mut request = serde_json::json!({
+            "last_grain":last_grain,
+            "length":self.length,
+            "deadline_grain":deadline,
+            "deadline_mono_us":u128::from(mono)+until(deadline)?.as_micros(),
+            "fallback_after":s.fallback,
+            "lag":s.lag,
+            "hold_receipt":true
+        });
+        if let Some(pictures) = &s.pictures {
+            request["endpoints"] = pictures.packet();
+        }
+        let request = request.to_string();
+        ensure!(
+            request.len() < 128 * 1024,
+            "mark request exceeds controller budget"
+        );
+        Ok(request)
+    }
+
+    fn observe(&self, last: u64, after: usize, cancel: &Receiver<()>) -> Result<Option<(u64, u8)>> {
+        // Observe once, after the mark turn's capture budget. An owner
+        // that hasn't answered is not evidence of a missing camera.
+        let release = last + self.signal.lag as u64 + after as u64;
+        ensure!(
+            matches!(
+                cancel.recv_timeout(until(release + 1)?),
+                Err(RecvTimeoutError::Timeout)
+            ),
+            "mark observation cancelled"
+        );
+        let Some(mask) = self.signal.held() else {
+            return Ok(None);
+        };
+        let elapsed = publication_offset_us(release)?;
+        if elapsed < 20_000 {
+            return Ok(None);
+        }
+        let _ = self
+            .socket
+            .send(format!("held {last} {after} {mask}").as_bytes());
+        Ok(Some((elapsed, mask)))
+    }
+
     pub fn listen(self, go: Start, cancel: Receiver<()>) -> Result<Receipt> {
         let epoch = go.ready()?;
         let s = &self.signal;
@@ -132,24 +195,7 @@ impl Command {
             ),
             "mark cancelled"
         );
-        let clock = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-        let mono = clock.tv_sec.cast_unsigned() * 1_000_000 + clock.tv_nsec.cast_unsigned() / 1000;
-        let mut request = serde_json::json!({
-            "last_grain":last_grain,
-            "length":self.length,
-            "deadline_grain":deadline,
-            "deadline_mono_us":u128::from(mono)+until(deadline)?.as_micros(),
-            "fallback_after":s.fallback,
-            "lag":s.lag
-        });
-        if let Some(pictures) = &s.pictures {
-            request["endpoints"] = pictures.packet();
-        }
-        let request = request.to_string();
-        ensure!(
-            request.len() < 128 * 1024,
-            "mark request exceeds controller budget"
-        );
+        let request = self.offer(last_grain, deadline)?;
         let request_us = publication_offset_us(start)?;
         let response = if self.socket.send(request.as_bytes()).is_ok() {
             receive(&self.socket, last_grain, until(deadline)?)
@@ -175,6 +221,7 @@ impl Command {
             .socket
             .send(format!("{outcome} {last_grain} {after}").as_bytes());
         Ok(Receipt {
+            observed_hold: self.observe(last_grain, after, &cancel)?,
             last_grain,
             fallback_after: s.fallback,
             request_us,
@@ -209,6 +256,7 @@ fn receive(socket: &UnixDatagram, last: u64, wait: Duration) -> Result<(), &'sta
 fn all_shards_freeze_one_turn_before_or_after_a_racing_command() {
     for first in 1..=39 {
         let s = Signal {
+            holds: AtomicUsize::new(0),
             pictures: None,
             state: AtomicUsize::new(0),
             last: 124,
@@ -228,6 +276,11 @@ fn all_shards_freeze_one_turn_before_or_after_a_racing_command() {
             }
         }
         assert!(!s.select(32));
+        for camera in 0..8 {
+            assert_eq!(s.held(), None);
+            s.recorded(camera, camera != first % 8);
+        }
+        assert_eq!(s.held(), Some(255 ^ (1 << (first % 8))));
     }
 }
 

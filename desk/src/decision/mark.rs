@@ -5,6 +5,8 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(default)]
+    hold_receipt: bool,
     endpoints: Option<Endpoints>,
     last_grain: u64,
     length: u64,
@@ -75,6 +77,7 @@ pub(super) enum Action {
     Sent,
     Scheduled(u64),
     Fallback,
+    Held(u64, u8),
     Unknown,
 }
 
@@ -90,6 +93,24 @@ impl Mark {
     }
 
     fn confirm(&mut self, bytes: &[u8]) {
+        if self.request.hold_receipt {
+            let age = match self.action {
+                Action::Scheduled(age) => Some(age),
+                Action::Fallback => Some(self.request.fallback_after),
+                _ => None,
+            };
+            if let Some(age) = age {
+                let prefix = format!("held {} {age} ", self.request.last_grain);
+                if let Some(raw) = bytes.strip_prefix(prefix.as_bytes())
+                    && let Ok(text) = std::str::from_utf8(raw)
+                    && let Ok(mask) = text.parse::<u8>()
+                    && mask.to_string() == text
+                {
+                    self.action = Action::Held(age, mask);
+                }
+                return;
+            }
+        }
         if !matches!(self.action, Action::Open | Action::Sent) {
             return;
         }
@@ -121,9 +142,44 @@ impl Mark {
             }
             Action::Open => ("Mark window closed · Awaiting receipt".into(), MUTED),
             Action::Sent => ("Mark sent · Awaiting receipt".into(), MUTED),
-            Action::Scheduled(age) => (format!("Hold scheduled at +{} ms", age * 20), MINT),
+            Action::Scheduled(age) => (format!("Hold scheduled at +{} ms", age * 20), MUTED),
             Action::Fallback => ("Automatic hold scheduled".into(), AMBER),
+            Action::Held(age, mask) => {
+                let automatic = age == self.request.fallback_after;
+                let kind = if automatic {
+                    "Automatic hold"
+                } else {
+                    "Replay hold"
+                };
+                (
+                    format!(
+                        "{kind} +{} ms · {}/8 HQ angles",
+                        age * 20,
+                        mask.count_ones()
+                    ),
+                    if automatic || mask != 255 {
+                        AMBER
+                    } else {
+                        MINT
+                    },
+                )
+            }
             Action::Unknown => ("Mark unconfirmed · Check the report".into(), AMBER),
+        }
+    }
+
+    fn detail(&self) -> (String, u32) {
+        match self.action {
+            Action::Held(_, 255) => ("All eight cameras held the full mark".into(), MINT),
+            Action::Held(_, mask) => {
+                let names = (0..8)
+                    .filter(|id| mask & (1 << id) == 0)
+                    .map(|id| char::from(b'A' + id).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (format!("Incomplete HQ · {names}"), AMBER)
+            }
+            _ => ("HQ hold unconfirmed".into(), MUTED),
         }
     }
 }
@@ -182,9 +238,14 @@ impl View {
         let left = m.left(now());
         let open = m.action == Action::Open && left > 0;
         let mut panel = div().flex().flex_col().gap_4().child(format!(
-            "{} originals   ·   {} ms   ·   Request all eight angles",
+            "{} originals   ·   {} ms   ·   {}",
             request.length,
-            request.length * 20
+            request.length * 20,
+            if open {
+                "Request all eight angles"
+            } else {
+                "Original edit"
+            }
         ));
         if open {
             let remaining = if left < 50_000 {
@@ -207,14 +268,15 @@ impl View {
                     .child("M   Mark now")
                     .child(div().text_color(rgb(AMBER)).child(remaining)),
             );
-        } else if request.endpoints.is_some() {
+        } else {
+            let (status, color) = m.detail();
             panel = panel.child(
                 div()
                     .h(px(64.))
                     .flex()
                     .items_center()
-                    .text_color(rgb(MUTED))
-                    .child("Original edit   ·   Camera previews"),
+                    .text_color(rgb(color))
+                    .child(status),
             );
         }
         panel = panel.child(div().text_color(rgb(MUTED)).child(if open {
@@ -222,6 +284,8 @@ impl View {
                 "Otherwise the rehearsal requests a hold at +{} ms.",
                 request.fallback_after * 20
             )
+        } else if matches!(m.action, Action::Held(..)) {
+            "The proposed edit will show which angles passed the replay checks.".into()
         } else {
             "Check HQ availability when the proposed edit arrives.".into()
         }));
@@ -281,6 +345,7 @@ fn no_mark_confirmation_from_early_stale_or_out_of_range_receipts() {
     let mut m = Mark {
         peer: "/mark".into(),
         request: Request {
+            hold_receipt: false,
             endpoints: None,
             last_grain: 100,
             length: 25,
@@ -306,6 +371,36 @@ fn no_mark_confirmation_from_early_stale_or_out_of_range_receipts() {
     m.action = Action::Open;
     m.confirm(b"timeout 100 39");
     assert!(m.action == Action::Fallback);
+}
+
+#[test]
+fn held_status_needs_the_same_peer_original_and_scheduled_turn() {
+    let peer = Path::new("/mark");
+    let mut m = None;
+    let offer = serde_json::json!({"last_grain":100,"length":25,"lag":2,"fallback_after":39,"deadline_grain":140,"deadline_mono_us":740001,"hold_receipt":true});
+    assert!(receive(&mut m, offer.to_string().as_bytes(), peer, 2));
+    m.as_mut().unwrap().action = Action::Sent;
+    assert!(receive(&mut m, b"scheduled 100 6", peer, 3));
+    assert!(!receive(&mut m, b"held 100 6 255", Path::new("/other"), 4));
+    for invalid in [
+        "held 101 6 255",
+        "held 100 7 255",
+        "held 100 6 256",
+        "held 100 6 01",
+        "held 100 6 +2",
+    ] {
+        assert!(receive(&mut m, invalid.as_bytes(), peer, 5));
+        assert!(m.as_ref().unwrap().action == Action::Scheduled(6));
+    }
+    assert!(receive(&mut m, b"held 100 6 126", peer, 6));
+    assert!(receive(&mut m, b"held 100 6 255", peer, 7));
+    let mut mark = m.unwrap();
+    assert_eq!(mark.detail(), ("Incomplete HQ · A, H".to_string(), AMBER));
+    assert_eq!(mark.title(8).1, AMBER);
+    mark.action = Action::Fallback;
+    mark.confirm(b"held 100 39 255");
+    assert_eq!(mark.title(9).1, AMBER);
+    assert_eq!(mark.detail().1, MINT);
 }
 
 #[test]

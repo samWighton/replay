@@ -1055,6 +1055,13 @@ impl Controls {
         }
     }
 
+    pub(super) fn review_changed(&mut self) {
+        if !self.pending && self.uncertain.is_none() {
+            self.message =
+                "Review closed · Check the current mark and Preview before cueing".into();
+        }
+    }
+
     fn camera_action(&self, s: &Snapshot, index: usize) -> Option<Action> {
         let mut action = self.recipe.action(s, index)?;
         if let Action::Transport(Transport::Park {

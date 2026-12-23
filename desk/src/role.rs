@@ -42,7 +42,11 @@ impl Desk {
         if next == self.role {
             return;
         }
-        self.close_review(cx);
+        // A role is only a layout. Keep the local draft while the
+        // normal sample/mark checks continue in Desk::replace.
+        if let Some(review) = &mut self.reviewing {
+            review.hide();
+        }
         if let Some(c) = &mut self.controls {
             c.close_menu()
         }
@@ -51,8 +55,24 @@ impl Desk {
     }
 
     pub fn role_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // GPUI 0.2.2 on X11 suppresses synthetic releases but reports
+        // is_held=false on repeated presses. Keep the latch across
+        // layout changes so holding a key never becomes a fresh edit.
+        let repeat = event.is_held || self.keys_down.contains(&event.keystroke.key);
+        if !repeat {
+            self.keys_down.insert(event.keystroke.key.clone());
+        }
         let mods = event.keystroke.modifiers;
-        if !event.is_held
+        if self.role == Role::Replay
+            && self.reviewing.is_some()
+            && mods == Default::default()
+            && matches!(event.keystroke.key.as_str(), "left" | "right")
+        {
+            self.jog_key(event.keystroke.key == "right", repeat, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !repeat
             && self.role == Role::Replay
             && event.keystroke.key == "v"
             && (mods.platform || mods.control)
@@ -62,7 +82,7 @@ impl Desk {
             self.paste_spot(cx);
             return;
         }
-        if event.is_held || event.keystroke.modifiers != Default::default() {
+        if repeat || event.keystroke.modifiers != Default::default() {
             return;
         }
         let next = match event.keystroke.key.as_str() {
@@ -96,6 +116,8 @@ impl Desk {
             && self.role == Role::Replay
         {
             c.status()
+        } else if self.reviewing.is_some() {
+            "Read only · Review paused"
         } else {
             "Read only"
         };

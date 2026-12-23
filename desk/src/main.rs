@@ -649,6 +649,7 @@ fn decode(bytes: &[u8]) -> Result<Snapshot> {
 }
 
 struct Desk {
+    keys_down: std::collections::HashSet<String>,
     state: Result<Snapshot, String>,
     offline: bool,
     role: Role,
@@ -737,6 +738,7 @@ impl Desk {
                     .as_ref()
                     .is_some_and(|review| reset || !review.current(c, s))
                 {
+                    c.review_changed();
                     self.close_review(cx);
                 }
             }
@@ -1137,6 +1139,9 @@ impl Render for Desk {
             .id("desk")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::role_key))
+            .on_key_up(cx.listener(|desk, event: &gpui::KeyUpEvent, _, _| {
+                desk.keys_down.remove(&event.keystroke.key);
+            }))
             .size_full()
             .bg(rgb(0x0e151e))
             .text_color(rgb(0xebf1f8))
@@ -1439,6 +1444,7 @@ fn main() -> Result<()> {
                     window.focus(&focus);
                     if let Some(snapshot) = snapshot {
                         return Desk {
+                            keys_down: Default::default(),
                             state: Ok(snapshot),
                             offline: true,
                             role,
@@ -1537,6 +1543,7 @@ fn main() -> Result<()> {
                     })
                     .detach();
                     Desk {
+                        keys_down: Default::default(),
                         state: Err("Connecting…".into()),
                         offline: false,
                         role,

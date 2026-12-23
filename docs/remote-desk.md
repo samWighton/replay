@@ -248,8 +248,11 @@ cadence or guarantee that the recorder will admit a particular edit.
 Use the header or **1**, **2**, **3**. **Tab** switches between the last
 two views, useful when one person is covering several roles. The desk
 keeps the same monitor session, pictures and preview settings. A role
-change closes any open settings menu or comparison and discards unconfirmed
-trims. After switching back, use the newly displayed controls. A click from
+change closes open settings and pauses a mark review. **1** returns to
+the same sample, trim, undo history and view (comparison or live returns).
+Review still closes if the mark expires, Preview changes incompatibly or
+monitoring is interrupted. Switching roles never extends a hold.
+After switching back, use the newly displayed controls. A click from
 the previous view cannot submit or acknowledge an edit, even if the same
 cue is still parked. An already submitted preview edit can finish in the
 background; return to Replay to see its receipt.
@@ -338,7 +341,10 @@ two angles. Opening a comparison pins the displayed mark on this desk,
 even when another operator created it. A newer shared mark won't displace
 your draft while the original hold is still confirmed. Leaving comparison
 keeps the pin; reselect **Cue mark** to follow the latest shared mark.
-**←/→** steps through received samples, not every frame. The two
+**←/→** steps through received samples, not every frame. Hold an arrow
+to jog with keyboard repeat. Repeat waits for each sample to be drawn
+and stops at the last sample inside the trim in that direction. Press
+again to cross the boundary. The two
 jog controls show the jump in source milliseconds. At a trim boundary
 you can browse beyond the selection to extend it. Cueing pauses while
 the displayed picture lies outside the selection. Return with **Home**
@@ -394,7 +400,7 @@ are unavailable.
 Click **Cue A** or **Cue B** above the corresponding picture, or press
 **A/B**, to cue that selection. Playback includes all recorded frames in
 between, even those not sampled by the desk. The original shared mark is
-unchanged. **J**, **Esc** or switching roles discards unconfirmed changes.
+unchanged. **J** or **Esc** discards unconfirmed changes.
 No extra media request is sent when jogging.
 
 **Check returns without losing a trim.** In mark review press **L** or

@@ -246,6 +246,7 @@ impl Samples {
             undo: Vec::new(),
             redo: Vec::new(),
             displayed: None,
+            held_jog: None,
             returns: false,
             warning: None,
             index: pairs.len().checked_sub(1)?,
@@ -262,6 +263,7 @@ pub(crate) struct Review {
     undo: Vec<[u64; 2]>,
     redo: Vec<[u64; 2]>,
     displayed: Option<u64>,
+    held_jog: Option<bool>,
     returns: bool,
     warning: Option<&'static str>,
     pairs: Vec<Arc<Pair>>,
@@ -467,6 +469,11 @@ impl Review {
 
     fn toggle_returns(&mut self) {
         self.returns = !self.returns;
+        self.hide();
+    }
+
+    pub(crate) fn hide(&mut self) {
+        self.held_jog = None;
         // The held samples must actually be drawn again before A/B,
         // even if the operator never moved the cursor.
         self.displayed = None;
@@ -749,7 +756,7 @@ impl Review {
                             div()
                                 .text_sm()
                                 .text_color(rgb(MUTED))
-                                .child("Switching roles also discards changes."),
+                                .child("Local trim · Shared mark unchanged"),
                         )
                     }),
             )
@@ -918,6 +925,7 @@ impl Review {
     }
 
     fn move_to(&mut self, tick: u64, cx: &mut Context<Desk>) {
+        self.held_jog = None;
         if let Some(index) = self.sample_index(tick)
             && index != self.index
         {
@@ -935,6 +943,17 @@ impl Review {
         };
         self.index = index;
         true
+    }
+
+    // Only continue a key press that started on these held pictures.
+    // Don't outrun drawing or carry the cursor outside the trim on repeat.
+    fn repeat_allowed(&self, forward: bool) -> bool {
+        self.held_jog == Some(forward)
+            && self.displayed == Some(self.tick())
+            && !self.returns
+            && self
+                .neighbour(forward)
+                .is_some_and(|i| (self.range[0]..self.range[1]).contains(&self.pairs[i].tick))
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -980,8 +999,33 @@ impl Desk {
         }
     }
 
+    pub(crate) fn jog_key(&mut self, forward: bool, repeat: bool, cx: &mut Context<Self>) {
+        if let Some(review) = &mut self.reviewing
+            && !review.returns
+            && (!repeat || review.repeat_allowed(forward))
+            && self.remote.as_ref().is_some_and(|p| !p.stale())
+        {
+            review.held_jog = Some(forward);
+            self.jog_sample(forward, cx);
+        }
+    }
+
+    fn jog_sample(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(review) = &mut self.reviewing else {
+            return;
+        };
+        let previous = review.images().clone();
+        if review.step(forward) {
+            for image in previous {
+                cx.drop_image(image, None);
+            }
+            cx.notify();
+        }
+    }
+
     pub(crate) fn sample_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         if let Some(review) = &mut self.reviewing {
+            review.held_jog = None;
             match key {
                 "escape" | "j" => self.close_review(cx),
                 "l" if self.remote.as_ref().is_some_and(|p| !p.stale()) => {
@@ -1009,15 +1053,7 @@ impl Desk {
                         review.move_to(tick, cx);
                     }
                 }
-                "left" | "right" => {
-                    let previous = review.images().clone();
-                    if review.step(key == "right") {
-                        for image in previous {
-                            cx.drop_image(image, None);
-                        }
-                        cx.notify();
-                    }
-                }
+                "left" | "right" => self.jog_sample(key == "right", cx),
                 "a" | "b" if review.can_cue() => return false,
                 _ => {}
             }
@@ -1256,6 +1292,34 @@ mod tests {
     }
 
     #[test]
+    fn repeat_jog_waits_for_display_stops_at_trim_and_expires_on_role_change() {
+        let mut s = Samples::default();
+        for i in [2, 4, 7, 9] {
+            s.observe(Some(&snapshot(i)));
+        }
+        let mut r = s.review([1, 10, 40]).unwrap();
+        r.range = [4, 10];
+        r.present();
+        r.held_jog = Some(false);
+        assert!(r.step(false));
+        assert!(!r.repeat_allowed(false));
+        r.present();
+        assert!(r.repeat_allowed(false));
+        assert!(!r.repeat_allowed(true));
+        assert!(r.step(false));
+        r.present();
+        assert!(!r.repeat_allowed(false));
+        assert!(r.step(false));
+        assert_eq!(r.tick(), 2);
+        r.held_jog = Some(true);
+        r.present();
+        assert!(r.repeat_allowed(true));
+        r.hide();
+        r.present();
+        assert!(!r.repeat_allowed(true));
+    }
+
+    #[test]
     fn checking_returns_preserves_trim_and_history_but_never_cues_an_unseen_sample() {
         let mut s = Samples::default();
         for i in [3, 7] {
@@ -1269,6 +1333,11 @@ mod tests {
         r.present();
         assert!(!r.can_cue());
         r.toggle_returns();
+        assert!(!r.can_cue());
+        r.present();
+        assert!(r.can_cue());
+        assert_eq!(r.selection(), [7, 10]);
+        r.hide();
         assert!(!r.can_cue());
         r.present();
         assert!(r.can_cue());

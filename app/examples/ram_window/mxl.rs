@@ -2,7 +2,9 @@
 //! stays on its creating thread. A miss invalidates that slot immediately.
 use super::{BYTES, CAMERAS, Camera, DELAY, SLOTS};
 use anyhow::{Result, ensure};
-use replay_mxl::{Reader, Writer, now, publication_offset_us, until};
+use replay_mxl::{ProxyPair, Reader, now, publication_offset_us, until};
+#[path = "proxies.rs"]
+mod proxies;
 use std::{
     fs::File,
     path::Path,
@@ -12,6 +14,14 @@ use std::{
 
 fn id(i: usize) -> String {
     format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7b{i}")
+}
+
+fn pair(i: usize) -> Result<ProxyPair> {
+    ProxyPair::new(
+        &format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7a{i}"),
+        &id(i),
+        &format!("a9aae60a-6ae2-44c2-aa53-038d0ca6e7c{i}"),
+    )
 }
 
 struct Input {
@@ -50,17 +60,26 @@ struct Shard {
     reads: usize,
 }
 
+fn wake(tick: u64, phase: u64) -> Result<()> {
+    // Measure against the next boundary so a late worker never incurs
+    // another full phase delay. The finish deadline does not move.
+    let remaining = std::time::Duration::from_micros(20_000 - phase);
+    thread::sleep(until(tick + 1)?.saturating_sub(remaining));
+    Ok(())
+}
+
 fn shard(
     domain: &Path,
     first: usize,
     width: usize,
     count: usize,
     lag: u64,
+    phase: u64,
     go: Receiver<u64>,
 ) -> Result<Shard> {
     let mut outputs = Vec::new();
     for i in first..first + width {
-        outputs.push((i, Camera::pattern(i), Writer::new(domain, &id(i))?));
+        outputs.push((i, Camera::pattern(i), pair(i)?.production_writer(domain)?));
     }
     thread::scope(|scope| -> Result<Shard> {
         let (ready, wait) = sync_channel(1);
@@ -82,7 +101,7 @@ fn shard(
             let base: u64 = epoch.recv()?;
             for tick in 0..count {
                 let index = base + tick as u64;
-                thread::sleep(until(index + lag)?);
+                wake(index + lag, phase)?;
                 for input in &mut inputs {
                     if !input.receive(tick, index)? {
                         gaps[tick] |= 1 << input.camera.id;
@@ -106,7 +125,7 @@ fn shard(
         start.send(base)?;
         for (tick, finish) in published.iter_mut().enumerate() {
             let index = base + tick as u64;
-            thread::sleep(until(index)?);
+            wake(index, phase)?;
             for (i, frame, writer) in &mut outputs {
                 Camera::stamp(frame, tick, *i);
                 writer.publish(index, frame)?;
@@ -136,7 +155,13 @@ fn timing(mut values: Vec<u64>) -> serde_json::Value {
     serde_json::json!({"late":late,"median":values[n/2],"p95":values[(95*n).div_ceil(100)-1],"max":values[n-1]})
 }
 
-pub(super) fn trial(workers: usize, count: usize, lag: u64) -> Result<()> {
+pub(super) fn trial(
+    workers: usize,
+    count: usize,
+    lag: u64,
+    paired: bool,
+    phase: u64,
+) -> Result<()> {
     let tmp = tempfile::tempdir_in("/dev/shm")?;
     let domain = tmp.path();
     replay_app::shm::Budget::practice(&File::open(domain)?)?.check()?;
@@ -145,17 +170,28 @@ pub(super) fn trial(workers: usize, count: usize, lag: u64) -> Result<()> {
         r#"{"urn:x-mxl:option:history_duration/v1.0":80000000}"#,
     )?;
     let width = CAMERAS / workers;
-    let mut published = vec![0; count];
-    let mut captured = vec![0; count];
-    let mut gaps = vec![0u8; count];
-    let mut reads = 0;
+    let mut all = Shard {
+        published: vec![0; count],
+        captured: vec![0; count],
+        gaps: vec![0; count],
+        reads: 0,
+    };
+    let mut proxy_finish = paired.then(|| vec![0; count]);
     thread::scope(|scope| -> Result<()> {
         let mut tasks = Vec::new();
+        let mut proxy_tasks = Vec::new();
         for i in 0..workers {
+            if paired {
+                let (tx, rx) = sync_channel(1);
+                proxy_tasks.push((
+                    tx,
+                    scope.spawn(move || proxies::run(domain, i * width, width, count, rx)),
+                ));
+            }
             let (tx, rx) = sync_channel(1);
             tasks.push((
                 tx,
-                scope.spawn(move || shard(domain, i * width, width, count, lag, rx)),
+                scope.spawn(move || shard(domain, i * width, width, count, lag, phase, rx)),
             ));
         }
         // Include all startup delays beyond this allowance in the report.
@@ -165,22 +201,52 @@ pub(super) fn trial(workers: usize, count: usize, lag: u64) -> Result<()> {
             "invalid MXL clock"
         );
         let base = clock + 75;
+        for (tx, _) in &proxy_tasks {
+            tx.send(base)?;
+        }
         for (tx, _) in &tasks {
             tx.send(base)?;
+        }
+        if let Some(times) = &mut proxy_finish {
+            for (_, task) in proxy_tasks {
+                let offsets = task
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("proxy worker panicked"))??;
+                for (t, offset) in times.iter_mut().zip(offsets) {
+                    *t = (*t).max(offset);
+                }
+            }
         }
         for (_, task) in tasks {
             let s = task
                 .join()
                 .map_err(|_| anyhow::anyhow!("publisher panicked"))??;
-            reads += s.reads;
+            all.reads += s.reads;
             for i in 0..count {
-                published[i] = published[i].max(s.published[i]);
-                captured[i] = captured[i].max(s.captured[i]);
-                gaps[i] |= s.gaps[i];
+                all.published[i] = all.published[i].max(s.published[i]);
+                all.captured[i] = all.captured[i].max(s.captured[i]);
+                all.gaps[i] |= s.gaps[i];
             }
         }
         Ok(())
     })?;
+    report(workers, lag, phase, all, proxy_finish)
+}
+
+fn report(
+    workers: usize,
+    lag: u64,
+    phase: u64,
+    combined: Shard,
+    proxy_finish: Option<Vec<u64>>,
+) -> Result<()> {
+    let Shard {
+        published,
+        captured,
+        gaps,
+        reads,
+    } = combined;
+    let count = gaps.len();
     let missing = gaps
         .iter()
         .enumerate()
@@ -188,11 +254,12 @@ pub(super) fn trial(workers: usize, count: usize, lag: u64) -> Result<()> {
         .collect::<Vec<_>>();
     let clean = missing.is_empty()
         && reads == 2 * (count - DELAY)
+        && proxy_finish.iter().flatten().all(|&t| t < 20_000)
         && published.iter().chain(&captured).all(|&t| t < 20_000);
     println!(
         "{}",
-        serde_json::json!({"synthetic":true,"mxl_lag":lag,"shards":workers,"frames":count,"missing_masks":missing,
-        "delayed_reads":reads,"publisher_finish_us":timing(published),"capture_finish_us":timing(captured),"clean":clean})
+        serde_json::json!({"synthetic":true,"mxl_lag":lag,"hq_phase_us":phase,"shards":workers,"frames":count,"missing_masks":missing,
+        "delayed_reads":reads,"publisher_finish_us":timing(published),"capture_finish_us":timing(captured),"proxy_finish_us":proxy_finish.map(timing),"clean":clean})
     );
     ensure!(clean, "MXL window missed media or timing");
     Ok(())

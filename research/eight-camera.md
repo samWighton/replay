@@ -288,3 +288,35 @@ with a 320 ms RAM ring per input, not an eight-camera recorder or
 One worker pair per camera (eight shards, 500 turns) also retrieved
 everything, but p95 rose to 11.370 ms publishing and 12.159 ms capturing.
 Keep four shards as the next local comparison point.
+
+Adding `--paired` runs another worker per shard at the source boundary.
+It derives 320×180 v210 from a separately regenerated copy of the same
+stamped input pattern. It publishes the proxy with the matching Source,
+parent Flow and index, then reads it back and compares all bytes. Reported
+proxy finish includes that check. All eight must finish in 20 ms even
+when capture lag is longer. This models parallel access to source pixels,
+not the cost of splitting a single camera buffer. It includes neither JPEG
+nor network delivery. The fixture is colour bars, not live motion.
+
+`--hq-phase-us 3000` after `--paired` lets the proxy workers start
+3 ms before the full-size memory transfers. Both the HQ publisher
+and capture wake later within their respective periods. All reported
+finish times and late tests still use the original boundaries. This
+trades some HQ margin for less simultaneous memory traffic during
+proxy generation. It does not add any history, retime a Grain or
+postpone the next deadline.
+
+With no phase adjustment, four paired shards over 1,500 ticks checked
+12,000 proxy readbacks and 12,000 HQ captures with no gaps, mismatches
+or late passes. Proxy / HQ publisher / HQ capture p95 was 13.407 /
+13.252 / 14.264 ms; maxima 17.372 / **19.505** / 18.346 ms. The
+slowest publisher left less than half a millisecond of margin.
+
+With a 3 ms HQ phase over 500 ticks, proxy p95 fell to 9.267 ms.
+At 4 ms over 1,500 ticks the proxy p95 was **7.160 ms** (maximum
+13.511 ms). The cost was later HQ: publisher p95 14.817 ms, capture
+p95 15.735 ms. Their maxima were 18.462 and 18.221 ms respectively.
+All 12,000 pictures per branch and 2,976 delayed reads passed again.
+Try this scheduling split before adding cores. The measured gain is
+local; test actual producer jitter, proxy encoding, bus publication
+and disk pressure before adopting a phase in a production chain.

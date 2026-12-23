@@ -145,12 +145,20 @@ fn trial(cameras: &mut [Camera], workers: usize, count: usize) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let (args, lag) = match args.as_slice() {
+    let (args, phase) = match args.as_slice() {
+        [rest @ .., flag, n] if flag == "--hq-phase-us" => (rest, n.parse::<u64>()?),
+        rest => (rest, 0),
+    };
+    let (args, paired) = match args {
+        [rest @ .., flag] if flag == "--paired" => (rest, true),
+        rest => (rest, false),
+    };
+    let (args, lag) = match args {
         [rest @ .., flag, n] if flag == "--mxl" => (rest, Some(n.parse::<u64>()?)),
         rest => (rest, None),
     };
     let [workers, count] = args else {
-        anyhow::bail!("usage: ram_window WORKERS TURNS [--mxl LAG]")
+        anyhow::bail!("usage: ram_window WORKERS TURNS [--mxl LAG [--paired] [--hq-phase-us N]]")
     };
     let workers = workers.parse()?;
     let count = count.parse()?;
@@ -160,8 +168,10 @@ fn main() -> Result<()> {
     );
     if let Some(lag) = lag {
         ensure!((1..=3).contains(&lag), "expected MXL lag 1–3");
-        return mxl::trial(workers, count, lag);
+        ensure!(phase <= 10_000, "expected HQ phase of 0–10000 us");
+        return mxl::trial(workers, count, lag, paired, phase);
     }
+    ensure!(!paired && phase == 0, "timing options require --mxl LAG");
     let mut cameras = (0..CAMERAS).map(Camera::new).collect::<Vec<_>>();
     trial(&mut cameras, workers, count)
 }

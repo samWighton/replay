@@ -402,6 +402,25 @@ struct ProxyMiss {
 }
 
 impl Desk {
+    fn sample_window(&self, check: u64) -> String {
+        if self.phase_us == self.wait_until_us {
+            return "Single check".into();
+        }
+        if check == self.wait_until_us {
+            "At wait limit".into()
+        } else if check > self.wait_until_us {
+            format!(
+                "Read started {:.2} ms past wait limit",
+                (check - self.wait_until_us) as f64 / 1000.
+            )
+        } else {
+            format!(
+                "{:.2} ms to wait limit",
+                (self.wait_until_us - check) as f64 / 1000.
+            )
+        }
+    }
+
     fn valid_batches(&self, width: usize) -> bool {
         let Some(batches) = &self.slowest_batches else {
             return true;
@@ -2227,7 +2246,8 @@ impl View {
             let cam = char::from(b'A' + m.camera as u8);
             let status = m.status.map_or("missing", ProxyStatus::label);
             let mut summary = format!(
-                "{cam} {status} · ms: Read {:.2}–{:.2}",
+                "{cam} {status} · {} · ms: Read {:.2}–{:.2}",
+                desk.sample_window(m.check_us),
                 ms(m.check_us),
                 ms(m.miss_us)
             );
@@ -3608,6 +3628,21 @@ mod tests {
         rows.swap(1, 2);
         rows[0].1.encode_cpu_us = 17_000;
         assert!(!r.desk.valid_batches(1));
+    }
+
+    #[test]
+    fn sample_wait_limit_is_distinct_from_the_delivery_deadline() {
+        let mut desk = fixture().desk;
+        desk.phase_us = 2000;
+        desk.wait_until_us = 14000;
+        assert_eq!(desk.sample_window(2100), "11.90 ms to wait limit");
+        assert_eq!(desk.sample_window(14000), "At wait limit");
+        assert_eq!(
+            desk.sample_window(16864),
+            "Read started 2.86 ms past wait limit"
+        );
+        desk.wait_until_us = desk.phase_us;
+        assert_eq!(desk.sample_window(16864), "Single check");
     }
 
     #[test]

@@ -762,6 +762,23 @@ contents cannot be authenticated from a timing report. **Copy test**
 saves the camera letters, source offset and ProcessList ID without
 embedding paths or media. Load it with the same bank and CLF.
 
+For a timed look change supply `--bank loops base.clf --look other.clf`.
+**V** selects the start or return. If the camera stayed the same,
+**R** grades that camera as lab A; B is its partner in the rotating
+read pair. The lab holds A and compares the selected grade to ungraded
+A, not a render of both original CLFs. At the start, the lab ends
+the grade at the recorded return or the window edge, whichever comes
+first. Selecting the return itself tries the base grade from there on.
+If the angle also changed, the normal A → B cut test takes precedence.
+Reopen copied tests with just `--bank loops selected.clf`.
+
+At a clocked revision the opening scenario uses only the full 20 ms
+ticks remaining from the measured decision to presentation. For
+example, 39.94 ms is **one** full tick. That can be too short for
+the lab's read, render and handoff budget. **Enter** tries its minimum;
+the measured outcome above stays fixed. The lab models a new edit, not
+the original concurrent worker queue or partially rendered drafts.
+
 To compete with eight proxy inputs on the same CPU, build the example
 with the bridge encoder. `--proxy-lanes` accepts 2, 4 or 8 independent
 workers; the number of inputs stays at eight.

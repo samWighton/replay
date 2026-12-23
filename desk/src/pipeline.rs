@@ -779,7 +779,7 @@ impl Render for Lab {
                 .children(self.sample.as_ref().and_then(|m| m.controls(cx)))
                 .when_some(self.probe,|el,p|el.child(row().flex_wrap()
                     .child(text(p.label(self.inspect.unwrap_or(s.at)),BLUE))
-                    .when_some(p.rotation,|el,cut|el.child(text(format!("Inspect original cut · {} ›",cut.frame),BLUE)
+                    .when_some(p.rotation,|el,cut|el.child(text(format!("Inspect original {} · {} ›",if cut.same_angle{"grade"}else{"cut"},cut.frame),BLUE)
                         .id("original-cut").px_2().bg(rgb(PANEL)).cursor_pointer()
                         .hover(|el|el.bg(rgb(0x25435b)))
                         .on_click(cx.listener(move|lab,_,_,cx| {

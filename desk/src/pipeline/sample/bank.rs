@@ -74,7 +74,9 @@ impl Bank {
             .probe
             .and_then(|p| p.rotation)
             .context("Local bank needs a rotation cut")?;
-        setup.draft.change = replay_pipeline::rehearsal::Change::GradedCut;
+        if !cut.same_angle {
+            setup.draft.change = replay_pipeline::rehearsal::Change::GradedCut;
+        }
         Ok(self.pair(cut))
     }
 

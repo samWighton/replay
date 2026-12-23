@@ -473,7 +473,7 @@ impl GradeJob {
     fn detail(&self) -> String {
         let ms = |v: u64| v as f64 / 1000.;
         format!(
-            "Worker {} · Input {:.2} · Queue {:.2} · Render {:.2} (CPU {:.2}, sleep {:.2}) · Check + offer {:.2} ms",
+            "Worker {} · Submit +{:.2} · Queue {:.2} · Render {:.2} (CPU {:.2}, sleep {:.2}) · Check + offer {:.2} ms",
             self.worker + 1,
             ms(self.submitted_us),
             ms(self.started_us - self.submitted_us),
@@ -764,7 +764,12 @@ impl Report {
         if lane == 4
             && let Some(job) = self.grade.job(slot - self.delay(4))
         {
-            return text(job.detail(), BLUE);
+            let color = if job.finish_us >= self.grade.budget_us {
+                AMBER
+            } else {
+                BLUE
+            };
+            return text(job.detail(), color);
         }
         let transfer = match lane {
             2 => self

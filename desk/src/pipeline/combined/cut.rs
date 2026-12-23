@@ -5,7 +5,7 @@ use super::{AMBER, BLUE, Context, MUTED, PANEL, PERIOD, READ, Report, View, mask
 use crate::pipeline::{Setup, preflight::ProbeWindow};
 use anyhow::{Result, ensure};
 use gpui::{prelude::*, rgb};
-use replay_pipeline::rehearsal::{ArrivalTrace, FRAMES, Scenario};
+use replay_pipeline::rehearsal::{ArrivalTrace, Change, FRAMES, Scenario};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -20,6 +20,10 @@ pub(in crate::pipeline) struct WindowCut {
     black: bool,
     #[serde(default)]
     pub(in crate::pipeline) alternate: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::pipeline) same_angle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice: Option<u8>,
 }
 
 impl WindowCut {
@@ -38,16 +42,27 @@ impl WindowCut {
                 && first > (self.source - self.frame) as u64
                 && lag <= 1503
                 && !(self.timely && (self.skipped || self.black))
-                && (!self.timely || trace[self.frame][1].is_some())
-                && (self.source + READ).is_multiple_of(25)
+                && (!self.timely || trace[self.frame][usize::from(!self.same_angle)].is_some())
+                && (self.source + READ).is_multiple_of(25) != self.same_angle
+                && self.notice.is_none_or(|n| self.alternate
+                    && usize::from(n)
+                        <= self
+                            .output_ticks
+                            .saturating_sub(usize::from(lag) + READ + 1))
                 && (READ + 13..=READ + 51)
                     .contains(&self.output_ticks.saturating_sub(usize::from(lag))),
             "Invalid eight-camera cut window"
         );
         let cycle = ['A', 'C', 'E', 'G', 'B', 'D', 'F', 'H'];
         let visit = (self.source + READ) / 25;
+        let current = cycle[visit % 8];
+        let expected = if self.same_angle {
+            [current, char::from(b'A' + ((current as u8 - b'A') ^ 1))]
+        } else {
+            [cycle[(visit - 1) % 8], current]
+        };
         ensure!(
-            self.cameras == [cycle[(visit - 1) % 8], cycle[visit % 8]],
+            self.cameras == expected,
             "Cut camera order disagrees with source"
         );
         Ok(())
@@ -72,9 +87,17 @@ impl WindowCut {
             "late"
         };
         let look = if self.alternate { " · Look 2" } else { "" };
+        let action = if self.same_angle {
+            format!("Grade {from}")
+        } else {
+            format!("{from} → {to}")
+        };
+        let notice = self
+            .notice
+            .map_or(String::new(), |n| format!(" · {n} full ticks’ notice"));
         text(
             format!(
-                "Measured · Synthetic {from} → {to} at source {} · +{:.2} s{look} · Programme {outcome}",
+                "Measured · Synthetic {action} at source {} · +{:.2} s{look}{notice} · Programme {outcome}",
                 self.source,
                 self.output_ticks as f64 / 50.
             ),
@@ -84,6 +107,17 @@ impl WindowCut {
 }
 
 impl Report {
+    fn change_at(&self, i: usize) -> bool {
+        i > 0
+            && i < self.frames - READ
+            && (self.grade.camera(i - 1) != self.grade.camera(i)
+                || self
+                    .grade
+                    .look
+                    .as_ref()
+                    .is_some_and(|l| i == l.start || i == l.end))
+    }
+
     pub(in crate::pipeline) fn check_bank(
         &self,
         bank: &crate::pipeline::sample::Bank,
@@ -111,8 +145,8 @@ impl Report {
             "Need 200+ pictures and eight-camera rotation"
         );
         ensure!(
-            i > 0 && i < self.frames - READ && self.grade.camera(i - 1) != self.grade.camera(i),
-            "Choose the first source of a camera change"
+            self.change_at(i),
+            "Choose the first source of a camera or look change"
         );
         let start = i.saturating_sub(FRAMES / 2).min(self.frames - FRAMES);
         // Only the last capture completion across all shards is known.
@@ -129,7 +163,14 @@ impl Report {
     pub(in crate::pipeline) fn rehearsal(&self, i: usize) -> Result<Setup> {
         let start = self.cut_start(i)?;
         let at = i - start;
-        let cameras = [self.grade.camera(i - 1), self.grade.camera(i)];
+        let incoming = self.grade.camera(i);
+        let same_angle = incoming == self.grade.camera(i - 1);
+        let cameras = if same_angle {
+            [incoming, incoming ^ 1]
+        } else {
+            [self.grade.camera(i - 1), incoming]
+        };
+        let notice = self.grade.revision_notice(i);
         let selected = (1 << cameras[0]) | (1 << cameras[1]);
         let p = &self.grade.programme;
         let ticks = self.programme_delay();
@@ -140,10 +181,12 @@ impl Report {
                 .filter(|&j| mask(&self.desk.missing_masks, j) & selected != 0)
                 .count(),
             rotation: Some(WindowCut {
+                same_angle,
+                notice,
                 alternate: self.grade.look.as_ref().is_some_and(|l| l.contains(i)),
                 source: i,
                 frame: at,
-                cameras: [self.grade.angle(i - 1), self.grade.angle(i)],
+                cameras: cameras.map(|id| char::from(b'A' + id as u8)),
                 output_ticks: ticks,
                 skipped: p.offset_us[i].is_none(),
                 black: p.black_staged.binary_search(&i).is_ok(),
@@ -156,14 +199,26 @@ impl Report {
             cameras.map(|camera| (gaps & (1 << camera) == 0).then_some(probe.capture_lag + 1))
         }));
         probe.validate(Some(&trace))?;
+        let mut draft = Scenario {
+            at,
+            arrival: 0,
+            stall: 0,
+            delay_seconds: ticks.div_ceil(50).clamp(10, 30).try_into()?,
+            ..Scenario::default()
+        };
+        if same_angle {
+            draft.change = Change::Grade;
+            if let Some(look) = &self.grade.look
+                && i == look.start
+            {
+                draft.end = (look.end - start).min(FRAMES);
+            }
+        }
+        if let Some(n) = notice {
+            draft.notice = n;
+        }
         Ok(Setup {
-            draft: Scenario {
-                at,
-                arrival: 0,
-                stall: 0,
-                delay_seconds: ticks.div_ceil(50).clamp(10, 30).try_into()?,
-                ..Scenario::default()
-            },
+            draft,
             trace: Some(trace),
             inspect: Some(at),
             probe: Some(probe),
@@ -190,11 +245,18 @@ impl View {
         if r.grade.camera_cycle.is_none() || r.frames < FRAMES || r.first_grain.is_none() {
             return None;
         }
-        if source == 0
-            || source >= r.frames - READ
-            || r.grade.camera(source) == r.grade.camera(source - 1)
-        {
-            return Some(text("J · Select cut to rehearse", MUTED).into_any_element());
+        if !r.change_at(source) {
+            return Some(
+                text(
+                    if r.grade.look.is_some() {
+                        "J cut / V look to rehearse"
+                    } else {
+                        "J · Select cut to rehearse"
+                    },
+                    MUTED,
+                )
+                .into_any_element(),
+            );
         }
         if r.cut_start(source).is_err() {
             return Some(text("Capture overrun · No test", AMBER).into_any_element());
@@ -203,11 +265,15 @@ impl View {
             "R · Retry opening test".to_string()
         } else {
             let action = if self.bank.is_some() { "View" } else { "Test" };
-            format!(
-                "R  {action} {} → {} cut ›",
-                r.grade.angle(source - 1),
-                r.grade.angle(source)
-            )
+            if r.grade.camera(source) == r.grade.camera(source - 1) {
+                format!("R  {action} {} grade ›", r.grade.angle(source))
+            } else {
+                format!(
+                    "R  {action} {} → {} cut ›",
+                    r.grade.angle(source - 1),
+                    r.grade.angle(source)
+                )
+            }
         };
         Some(
             text(label, BLUE)

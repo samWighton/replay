@@ -52,6 +52,17 @@ impl Look {
 }
 
 impl Grade {
+    // Whole ticks left to presentation. Round down so the simulated
+    // decision never receives extra notice from fractional timing.
+    pub(super) fn revision_notice(&self, source: usize) -> Option<u8> {
+        let rev = self.revision.as_ref()?;
+        if source != self.look.as_ref()?.start {
+            return None;
+        }
+        let nominal = (self.input_slots + 1 - rev.after) as u64 * super::PERIOD;
+        Some((nominal.saturating_sub(rev.offset_us) / super::PERIOD) as u8)
+    }
+
     pub(super) fn look_legend(&self) -> String {
         let ms = self.budget_us / 1000;
         if let Some(rev) = &self.revision {
@@ -257,6 +268,40 @@ impl super::View {
             cx.notify();
         }
     }
+}
+
+#[test]
+fn same_angle_lab_tracks_primary_hq_and_only_whole_ticks_before_presentation() {
+    use replay_pipeline::rehearsal::Change;
+    let mut r = super::tests::fixture();
+    r.first_grain = Some(1000);
+    r.grade.camera_cycle = Some([0, 2, 4, 6, 1, 3, 5, 7]);
+    r.grade.look = Some(Look {
+        start: 1,
+        end: 2,
+        process_list: "second".into(),
+        verified: 1,
+    });
+    r.grade.revision = Some(Revision {
+        after: r.grade.input_slots - 1,
+        offset_us: 68,
+        reused: vec![],
+        cancel_drafts: None,
+        draft_work: None,
+    });
+    r.missing_masks = vec![(1, 2)];
+    let setup = r.rehearsal(1).unwrap();
+    assert_eq!(setup.draft.change, Change::Grade);
+    assert_eq!(setup.draft.notice, 1);
+    assert_eq!(setup.draft.end, 2);
+    assert_eq!(setup.probe.unwrap().rotation.unwrap().cameras, ['A', 'B']);
+    assert!(setup.trace.unwrap()[1][1].is_none());
+    r.missing_masks = vec![(1, 1)];
+    assert!(r.rehearsal(1).is_err());
+    r.grade.programme.black_staged = vec![1];
+    assert!(r.rehearsal(1).is_ok());
+    assert!(r.rehearsal(2).is_ok());
+    assert!(r.rehearsal(3).is_err());
 }
 
 #[test]

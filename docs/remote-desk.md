@@ -374,8 +374,14 @@ If In would follow Out, or you press **I/O** before the next picture is
 displayed, cueing pauses. Set a valid endpoint or press **R** to resume.
 The desk never silently cues the previous range after a rejected trim.
 The review shows source length and projected running time at this desk's
-selected speed. The strip spaces received pairs by source tick. Unsampled
+selected speed. The strip keeps the same source-time scale as you trim.
+Green samples are inside the selection. Thin grey samples are outside;
+click one to inspect it before extending the trim. Amber locates the
+displayed sample. Coverage counts only the selected range. Unsampled
 spans indicate missing desk pictures, not necessarily recording gaps.
+The two pictures stay on the inspected source tick. The Replay Programme
+label follows the latest publication report and flags recent black
+substitutions. It does not indicate external switcher tally.
 If the remaining hold is too short or Preview is blocked, the cue keys
 are unavailable.
 Click **Cue A** or **Cue B** above the corresponding picture, or press

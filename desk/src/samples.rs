@@ -282,17 +282,29 @@ impl Coverage {
         }
     }
 
-    fn view(
-        &self,
-        cursor: Option<u64>,
-        start: u64,
-        ticket: Option<u64>,
-        cx: &Context<Desk>,
-    ) -> gpui::Div {
-        let mut strip = div().relative().w_full().h(px(16.)).bg(rgb(0x293540));
-        for &offset in &self.offsets {
-            let active = Some(offset) == cursor;
-            let tick = start + offset;
+    fn view(&self, review: &Review, ticket: Option<u64>, cx: &Context<Desk>) -> gpui::Div {
+        let [start, end] = review.range;
+        let mark = review.mark;
+        let [origin, limit] = review.axis();
+        let width = |frames: u64| relative(frames as f32 / (limit - origin) as f32);
+        let mut strip = div()
+            .relative()
+            .w_full()
+            .h(px(20.))
+            .bg(rgb(0x161f28))
+            .child(
+                div()
+                    .absolute()
+                    .left(width(start - origin))
+                    .w(width(end - start))
+                    .h_full()
+                    .bg(rgb(0x354451)),
+            );
+        for pair in &review.pairs {
+            let tick = pair.tick;
+            let offset = tick - origin;
+            let active = tick == review.tick();
+            let selected = (start..end).contains(&tick);
             strip = strip.child(
                 div()
                     .id(("sample", offset as usize))
@@ -307,18 +319,36 @@ impl Coverage {
                                 .as_ref()
                                 .is_some_and(crate::remote::Progress::stale)
                             && let Some(review) = &mut desk.reviewing
+                            && review.mark == mark
                         {
                             review.move_to(tick, cx);
                         }
                     }))
                     .absolute()
-                    .left(relative(offset as f32 / self.frames as f32))
-                    .w(relative(1. / self.frames as f32))
+                    .left(width(offset))
+                    .w(width(1))
                     .h_full()
-                    .bg(rgb(if active { AMBER } else { MINT })),
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(if active || selected { 16. } else { 8. }))
+                            .bg(rgb(if active {
+                                AMBER
+                            } else if selected {
+                                MINT
+                            } else {
+                                MUTED
+                            })),
+                    ),
             );
         }
-        let mut evidence = format!("{} / {} frames sampled", self.offsets.len(), self.frames);
+        let mut evidence = format!(
+            "Selection: {} / {} sampled",
+            self.offsets.len(),
+            self.frames
+        );
         if self.longest_gap > 0 {
             evidence.push_str(&format!(
                 "   ·   Longest unsampled span {}   ·   {}",
@@ -336,6 +366,16 @@ impl Coverage {
 }
 
 impl Review {
+    // Keep every sample in the same place while trimming. A parked
+    // comparison contains only the already booked range.
+    fn axis(&self) -> [u64; 2] {
+        if self.parked.is_some() {
+            self.range
+        } else {
+            [self.mark[0], self.mark[1]]
+        }
+    }
+
     pub(crate) fn current(&self, c: &crate::preview::Controls, s: &Snapshot) -> bool {
         match self.parked {
             Some(id) => c.parked_review(s) == Some((self.mark, id)),
@@ -490,15 +530,39 @@ impl Review {
                     ),
             );
         }
+        let (programme, alert) = s.programme_output.as_ref().map_or_else(
+            || ("No publication report".to_owned(), true),
+            |report| {
+                let (label, warn) = report.director_label();
+                match report.recent_substitution() {
+                    Some(recent) => (format!("{label} · {recent}"), true),
+                    None => (label, warn),
+                }
+            },
+        );
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_color(rgb(AMBER)).child(format!(
-                "MARK REVIEW   ·   Sample {} of {}   ·   Not live",
-                self.index() + 1,
-                self.len()
-            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap_x_2()
+                    .child(div().text_color(rgb(AMBER)).child(format!(
+                        "MARK REVIEW   ·   Sample {} of {}   ·   Not live",
+                        self.index() + 1,
+                        self.len()
+                    )))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(if alert { AMBER } else { MUTED }))
+                            .child(format!("Replay Programme · {programme}")),
+                    ),
+            )
             .child(pair)
             .child(
                 div()
@@ -509,7 +573,7 @@ impl Review {
                     }))
                     .child(selection),
             )
-            .child(coverage.view(cursor, start, ticket, cx))
+            .child(coverage.view(self, ticket, cx))
             .child(self.trim_tools(ticket, s.cue_range, cx))
             .when_some(self.warning.or_else(|| self.outside_hint()), |row, msg| {
                 row.child(div().text_color(rgb(AMBER)).child(msg))
@@ -663,13 +727,9 @@ impl Review {
         &self.pairs[self.index].images
     }
 
-    // Never round a gap to a neighbouring frame. The full parent list
-    // remains available to arrow keys for extending an editable selection.
+    // Never round a gap to a neighbouring frame. The same parent
+    // samples are available to pointers and keys for extending a trim.
     fn sample_index(&self, tick: u64) -> Option<usize> {
-        let [start, end] = self.range;
-        if !(start..end).contains(&tick) {
-            return None;
-        }
         self.pairs.binary_search_by_key(&tick, |p| p.tick).ok()
     }
 
@@ -931,6 +991,8 @@ mod tests {
         assert!(samples.has_selection(mark, trim));
         let mut standby = samples.review(mark).unwrap().standby(7, trim).unwrap();
         assert_eq!((standby.tick(), standby.len()), (16, 2));
+        assert_eq!(standby.axis(), [12, 18]);
+        assert_eq!(standby.sample_index(10), None);
         assert!(standby.step(false));
         assert!(!standby.step(false));
         assert_eq!(standby.tick(), 12);
@@ -974,7 +1036,9 @@ mod tests {
         review.edit("i");
         let trimmed = review.coverage();
         assert_eq!(trimmed.offsets, [0, 3]);
-        assert_eq!(review.sample_index(14), None);
+        assert_eq!(review.axis(), [10, 25]);
+        assert_eq!(review.sample_index(14), Some(0));
+        assert_eq!(review.sample_index(17), None);
         assert_eq!(review.edge(false), Some(15));
         assert_eq!((trimmed.frames, trimmed.longest_gap), (4, 2));
         assert_eq!(trimmed.endpoints(), "In and Out sampled");

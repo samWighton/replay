@@ -496,6 +496,8 @@ struct Grade {
     #[serde(default)]
     loaned: usize,
     immutable: Option<usize>,
+    early_loans: Option<usize>,
+    reclaimed: Option<usize>,
     input_slots: usize,
     #[serde(default)]
     nice_increment: u8,
@@ -1546,6 +1548,9 @@ impl Report {
 
     fn valid_immutable(&self, n: usize) -> bool {
         let g = &self.grade;
+        if !self.valid_early_loans(n) {
+            return false;
+        }
         let Some(count) = g.immutable else {
             return true;
         };
@@ -1559,6 +1564,27 @@ impl Report {
                         && (self.mark().contains(&i) || self.replayed(i).is_some())
                         && self.held_camera_mask.unwrap_or_default() & (1 << g.camera(i)) != 0)
             })
+    }
+
+    fn valid_early_loans(&self, n: usize) -> bool {
+        let g = &self.grade;
+        match (g.early_loans, g.reclaimed) {
+            (None, None) => true,
+            (Some(early), Some(reclaimed)) if g.immutable.is_some() => {
+                if self.replay_start.is_none() || !g.loan {
+                    return early == 0 && reclaimed == 0;
+                }
+                let held = self.held_camera_mask.unwrap_or_default();
+                let before_drain = n - self.retained_extra_ticks;
+                let eligible = |i| i < self.mark().start || held & (1 << g.camera(i)) == 0;
+                // A queue refusal may occur after a spare was reserved.
+                let scheduled = (0..before_drain)
+                    .filter(|&i| eligible(i) && self.read_mask(i) & (1 << g.camera(i)) == 0)
+                    .count();
+                early == g.loan_count(before_drain, eligible) && reclaimed <= scheduled
+            }
+            _ => false,
+        }
     }
 
     fn validate_output(&self, n: usize) -> Result<()> {
@@ -2491,8 +2517,9 @@ impl View {
                             4 if r.grade.loan || r.grade.nice_increment != 0 => {
                                 let mut s = String::from("Private grade");
                                 if r.grade.loan {
-                                    let loans =
-                                        r.grade.loaned + r.grade.immutable.unwrap_or_default();
+                                    let loans = r.grade.loaned
+                                        + r.grade.immutable.unwrap_or_default()
+                                        + r.grade.early_loans.unwrap_or_default();
                                     s.push_str(&format!(" · {loans} loans"));
                                 }
                                 if r.grade.nice_increment != 0 {
@@ -2966,6 +2993,8 @@ mod tests {
                 loan: false,
                 loaned: 0,
                 immutable: None,
+                early_loans: None,
+                reclaimed: None,
                 input_slots: 12,
                 verified: 188,
                 workers: 6,
@@ -3802,6 +3831,26 @@ mod tests {
         r.hq_offset = 0;
         r.clip_frames = 0;
         assert!(!r.valid_retention());
+    }
+
+    #[test]
+    fn earlier_replay_loans_are_bounded_by_scheduled_reads() {
+        let mut r = retained_fixture();
+        r.replay_start = Some(90);
+        r.replay_source = Some(45);
+        r.held_camera_mask = Some(255);
+        r.grade.immutable = Some(98);
+        r.grade.early_loans = Some(45);
+        r.grade.reclaimed = Some(41);
+        assert!(r.valid_immutable(188));
+        r.grade.reclaimed = Some(46);
+        assert!(!r.valid_immutable(188));
+        r.grade.reclaimed = Some(41);
+        r.grade.early_loans = Some(44);
+        assert!(!r.valid_immutable(188));
+        r.grade.early_loans = Some(45);
+        r.grade.immutable = None;
+        assert!(!r.valid_immutable(188));
     }
 
     #[test]

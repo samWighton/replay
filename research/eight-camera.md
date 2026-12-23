@@ -1769,8 +1769,8 @@ after capture. `1627:127` presents the same mark after 30 seconds.
 Nonzero marks use `replay-window-6` with `replay_source` alongside
 the output ordinal `replay_start`. The range is scripted in advance.
 The recorder admits each camera's hold only after checking the
-complete interval. Before the start of the mark, the larger rolling
-history requires copies to protect the spare pool.
+complete interval. The first implementation copied Programme inputs
+before the start of the mark to protect the spare pool.
 
 With `--loan`, a protected replay picture and the same picture on
 its first ordinary read can share the retained bytes directly. The
@@ -1791,6 +1791,40 @@ instead of 239. H was selected at 114, so that return alone changed
 to black (80 total). All 25 replay outputs remained black. The
 drain borrowed 22 present inputs; no grade requests were refused.
 
+Before a later mark, or when a camera cannot hold the full interval,
+the rolling history can outlast the available grade buffers. The
+extended loan path reserves a replacement for each such delivery.
+On subsequent submissions for the same camera, the capture owner
+checks up to 64 reservations under the existing pool lock. If only
+the ring and the matching pool entry own the original, the unused
+replacement returns to the pool. Any worker, draft or revision
+retaining the picture prevents that return. If capture wraps first,
+it still installs the reserved spare without waiting.
+
+`grade.early_loans` counts these admissions. `grade.reclaimed`
+counts spare returns before eviction, which can be fewer when the
+angle changes or the worker finishes late. The grade lane includes
+early, immutable and ordinary rotating admissions in its loan total.
+This optimisation applies to local volatile rehearsal bytes only.
+
+Before early reclamation a five-minute run protected 12127–12151
+and presented the insert at turn 13627. All 120,000 HQ captures,
+29,976 checked reads, 15,000 camera sets and 14,988 Programme
+pictures and returns arrived. **The full turn deadline failed once**:
+the last capture attempt at source 10978 finished at +19.418 ms
+but E/F finished the turn at +23.331 ms with 7.958 ms runnable wait.
+The distinction matters: the delayed work exceeded budget while
+all eight current HQ checks still finished before the next turn.
+
+The 10 and 30 second repeats with a mark starting at 127 both
+passed, avoiding another 702,259,200 bytes of input copies in each.
+109 of 127 early loans returned a spare before wrap. Median capture
+turn time across the first 127 dispatches fell from 12.173 to
+11.735 ms and 12.118 to 11.778 ms respectively. A mark starting
+at 1027 also passed: 895 early returns in 1,027 loans. In the
+injected GH failure, 602 of 613 spares returned early; 81 black
+outputs corresponded to unavailable HQ, with no pool refusals.
+
 Shared runs at `627:127` and `1627:127` both passed. The receiver
 verified source 127–140 on H and 141–151 on A. All 25 return JPEG
 lengths (381,417 bytes total) and the three proof JPEGs matched.
@@ -1802,7 +1836,7 @@ were rejected. All 25 replay positions were black, along with 54
 ordinary positions. No grade requests were refused.
 
 A camera missing even one of the 25 marked pictures is excluded
-from the replay. Its ordinary delayed reads continue by copying:
+from the replay. The earlier fallback copied ordinary delayed reads:
 without the hold, 25 more slots rotate and a loan could remain
 outstanding longer than the processor's entire spare pool allows.
 In an initial fixed GH test with lag one and 40 ms incoming cut

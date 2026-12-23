@@ -57,10 +57,17 @@ struct Camera {
     id: usize,
     input: Vec<u8>,
     ring: Vec<Arc<Vec<u8>>>,
-    replacements: Vec<Option<Arc<Vec<u8>>>>,
+    replacements: Vec<Option<Replacement>>,
+    reclaimed: usize,
     output: Vec<u8>,
     reads: usize,
     invalid: usize,
+}
+
+#[derive(Clone)]
+struct Replacement {
+    spare: Arc<Vec<u8>>,
+    pool_index: usize,
 }
 
 impl Camera {
@@ -81,6 +88,7 @@ impl Camera {
             input: Self::pattern(id),
             ring: (0..slots).map(|_| Arc::new(vec![0xff; BYTES])).collect(),
             replacements: vec![None; slots],
+            reclaimed: 0,
             output: vec![0xff; BYTES],
             reads: 0,
             invalid: 0,
@@ -110,15 +118,35 @@ impl Camera {
     }
     fn destination(&mut self, slot: usize) -> &mut [u8] {
         if let Some(spare) = self.replacements[slot].take() {
-            self.ring[slot] = spare;
+            self.ring[slot] = spare.spare;
         }
         Arc::get_mut(&mut self.ring[slot]).expect("capture cell still leased")
     }
-    fn lend(&mut self, slot: usize, spare: &mut Arc<Vec<u8>>) {
+    fn lend(&mut self, slot: usize, pool_index: usize, spare: &mut Arc<Vec<u8>>) {
         assert!(self.replacements[slot].is_none());
         // Reserve a replacement before lending the picture. It stays
         // readable for the full history window, even after an early return.
-        self.replacements[slot] = Some(std::mem::replace(spare, self.ring[slot].clone()));
+        self.replacements[slot] = Some(Replacement {
+            pool_index,
+            spare: std::mem::replace(spare, self.ring[slot].clone()),
+        });
+    }
+    // Called by the sole capture owner under the existing input-pool
+    // lock. Two references means only this ring and that pool still
+    // own the original. Drafts, active workers and queued revisions
+    // each keep another reference, so retain the spare in those cases.
+    fn reclaim(&mut self, pool: &mut [Arc<Vec<u8>>]) {
+        for (original, reserved) in self.ring.iter().zip(&mut self.replacements) {
+            let Some(entry) = reserved.as_ref() else {
+                continue;
+            };
+            if Arc::strong_count(original) == 2 {
+                let pooled = &mut pool[entry.pool_index];
+                assert!(Arc::ptr_eq(original, pooled));
+                *pooled = reserved.take().unwrap().spare;
+                self.reclaimed += 1;
+            }
+        }
     }
     fn selected(&self, tick: usize) -> bool {
         tick >= DELAY && self.id / 2 == self.rotation.camera(tick) / 2
@@ -171,6 +199,37 @@ impl Camera {
         }
         checked
     }
+}
+
+#[test]
+fn reclaim_only_returns_the_unused_spare_after_the_last_worker_releases() {
+    let mut camera = Camera::new(0);
+    camera.copy(0);
+    camera.copy(1);
+    let mut pool = vec![Arc::new(vec![0; BYTES]), Arc::new(vec![1; BYTES])];
+    let spares = [pool[0].as_ptr(), pool[1].as_ptr()];
+    camera.lend(0, 1, &mut pool[1]);
+    camera.lend(1, 0, &mut pool[0]);
+    let draft = pool[1].clone();
+    let revision = draft.clone();
+    drop(draft);
+    camera.reclaim(&mut pool);
+    assert_eq!(camera.reclaimed, 1);
+    assert!(camera.replacements[0].is_some());
+    assert_eq!(pool[0].as_ptr(), spares[0]);
+    assert_eq!(camera.ring[1][..4], Camera::tag(1, 0));
+    drop(revision);
+    camera.reclaim(&mut pool);
+    camera.reclaim(&mut pool);
+    assert_eq!(camera.reclaimed, 2);
+    assert_eq!(pool[1].as_ptr(), spares[1]);
+    assert_eq!(camera.destination(0)[..4], Camera::tag(0, 0));
+    camera.lend(0, 1, &mut pool[1]);
+    let slow = pool[1].clone();
+    camera.destination(0).fill(0);
+    camera.reclaim(&mut pool);
+    assert_eq!(slow[..4], Camera::tag(0, 0));
+    assert_eq!(camera.reclaimed, 2);
 }
 
 #[test]

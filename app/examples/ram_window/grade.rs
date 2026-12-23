@@ -206,6 +206,7 @@ enum Refusal {
 pub(super) enum Delivery {
     Copy,
     Replace,
+    Early,
     Immutable,
 }
 
@@ -257,8 +258,14 @@ impl SendGrade {
             return Delivery::Immutable;
         }
         if let Some(r) = replay {
-            if !marked {
+            if r.timestamp(source as u64).is_some() && !marked {
+                // Such requests are rejected before submission.
                 return Delivery::Copy;
+            }
+            if !marked || (source as u64) < r.recorded().start {
+                // Without a hold, the 25 extra cells rotate too. Spare
+                // capacity cannot depend on waiting for that longer wrap.
+                return Delivery::Early;
             }
             if r.timestamp(source as u64).is_some() || r.recorded().contains(&(source as u64)) {
                 return Delivery::Immutable;
@@ -299,12 +306,19 @@ impl SendGrade {
         let Ok(mut pool) = self.free.try_lock() else {
             return self.refuse(source, Refusal::PoolBusy);
         };
-        let Some(spare) = pool.iter_mut().find(|s| Arc::strong_count(s) == 1) else {
+        if delivery == Delivery::Early {
+            camera.reclaim(&mut pool);
+        }
+        let Some((index, spare)) = pool
+            .iter_mut()
+            .enumerate()
+            .find(|(_, s)| Arc::strong_count(s) == 1)
+        else {
             return self.refuse(source, Refusal::InputsHeld);
         };
         let pixels = match delivery {
-            Delivery::Replace => {
-                camera.lend(slot, spare);
+            Delivery::Replace | Delivery::Early => {
+                camera.lend(slot, index, spare);
                 spare.clone()
             }
             Delivery::Copy => {
@@ -406,13 +420,20 @@ fn protected_inputs_and_tail_do_not_require_wrap_to_release_a_permit() {
     let route = |i, marked| SendGrade::route(true, &(152..692), replay, i, marked);
     for i in [127, 151, 574, 598] {
         assert_eq!(route(i, true), Delivery::Immutable);
-        assert_eq!(route(i, false), Delivery::Copy);
+        assert_eq!(
+            route(i, false),
+            if i < 574 {
+                Delivery::Early
+            } else {
+                Delivery::Copy
+            }
+        );
     }
     for i in [152, 573, 599, 691] {
         assert_eq!(route(i, true), Delivery::Replace);
-        assert_eq!(route(i, false), Delivery::Copy);
+        assert_eq!(route(i, false), Delivery::Early);
     }
-    assert_eq!(route(126, true), Delivery::Copy);
+    assert_eq!(route(126, true), Delivery::Early);
     assert_eq!(route(692, false), Delivery::Immutable);
     assert_eq!(
         SendGrade::route(false, &(152..692), replay, 692, true),
@@ -798,7 +819,12 @@ impl Pool {
         Ok(())
     }
 
-    pub fn finish(mut self, count: usize, loan_mask: u8) -> Result<(bool, serde_json::Value)> {
+    pub fn finish(
+        mut self,
+        count: usize,
+        loan_mask: u8,
+        reclaimed: usize,
+    ) -> Result<(bool, serde_json::Value)> {
         let budget = self.lead as u64 * 20_000;
         let routes = self.submit.routes(loan_mask, self.reference.base.rotation);
         drop(self.submit.jobs);
@@ -859,6 +885,7 @@ impl Pool {
                 "verified_by_camera":verified_by_camera,
                 "slowest_jobs":slowest,
                 "loan":self.submit.loan,"loaned":count(Delivery::Replace),"immutable":count(Delivery::Immutable),
+                "early_loans":count(Delivery::Early),"reclaimed":reclaimed,
                 "quiet_us":self.quiet_us,"worker_sleeps":sleeps,"total_sleep_us":paused_us,
                 "reserve_us":self.reserve_us,"declined":declined,"nice_increment":self.nice,
                 "declined_at_us":declined_at_us,

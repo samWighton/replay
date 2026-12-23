@@ -101,8 +101,10 @@ impl View {
                     .bg(rgb(PANEL))
                     .px_2()
                     .hover(|el| el.bg(rgb(0x25435b)))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| super::super::TimelineTip(label.clone())).into()
+                    .when(active, |el| {
+                        el.tooltip(move |_, cx| {
+                            cx.new(|_| super::super::TimelineTip(label.clone())).into()
+                        })
                     })
                     .on_click(cx.listener(|v, _, _, cx| v.jump_insert(cx)))
             },
@@ -139,9 +141,11 @@ impl View {
                         .when(output == selected, |el| {
                             el.border_2().border_color(rgb(0xffffff))
                         })
-                        .hover(|el| el.border_1().border_color(rgb(BLUE)))
-                        .tooltip(move |_, cx| {
-                            cx.new(|_| super::super::TimelineTip(tip.clone())).into()
+                        .when(output != selected, |el| {
+                            el.hover(|el| el.border_1().border_color(rgb(BLUE)))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| super::super::TimelineTip(tip.clone())).into()
+                                })
                         })
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if v.anchor >= 4 {
@@ -156,7 +160,7 @@ impl View {
             bar = bar
                 .child(text(format!("{angle}"), MUTED))
                 .child(strip)
-                .child(text(format!("{end}   {}/25", selected - start + 1), BLUE));
+                .child(text(format!("{end}   {}/25", selected - start + 1), BLUE).w(px(65.)));
         }
         bar.children(self.trace_button(cx))
     }

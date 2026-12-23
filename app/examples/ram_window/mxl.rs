@@ -297,8 +297,6 @@ impl Input {
             return Ok(());
         }
         let source = replay.map(usize::try_from).transpose()?.unwrap_or(ordinal);
-        // An incomplete clip leaves 25 extra rolling cells. Waiting for
-        // wrap on that camera would exhaust the processor's spare pool.
         let delivery = grade
             .filter(|_| c.id == c.rotation.camera(tick))
             .map_or(grade::Delivery::Copy, |g| {
@@ -566,6 +564,18 @@ impl Shard {
             }
             self.gaps[i] |= s.gaps[i];
         }
+    }
+    fn finish(
+        &mut self,
+        pool: Option<grade::Pool>,
+        histories: Vec<History>,
+        phase: Phase<'_>,
+    ) -> Result<()> {
+        let eligible = phase.loan_mask(&self.gaps);
+        self.grade = pool
+            .map(|p| p.finish(self.gaps.len(), eligible, History::reclaimed(&histories)))
+            .transpose()?;
+        self.verify_tail(histories, phase)
     }
     fn verify_tail(&mut self, histories: Vec<History>, phase: Phase<'_>) -> Result<()> {
         let slots = phase.slots() - phase.mark_len();
@@ -858,6 +868,13 @@ struct History {
 }
 
 impl History {
+    fn reclaimed(histories: &[Self]) -> usize {
+        histories
+            .iter()
+            .flat_map(|h| &h.rings)
+            .map(|(c, _)| c.reclaimed)
+            .sum()
+    }
     fn checked(first: usize, sources: Vec<Source>, rings: Vec<(Camera, Index)>) -> Result<Self> {
         ensure!(
             rings.iter().all(|(camera, _)| camera.invalid == 0),
@@ -1271,9 +1288,7 @@ pub(super) fn trial(
         }
         Ok((base, setup_us))
     })?;
-    let eligible = phase.loan_mask(&all.gaps);
-    all.grade = pool.map(|p| p.finish(count, eligible)).transpose()?;
-    all.verify_tail(histories, phase)?;
+    all.finish(pool, histories, phase)?;
     report(
         mode,
         workers,

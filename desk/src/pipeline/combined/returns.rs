@@ -4,6 +4,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use std::sync::Arc;
 #[path = "overview.rs"]
 mod overview;
+#[path = "proxy_gap.rs"]
+mod proxy_gap;
 
 #[derive(Default)]
 pub(super) struct Scan {
@@ -226,6 +228,7 @@ impl Report {
                 .checked_add(self.grade.replay_repeats?)
                 .filter(|&j| j <= last),
             "n" => self.next_replay_issue(i),
+            "c" => self.proxy_gap(i)?.resume,
             "j" => {
                 (first + 1..=last).find(|&at| self.grade.camera(at) != self.grade.camera(at - 1))
             }
@@ -356,11 +359,11 @@ impl View {
                                 format!("Camera {angle} proxy · {hq}"),
                                 if gap.is_some() { AMBER } else { MUTED },
                             ))
-                            .child(proof::picture(
-                                &input.image,
-                                240.,
-                                "Camera proxy not sampled",
-                            ))
+                            .child(if let Some(gap) = r.proxy_gap(i) {
+                                self.gap_panel(gap, cx)
+                            } else {
+                                proof::picture(&input.image, 240., "Camera proxy not sampled")
+                            })
                             .child(text(
                                 format!("Original Grain {grain} · Inspect proxy ›"),
                                 BLUE,

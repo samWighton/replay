@@ -786,6 +786,13 @@ otherwise its cut or first picture. **J** always finds the cut.
 Restarting a scan at the end stops on the first picture if that
 picture has a fault.
 
+When a camera proxy is missing, the comparison shows how many
+original samples are missing and how many outputs they affect on
+that angle. Press **C** or click the link in the empty picture to
+inspect the first camera sample after the gap. The search stops at
+the cut or replay end. A healthy Programme return can still appear
+beside a missing camera sample.
+
 When the three-picture proof overlaps the longer comparison, the
 desk checks the decoded pictures against one another. A missing
 independent return stays missing even if the immediate readback

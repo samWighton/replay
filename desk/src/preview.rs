@@ -894,6 +894,91 @@ impl Controls {
         self.rendered.iter().any(|(k, _, _)| *k == key)
     }
 
+    pub(super) fn review_cue(
+        &self,
+        key: &str,
+        epoch: u64,
+        cx: &Context<Desk>,
+    ) -> Option<impl IntoElement> {
+        let (_, action, guard) = self.rendered.iter().find(|(k, _, _)| *k == key)?.clone();
+        let Action::Transport(Transport::Park { mark, .. }) = &action else {
+            return None;
+        };
+        let shown = *mark;
+        let ticket = self.interaction;
+        let label = if key == "a" { "Cue A" } else { "Cue B" };
+        Some(
+            div()
+                .id(label)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(rgb(0x26444b))
+                .text_color(rgb(super::MINT))
+                .hover(|el| el.bg(rgb(0x34606a)))
+                .child(label)
+                .on_click(cx.listener(move |desk, event: &gpui::ClickEvent, _, cx| {
+                    if event.click_count() == 1
+                        && desk
+                            .controls
+                            .as_ref()
+                            .is_some_and(|c| c.interaction == ticket)
+                        && desk
+                            .reviewing
+                            .as_ref()
+                            .is_some_and(|r| r.mark == shown && r.can_cue())
+                    {
+                        desk.preview(action.clone(), epoch, guard, cx);
+                    }
+                })),
+        )
+    }
+
+    fn compare_link(
+        &self,
+        s: &Snapshot,
+        mark: [u64; 3],
+        parked: Option<u64>,
+        label: String,
+        cx: &Context<Desk>,
+    ) -> impl IntoElement {
+        let ticket = self.interaction;
+        let trim = self.trim(s);
+        let epoch = s.inspection.epoch;
+        div()
+            .id("compare-mark")
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .text_sm()
+            .bg(rgb(0x1b2937))
+            .hover(|el| el.bg(rgb(0x26444b)))
+            .child(label)
+            .on_click(cx.listener(move |desk, _, _, cx| {
+                if desk.role != super::Role::Replay || desk.reviewing.is_some() {
+                    return;
+                }
+                let (Some(c), Ok(current)) = (&desk.controls, &desk.state) else {
+                    return;
+                };
+                if ticket != c.interaction
+                    || epoch != current.inspection.epoch
+                    || trim != c.trim(current)
+                {
+                    return;
+                }
+                let same = match parked {
+                    Some(id) => c.displayed_park(current) == Some((mark, id)),
+                    None => c.displayed_mark(current) == Some(mark),
+                };
+                if same {
+                    desk.sample_key("j", cx);
+                }
+            }))
+    }
+
     fn change_parked_speed(&mut self, s: &Snapshot) -> bool {
         // Cancel is bound as soon as a cue exists, even before its first
         // publication. Use its rendered identity, never a replacement cue.
@@ -1145,8 +1230,9 @@ impl Controls {
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(0x34606a)))
                     .child(label)
-                    .on_click(cx.listener(move |desk, _, _, cx| {
-                        if desk.reviewing.is_none()
+                    .on_click(cx.listener(move |desk, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() == 1
+                            && desk.reviewing.is_none()
                             && desk
                                 .controls
                                 .as_ref()
@@ -1161,7 +1247,13 @@ impl Controls {
                     && let Some((mark, id)) = self.displayed_park(s)
                     && samples.has_selection(mark, self.trim(s))
                 {
-                    row = row.child(format!("Cue {id} · J Compare A/B"));
+                    row = row.child(self.compare_link(
+                        s,
+                        mark,
+                        Some(id),
+                        format!("Cue {id} · J Compare A/B"),
+                        cx,
+                    ));
                 } else {
                     row = row.child(cue.status(s));
                 }
@@ -1401,13 +1493,18 @@ impl Controls {
                             && let Some(mark) = self.displayed_mark(s)
                         {
                             let hint = samples.comparison_hint(mark);
-                            let comparison = match self.trim(s) {
-                                Some([start, end]) => {
-                                    format!("Trim {start}–{} · {hint} · R Full mark", end - 1)
-                                }
-                                None => hint,
+                            if let Some([start, end]) = self.trim(s) {
+                                row = row.child(
+                                    div()
+                                        .text_sm()
+                                        .child(format!("Trim {start}–{} · R Full mark", end - 1)),
+                                );
+                            }
+                            row = if samples.sample_count(mark) > 0 {
+                                row.child(self.compare_link(s, mark, None, hint, cx))
+                            } else {
+                                row.child(div().text_sm().child(hint))
                             };
-                            row = row.child(div().text_sm().child(comparison));
                         }
                         if let Some(n) = recipe.action(s, 0).and_then(|a| a.running_ticks()) {
                             row = row.child(
@@ -1416,8 +1513,8 @@ impl Controls {
                                     .child(format!("{} out", crate::operator::seconds(n))),
                             );
                         }
-                        // Wrap both angle choices together when a long trim
-                        // range leaves room for only one on the first line.
+                        // Keep transport below the mode picker. A missed menu
+                        // click must not leave Roll under the intended option.
                         let mut angles = div().flex().items_center().gap_2().max_w_full();
                         if let Some(hint) = self.park_hint() {
                             angles = angles.child(div().text_sm().child(hint));
@@ -1452,7 +1549,7 @@ impl Controls {
                                 );
                             }
                         }
-                        row = row.child(angles);
+                        row = div().flex().flex_col().gap_1().child(row).child(angles);
                     }
                 }
             }

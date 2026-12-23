@@ -205,7 +205,7 @@ the length and playback speed first. With a matching server:
    **Esc** cancels the cue. Expiry returns to the underlying
    feed without rolling. Cancelling does not release the shared mark.
 
-Between marking and cueing on a remote desk, press **J** to compare the
+Between marking and cueing on a remote desk, click **Compare** or press **J** to compare the
 two angles. Opening a comparison pins the displayed mark on this desk,
 even when another operator created it. A newer shared mark won't displace
 your draft while the original hold is still confirmed. Leaving comparison
@@ -227,8 +227,8 @@ pictures, not discarded trim changes. Changing the selected mark, losing
 confirmation of the hold or interrupting monitoring clears that retained
 set. No cache can recover a sample the desk never received. Where a proxy
 is missing, both returns show the same camera, or the mark predates the
-cache, some or all samples can be absent. **I/O** select the displayed
-first and last pictures, both included. **R** restores the full mark.
+cache, some or all samples can be absent. **Set In** and **Set Out** (**I/O**)
+select the displayed first and last pictures, both included. **Reset** (**R**) restores the full mark.
 If In would follow Out, or you press **I/O** before the next picture is
 displayed, cueing pauses. Set a valid endpoint or press **R** to resume.
 The desk never silently cues the previous range after a rejected trim.
@@ -237,7 +237,8 @@ selected speed. The strip spaces received pairs by source tick. Unsampled
 spans indicate missing desk pictures, not necessarily recording gaps.
 If the remaining hold is too short or Preview is blocked, the cue keys
 are unavailable.
-**A/B** cues that selection; playback includes all recorded frames in
+Click **Cue A** or **Cue B** above the corresponding picture, or press
+**A/B**, to cue that selection. Playback includes all recorded frames in
 between, even those not sampled by the desk. The original shared mark is
 unchanged. **J**, **Esc** or switching roles discards unconfirmed changes.
 No extra media request is sent when jogging.

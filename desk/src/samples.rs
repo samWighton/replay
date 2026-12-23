@@ -381,7 +381,10 @@ impl Review {
             "Esc · Back to returns"
         };
         let mut pair = div().flex().gap_3();
-        for (name, image) in ["A", "B"].into_iter().zip(self.images()) {
+        for ((name, key), image) in [("A", "a"), ("B", "b")].into_iter().zip(self.images()) {
+            let cue = controls
+                .filter(|_| self.can_cue())
+                .and_then(|c| c.review_cue(key, s.inspection.epoch, cx));
             pair = pair.child(
                 div()
                     .flex_1()
@@ -389,7 +392,16 @@ impl Review {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(format!("Camera {name}   ·   Source tick {}", self.tick()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .min_h(px(32.))
+                            .child(format!("Camera {name}   ·   Source tick {}", self.tick()))
+                            .children(cue),
+                    )
                     .child(
                         gpui::img(image.clone())
                             .w_full()
@@ -398,17 +410,96 @@ impl Review {
                     ),
             );
         }
-        div().flex().flex_col().gap_3()
-            .child(div().text_color(rgb(AMBER)).child(format!("MARK REVIEW   ·   Sample {} of {}   ·   Not live",self.index()+1,self.len())))
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_color(rgb(AMBER)).child(format!(
+                "MARK REVIEW   ·   Sample {} of {}   ·   Not live",
+                self.index() + 1,
+                self.len()
+            )))
             .child(pair)
             .child(div().text_color(rgb(MINT)).child(selection))
-            .child(coverage.view(cursor,start,ticket,cx))
-            .child(if self.parked.is_some() {"← / →   Browse locally     ·     Return to live controls to roll or cancel"} else if s.cue_range{"← / →   Browse samples     ·     I / O   Set first / last frame     ·     R   Reset"}else{"← / →   Browse samples"})
-            .when_some(self.warning,|row,msg|row.child(div().text_color(rgb(AMBER)).child(msg)))
+            .child(coverage.view(cursor, start, ticket, cx))
+            .child(self.trim_tools(ticket, s.cue_range, cx))
+            .when_some(self.warning, |row, msg| {
+                row.child(div().text_color(rgb(AMBER)).child(msg))
+            })
             .child(div().text_sm().text_color(rgb(MUTED)).child(evidence))
-            .child(div().flex().flex_wrap().gap_2().items_center()
-                .child(div().id("exit-review").cursor_pointer().text_color(rgb(if trimmed{AMBER}else{MUTED})).child(back).on_click(exit))
-                .when(trimmed,|v|v.child(div().text_sm().text_color(rgb(MUTED)).child("Switching roles also discards changes."))))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("exit-review")
+                            .cursor_pointer()
+                            .text_color(rgb(if trimmed { AMBER } else { MUTED }))
+                            .child(back)
+                            .on_click(exit),
+                    )
+                    .when(trimmed, |v| {
+                        v.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child("Switching roles also discards changes."),
+                        )
+                    }),
+            )
+    }
+
+    fn trim_tools(&self, ticket: Option<u64>, enabled: bool, cx: &Context<Desk>) -> gpui::Div {
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child("← / →   Browse samples");
+        if self.parked.is_some() {
+            return row.child("·   Return to live controls to roll or cancel");
+        }
+        if !enabled {
+            return row;
+        }
+        let tick = self.tick();
+        let mark = self.mark;
+        row.children(
+            [
+                ("i", "I · Set In"),
+                ("o", "O · Set Out"),
+                ("r", "R · Reset"),
+            ]
+            .map(|(key, label)| {
+                div()
+                    .id(label)
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(0x1b2937))
+                    .hover(|el| el.bg(rgb(0x26444b)))
+                    .child(label)
+                    .on_click(cx.listener(move |desk, _, _, cx| {
+                        if desk.role == crate::Role::Replay
+                            && ticket.is_some()
+                            && ticket == desk.controls.as_ref().map(|c| c.interaction)
+                            && desk.reviewing.as_ref().is_some_and(|r| {
+                                r.parked.is_none() && r.mark == mark && r.tick() == tick
+                            })
+                            && !desk
+                                .remote
+                                .as_ref()
+                                .is_some_and(crate::remote::Progress::stale)
+                        {
+                            desk.sample_key(key, cx);
+                        }
+                    }))
+            }),
+        )
     }
     pub(crate) fn tick(&self) -> u64 {
         self.pairs[self.index].tick

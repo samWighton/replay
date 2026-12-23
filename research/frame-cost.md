@@ -164,6 +164,14 @@ and per-channel rounding checks passed. The small v210 generation
 medians stayed within 0.004 ms. This measures local display conversion,
 not end-to-end JPEG latency.
 
+A 16 KiB pair of tables indexed by ten-bit Cb and Cr preserved
+the matrix results bit for bit at luma 0 and 940 across all
+1,048,576 chroma combinations. Each entry stored the red or blue
+offset and its weighted contribution to green. Full noisy-padding
+checks passed. Repeating the alternating test above, `small_rgb`
+went from 0.303 to 0.308 ms wide and 0.299 to 0.309 ms isolation.
+The arithmetic implementation stays in use.
+
 ### Accumulate vertically before separating luma and chroma
 
 For each six-pixel group take the same four words from six successive

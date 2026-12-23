@@ -417,6 +417,26 @@ runs inside the one-tick publication allowance. Check
 `verification_overran_presentation` separately from missing results.
 These are in-memory measurements; nothing is published or recorded.
 
+To compete with eight proxy inputs on the same CPU, build the example
+with the bridge encoder. `--proxy-lanes` accepts 2, 4 or 8 independent
+workers; the number of inputs stays at eight.
+
+```sh
+cargo build --offline --locked --release -p replay-app --example paced --features bridge
+target/release/examples/paced look.clf A.v210 B.v210 6 20 12 --proxy-lanes 4
+```
+
+The proxy workers use eight separate buffers filled alternately from
+A and B. They start on the same monotonic clock as the HQ preroll,
+and continue every 20 ms even during the two HQ dispatch interruptions.
+They skip unstarted batches a period behind. `proxies.last_proxy_us`
+is indexed from preroll; subtract `proxies.preroll` from the array index
+to align it with the HQ handoff number. A null means an incomplete set.
+`skipped_pictures` counts individual images. Percentiles and `over_period`
+cover complete sets only. This measures conversion and JPEG encoding,
+excluding transport and display. No timing dependency on the HQ worker
+pool is imposed beyond competition for the host.
+
 ## Exercise one real picture
 
 The [recut example](../app/examples/recut.rs) runs the reference CLF

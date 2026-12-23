@@ -1,4 +1,7 @@
 //! Offline, paced private rendering. No recorder, public MXL writer or disk ring.
+#[cfg(feature = "bridge")]
+#[path = "paced/proxies.rs"]
+mod proxies;
 use anyhow::{Context, Result, ensure};
 use replay_pipeline::{
     Budget, Decision, Pair, Plan,
@@ -215,9 +218,13 @@ impl Trial {
         Ok(())
     }
 
-    fn run(&mut self, workers: &mut [Worker], reference: &[Pixels; 2]) -> Result<()> {
+    fn run(
+        &mut self,
+        workers: &mut [Worker],
+        reference: &[Pixels; 2],
+        start: Instant,
+    ) -> Result<serde_json::Value> {
         let begin = self.plans[0].earliest;
-        let start = Instant::now();
         let clock = |t: u64| start + PERIOD * u32::try_from(t - begin).unwrap();
         for tick in begin..FIRST + COUNT as u64 {
             let due = clock(tick);
@@ -241,20 +248,16 @@ impl Trial {
         self.costs.sort_unstable();
         let n = self.costs.len();
         ensure!(n > 0, "no work completed");
-        println!(
-            "{}",
-            json!({
-                "offline": true, "workers": workers.len(), "lead": self.budget.eager,
-                "pause_ticks": self.pause, "frames": COUNT, "missed": self.missed,
-                "verified": COUNT - self.missed.len(), "jobs": n, "invalidated": self.discarded,
-                "unkept_completions": self.retired, "finished_late": self.late,
-                "peak_ready": self.peak, "max_wake_us": self.wake_us,
-                "max_verified_us_after_handoff": self.handoff_us,
-                "verification_overran_presentation": self.overrun,
-                "job_p95_us": self.costs[(n*95).div_ceil(100)-1], "job_max_us": self.costs[n-1]
-            })
-        );
-        Ok(())
+        Ok(json!({
+            "offline": true, "workers": workers.len(), "lead": self.budget.eager,
+            "pause_ticks": self.pause, "frames": COUNT, "missed": self.missed,
+            "verified": COUNT - self.missed.len(), "jobs": n, "invalidated": self.discarded,
+            "unkept_completions": self.retired, "finished_late": self.late,
+            "peak_ready": self.peak, "max_wake_us": self.wake_us,
+            "max_verified_us_after_handoff": self.handoff_us,
+            "verification_overran_presentation": self.overrun,
+            "job_p95_us": self.costs[(n*95).div_ceil(100)-1], "job_max_us": self.costs[n-1]
+        }))
     }
 
     fn verify(&mut self, i: usize, due: Instant, reference: &[Pixels; 2]) -> Result<()> {
@@ -292,14 +295,25 @@ fn picture(path: &Path) -> Result<Pixels> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [clf, a, b, workers, lead, pause] = args.as_slice() else {
-        anyhow::bail!("usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE");
+    let [clf, a, b, workers, lead, pause, extra @ ..] = args.as_slice() else {
+        anyhow::bail!(
+            "usage: paced FILE.clf A.v210 B.v210 WORKERS LEAD PAUSE [--proxy-lanes 2|4|8]"
+        );
     };
     let parse = |arg: &std::ffi::OsStr| -> Result<u64> {
         Ok(arg.to_str().context("expected integer")?.parse()?)
     };
     let workers = usize::try_from(parse(workers)?)?;
     let (lead, pause) = (parse(lead)?, parse(pause)?);
+    let lanes = match extra {
+        [] => 0,
+        [mode, n] if mode == "--proxy-lanes" && cfg!(feature = "bridge") => {
+            let n = usize::try_from(parse(n)?)?;
+            ensure!(matches!(n, 2 | 4 | 8), "choose 2, 4 or 8 proxy lanes");
+            n
+        }
+        _ => anyhow::bail!("expected --proxy-lanes 2|4|8 with --features bridge"),
+    };
     ensure!(
         (1..=8).contains(&workers) && lead <= 24 && pause <= 20,
         "workers 1–8, lead 0–24, pause 0–20"
@@ -315,10 +329,20 @@ fn main() -> Result<()> {
         "choose distinct graded pictures"
     );
     let mut trial = Trial::new(lead, pause)?;
-    thread::scope(|scope| {
+    let report = thread::scope(|scope| {
         let mut team = (0..workers)
             .map(|_| worker(scope, &transform, &inputs))
             .collect::<Vec<_>>();
-        trial.run(&mut team, &reference)
-    })
+        if lanes > 0 {
+            #[cfg(feature = "bridge")]
+            return proxies::run(lanes, &inputs, FIRST - trial.plans[0].earliest, |start| {
+                trial.run(&mut team, &reference, start)
+            });
+            #[cfg(not(feature = "bridge"))]
+            unreachable!();
+        }
+        trial.run(&mut team, &reference, Instant::now())
+    })?;
+    println!("{report}");
+    Ok(())
 }

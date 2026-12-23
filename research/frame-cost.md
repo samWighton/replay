@@ -256,3 +256,29 @@ ending at most 1.605 ms after the scheduled handoff boundary. These
 short trials exclude live I/O, proxy load and public publication.
 The lead values are neither service guarantees nor evidence that
 whole-frame workers should replace low-latency proxy processing.
+
+### Does catch-up delay camera proxies?
+
+Repeated the 20-tick lead, two 12-tick interruptions and three-frame
+insert with `--features bridge` and `--proxy-lanes`. Each run now
+includes 176 releases of eight JPEG encodes, including 26 preroll ticks.
+The bridge encoder processes separate copies of the two fixture frames
+in alternating order. The warmup, input distribution and HQ scheduling
+differ from the earlier continuously backlogged band-worker experiment.
+
+| HQ workers | Proxy lanes | HQ job p95 ms | Last proxy p95 ms | Last proxy peak ms | Sets >20 ms |
+|---:|---:|---:|---:|---:|---:|
+| 6 | 4 | 84.47 | 15.04 | 18.06 | 0 |
+| 6 | 8 | 73.91 | 11.72 | 11.86 | 0 |
+| 8 | 8 | 90.31 | 11.86 | 13.02 | 0 |
+| 8 | 4 | 88.38 | 15.02 | 18.99 | 0 |
+| 6 | 2 | 90.10 | 26.92 | 31.91 | 30 |
+
+All five runs verified all 150 HQ pictures, discarded three superseded
+results, stayed inside the one-period verification allowance and skipped
+no proxy images. One eight-worker grade took **104.88 ms** but still
+finished before handoff because it started early. The two-lane proxy
+case exceeded 20 ms throughout the edit window (handoff offsets 91–102,
+mean 27.28 ms), despite clean HQ. This overlap is observed, not proof
+of causation. Use simultaneous per-path acceptance checks: excellent
+programme continuity alone would hide a poor camera return.

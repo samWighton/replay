@@ -3,12 +3,9 @@ use crate::{control, snapshot};
 mod returns;
 mod review;
 use anyhow::{Context, Result, ensure};
-use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+use replay_app::proxy::encode;
 use replay_mxl::{BYTES, Reader};
-use replay_processing::{
-    proxy::{MAX_REQUEST, Packet},
-    v210,
-};
+use replay_processing::proxy::{MAX_REQUEST, Packet};
 use returns::Encoder;
 use std::{
     io::{self, BufRead, IsTerminal, Read, Write},
@@ -20,19 +17,6 @@ struct Pictures {
     readers: Vec<Reader>,
     frames: Vec<Vec<u8>>,
     encoder: Encoder,
-}
-
-fn encode(frame: &[u8], pixels: &mut Vec<u8>) -> Result<Vec<u8>> {
-    pixels.resize(v210::PROXY_RGB_BYTES, 0);
-    v210::thumbnail_rgb(frame, pixels)?;
-    let mut jpeg = Vec::with_capacity(16 * 1024);
-    JpegEncoder::new_with_quality(&mut jpeg, 78).encode(
-        pixels,
-        v210::PROXY_WIDTH.try_into()?,
-        v210::PROXY_HEIGHT.try_into()?,
-        ExtendedColorType::Rgb8,
-    )?;
-    Ok(jpeg)
 }
 
 fn status(path: &Path) -> Result<(u64, u64)> {

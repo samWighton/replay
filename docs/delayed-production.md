@@ -241,8 +241,17 @@ replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --json
 replay-desk --pipeline "$recipe" --sample A.v210 B.v210 correction.clf --hq > result.v210
 ```
 
-`--hq` writes exactly the first revised picture (5,529,600 bytes) or fails
-with empty stdout on refusal or a miss there. Other frames can still miss.
+`--hq` writes the first revised picture by default. `--hq FRAME` selects
+one picture (0–199), including the original before or after an insert.
+Both write exactly 5,529,600 bytes or fail with empty stdout on refusal
+or a miss there. Other frames can still miss. To verify the return:
+
+```sh
+replay-desk --pipeline DMFP3:10:50:1:20:100:0:cut-grade:100:8:2:103 \
+  --sample A.v210 B.v210 look.clf --hq 103 > returned.v210 &&
+cmp A.v210 returned.v210
+```
+
 `--json` compares the candidate against A even when the edit fails; check
 `status` and `edit_handoff` for the timing outcome. The grade runs once per
 Source on the full picture at load time, outside simulated time. This checks actual

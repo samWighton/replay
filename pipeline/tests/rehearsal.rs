@@ -20,6 +20,13 @@ fn short_insert_preserves_the_eager_return_even_when_b_is_missing_there() {
     }
     let edit = report.frames[100].plan.decision.presentation - 8;
     assert!(report.frames[103].finished.unwrap() < edit);
+    let mut returned = report.frames[103];
+    assert_eq!(
+        returned.picture(),
+        Some(replay_pipeline::rehearsal::Picture::Original)
+    );
+    returned.plan.production.flow = report.frames[102].plan.production.flow;
+    assert_eq!(returned.picture(), None);
     for end in [99, 100, 200, 201] {
         assert!(
             format!("{}:{end}", code.rsplit_once(':').unwrap().0)

@@ -3,7 +3,7 @@ use super::{AMBER, BLUE, MINT, MUTED, Model, PANEL, Scenario, row, text};
 use crate::compare::{image_from_bgra, read_picture};
 use anyhow::{Result, ensure};
 use gpui::{RenderImage, div, img, prelude::*, px, rgb};
-use replay_pipeline::rehearsal::Change;
+use replay_pipeline::rehearsal::{Change, Picture};
 use replay_processing::{clf, v210};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path, sync::Arc};
@@ -58,16 +58,25 @@ impl Fixture {
         }))
     }
 
-    pub fn export(&self, s: Scenario, trace: Option<&super::ArrivalTrace>) -> Result<()> {
+    pub fn export(
+        &self,
+        s: Scenario,
+        trace: Option<&super::ArrivalTrace>,
+        at: usize,
+    ) -> Result<()> {
         let report = s
             .run_with(trace)
             .map_err(|e| anyhow::anyhow!("edit refused: {e:?}"))?;
-        let frame = report.frames[s.at];
-        ensure!(frame.finished.is_some(), "no HQ handoff at frame {}", s.at);
-        ensure!(frame.revised_output() == Some(s.change));
-        std::io::stdout()
-            .lock()
-            .write_all(self.candidate(s.change))?;
+        let picture = expected(s, at);
+        ensure!(
+            report.frames[at].picture() == Some(picture),
+            "no HQ handoff at frame {at}"
+        );
+        let pixels = match picture {
+            Picture::Original => &self.a,
+            Picture::Revised(change) => self.candidate(change),
+        };
+        std::io::stdout().lock().write_all(pixels)?;
         Ok(())
     }
 
@@ -84,6 +93,14 @@ impl Fixture {
             graded_b: proxy(&self.graded_b)?,
             edge: self.edge,
         })
+    }
+}
+
+fn expected(s: Scenario, at: usize) -> Picture {
+    if (s.at..s.end).contains(&at) {
+        Picture::Revised(s.change)
+    } else {
+        Picture::Original
     }
 }
 
@@ -112,7 +129,6 @@ impl Pictures {
                 )
         };
         let at = inspect.unwrap_or(s.at);
-        let revised = (s.at..s.end).contains(&at);
         let (candidate, stage) = match s.change {
             _ if at >= s.end => (&self.a, "Return to A".to_owned()),
             _ if at < s.at => (&self.a, "Original A".to_owned()),
@@ -125,10 +141,7 @@ impl Pictures {
         };
         let (label, image, color) = match model {
             None => ("Edit refused", None, AMBER),
-            Some(m)
-                if m.report.frames[at].finished.is_none()
-                    || (revised && m.report.frames[at].revised_output() != Some(s.change)) =>
-            {
+            Some(m) if m.report.frames[at].picture() != Some(expected(s, at)) => {
                 ("Missed handoff", None, AMBER)
             }
             Some(_) => ("HQ result · scaled", Some(candidate), MINT),

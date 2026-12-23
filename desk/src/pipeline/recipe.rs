@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result, bail};
 use gpui::{Bounds, Context, MouseButton, Pixels, canvas, div, prelude::*, px, relative, rgb};
 use replay_pipeline::{
     Refusal,
-    rehearsal::{ArrivalTrace, FRAMES, Miss},
+    rehearsal::{ArrivalTrace, FRAMES, Miss, Picture},
 };
 use serde_json::{Value, json};
 use std::{cell::Cell, ffi::OsString, io::Read, rc::Rc};
@@ -21,9 +21,14 @@ fn load_trace(path: &OsString) -> Result<Box<ArrivalTrace>> {
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
-    let (args, mode) = match args {
-        [rest @ .., mode] if mode == "--json" || mode == "--hq" => (rest, mode.to_str()),
-        _ => (args, None),
+    let (args, mode, frame) = match args {
+        [rest @ .., mode, at] if mode == "--hq" => {
+            let i = at.to_str().context("Expected HQ frame")?.parse::<usize>()?;
+            anyhow::ensure!(i < FRAMES, "HQ frame must be 0–199");
+            (rest, mode.to_str(), Some(i))
+        }
+        [rest @ .., mode] if mode == "--json" || mode == "--hq" => (rest, mode.to_str(), None),
+        _ => (args, None, None),
     };
     let (args, paths) = match args {
         [rest @ .., flag, a, b, clf] if flag == "--sample" => (rest, Some((a, b, clf))),
@@ -41,16 +46,18 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .parse::<Scenario>()
             .map_err(anyhow::Error::msg)?,
         _ => bail!(
-            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample A.v210 B.v210 FILE.clf] [--json|--hq]"
+            "usage: replay-desk --pipeline [RECIPE] [--arrivals TRACE.json] [--sample A.v210 B.v210 FILE.clf] [--json|--hq [FRAME]]"
         ),
     };
     let fixture = paths
         .map(|(a, b, clf)| sample::Fixture::load(a.as_ref(), b.as_ref(), clf.as_ref()))
         .transpose()?;
     match mode {
-        Some("--hq") => fixture
-            .context("--hq requires --sample")?
-            .export(draft, trace.as_deref()),
+        Some("--hq") => fixture.context("--hq requires --sample")?.export(
+            draft,
+            trace.as_deref(),
+            frame.unwrap_or(draft.at),
+        ),
         Some("--json") => {
             let mut report = evidence(draft, trace.as_deref())?;
             if let Some(rows) = trace {
@@ -108,7 +115,7 @@ fn evidence(s: Scenario, trace: Option<&ArrivalTrace>) -> Result<Value> {
         "offline": true, "recipe": s.to_string(), "status": "simulated", "hz": 50,
         "edit_at": s.at, "misses": report.misses, "discarded": report.invalidated,
         "return_at": (s.end < FRAMES).then_some(s.end),
-        "return_handoff": report.frames.get(s.end).map(|f| f.finished.is_some()),
+        "return_handoff": report.frames.get(s.end).map(|f| f.picture() == Some(Picture::Original)),
         "edit_handoff": report.frames[s.at].revised_output() == Some(s.change),
         "peak_ready": report.peak_ready, "pressure_ticks": report.pressure_ticks, "frames": frames
     }))

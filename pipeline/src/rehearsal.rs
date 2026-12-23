@@ -88,6 +88,12 @@ pub enum Miss {
     Render,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Original,
+    Revised(Change),
+}
+
 impl Outcome {
     /// First stage that failed its deadline, not a diagnosis of hardware.
     pub fn miss(&self) -> Option<Miss> {
@@ -104,21 +110,31 @@ impl Outcome {
 
     /// Resolve only a completed revised output of the two-Source fixture.
     pub fn revised_output(&self) -> Option<Change> {
+        match self.picture()? {
+            Picture::Original => None,
+            Picture::Revised(change) => Some(change),
+        }
+    }
+
+    /// Verify the paired Flows, timestamp, revision and deadline before
+    /// resolving a fixture, including an unchanged return to A.
+    pub fn picture(&self) -> Option<Picture> {
         let d = self.plan.decision;
-        if self.finished? > self.plan.render_by || d.revision != 1 {
+        if self.finished? > self.plan.render_by {
             return None;
         }
-        let (pair, change) = match (d.source, d.transform) {
-            (source, 0) if source == B.source => (B, Change::Angle),
-            (source, 1) if source == A.source => (A, Change::Grade),
-            (source, 1) if source == B.source => (B, Change::GradedCut),
+        let (pair, picture) = match (d.revision, d.source, d.transform) {
+            (0, source, 0) if source == A.source => (A, Picture::Original),
+            (1, source, 0) if source == B.source => (B, Picture::Revised(Change::Angle)),
+            (1, source, 1) if source == A.source => (A, Picture::Revised(Change::Grade)),
+            (1, source, 1) if source == B.source => (B, Picture::Revised(Change::GradedCut)),
             _ => return None,
         };
         (self.plan.proxy.flow == pair.proxy
             && self.plan.proxy.timestamp == d.timestamp
             && self.plan.production.flow == pair.production
             && self.plan.production.timestamp == d.timestamp)
-            .then_some(change)
+            .then_some(picture)
     }
 }
 

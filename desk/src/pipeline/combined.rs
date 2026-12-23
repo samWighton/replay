@@ -346,6 +346,7 @@ struct ProxyMiss {
     camera: usize,
     render_start_us: u64,
     render_cpu_us: Option<u64>,
+    render_wait_us: Option<u32>,
     publish_start_us: u64,
     published_us: u64,
     check_us: u64,
@@ -442,8 +443,10 @@ impl Desk {
         rows.iter().map(|m| (m.source, m.camera)).eq(expected)
             && rows.iter().all(|m| {
                 m.render_start_us <= m.publish_start_us
+                    && (m.render_wait_us.is_none() || m.render_cpu_us.is_some())
                     && m.render_cpu_us.is_none_or(|cpu| {
-                        cpu <= clock_allowance(m.publish_start_us - m.render_start_us)
+                        cpu.saturating_add(u64::from(m.render_wait_us.unwrap_or_default()))
+                            <= clock_allowance(m.publish_start_us - m.render_start_us)
                     })
                     && m.publish_start_us <= m.published_us
                     && m.published_us <= proxy.samples[m.source]
@@ -1901,9 +1904,11 @@ impl View {
             );
             if let Some(cpu) = m.render_cpu_us {
                 summary.push_str(&format!(
-                    " · Render {:.3} ms ({:.3} CPU)",
+                    " · Render {:.3} ms ({:.3} CPU{})",
                     ms(m.publish_start_us - m.render_start_us),
-                    ms(cpu)
+                    ms(cpu),
+                    m.render_wait_us
+                        .map_or_else(String::new, |t| format!(", {:.3} queued", ms(u64::from(t))))
                 ));
             }
             if misses.len() == 1 {
@@ -3147,6 +3152,7 @@ mod tests {
             camera,
             render_start_us: 100,
             render_cpu_us: Some(1710),
+            render_wait_us: Some(40),
             publish_start_us: 1850,
             published_us: 1900,
             check_us: 1500,
@@ -3179,6 +3185,9 @@ mod tests {
         assert!(r.validate().is_err());
         r.desk.slowest_batches.as_mut().unwrap()[25].1.first = 4;
         r.validate().unwrap();
+        r.desk.miss_checks.as_mut().unwrap()[0].render_wait_us = Some(50);
+        assert!(r.validate().is_err());
+        r.desk.miss_checks.as_mut().unwrap()[0].render_wait_us = None;
         r.desk.miss_checks.as_mut().unwrap()[0].render_cpu_us = Some(2000);
         assert!(r.validate().is_err());
         r.desk.miss_checks.as_mut().unwrap()[0].render_cpu_us = None;

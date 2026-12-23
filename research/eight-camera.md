@@ -1789,6 +1789,12 @@ In a separate rotating fault test at 13 seconds, A supplied the
 first 15 replay pictures. The switch to C produced ten black
 pictures because its initial mark had a gap. Capture continued.
 
+Set `REPLAY_WINDOW_RUNQUEUE=1` to include `render_wait_us` on retained
+camera proxy misses. The value is the producer thread's runnable wait
+within the render interval; it is already included in elapsed time.
+Unavailable accounting is null. A late wake before rendering and a
+slow publication after rendering are outside this measurement.
+
 ### How early should the monitor start?
 
 After [pairing packed v210 loads](frame-cost.md#keep-packed-fields-in-place-for-three-rows),

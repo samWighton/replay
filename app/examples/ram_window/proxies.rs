@@ -1,6 +1,6 @@
 //! Independent proxy processing at source time. The fixture either
 //! regenerates the source or borrows the publisher's immutable bank.
-use super::{Camera, pair};
+use super::{Camera, RunQueue, pair};
 use anyhow::{Result, ensure};
 use replay_mxl::{PROXY_BYTES, ProxyReader, ProxyWriter, publication_offset_us, until};
 use replay_processing::v210::small_frame;
@@ -21,6 +21,7 @@ impl Angle {
         tick: usize,
         shared: Option<&[u8]>,
         observation: Option<&mut Production>,
+        queue: &RunQueue,
     ) -> Result<()> {
         let frame = if let Some(frame) = shared {
             let stamp = Camera::tag(tick, self.id);
@@ -33,7 +34,14 @@ impl Angle {
             Camera::stamp(&mut self.full, tick, self.id);
             &self.full
         };
-        publish(index, frame, &mut self.small, &mut self.writer, observation)
+        publish(
+            index,
+            frame,
+            &mut self.small,
+            &mut self.writer,
+            observation,
+            queue,
+        )
     }
 
     fn open(domain: &Path, id: usize, shared: bool) -> Result<Self> {
@@ -141,6 +149,7 @@ fn last_group_keeps_its_own_start_and_cpu_while_all_payloads_count() {
 struct Production {
     render_start_us: u64,
     render_cpu_us: u64,
+    render_wait_us: Option<u32>,
     publish_start_us: u64,
     published_us: u64,
 }
@@ -168,15 +177,17 @@ fn publish(
     small: &mut [u8],
     writer: &mut ProxyWriter,
     mut observation: Option<&mut Production>,
+    queue: &RunQueue,
 ) -> Result<()> {
-    let cpu_start = if let Some(t) = observation.as_deref_mut() {
+    let (cpu_start, wait) = if let Some(t) = observation.as_deref_mut() {
         t.render_start_us = publication_offset_us(index)?;
-        super::thread_us()
+        (super::thread_us(), queue.sample())
     } else {
-        0
+        (0, None)
     };
     small_frame(frame, small)?;
     if let Some(t) = observation.as_deref_mut() {
+        t.render_wait_us = queue.elapsed_us(wait);
         t.render_cpu_us = super::thread_us().saturating_sub(cpu_start);
         t.publish_start_us = publication_offset_us(index)?;
     }
@@ -314,6 +325,7 @@ pub(super) fn run(
     let mut production =
         vec![Production::default(); if desk.is_some() { count * width } else { 0 }];
     let mut misses = Vec::<Miss>::with_capacity(KEEP);
+    let queue = RunQueue::open();
     let mut rows = vec![Desk::default(); if desk.is_some() { count } else { 0 }];
     let base = go.ready()?;
     thread::scope(|scope| -> Result<()> {
@@ -335,6 +347,7 @@ pub(super) fn run(
                     tick,
                     frames.as_ref().map(|bank| bank[i].as_slice()),
                     observation,
+                    &queue,
                 )?;
             }
             drop(frames);

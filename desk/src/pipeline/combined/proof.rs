@@ -35,6 +35,14 @@ fn still<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<returns:
 }
 
 impl Angles {
+    fn height(width: f32, height: f32) -> f32 {
+        // Two 16:9 pictures, 16 px outer padding and one 12 px gutter.
+        // Leave the camera strip and shortcut hints visible at desk size.
+        ((width - 44.) * 9. / 32.)
+            .min(height - 390.)
+            .clamp(144., 450.)
+    }
+
     fn alternative(&self, chosen: usize, held: u8) -> usize {
         // Without a competing edit, prefer a different held angle with pixels.
         (1..8)
@@ -403,6 +411,14 @@ fn matching_grain_numbers_cannot_hide_a_different_picture() {
 }
 
 #[test]
+fn comparison_uses_the_horizontal_space_without_hiding_camera_selection() {
+    assert_eq!(Angles::height(860., 660.), 229.5);
+    assert_eq!(Angles::height(1180., 780.), 319.5);
+    assert_eq!(Angles::height(1920., 660.), 270.);
+    assert_eq!(Angles::height(1920., 1080.), 450.);
+}
+
+#[test]
 fn angle_comparison_binds_every_camera_to_the_same_repeated_original() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
@@ -755,6 +771,7 @@ impl View {
         proof: &Proof,
         angles: &Angles,
         focus: usize,
+        height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let r = &self.report;
@@ -778,6 +795,9 @@ impl View {
                 (None, false) => ("HQ held · Proxy missing".to_string(), AMBER),
                 (None, true) => ("Proxy matched to held HQ".to_string(), MINT),
             };
+            let audit = r
+                .audit_receipt(original, id)
+                .map(|(tick, us)| text(format!("HQ rechecked at capture {tick} · {us} µs"), MUTED));
             div()
                 .flex_1()
                 .min_w(px(0.))
@@ -785,8 +805,9 @@ impl View {
                 .flex_col()
                 .gap_2()
                 .child(format!("{label} · Camera {}", name(id)))
-                .child(picture(image, 234., "No proxy at this Grain"))
+                .child(picture(image, height, "No proxy at this Grain"))
                 .child(text(status, color))
+                .children(audit)
         };
         let mut strip = row().gap_1();
         for (id, Still(_, _, frame)) in angles.0.iter().enumerate() {
@@ -830,6 +851,7 @@ impl View {
                     .child(text(status, color)),
             );
         }
+        let position = output - r.replay_start.unwrap();
         div().id("angle-review").track_focus(&self.focus).size_full().overflow_y_scroll()
             .bg(rgb(0x0e1722)).text_sm().text_color(rgb(0xf2f6fa)).p_4()
             .on_key_down(cx.listener(move|v,e:&gpui::KeyDownEvent,_,cx|{
@@ -847,18 +869,24 @@ impl View {
                 .child(row().justify_between().child("Compare angles · Rehearsal")
                     .child(text("Esc · Back to readback",BLUE).id("back-readback").cursor_pointer()
                         .on_click(cx.listener(|v,_,_,cx|{v.compare_angle=None;cx.notify();}))))
-                .child(text(format!("Original {original} · Grain {} · Output {output} · Camera proxies before grading",angles.0[0].1),MUTED))
-                .child(row().gap_3().child(large(chosen,"Selected edit")).child(large(focus,if Some(focus)==other{"Other edit"}else{"Compare"})))
+                .child(text(format!("Replay +{} ms · {}Picture {} · Insert {}/{} · Camera proxies before grading",position*20,r.speed_at(output),r.replay_position(output),position+1,r.grade.replay_ticks()),MUTED))
+                .child(row().items_start().gap_3().child(large(chosen,"Selected edit")).child(large(focus,if Some(focus)==other{"Other edit"}else{"Compare"})))
                 .child(strip)
-                .child(text("1–8 or ← → to compare · Review only · P to timing",BLUE)))
+                .child(row().justify_between()
+                    .child(text("1–8 or ← → to compare · Review only · P to timing",BLUE))
+                    .child(text(format!("Grain {} · Output tick {}",angles.0[0].1,r.grade.programme.first + output as u64),MUTED))))
     }
 
-    pub(super) fn proof_panel(&self, cx: &Context<Self>) -> gpui::AnyElement {
+    pub(super) fn proof_panel(&self, window: &Window, cx: &Context<Self>) -> gpui::AnyElement {
         let grade = &self.report.grade;
         let p = &grade.programme;
         let proof = p.proof.as_ref().unwrap();
         if let (Some(angles), Some(id)) = (&proof.angles, self.compare_angle) {
-            return self.angle_panel(proof, angles, id, cx).into_any_element();
+            let size = window.viewport_size();
+            let height = Angles::height(size.width.into(), size.height.into());
+            return self
+                .angle_panel(proof, angles, id, height, cx)
+                .into_any_element();
         }
         let initial = grade
             .recut
@@ -912,9 +940,10 @@ impl View {
                         format!(
                             "{} · {} · Cam {}",
                             ["Before", "Selected", "After"][j],
-                            self.report
-                                .replayed(i)
-                                .map_or_else(|| format!("Source {i}"), |s| format!("Replay {s}")),
+                            self.report.replayed(i).map_or_else(
+                                || format!("Source {i}"),
+                                |_| format!("Replay {}", self.report.replay_position(i))
+                            ),
                             grade.angle(i)
                         ),
                         if j == 1 { BLUE } else { MUTED },

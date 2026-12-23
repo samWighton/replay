@@ -2888,7 +2888,7 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.showing_proof {
-            return self.proof_panel(cx).into_any_element();
+            return self.proof_panel(window, cx);
         }
         if self.showing_return {
             self.schedule_scan(cx);

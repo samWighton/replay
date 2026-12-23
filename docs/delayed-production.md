@@ -1093,6 +1093,10 @@ picture. Use **1–8**, the arrows or a thumbnail to change the right
 side. **Esc** returns to readback; **P** returns to timing. These
 are camera proxies before grading, bound to the centre picture's
 original Grain. Selecting one here does not change the edit.
+The heading gives elapsed replay time, original picture and repeat,
+and position within the insert. The footer identifies the original
+Grain and absolute output tick in this rehearsal. When an audit is
+available each side shows its own HQ recheck turn and duration.
 
 `proof.angles` contains eight `[camera, original_grain, jpeg_base64]`
 rows in A–H order. A missing proxy leaves a null. The HQ status
